@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
@@ -104,12 +107,30 @@ func readPRHeadShares(t *testing.T, tx pgx.Tx) prHeadShares {
 	return s
 }
 
+// fakeCheckRuns is the total_count fake answers a read of the check runs of the head at sha of
+// repository, as the server reads it.
+func fakeCheckRuns(t *testing.T, fake *githubfake.Fake, repository, sha string) int {
+	t.Helper()
+	answer := httptest.NewRecorder()
+	fake.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/repos/"+repository+"/commits/"+sha+"/check-runs?filter=all&per_page=1", nil))
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the fake answered the check runs of %s at %s %d: %s", repository, sha, answer.Code, answer.Body)
+	}
+	var page struct {
+		TotalCount *int `json:"total_count"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil || page.TotalCount == nil {
+		t.Fatalf("the fake's check runs of %s at %s: %s (%v), want a total_count", repository, sha, answer.Body, err)
+	}
+	return *page.TotalCount
+}
+
 // The seed of heads writes, for each replica issue of the copy, the heads its clone issue holds,
 // in the same states, so the copy keeps the clone's share of issues with an open or merged head and
 // of open, closed and merged heads, at multiple 1 and at multiple 10. Each new head is a number past
-// its repository's largest at the sha githubfake.HeadSHA gives, with the check runs the fake answers
-// for it, every other column as its source holds it; no head is written twice, and a second seed
-// writes nothing.
+// its repository's largest at the sha githubfake.HeadSHA gives, every other column as its source
+// holds it; each head lists the check runs a fake of the same sample answers a read of them; no head
+// is written twice, and a second seed writes nothing.
 func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 	sample, err := githubfake.DefaultSample()
 	if err != nil {
@@ -117,6 +138,10 @@ func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 	}
 	for _, multiple := range []int{1, 10} {
 		t.Run("multiple "+strconv.Itoa(multiple), func(t *testing.T) {
+			fake, err := githubfake.New(githubfake.Options{Repositories: []string{"acme/widgets", "acme/gears"}, Latency: githubfake.LatencyNone, Sample: sample})
+			if err != nil {
+				t.Fatal(err)
+			}
 			database := storetest.Open(t)
 			ctx := context.Background()
 			tx, err := database.Pool.Begin(ctx)
@@ -141,8 +166,8 @@ func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 			}
 			wrote := 0
 			for _, h := range seeded.Heads {
-				if want := sample.CheckRunCount(h.SHA); h.CheckRuns != want {
-					t.Errorf("head %s#%d holds %d check runs, want the %d the fake answers", h.Repo, h.Number, h.CheckRuns, want)
+				if answered := fakeCheckRuns(t, fake, h.Repo, h.SHA); h.CheckRuns != answered {
+					t.Errorf("head %s#%d lists %d check runs, and the fake answers %d", h.Repo, h.Number, h.CheckRuns, answered)
 				}
 				if !h.Seeded {
 					continue

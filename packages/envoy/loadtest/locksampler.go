@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // lockWait is one ungranted heavyweight lock in pg_locks: the waiting backend, what it runs and
@@ -44,7 +46,19 @@ type ungrantedSample struct {
 
 type lockSampler struct {
 	samples []ungrantedSample
-	errors  int // failed reads (pollPG)
+	errors  int // failed reads (pollPGOn)
+	// clock is what the loop's reads, ungrantedLockInterval apart, run on. Nil, unless a test sets
+	// it, is clock.Real(); a test hands a clocktest.Fake and moves it to each read once the loop
+	// has armed it.
+	clock clock.Clock
+}
+
+// clk is the clock the loop's reads run on: clock, or clock.Real() where that is nil.
+func (p *lockSampler) clk() clock.Clock {
+	if p.clock == nil {
+		return clock.Real()
+	}
+	return p.clock
 }
 
 // ungrantedLockInterval is how often the sampler reads. Each read costs Postgres CPU on the box it
@@ -97,9 +111,10 @@ left join pg_database d on d.oid = w.database
 left join pg_stat_activity a on a.pid = w.pid
 left join pg_stat_activity b on b.pid = w.blocker`
 
-// loop samples every ungrantedLockInterval from from to to over a direct Postgres connection.
+// loop samples every ungrantedLockInterval from from to to, on p's clock, over a direct Postgres
+// connection.
 func (p *lockSampler) loop(ctx context.Context, url string, from, to time.Time, lg *log.Logger) {
-	p.errors = pollPG(ctx, url, from, to, ungrantedLockInterval, "locksampler", lg, p.sample)
+	p.errors = pollPGOn(ctx, p.clk(), url, from, to, ungrantedLockInterval, "locksampler", lg, p.sample)
 }
 
 // sample reads every ungranted lock once on conn and appends the look to p's samples.

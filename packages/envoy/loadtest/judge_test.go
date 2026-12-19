@@ -730,28 +730,39 @@ func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t 
 // budgetCounts is the fake's counts with inst-1 and inst-2 charged as given, and appJWT calls of
 // the token mint.
 func budgetCounts(core1, graphql1, core2, graphql2, appJWT, unhandled int) *githubfake.Counts {
-	budget := func(limit, charged int) githubfake.Budget { return githubfake.Budget{Limit: limit, Charged: charged} }
-	return &githubfake.Counts{
-		Requests:  map[string]map[string]int{"POST /app/installations/{installation}/access_tokens": {"app_jwt": appJWT}},
-		Unhandled: unhandled,
-		Installations: map[string]githubfake.InstallationCounts{
-			"inst-1": {Core: budget(15000, core1), GraphQL: budget(12500, graphql1)},
-			"inst-2": {Core: budget(15000, core2), GraphQL: budget(12500, graphql2)},
-		},
+	counts := &githubfake.Counts{
+		Requests:      map[string]map[string]int{"POST /app/installations/{installation}/access_tokens": {"app_jwt": appJWT}},
+		Unhandled:     unhandled,
+		Installations: map[string]githubfake.InstallationCounts{},
 	}
+	return withInstallation(withInstallation(counts, "inst-1", core1, graphql1), "inst-2", core2, graphql2)
+}
+
+// withInstallation adds to counts the installation label, its core and graphql counters charged as
+// given at production's limits.
+func withInstallation(counts *githubfake.Counts, label string, core, graphql int) *githubfake.Counts {
+	counts.Installations[label] = githubfake.InstallationCounts{
+		Core:    githubfake.Budget{Limit: 15000, Charged: core},
+		GraphQL: githubfake.Budget{Limit: 12500, Charged: graphql},
+	}
+	return counts
 }
 
 // Each installation's two budgets are their calls in the window scaled to an hour, from the
-// fake's counts at From and To: half the limit passes, one call more fails; 80% in the busiest
-// hour is gated for a window of one hour alone; 40% is reported ungated; the App's own calls are
-// reported with no limit; and a path the fake has no route for fails the run.
+// fake's counts at From and To. Each line of each counter is shown passing and failing: half the
+// limit passes at the limit and fails one call over it; 80% in the busiest hour passes at or under
+// it and fails over it, gated for a window of one hour alone; 40% passes under it and fails over it,
+// reported ungated both ways; the App's own calls are reported with no limit; and a path the fake
+// has no route for fails the run.
 func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t *testing.T) {
 	hour := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
 	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Measured: hour, GitHubFake: &githubFakeWindow{
-		From: budgetCounts(1000, 100, 0, 0, 10, 0),
-		To:   budgetCounts(1000+7500, 100+6251, 12001, 6250, 70, 0),
+		From: withInstallation(withInstallation(budgetCounts(1000, 100, 0, 0, 10, 0), "inst-3", 0, 0), "inst-4", 0, 0),
+		To:   withInstallation(withInstallation(budgetCounts(1000+7500, 100+6251, 12001, 6250, 70, 0), "inst-3", 5999, 10001), "inst-4", 12000, 4999),
 	}}
 	ms := runJudgeMeasures(in)
+	// The limits: core 7,500 (half), 12,000 (busiest hour) and 6,000 (40%); graphql 6,250, 10,000
+	// and 5,000.
 	for _, c := range []struct {
 		id    string
 		value float64
@@ -762,16 +773,31 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 		{"github.inst-1.core.busiest_hour", 7500, measurePass, true},
 		{"github.inst-1.core.f349", 7500, measureFail, false},
 		{"github.inst-1.graphql.calls_per_hour", 6251, measureFail, true},
+		{"github.inst-1.graphql.busiest_hour", 6251, measurePass, true},
 		{"github.inst-1.graphql.f349", 6251, measureFail, false},
 		{"github.inst-2.core.calls_per_hour", 12001, measureFail, true},
 		{"github.inst-2.core.busiest_hour", 12001, measureFail, true},
+		{"github.inst-2.core.f349", 12001, measureFail, false},
 		{"github.inst-2.graphql.calls_per_hour", 6250, measurePass, true},
+		{"github.inst-2.graphql.busiest_hour", 6250, measurePass, true},
 		{"github.inst-2.graphql.f349", 6250, measureFail, false},
+		{"github.inst-3.core.calls_per_hour", 5999, measurePass, true},
+		{"github.inst-3.core.busiest_hour", 5999, measurePass, true},
+		{"github.inst-3.core.f349", 5999, measurePass, false},
+		{"github.inst-3.graphql.calls_per_hour", 10001, measureFail, true},
+		{"github.inst-3.graphql.busiest_hour", 10001, measureFail, true},
+		{"github.inst-3.graphql.f349", 10001, measureFail, false},
+		{"github.inst-4.core.calls_per_hour", 12000, measureFail, true},
+		{"github.inst-4.core.busiest_hour", 12000, measurePass, true},
+		{"github.inst-4.core.f349", 12000, measureFail, false},
+		{"github.inst-4.graphql.calls_per_hour", 4999, measurePass, true},
+		{"github.inst-4.graphql.busiest_hour", 4999, measurePass, true},
+		{"github.inst-4.graphql.f349", 4999, measurePass, false},
 		{"github.fake.unhandled", 0, measurePass, true},
 	} {
 		m := measureByID(t, ms, c.id)
 		if m.Value == nil || *m.Value != c.value || m.State != c.state || m.Gated != c.gated {
-			t.Errorf("%s = %v %s (gated %t), want %g %s (gated %t)", c.id, m.Value, m.State, m.Gated, c.value, c.state, c.gated)
+			t.Errorf("%s = %s %s against the limit %s (gated %t), want %g %s (gated %t)", c.id, fmtFloatPtr(m.Value), m.State, fmtFloatPtr(m.Limit), m.Gated, c.value, c.state, c.gated)
 		}
 	}
 	for id, limit := range map[string]float64{
@@ -779,7 +805,7 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 		"github.inst-1.graphql.calls_per_hour": 6250, "github.inst-1.graphql.busiest_hour": 10000, "github.inst-1.graphql.f349": 5000,
 	} {
 		if m := measureByID(t, ms, id); m.Limit == nil || *m.Limit != limit {
-			t.Errorf("%s's limit is %v, want %g", id, m.Limit, limit)
+			t.Errorf("%s's limit is %s, want %g", id, fmtFloatPtr(m.Limit), limit)
 		}
 	}
 	if m := measureByID(t, ms, "github.app.calls_per_hour"); m.Gated || m.Limit != nil || m.Value == nil || *m.Value != 60 {
@@ -1074,6 +1100,20 @@ func TestTheHubSeriesAreTheServers(t *testing.T) {
 	} {
 		if series.judged != series.server {
 			t.Errorf("the judge reads the series %q, and the server registers %q", series.judged, series.server)
+		}
+	}
+}
+
+// The per-read judge reads the server's count of its GitHub calls, and the caller kind its results
+// read tags them with, by the names the server gives them, so a renamed counter or kind fails here
+// rather than leaving results.github_requests_per_read unmeasured, or at 0, on every run.
+func TestThePerReadCounterAndCallerAreTheServers(t *testing.T) {
+	for _, name := range []struct{ judged, server string }{
+		{githubRequestsMetric, dispatchapi.GitHubRequestsMetric},
+		{githubResultsCaller, dispatchapi.GitHubResultsCaller},
+	} {
+		if name.judged != name.server {
+			t.Errorf("the judge reads %q, and the server names it %q", name.judged, name.server)
 		}
 	}
 }
