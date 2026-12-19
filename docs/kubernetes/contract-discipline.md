@@ -5,20 +5,16 @@ An entry's number is 275 plus its place in the order in which `main` merged the 
 `legion version --contracts` prints the numbers of the build it runs from: `contract <n>` first, then `order stamped` for a release's or a worker image's build or `order id` for any other build, whose entries are numbered in the order of their ids, then one line `<id> <number> <slug>` for each entry.
 A section of this guide about a release that adds a contract entry names the entry by its id, never by a number, and the operator reads that entry's number in the build they run with `legion version --contracts`.
 Each claim records the contract its process registered with as `pluginContract`.
-A role's `pi-legion` declares the contract it was built against in the manifest its pack step writes (`packages/pi-legion/AGENTS.md`), and the daemon's boot pass (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon.go`) and its registration path (`internal/supervise/plugin.go`) agree on one rule:
+A role's `pi-legion` declares the contract it was built against in the manifest its pack step writes (`packages/pi-legion/AGENTS.md`), and the daemon's boot pass (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon_reconciliation.go`) and its registration path (`internal/supervise/plugin.go`) agree on one rule:
 a registered claim whose recorded contract differs from the daemon's own, or is unrecorded
 — every claim is unrecorded the first time a daemon boots on a release that records contracts at all
 — runs on this daemon's plugin before it does anything else, and it gets there by being relaunched onto it, asked nothing first.
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
-At a new contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with the next task the daemon hands it.
-The boot pass and each orphan sweep post only the managed controller and a claim in a turn that began before this daemon process started or carries a confirmed task (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon_reconciliation.go`, `RelaunchesWithoutATask` in `internal/supervise/`).
-A turn a message or a catch-up starts after the daemon's start raises no relaunch, and that claim moves with its next task.
-An idle stale claim's next task raises its relaunch instead of being sent to the old process (`sendPending`, `StaleTask`).
-The new process receives that task in the same prompt as the record of the relaunch.
-A stale claim costs one wake, the relaunch itself, paced only where a rate is set, which keeps a worker's issue pod and its disk.
+A stale claim costs one paced wake, the relaunch itself, which keeps a worker's issue pod and its disk.
 A worker in a turn keeps that turn, since its relaunch waits for the turn's end (below).
-A boot takes every claim an earlier daemon left in a plugin update round out of it (`endPluginRounds` in `packages/daemon/internal/daemon/daemon_reconciliation.go`), which releases the task that round was holding back.
+Until this release the daemon asked first — a claim whose plugin had `ready_for_update` was given an update round of its own, `plugin:<daemon contract>`, and kept running until its worker had pushed and answered — and that ask cost a second paced wake and a model turn for every live session, which took INFRA's wake queue 6 h 23 min to drain at the boot of 2026-11-10 (dispatch://INFRA-2712).
+Nothing opens such a round now, and a boot takes every claim an earlier daemon left in one out of it (`endPluginRounds` in `packages/daemon/internal/daemon/daemon_reconciliation.go`), which releases the task that round was holding back.
 The pod update round is untouched by all this: it replaces a pod and its disk, so it still asks each role it waits for, before the pod goes, to push its work, let its subagents and background jobs finish or stop them and push what they made, and it ends at its bound whatever the roles answer ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 
 How many of those relaunches are in the pacing at once is bounded, because the lane shares one queue with every wake that starts or continues a tree's work.
