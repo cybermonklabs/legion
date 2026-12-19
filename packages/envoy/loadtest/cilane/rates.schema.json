@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A rates file of the CI lane's load rig (load.sh)",
+  "description": "The phases load.sh runs one after another against one listener. Paths (corpus.mix, a class's dir or set) are relative to packages/envoy.",
+  "type": "object",
+  "required": [
+    "name",
+    "phases"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "about": {
+      "type": "string",
+      "description": "What the rates are, and where each one was read."
+    },
+    "concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "cilanehub replay's -concurrency; 512 when absent."
+    },
+    "corpus": {
+      "type": "object",
+      "description": "The corpus of other GitHub events webhook-corpus makes once, from mix with seed, sent in each phase at its corpus_rate.",
+      "required": [
+        "mix"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mix": {
+          "type": "string"
+        },
+        "seed": {
+          "type": "integer"
+        }
+      }
+    },
+    "phases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/phase"
+      }
+    },
+    "heads_every": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "cilanehub replay's -heads-every: a new head commit every n check runs, for a check_run or check_suite body of the corpus or of a class."
+    }
+  },
+  "$defs": {
+    "phase": {
+      "type": "object",
+      "required": [
+        "name",
+        "duration"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "corpus_rate"
+          ]
+        },
+        {
+          "required": [
+            "classes"
+          ]
+        },
+        {
+          "required": [
+            "floods"
+          ]
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$"
+        },
+        "duration": {
+          "type": "string",
+          "pattern": "^[0-9]+(h|m|s)([0-9]+(m|s))?([0-9]+s)?$",
+          "description": "A Go duration."
+        },
+        "corpus_rate": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Corpus deliveries a second."
+        },
+        "classes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/class"
+          }
+        },
+        "floods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/flood"
+          }
+        },
+        "report_only": {
+          "type": "array",
+          "description": "Checks of this phase reported on an INFO line, not gated: what the phase measures rather than requires. A lane kind's <kind>-taken and a lane class's <class>-issued are always gated.",
+          "items": {
+            "enum": [
+              "no-5xx",
+              "schedule"
+            ]
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "class": {
+      "type": "object",
+      "description": "One cilanehub replay -class: its bodies from dir, or from a set file's bodies, sent as event at rate a second.",
+      "required": [
+        "name",
+        "event",
+        "glob",
+        "rate"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "dir"
+          ]
+        },
+        {
+          "required": [
+            "set"
+          ]
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+$",
+          "not": {
+            "const": "corpus"
+          }
+        },
+        "event": {
+          "type": "string",
+          "pattern": "^[a-z_]+$"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "set": {
+          "type": "string",
+          "pattern": "\\.json$"
+        },
+        "glob": {
+          "type": "string"
+        },
+        "rate": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "weights": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "redeliver_every": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lane": {
+          "type": "boolean",
+          "description": "Whether the listener under test stores this class's event on the CI lane, so the phase checks it stored once; true when absent."
+        }
+      }
+    },
+    "flood": {
+      "type": "object",
+      "description": "cilanehub flood: envelopes of size bytes published on subject at rate a second for the phase's duration.",
+      "required": [
+        "subject",
+        "rate",
+        "size"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "subject": {
+          "type": "string",
+          "pattern": "^notifications\\.ci\\.[^.]+\\.[^.]+\\.[a-z_]+$"
+        },
+        "rate": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 256
+        }
+      }
+    }
+  }
+}
