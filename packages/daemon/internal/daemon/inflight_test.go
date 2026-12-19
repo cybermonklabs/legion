@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -518,6 +520,21 @@ func drainListener(t *testing.T, cfg *config.Config) *listenerRecorder {
 	return envoy
 }
 
+// emptyListener is the Envoy listener a test's daemon is given when the ends of the sessions it
+// stops send their clean stops around the daemon's stop and the test reads none of them: it
+// answers that it holds no registration, which a clean stop logs at Info. The configuration's own
+// listener address has nothing behind it, and a stop sent there logs its failure at WARN.
+func emptyListener(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"no live session"}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg.EnvoyURL = server.URL
+}
+
 // stoppedSessionOf checks that, by the time run returned, envoy had answered a delete of token's
 // session and that the delete removed its registration: the daemon's stop waits for the clean
 // stops sessionStopsInFlight counts.
@@ -648,12 +665,14 @@ func (r *exitingRelease) Release(ctx context.Context, known runtime.Known) error
 }
 
 // An operator's stop whose shutdown frame went out before the daemon was told to stop, and whose
-// process exits a moment later, inside the API's drain, is recorded: the operator is answered and
-// the store holds the claim retired. Cut short at the signal, it would leave the claim stored
-// live, which the next boot finds dead and relaunches, undoing the operator's request (LEGION-650).
+// process exits a moment later, inside the API's drain, is recorded: the operator is answered, the
+// store holds the claim queued with no process, and the clean stop of its Envoy session lands
+// before run returns. Cut short at the signal, it would leave the claim stored live, which the next
+// boot finds dead and relaunches, undoing the operator's request (LEGION-650).
 func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	envoy := drainListener(t, &cfg)
 	rt := &exitingRelease{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
@@ -696,6 +715,7 @@ func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	}
 	neededNoBudget(t, stopLog)
 	quietStop(t, stopLog)
+	stoppedSessionOf(t, envoy, token, stopLog)
 }
 
 // A suspension that returned before the daemon was told to stop, its clean stop of the session
@@ -843,6 +863,7 @@ func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, w
 func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	emptyListener(t, &cfg)
 	rt := &exitingRelease{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	rec := &built{}
 	logs := &syncBuffer{}
@@ -985,6 +1006,7 @@ func (r *closingRelease) Release(ctx context.Context, k runtime.Known) error {
 func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnections(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	emptyListener(t, &cfg)
 	project, _ := claim.ProjectToken(cfg.Project)
 	root, _ := claim.NewToken(project, "LEGION-9", claim.RoleArchitect)
 	rec := &built{}
