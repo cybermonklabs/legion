@@ -212,6 +212,17 @@ run_copy "$temp" test-arm64 1 ordinary
 check "exits 0" "$(is "$status" 0)"
 check "writes no ledger" "$(is "$(test -e "$temp/leg/ordinary/go-test-events/bazel" && echo yes || echo no)" no)"
 
+echo "case: a run with no ledger whose Go result executed gets an index and no ledger"
+temp="$work/no-ledger-executed"
+stage_go "$temp"
+run_copy "$temp" test-arm64 1 ordinary
+index="$temp/leg/ordinary/go-test-events/bazel/test-arm64-1"
+check "exits 0" "$(is "$status" 0)"
+check "the executed result's index is kept" "$(is "$(wc -l < "$index/executed.jsonl" | tr -d ' ')" 1)"
+check "no bep.json, go-targets.txt or invocations.jsonl, which only the ledger form starts" \
+  "$(is "$(test -e "$index/bep.json" && echo bep)$(test -e "$index/go-targets.txt" && echo go)$(test -e "$temp/leg/ordinary/go-test-events/bazel/invocations.jsonl" && echo inv)" "")"
+check "says nothing of a ledger" "$(is "$(grep -c "Go ledger names" <<<"$out")" 0)"
+
 echo "case: a run it does not know, or a missing argument, is a usage error"
 run_tool "$temp" test-arm64 1 cached
 check "an unknown run exits 2" "$(is "$status" 2)"
