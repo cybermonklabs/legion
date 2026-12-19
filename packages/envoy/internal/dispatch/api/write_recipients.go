@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -291,6 +292,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			answer.Known = false
 		}
 	}
+	if len(selected) > 0 {
+		var known bool
+		answer.Items, known = s.withoutHiddenSubscribers(ctx, selected[0].Event.Actor, answer.Items)
+		answer.Known = answer.Known && known
+	}
 	// A session reached both through a role and its own subscription is named once. The
 	// addressed role keeps its holder information, so it does not need a second session row.
 	holders := map[string]int{}
@@ -324,6 +330,40 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+// withoutHiddenSubscribers is items, a write's audience, less each session it names only as a
+// subscriber that writer, who made the write, may not read of (hiddenSessions): a session that
+// holds a Legion role of a project writer does not see, or that the listener's Legion agent
+// registry names an agent of such a project (readLegionAgents), a stopped agent among them. The
+// answer names no more of that project's agents than GET .../subscribers does. Every other item -
+// a route, a mention, a person - the writer named itself, and stays. known is false where what
+// writer sees could not be read, and then every subscribed session is left out. A writer that sees
+// every project reads nothing more.
+func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Actor, items []model.WriteRecipient) ([]model.WriteRecipient, bool) {
+	subscribed := func(item model.WriteRecipient) bool { return item.Kind == "session" && item.State == "subscribed" }
+	if !slices.ContainsFunc(items, subscribed) {
+		return items, true
+	}
+	viewer, err := s.readerViewer(ctx, writer)
+	if err == nil && seesEveryProject(viewer) {
+		return items, true
+	}
+	var hidden map[string]bool
+	if err == nil {
+		var listed []envoy.Session
+		for _, item := range items {
+			if subscribed(item) {
+				listed = append(listed, envoy.Session{SessionID: item.ID})
+			}
+		}
+		hidden, err = s.hiddenSessions(ctx, viewer, listed, s.readLegionAgents(ctx, listed))
+	}
+	if err != nil {
+		slog.Warn("dispatch: read which of a write's subscribers its writer may read of", "error", err)
+		return slices.DeleteFunc(items, subscribed), false
+	}
+	return slices.DeleteFunc(items, func(item model.WriteRecipient) bool { return subscribed(item) && hidden[item.ID] }), true
 }
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {

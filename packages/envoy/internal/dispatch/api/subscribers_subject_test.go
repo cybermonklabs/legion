@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -62,9 +61,10 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 		listener.Start()
 		testcleanup.Add(t, listener.Close)
 
-		s := &server{deps: Deps{Envoy: envoy.New(listener.URL), Store: storetest.Open(t)}}
+		_, _, _, s := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
+		request.Header.Set("X-Dispatch-User", "alice")
 		rows, ok := s.subscribersOf(response, request, issueSubscriberBases("TEST", "TEST-1")...)
 		if !ok {
 			t.Fatalf("subscribersOf: status %d: %s", response.Code, response.Body.String())

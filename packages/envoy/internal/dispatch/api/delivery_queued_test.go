@@ -85,6 +85,9 @@ type queueingListener struct {
 	registryOnlyReads int
 	// agentsFail, while set, answers every read of the Legion agent registry 503.
 	agentsFail atomic.Bool
+	// agentsRouteMissing, while set, answers every read of the Legion agent registry with the
+	// router's own 404, as a listener without the route does.
+	agentsRouteMissing atomic.Bool
 }
 
 const stoppedLastSeen = 1762000000000
@@ -103,6 +106,10 @@ func newQueueingListener(t *testing.T, sessions map[string]fakeSession) *queuein
 			listener.mu.Lock()
 			role := listener.sessions[id].agentRole
 			listener.mu.Unlock()
+			if listener.agentsRouteMissing.Load() {
+				http.NotFound(w, r)
+				break
+			}
 			writeLegionAgent(w, id, role, listener.agentsFail.Load())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			listener.writeSend(t, w, r)

@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -46,18 +49,8 @@ func stoppedPrivateAgents(t *testing.T) *queueingListener {
 	})
 }
 
-// sendsTo is how many sends the listener took for session.
-func (l *queueingListener) sendsTo(session string) int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	count := 0
-	for _, send := range l.sends {
-		if send["session_id"] == session || send["target"] == session {
-			count++
-		}
-	}
-	return count
-}
+// sendsTo is how many sends the listener stored for session (sentTo).
+func (l *queueingListener) sendsTo(session string) int { return len(l.sentTo(session)) }
 
 // A session is the agent the listener's Legion agent registry names it, running or stopped, and is
 // held to the rule that agent's role is held to: a restricted member reaches a stopped agent of a
@@ -106,8 +99,10 @@ func TestARestrictedMembersMessageToAStoppedAgentOfAPrivateProjectReachesNothing
 
 // A read of the Legion agent registry that fails reaches nothing: a send to a stopped session by
 // its id is refused when the registry does not answer whose agent the session is, rather than let
-// through to what may be a private project's agent. The control, sent first, is carol's same
-// message while the registry answers that it names no entry of the session, which is stored.
+// through to what may be a private project's agent - a 503, and the router's own 404 of a
+// listener without the route, which says nothing of the session. Only the registry's `unknown
+// legion agent` 404 says the session is no agent. The control, sent first, is carol's same message
+// while the registry answers that it names no entry of the session, which is stored.
 func TestARestrictedMembersMessageToAStoppedSessionIsRefusedWhileTheAgentRegistryDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	listener := stoppedPrivateAgents(t)
@@ -124,11 +119,14 @@ func TestARestrictedMembersMessageToAStoppedSessionIsRefusedWhileTheAgentRegistr
 	if stored := message(); stored.State == model.DeliveryStateFailed {
 		t.Fatalf("carol's message to session:other-stopped-session failed (%q) while the registry answers, want it stored", deref(stored.Error))
 	}
-	listener.agentsFail.Store(true)
 	refused := contracts.NoLiveSession + " other-stopped-session"
-	if carols := message(); carols.State != model.DeliveryStateFailed || carols.SessionID != "" || deref(carols.Error) != refused {
-		t.Errorf("carol's message to session:other-stopped-session is %s (session %q, error %q) while the registry does not answer, want it failed %q",
-			carols.State, carols.SessionID, deref(carols.Error), refused)
+	for name, fail := range map[string]*atomic.Bool{"a 503": &listener.agentsFail, "a router 404": &listener.agentsRouteMissing} {
+		fail.Store(true)
+		if carols := message(); carols.State != model.DeliveryStateFailed || carols.SessionID != "" || deref(carols.Error) != refused {
+			t.Errorf("carol's message to session:other-stopped-session is %s (session %q, error %q) while the registry answers %s, want it failed %q",
+				carols.State, carols.SessionID, deref(carols.Error), name, refused)
+		}
+		fail.Store(false)
 	}
 	if sent := listener.sendsTo("other-stopped-session"); sent != 1 {
 		t.Errorf("the listener took %d sends for other-stopped-session, want the control's one", sent)
@@ -210,5 +208,49 @@ func TestARestrictedMembersSubscriberListLeavesOutAStoppedAgentOfAPrivateProject
 	}
 	if got := subscribers(restrictedCarol); !slices.Equal(got, []string{"other-stopped-session"}) {
 		t.Errorf("carol reads TEST-1's subscribers as %v, want other-stopped-session alone", got)
+	}
+}
+
+// A write's audience (write_recipients) names a subscriber its writer may not read of no more than
+// the subscriber list does: priv-old-session, which the Legion agent registry names PRIV-1's
+// reviewer, and other-stopped-session, which it names no entry of, both follow TEST-1. Bob's
+// comment on TEST-1, the control, names both as subscribed; carol's, restricted and listed on TEST
+// alone, names other-stopped-session alone.
+func TestARestrictedMembersWriteAudienceLeavesOutAStoppedAgentOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	topics := []string{"notifications.dispatch.issue.TEST-1.>"}
+	url, fake := newFakeListener(t, map[string][]string{"priv-old-session": topics, "other-stopped-session": topics}, []map[string]any{})
+	fake.agents = map[string]string{"priv-old-session": "legion-priv-priv-1-reviewer"}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: url})
+	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	}
+	seedRestrictedCarol(t, handler, database, deps)
+	audience := func(writer string) []string {
+		t.Helper()
+		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/TEST-1/comments", map[string]any{"body": "Who reads this?"}, writer)
+		if written.Code != http.StatusCreated {
+			t.Fatalf("%s's comment on TEST-1: status=%d body=%s", writer, written.Code, written.Body.String())
+		}
+		answer := decodeBody[struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}](t, written)
+		if answer.Recipients == nil || !answer.Recipients.Known {
+			t.Fatalf("%s's comment on TEST-1 answers the audience %+v, want a known one", writer, answer.Recipients)
+		}
+		var subscribed []string
+		for _, item := range answer.Recipients.Items {
+			if item.Kind == "session" && item.State == "subscribed" {
+				subscribed = append(subscribed, item.ID)
+			}
+		}
+		slices.Sort(subscribed)
+		return subscribed
+	}
+	if got, want := audience("bob"), []string{"other-stopped-session", "priv-old-session"}; !slices.Equal(got, want) {
+		t.Fatalf("bob's comment names the subscribers %v, want %v", got, want)
+	}
+	if got := audience(restrictedCarol); !slices.Equal(got, []string{"other-stopped-session"}) {
+		t.Errorf("carol's comment names the subscribers %v, want other-stopped-session alone", got)
 	}
 }

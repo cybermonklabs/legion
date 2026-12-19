@@ -1,13 +1,14 @@
 kind: Changed
 body: |-
-    Dispatch keeps the session each Legion claim names, as the daemon's whole state read sends it
-    (a claim's `session`), in `legion_current` as `claim_session.<role>` beside `claim.<role>`, under
-    the new index `legion_current_claim_session` (migration `20261218174740`). A session that such
-    a claim of a project names is that project's agent, whatever the listener's record of the
-    session says, a stopped session's included: a message to it by its id, an ask's answer that
-    names it, and an issue's route to it are held to the writer's reach of that project, as a
-    session that holds the project's role is, and an issue's or a document's subscriber list
-    leaves it out for a caller who does not see the project.
+    A session that the listener's Legion agent registry names an agent of a role
+    (`GET /v1/legion/agents/sessions/<id>`), running or stopped, is held to the writer's reach of
+    that role's project: a message to it by its id fails `no live session <id>` with nothing sent
+    or stored, an ask's answer leaves it out of `named_targets`, and an issue's route to it is
+    refused `400 ROUTE_INVALID`, as for a session that holds the role. An issue's or a document's
+    subscriber list, and a write's `write_recipients`, leave it out for a reader who does not see
+    the project. A registry read that fails refuses the send and hides the session; only the
+    registry's own `unknown legion agent` answer says a session is no agent. A writer or reader
+    that sees every project reads no registry entry.
 time: 2026-12-18T19:33:52Z
 custom:
     Issue: INFRA-6630
