@@ -225,10 +225,14 @@ type binRef struct {
 // there. A module and build whose base listing fails gives no base findings: each of its tests
 // and binaries is left unread, so every head finding of it fails, and each row it has findings
 // in gets one finding that says why. So does a test or a package the base holds that the pass
-// reads nothing of. With -base-cache, the answers are kept for each base and inventory program,
-// and a later run on the same base reads only what no earlier run read.
+// reads nothing of. A base tree that holds no forced-order-prepare.sh is given a copy of the
+// head's first, beside the base's own hooked patches, since a base can predate the script. With
+// -base-cache, the answers are kept for each base, inventory program and the prepare script the
+// base's odatrace build runs, and a later run on the same base reads only what no earlier run
+// read.
 func (r *runner) basePass() (map[string]map[string][]string, bool) {
 	held := map[string]map[string][]string{}
+	r.placePrepareScript()
 	cache := r.baseCacheFile()
 	if cache != "" {
 		if data, err := os.ReadFile(cache); err == nil {
@@ -412,8 +416,9 @@ func keep(held map[string]map[string][]string, unit string, rec testRecord) {
 	}
 }
 
-// baseCacheFile is the file -base-cache keeps the base's evidence in, for the base's tree and this
-// inventory program, or "" where there is none.
+// baseCacheFile is the file -base-cache keeps the base's evidence in, for the base's tree, this
+// inventory program and the forced-order-prepare.sh that prepares the base's odatrace build, the
+// base's own or the copy of the head's, or "" where there is none.
 func (r *runner) baseCacheFile() string {
 	if r.baseCache == "" {
 		return ""
@@ -422,16 +427,47 @@ func (r *runner) baseCacheFile() string {
 	if err != nil {
 		return ""
 	}
-	f, err := os.Open(self)
-	if err != nil {
+	sum := sha256.New()
+	if !hashFile(sum, self) {
 		return ""
 	}
-	defer f.Close()
-	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
+	script := filepath.Join(r.baseTree, filepath.FromSlash(prepareScript))
+	if _, err := os.Stat(script); err == nil && !hashFile(sum, script) {
 		return ""
 	}
 	return filepath.Join(r.baseCache, r.baseTreeID+"-"+hex.EncodeToString(sum.Sum(nil))[:16]+".json")
+}
+
+// placePrepareScript copies the head's forced-order-prepare.sh into the base's tree where the base
+// holds none, so the base's odatrace build is prepared by the script beside the base's own hooked
+// patches, which the script reads from its own directory.
+func (r *runner) placePrepareScript() {
+	base := filepath.Join(r.baseTree, filepath.FromSlash(prepareScript))
+	if _, err := os.Stat(base); err == nil {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(r.headTree, filepath.FromSlash(prepareScript)))
+	if err != nil {
+		return
+	}
+	err = os.MkdirAll(filepath.Dir(base), 0o755)
+	if err == nil {
+		err = os.WriteFile(base, data, 0o755)
+	}
+	if err != nil {
+		r.progress("base: the head's forced-order-prepare.sh cannot be copied into the base's tree: %v", err)
+	}
+}
+
+// hashFile adds a file's bytes to a hash, and reports whether it read them all.
+func hashFile(sum io.Writer, file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	_, err = io.Copy(sum, f)
+	return err == nil
 }
 
 // writeCache writes the base's evidence whole, so a reader never meets half of it.
@@ -498,7 +534,7 @@ func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 			if build != (goBuild{}) {
 				listed = r.list(mod, build, slices.Sorted(maps.Values(builds[mod][build])))
 			}
-			r.inventoryOf(listed, builds[mod][build], nil, nil, nil)
+			r.inventoryOf(listed, builds[mod][build], nil)
 		}
 	}
 }

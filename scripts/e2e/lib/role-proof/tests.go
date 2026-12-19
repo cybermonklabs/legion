@@ -3,12 +3,16 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"maps"
 	"os"
 	"path"
@@ -119,27 +123,43 @@ type testEntry struct {
 	LogicUnresolved    []string `json:"logic_unresolved"`
 }
 
-// testInventory reads the affected tests: every top-level test of a changed _test.go file the
-// head holds, and every test of a directory with a changed non-test Go file whose reach takes in
-// a function or method that file's change added or altered. A changed file whose build
-// constraint is ignore alone is read by no build, holds no test and no function a test reaches,
-// and makes no directory affected. Each module's affected directories are listed and
-// type-checked in the default build, and again in each build that brings in test files the
-// default build leaves out, whose tests alone that build inventories. For each test it walks what
-// the test reaches and records what reaches real NATS, a socket, testing/synctest,
-// clocktest.Fake and a call that does not resolve, and the boundary and clock evidence judgeTests
-// judges.
+// testInventory reads the selected tests: every test of each test binary that links a package
+// with a Go file the range adds, changes or deletes, in each module of the head tree and each
+// build its test files declare. A changed _test.go file is in its own directory's test binary
+// alone, and a changed file whose build constraint is ignore alone is read by no build and
+// changes no package. Each module's selected directories are listed and type-checked in the
+// default build, with the directory of each changed file the head holds, and again in each build
+// that brings in test files the default build leaves out, whose tests alone that build
+// inventories. For each test it walks what the test reaches and records what reaches real NATS,
+// a socket, testing/synctest, clocktest.Fake and a call that does not resolve, and the boundary
+// and clock evidence judgeTests judges.
 func (r *runner) testInventory(changes []change) []testEntry {
-	changedTests := map[string]bool{}
-	changedSymbols := map[string]map[string]string{}
-	dirs := map[string]bool{}
 	r.altered = map[string]map[string]bool{}
 	r.alteredLits = map[string]map[string]bool{}
+	r.changedPkgs, r.changedTests = map[string]bool{}, map[string]bool{}
+	changed := func(file string) {
+		if strings.HasSuffix(file, "_test.go") {
+			r.changedTests[path.Dir(file)] = true
+		} else {
+			r.changedPkgs[path.Dir(file)] = true
+		}
+	}
+	headDirs := map[string]bool{}
 	for _, c := range changes {
-		if c.status[0] == 'D' || path.Ext(c.path) != ".go" || r.readByNoBuild(c.path) {
+		if old := c.old; c.status[0] == 'D' || c.status[0] == 'R' {
+			if c.status[0] == 'D' {
+				old = c.path
+			}
+			if path.Ext(old) == ".go" && !noBuild(r.baseTree, old) {
+				changed(old)
+			}
+		}
+		if c.status[0] == 'D' || path.Ext(c.path) != ".go" || noBuild(r.headTree, c.path) {
 			continue
 		}
+		changed(c.path)
 		dir := path.Dir(c.path)
+		headDirs[dir] = true
 		old := ""
 		switch c.status[0] {
 		case 'M', 'T':
@@ -147,32 +167,16 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		case 'R':
 			old = c.old
 		}
-		symbols, err := r.changedFuncs(c.path, old)
+		altered, err := r.changedDecls(c.path, old)
 		if err != nil && !strings.HasSuffix(c.path, "_test.go") {
 			r.finding("boundary", "%s: cannot tell which of its functions changed: %v", c.path, err)
 			r.finding("clock", "%s: cannot tell which of its functions changed: %v", c.path, err)
 		}
-		r.altered[c.path] = map[string]bool{}
-		for key := range symbols {
-			r.altered[c.path][key] = true
-		}
+		r.altered[c.path] = altered
 		r.alteredLits[c.path] = r.changedLits(c.path, old)
-		if strings.HasSuffix(c.path, "_test.go") {
-			changedTests[c.path] = true
-			dirs[dir] = true
-			continue
-		}
-		if len(symbols) == 0 {
-			continue
-		}
-		if changedSymbols[dir] == nil {
-			changedSymbols[dir] = map[string]string{}
-		}
-		maps.Copy(changedSymbols[dir], symbols)
-		dirs[dir] = true
 	}
-	roots := map[module]map[string]string{}
-	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+	changedRoots := map[module]map[string]string{}
+	for _, dir := range slices.Sorted(maps.Keys(headDirs)) {
 		mod, ok := r.moduleOf(dir)
 		if !ok {
 			r.logic[dir] = logicInfo{boundary: []string{}, problem: "it is in no Go module of the head tree"}
@@ -180,31 +184,46 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			r.finding("clock", "%s: the test inventory is incomplete: it is in no Go module of the head tree", dir)
 			continue
 		}
-		if roots[mod] == nil {
-			roots[mod] = map[string]string{}
+		if changedRoots[mod] == nil {
+			changedRoots[mod] = map[string]string{}
 		}
-		roots[mod][dir] = importPathOf(mod, dir)
+		changedRoots[mod][dir] = importPathOf(mod, dir)
 	}
+	fileBuilds := r.testFileBuilds()
 	var entries []testEntry
-	for _, mod := range slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) }) {
-		l := r.list(mod, goBuild{}, slices.Sorted(maps.Values(roots[mod])))
-		r.readLogicPackages(l, roots[mod])
-		builds := map[goBuild]map[string][]string{}
-		for _, dir := range slices.Sorted(maps.Keys(roots[mod])) {
-			l.extraBuilds(dir, roots[mod][dir], builds)
+	for _, mod := range r.tree.modules {
+		builds := slices.SortedFunc(maps.Keys(fileBuilds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) })
+		roots := r.linking(mod, goBuild{})
+		maps.Copy(roots, changedRoots[mod])
+		if len(roots) > 0 {
+			l := r.list(mod, goBuild{}, slices.Sorted(maps.Values(roots)))
+			r.readLogicPackages(l, roots)
+			for _, dir := range slices.Sorted(maps.Keys(roots)) {
+				l.leftOut(dir, roots[dir])
+			}
+			entries = append(entries, r.inventoryOf(l, roots, nil)...)
 		}
-		entries = append(entries, r.inventoryOf(l, roots[mod], nil, changedTests, changedSymbols)...)
-		for _, build := range slices.SortedFunc(maps.Keys(builds), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) }) {
+		for _, build := range builds {
 			dirRoots := map[string]string{}
 			only := map[string]bool{}
-			for dir, files := range builds[build] {
-				dirRoots[dir] = roots[mod][dir]
-				for _, file := range files {
+			for dir, importPath := range r.linking(mod, build) {
+				for _, file := range fileBuilds[mod][build][dir] {
+					dirRoots[dir] = importPath
 					only[file] = true
 				}
 			}
+			if len(dirRoots) == 0 {
+				continue
+			}
 			extra := r.list(mod, build, slices.Sorted(maps.Values(dirRoots)))
-			entries = append(entries, r.inventoryOf(extra, dirRoots, only, changedTests, changedSymbols)...)
+			unread := map[string]string{}
+			for dir, importPath := range dirRoots {
+				if _, ok := r.logic[dir]; !ok {
+					unread[dir] = importPath
+				}
+			}
+			r.readLogicPackages(extra, unread)
+			entries = append(entries, r.inventoryOf(extra, dirRoots, only)...)
 		}
 	}
 	slices.SortFunc(entries, func(a, b testEntry) int {
@@ -214,6 +233,126 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		return a.Line - b.Line
 	})
 	return entries
+}
+
+// testFileBuilds groups the _test.go files of each module of the head tree that the default build
+// leaves out by the build that brings each in and by directory: each file a go command reads in
+// some build of its module, outside testdata and vendor directories and directories and files
+// whose names start with . or _, since ./... in the default build skips a directory that only a
+// tag builds. A file whose constraint is ignore alone, one no build brings in and one that cannot
+// be read are left to the default build's listing of its directory, which says why.
+func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
+	out := map[module]map[goBuild]map[string][]string{}
+	for _, file := range r.tree.sources {
+		dir, name := path.Split(file)
+		if !strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		dir = path.Clean(dir)
+		mod, ok := r.moduleOf(dir)
+		if !ok {
+			continue
+		}
+		rel := file
+		if mod.dir != "." {
+			rel = strings.TrimPrefix(file, mod.dir+"/")
+		}
+		if slices.ContainsFunc(strings.Split(rel, "/"), func(e string) bool {
+			return e == "testdata" || e == "vendor" || strings.HasPrefix(e, ".") || strings.HasPrefix(e, "_")
+		}) {
+			continue
+		}
+		fb, err := readFileBuild(filepath.Join(r.headTree, filepath.FromSlash(file)), file)
+		if err != nil || fb.ignore || !fb.ok || fb.build == (goBuild{}) {
+			continue
+		}
+		if out[mod] == nil {
+			out[mod] = map[goBuild]map[string][]string{}
+		}
+		if out[mod][fb.build] == nil {
+			out[mod][fb.build] = map[string][]string{}
+		}
+		out[mod][fb.build][dir] = append(out[mod][fb.build][dir], file)
+	}
+	return out
+}
+
+// linking lists one module of the head tree in one build with go list -deps -test, which compiles
+// nothing, and names, by directory, the import path of each test binary there that links a
+// changed package, as changedIn reads it. The odatrace build is listed in forced-order-prepare.sh's
+// workspace. A binary the listing gives an error that links none may link one the listing could
+// not read, which is a finding, and so is a listing that fails.
+func (r *runner) linking(mod module, build goBuild) map[string]string {
+	started := time.Now()
+	picked := map[string]string{}
+	where := buildWhere(mod, build)
+	env := build.env()
+	args := []string{"list", "-e", "-deps", "-test"}
+	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
+		prepared := r.forcedOrder(mod)
+		if prepared.problem != "" {
+			r.incompleteAt(where, prepared.problem)
+			r.progress("selection %s: not run, as its workspace is not ready, in %s", where, r.lap("selection", started))
+			return picked
+		}
+		env = append(env, prepared.env...)
+		args = append(args, prepared.flags...)
+	}
+	if build.tags != "" {
+		args = append(args, "-tags="+build.tags)
+	}
+	args = append(args, "-json=ImportPath,Dir,Deps,Error,DepsErrors", "./...")
+	prefix := build.logPrefix("rdeps")
+	stdout, exit := r.runLogged(mod, prefix, append([]string{r.goWork(mod)}, env...), "go", args)
+	if exit != 0 {
+		r.incompleteAt(where, fmt.Sprintf("go list -deps -test, which selects the tests, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err")))
+	}
+	pkgs := map[string]*listedPkg{}
+	decoder := json.NewDecoder(bytes.NewReader(stdout))
+	for {
+		pkg := &listedPkg{}
+		if err := decoder.Decode(pkg); err != nil {
+			if !errors.Is(err, io.EOF) {
+				r.incompleteAt(where, fmt.Sprintf("go list wrote output that is no JSON stream (logs/%s): %v", r.logName(prefix, mod, "out"), err))
+			}
+			break
+		}
+		pkgs[pkg.ImportPath] = pkg
+	}
+	dirOf := func(id string) (string, bool) { return r.treeDir(pkgs[id]) }
+	binaries := 0
+	for _, id := range slices.Sorted(maps.Keys(pkgs)) {
+		importPath, isBinary := strings.CutSuffix(id, ".test")
+		if !isBinary || strings.Contains(id, " ") {
+			continue
+		}
+		binaries++
+		main := pkgs[id]
+		dir, inTree := r.treeDir(main)
+		links := len(r.changedIn(main, dirOf)) > 0
+		var errs []string
+		if main.Error != nil {
+			errs = append(errs, main.Error.Err)
+		}
+		for _, e := range main.DepsErrors {
+			errs = append(errs, e.Err)
+		}
+		switch {
+		case links && inTree:
+			picked[dir] = importPath
+		case len(errs) > 0:
+			r.incompleteAt(where, fmt.Sprintf("go list cannot tell whether %s links a changed package: %s", id, strings.Join(errs, "; ")))
+		}
+	}
+	r.progress("selection %s: %s, %d linking a changed package, in %s", where, count(binaries, "test binary", "test binaries"), len(picked), r.lap("selection", started))
+	return picked
+}
+
+// noBuild reports whether a Go file of a tree has the build constraint ignore alone. A file it
+// cannot read or parse is kept, so the step that reads it reports why.
+func noBuild(tree, file string) bool {
+	parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(tree, filepath.FromSlash(file)), nil, parser.PackageClauseOnly|parser.ParseComments)
+	return err == nil && buildConstraint(parsed) == "ignore"
 }
 
 // importPathOf is the import path of a directory of a module.
@@ -238,7 +377,7 @@ type testFile struct {
 // _test.go files and the external test package, and inventories the tests their _test.go files
 // declare, one test binary at a time: every one, or with only set, those of the files it names.
 // An unlisted listing has nothing to read beyond the finding that says why.
-func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool, changedTests map[string]bool, changedSymbols map[string]map[string]string) []testEntry {
+func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool) []testEntry {
 	if l.unlisted {
 		return nil
 	}
@@ -282,30 +421,39 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 		for end < len(files) && files[end].importPath == files[first].importPath {
 			end++
 		}
-		entries = append(entries, r.inventoryBinary(l, p, files[first:end], changedTests, changedSymbols)...)
+		entries = append(entries, r.inventoryBinary(l, p, files[first:end])...)
 		first = end
 	}
 	return entries
 }
 
-// inventoryBinary solves one test binary and inventories the tests of its files. Each test's walk
-// of the binary's call graph selects it, lists its helpers and reads its evidence; where the walk
-// starts a bubble, or its evidence gives the boundary or the clock row a finding, the test's own
-// fixpoint reads the evidence again, and the rows judge that. A bubble's verdict can shrink as
-// the binary's fixpoint grows: a connection is in-process only while every option it is given is
-// nats.InProcessServer's, and a callback another test fills holds a value in the binary alone. The
-// boundary row's evidence and the clock row's findings outside a bubble only grow with it, so a
-// test whose walk starts no bubble and gives no finding is clear. Where a test's evidence holds a
-// piece outside the test's own reach, the binary's shared evidence, what every test of it runs
-// with, is read too. A base pass's runner reads only the tests and the binaries it wants, and
-// selects each of those tests.
-func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, changedTests map[string]bool, changedSymbols map[string]map[string]string) []testEntry {
+// inventoryBinary solves one test binary and inventories the tests of its files: every one where
+// the binary links a changed package, and none otherwise. Each test's walk of the binary's call
+// graph lists its helpers and reads its evidence; where the walk starts a bubble, or its evidence
+// gives the boundary or the clock row a finding, the test's own fixpoint reads the evidence again,
+// and the rows judge that. A bubble's verdict can shrink as the binary's fixpoint grows: a
+// connection is in-process only while every option it is given is nats.InProcessServer's, and a
+// callback another test fills holds a value in the binary alone. The boundary row's evidence and
+// the clock row's findings outside a bubble only grow with it, so a test whose walk starts no
+// bubble and gives no finding is clear. Where a test's evidence holds a piece outside the test's
+// own reach, the binary's shared evidence, what every test of it runs with, is read too. A base
+// pass's runner reads only the tests and the binaries it wants, and selects each of those tests.
+func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []testEntry {
 	importPath := files[0].importPath
+	main := l.pkgs[importPath+".test"]
 	var links []string
-	if main := l.pkgs[importPath+".test"]; main != nil {
+	if main != nil {
 		links = main.Deps
 	}
 	linksNATS := slices.ContainsFunc(links, func(dep string) bool { return strings.HasPrefix(dep, "github.com/nats-io/") })
+	selected := "the head's boundary or clock evidence names it"
+	if r.wanted == nil {
+		changed := r.changedLinks(l, main)
+		if len(changed) == 0 {
+			return nil
+		}
+		selected = "its test binary links " + strings.Join(changed, ", ")
+	}
 	name := importPath + ".test"
 	if build := l.build.String(); build != "" {
 		name += " (" + build + ")"
@@ -324,19 +472,8 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 	walked, refined := 0, 0
 	var walks, fixpoints time.Duration
 	shared := r.wanted != nil && r.wanted[bin]
-	// writer names the code the range adds or alters that writes shared package state, held by
-	// the binary's fixpoint; every test of such a binary is selected, as another test's or
-	// TestMain's write of package state can change what a test reaches.
-	writer := ""
-	if r.wanted == nil && slices.ContainsFunc(p.altered, func(a *funcNode) bool {
-		return slices.ContainsFunc(p.template(a).stores, storeTarget.mayBeShared)
-	}) {
-		solve()
-		writer = b.stateWriter()
-	}
 	for _, tf := range files {
 		info := r.logic[tf.dir]
-		changed := changedSymbols[tf.dir]
 		for _, declared := range tf.file.Decls {
 			fn, ok := declared.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || !isTest(fn) {
@@ -350,35 +487,14 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 			at := r.fset.Position(fn.Pos())
 			pkgPath, _, _ := strings.Cut(tf.pkg.id, " ")
 			key := testKey{pkg: pkgPath, build: l.build, name: fn.Name.Name}
-			switch {
-			case r.wanted != nil:
-				if !r.wanted[key.unit()] {
-					continue
-				}
-			case !changedTests[at.Filename] && len(changed) == 0 && writer == "":
+			if r.wanted != nil && !r.wanted[key.unit()] {
 				continue
 			}
 			solve()
 			started := time.Now()
-			found := b.walk(node, changed)
+			found := b.walk(node)
 			walks += time.Since(started)
 			walked++
-			var because []string
-			if r.wanted != nil {
-				because = append(because, "the head's boundary or clock evidence names it")
-			}
-			if changedTests[at.Filename] {
-				because = append(because, "declared in a changed test file")
-			}
-			if len(found.touched) > 0 {
-				because = append(because, "reaches what the change altered: "+strings.Join(slices.Sorted(maps.Keys(found.touched)), ", "))
-			}
-			if writer != "" {
-				because = append(because, "its binary's fixpoint holds "+writer+", which the change adds or alters and which writes shared package state")
-			}
-			if len(because) == 0 {
-				continue
-			}
 			entry := testEntry{
 				Package:        tf.dir,
 				File:           at.Filename,
@@ -386,7 +502,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 				Line:           at.Line,
 				Constraint:     buildConstraint(tf.file),
 				Build:          l.build.String(),
-				Selected:       because,
+				Selected:       []string{selected},
 				LogicPackage:   info.logic,
 				BoundaryImport: info.boundary,
 				Helpers:        sortedKeys(found.helpers),
@@ -395,7 +511,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 			groups := entry.evidence(info, found)
 			if found.bubbles || len(groups) > 0 {
 				started := time.Now()
-				found = b.testFixpoint(node, changed)
+				found = b.testFixpoint(node)
 				entry.setEvidence(found, info.logic && linksNATS)
 				fixpoints += time.Since(started)
 				refined++
@@ -429,6 +545,36 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 		r.progress("binary %s: %s walked in %s, %d selected, %s in %s", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(refined, "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints))
 	}
 	return entries
+}
+
+// changedLinks names the changed packages a test binary of the listing links.
+func (r *runner) changedLinks(l *listing, main *listedPkg) []string {
+	if main == nil {
+		return nil
+	}
+	return r.changedIn(main, func(id string) (string, bool) { return l.repoDir(l.pkgs[id]) })
+}
+
+// changedIn names the changed packages a test binary links, by the import path of each
+// directory: its own, where a changed Go file is in it, and each of its dependencies', where a
+// changed non-test Go file is, since a changed _test.go file is in its own directory's binary
+// alone. dirOf is a listed package's directory in the head tree.
+func (r *runner) changedIn(main *listedPkg, dirOf func(id string) (string, bool)) []string {
+	names := map[string]bool{}
+	name := func(dir string) {
+		if mod, ok := r.moduleOf(dir); ok {
+			names[importPathOf(mod, dir)] = true
+		}
+	}
+	if dir, ok := dirOf(main.ImportPath); ok && (r.changedPkgs[dir] || r.changedTests[dir]) {
+		name(dir)
+	}
+	for _, dep := range main.Deps {
+		if dir, ok := dirOf(dep); ok && r.changedPkgs[dir] {
+			name(dir)
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 // setEvidence fills a test's evidence from a reach. Its unresolved calls are the boundary row's
@@ -513,10 +659,9 @@ type logicInfo struct {
 	problem  string
 }
 
-// readLogicPackages applies the boundary row's definition to each root of the module's default
-// listing: a logic package has a non-test Go file, and its non-test build reaches no
-// github.com/nats-io/... package, by its own import or through the repository's packages it
-// imports, transitively.
+// readLogicPackages applies the boundary row's definition to each root of a listing: a logic
+// package has a non-test Go file, and its non-test build reaches no github.com/nats-io/...
+// package, by its own import or through the repository's packages it imports, transitively.
 func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 	// natsVia names the github.com/nats-io/... package a package reaches through the
 	// repository's packages, in the order go list sorts each package's imports, or "". Go's
@@ -554,7 +699,7 @@ func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 			r.logic[dir] = logicInfo{boundary: []string{"(no non-test Go file)"}}
 			continue
 		case pkg == nil:
-			r.logic[dir] = logicInfo{boundary: []string{}, problem: fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, r.logName(l.build.logPrefix(), l.mod, "err"))}
+			r.logic[dir] = logicInfo{boundary: []string{}, problem: fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, r.logName(l.build.logPrefix("deps"), l.mod, "err"))}
 			continue
 		case pkg.Error != nil:
 			r.logic[dir] = logicInfo{boundary: []string{}, problem: "go list -deps: " + strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, r.treeMark)), " ")}
@@ -574,13 +719,6 @@ func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 		}
 		r.logic[dir] = logicInfo{logic: len(boundary) == 0, boundary: boundary}
 	}
-}
-
-// readByNoBuild reports whether a Go file of the head tree has the build constraint ignore alone.
-// A file it cannot read or parse is kept, so the step that reads it reports why.
-func (r *runner) readByNoBuild(file string) bool {
-	parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(r.headTree, filepath.FromSlash(file)), nil, parser.PackageClauseOnly|parser.ParseComments)
-	return err == nil && buildConstraint(parsed) == "ignore"
 }
 
 // hasNonTestGoFile reports whether the head tree's directory holds a non-test Go file whose build
@@ -603,30 +741,42 @@ func (r *runner) hasNonTestGoFile(dir string) (bool, string) {
 	return false, ""
 }
 
-// changedFuncs names the functions and methods of a changed non-test Go file whose declaration
-// the head added or whose text differs from the base's file at old ("" for an added file).
-func (r *runner) changedFuncs(file, old string) (map[string]string, error) {
-	head, err := funcTexts(filepath.Join(r.headTree, filepath.FromSlash(file)))
+// changedDecls names the functions and methods, by funcKey, and the package-level variable
+// specifications, by specKey, of a changed Go file whose declaration the head added or whose text
+// matches no unused declaration of the same name in the base's file at old ("" for an added
+// file), each base declaration matching once.
+func (r *runner) changedDecls(file, old string) (map[string]bool, error) {
+	head, err := declTexts(filepath.Join(r.headTree, filepath.FromSlash(file)))
 	if err != nil {
 		return nil, err
 	}
-	base := map[string]string{}
+	base := map[string][]string{}
 	if old != "" {
-		base, err = funcTexts(filepath.Join(r.baseTree, filepath.FromSlash(old)))
+		base, err = declTexts(filepath.Join(r.baseTree, filepath.FromSlash(old)))
 		if err != nil {
 			return nil, fmt.Errorf("the base's %s: %w", old, err)
 		}
 	}
-	changed := map[string]string{}
-	for key, text := range head {
-		if base[key] != text {
-			changed[key] = file
+	changed := map[string]bool{}
+	for key, texts := range head {
+		unused := map[string]int{}
+		for _, text := range base[key] {
+			unused[text]++
+		}
+		for _, text := range texts {
+			if unused[text] > 0 {
+				unused[text]--
+			} else {
+				changed[key] = true
+			}
 		}
 	}
 	return changed, nil
 }
 
-func funcTexts(file string) (map[string]string, error) {
+// declTexts lists the text of each function declaration of a file by funcKey, and of each
+// package-level variable specification by specKey, in source order.
+func declTexts(file string) (map[string][]string, error) {
 	src, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -636,20 +786,41 @@ func funcTexts(file string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	texts := map[string]string{}
+	texts := map[string][]string{}
+	text := func(n ast.Node) string {
+		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+	}
 	for _, declared := range parsed.Decls {
-		if fn, ok := declared.(*ast.FuncDecl); ok {
-			texts[funcKey(fn)] = string(src[fset.Position(fn.Pos()).Offset:fset.Position(fn.End()).Offset])
+		switch d := declared.(type) {
+		case *ast.FuncDecl:
+			texts[funcKey(d)] = append(texts[funcKey(d)], text(d))
+		case *ast.GenDecl:
+			if d.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range d.Specs {
+				vs := spec.(*ast.ValueSpec)
+				texts[specKey(vs)] = append(texts[specKey(vs)], text(vs))
+			}
 		}
 	}
 	return texts, nil
+}
+
+// specKey names a package-level value specification by its names.
+func specKey(vs *ast.ValueSpec) string {
+	var names []string
+	for _, name := range vs.Names {
+		names = append(names, name.Name)
+	}
+	return "var " + strings.Join(names, ",")
 }
 
 // changedLits names, by line and column, each function literal of a changed Go file that matches
 // no base literal. A literal matches an unused literal of identical text in its declaration's base
 // version, and each base literal matches once, so the order of the literals counts for nothing
 // and a change elsewhere in the declaration alters none of them. A file that does not parse names
-// none: its functions' change is a finding of changedFuncs.
+// none: its functions' change is a finding of changedDecls.
 func (r *runner) changedLits(file, old string) map[string]bool {
 	head := litTexts(filepath.Join(r.headTree, filepath.FromSlash(file)))
 	unused := map[string]map[string]int{}
@@ -708,11 +879,7 @@ func litTexts(file string) map[string][]litText {
 		case *ast.GenDecl:
 			for _, spec := range d.Specs {
 				if vs, ok := spec.(*ast.ValueSpec); ok {
-					var names []string
-					for _, name := range vs.Names {
-						names = append(names, name.Name)
-					}
-					collect("var "+strings.Join(names, ","), vs)
+					collect(specKey(vs), vs)
 				}
 			}
 		}

@@ -22,16 +22,17 @@ type binary struct {
 	pkgs    []*typedPkg
 	// shared are the bodies every test of the binary runs with: its TestMain and its packages'
 	// init functions and variable initializers; common is what the call graph reaches from them.
-	shared    []*funcNode
-	common    []*funcNode
-	inCommon  []bool
-	walked    []bool
-	roots     int
-	state     *state
-	read      *reader
-	succ      map[*funcNode][]*funcNode
-	seedState *state
-	heldState *heldTypes
+	shared      []*funcNode
+	common      []*funcNode
+	inCommon    []bool
+	walked      []bool
+	roots       int
+	state       *state
+	read        *reader
+	succ        map[*funcNode][]*funcNode
+	seedState   *state
+	heldState   *heldTypes
+	statePlaces map[string]bool
 }
 
 // bubbleSig is a signature through which a call that does not resolve may start a bubble the
@@ -158,29 +159,33 @@ func (b *binary) closure(roots []*funcNode, marked, skip []bool) []*funcNode {
 
 // walk reads a test's evidence from the bodies the binary's call graph reaches from the test and
 // from the bodies every test of the binary runs with.
-func (b *binary) walk(test *funcNode, changed map[string]string) reached {
+func (b *binary) walk(test *funcNode) reached {
 	own := b.closure([]*funcNode{test}, b.walked, b.inCommon)
 	for _, fn := range own {
 		b.walked[fn.id] = false
 	}
-	return b.read.reachOf(test, append(own, b.common...), changed)
+	return b.read.reachOf(test, append(own, b.common...))
 }
 
 // testFixpoint solves the test's own fixpoint on the binary's seed, walking candidates, and reads
 // its evidence.
-func (b *binary) testFixpoint(test *funcNode, changed map[string]string) reached {
+func (b *binary) testFixpoint(test *funcNode) reached {
 	s := newState(b.p, b.seed())
 	s.candidates = true
 	s.activate(test)
 	s.settle()
-	return newReader(s).reachOf(test, s.reachable(), changed)
+	read := newReader(s)
+	read.bin = b
+	return read.reachOf(test, s.reachable())
 }
 
 // sharedRead reads the evidence of the binary's seed, the bodies every test of the binary runs
 // with, which no test's own reach holds.
 func (b *binary) sharedRead() reached {
 	seed := b.seed()
-	return newReader(seed).reachOf(nil, seed.reachable(), nil)
+	read := newReader(seed)
+	read.bin = b
+	return read.reachOf(nil, seed.reachable())
 }
 
 // bubbleSigs finds, in one pass back from the bodies that call or name testing/synctest's Test or
@@ -366,27 +371,33 @@ func (b *binary) held() *heldTypes {
 	return b.heldState
 }
 
-// stateWriter describes a body of the code the range adds or alters, held by the binary's
-// fixpoint, that stores into shared package state, or is "" where none does. Shared package state
-// is a package-level variable of a package the binary links, and a field, element, key or pointer's
-// target of a type such a variable holds, whatever value holds it.
-func (b *binary) stateWriter() string {
-	held := b.held()
-	shared := func(st storeTarget) bool {
-		switch {
-		case st.v != nil && st.v.IsField():
-			return slices.Contains(held.fields, st.v)
-		case st.v != nil:
-			return st.v.Pkg() != nil && st.v.Parent() == st.v.Pkg().Scope() && b.linked[b.p.repo[st.v.Pkg()]]
-		case st.elem != "":
-			return slices.ContainsFunc(held.elems, func(t types.Type) bool { return types.TypeString(t, nil) == st.elem })
+// sharedPlaces keeps, of places, those of shared package state, where code another test of the
+// binary, or its TestMain, runs can leave a value: every pointer's target, since a read through a
+// pointer names no target; an address-taken package-level variable of a package the binary
+// links; and an address-taken field, and the elements and keys of a type, that its package-level
+// variables hold, as the seed takes them.
+func (b *binary) sharedPlaces(places map[string]bool) map[string]bool {
+	if b.statePlaces == nil {
+		held := b.held()
+		b.statePlaces = map[string]bool{}
+		fields := map[*types.Var]bool{}
+		for _, f := range held.fields {
+			fields[f] = true
 		}
-		return len(held.seen[st.pointee]) > 0
-	}
-	for _, a := range b.p.altered {
-		if b.state.reached(a) && slices.ContainsFunc(b.p.template(a).stores, shared) {
-			return a.describe(b.p.fset)
+		for v := range b.p.addr {
+			if fields[v] || (!v.IsField() && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() && b.linked[b.p.repo[v.Pkg()]]) {
+				b.statePlaces[b.p.varPlaces(v)[0]] = true
+			}
+		}
+		for _, t := range held.elems {
+			b.statePlaces[elemPlaces(t)[0]] = true
 		}
 	}
-	return ""
+	shared := map[string]bool{}
+	for place := range places {
+		if strings.HasPrefix(place, "pointer ") || b.statePlaces[place] {
+			shared[place] = true
+		}
+	}
+	return shared
 }

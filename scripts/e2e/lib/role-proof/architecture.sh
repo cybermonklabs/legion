@@ -16,8 +16,9 @@
 # it with that toolchain, which writes <out>/architecture.json and prints each finding. Every
 # command leaves <out>/logs/<step>.out, .err and .exit, and <out>/run-times.txt holds how long
 # each took. With --base-cache, the base's evidence of each test a run reads is kept in that
-# directory, one file for each base tree and inventory program, and a later run on a base with the
-# same tree reads only the tests no earlier run read there.
+# directory, one file for each base tree, inventory program and forced-order-prepare.sh that the
+# base's odatrace build runs, and a later run on a base with the same tree reads only the tests no
+# earlier run read there.
 #
 # Exit 0: every row passed. Exit 1: a row failed, and each finding is printed. Exit 2: refused or
 # could not run, with one line that names the input or the step and its log.

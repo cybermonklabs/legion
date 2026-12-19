@@ -143,7 +143,6 @@ type template struct {
 	escapes   []source
 	items     []item
 	writes    []write
-	stores    []storeTarget
 }
 
 // write is a store through a pointer: the place it writes, a pointer's target of the type it
@@ -151,20 +150,6 @@ type template struct {
 type write struct {
 	place string
 	from  []source
-}
-
-// storeTarget is what an assignment of a value the analysis follows stores into: a variable or a
-// field (v), an element or a key of a container type (elem), or a pointer's target (pointee),
-// each type as types.TypeString writes it.
-type storeTarget struct {
-	v             *types.Var
-	elem, pointee string
-}
-
-// mayBeShared reports whether a store may write shared package state: whether its target is
-// anything but a local variable.
-func (st storeTarget) mayBeShared() bool {
-	return st.v == nil || st.v.IsField() || (st.v.Pkg() != nil && st.v.Parent() == st.v.Pkg().Scope())
 }
 
 // callSite is one call: what its callee can be, a call through an interface's method, its
@@ -292,12 +277,23 @@ func socketTypes(l *listing) []types.Type {
 func (p *program) inRepo(pkg *types.Package) bool { return pkg != nil && p.repo[pkg] != nil }
 
 // markAltered lists the bodies the range adds or alters: each function it adds or alters, by the
-// funcKey names of each changed file in files, and each function literal whose own text it adds
-// or alters, by its line and column in lits.
+// funcKey names of each changed file in files, each package's variable initializers where one of
+// their specifications is so named, by specKey, and each function literal whose own text it adds
+// or alters, by its line and column in lits. A package's initializers are one body, so an altered
+// specification alters all of them.
 func (p *program) markAltered(files map[string]map[string]bool, lits map[string]map[string]bool) {
 	for _, n := range p.decls {
 		if n.decl != nil && files[p.fset.Position(n.decl.Pos()).Filename][funcKey(n.decl)] {
 			p.altered = append(p.altered, n)
+		}
+	}
+	for _, roots := range p.roots {
+		for _, n := range roots {
+			if slices.ContainsFunc(n.specs, func(spec *ast.ValueSpec) bool {
+				return files[p.fset.Position(spec.Pos()).Filename][specKey(spec)]
+			}) {
+				p.altered = append(p.altered, n)
+			}
 		}
 	}
 	for _, n := range p.lits {
@@ -994,17 +990,15 @@ func (g *generator) instance(obj types.Object, inst types.Instance) {
 	}
 }
 
-// store records the values an assignment's left side receives, and what it stores into. A store
-// through a pointer reaches a variable whose address was taken, whose reads do not resolve, so it
-// is kept only as a write to a pointer's target of its type, where a call's reason may say the
-// walk loses a value.
+// store records the values an assignment's left side receives. A store through a pointer reaches
+// a variable whose address was taken, whose reads do not resolve, so it is kept only as a write to
+// a pointer's target of its type, where a call's reason may say the walk loses a value.
 func (g *generator) store(lhs ast.Expr, from []source) {
 	info := g.info
 	switch l := ast.Unparen(lhs).(type) {
 	case *ast.StarExpr:
 		if t := info.TypeOf(l); g.p.tracked(t) {
 			g.t.writes = append(g.t.writes, write{place: pointerPlace(t), from: from})
-			g.t.stores = append(g.t.stores, storeTarget{pointee: types.TypeString(t, nil)})
 		}
 	case *ast.Ident:
 		v, ok := info.Defs[l].(*types.Var)
@@ -1013,33 +1007,25 @@ func (g *generator) store(lhs ast.Expr, from []source) {
 		}
 		if ok && g.p.tracked(v.Type()) {
 			g.storeVar(v.Origin(), from)
-			g.t.stores = append(g.t.stores, storeTarget{v: v.Origin()})
 		}
 	case *ast.SelectorExpr:
 		if sel := info.Selections[l]; sel != nil {
 			if sel.Kind() == types.FieldVal {
 				if v := sel.Obj().(*types.Var).Origin(); g.p.tracked(v.Type()) {
 					g.storeVar(v, from)
-					g.t.stores = append(g.t.stores, storeTarget{v: v})
 				}
 			}
 			return
 		}
 		if v, ok := info.Uses[l.Sel].(*types.Var); ok && g.p.tracked(v.Type()) {
 			g.storeVar(v.Origin(), from)
-			g.t.stores = append(g.t.stores, storeTarget{v: v.Origin()})
 		}
 	case *ast.IndexExpr:
 		container := info.TypeOf(l.X)
-		elem := containerElem(container)
-		if n := g.p.elemNode(elem); n != nil {
-			g.flowAll(from, n)
-			g.t.stores = append(g.t.stores, storeTarget{elem: types.TypeString(elem, nil)})
-		}
+		g.flowAll(from, g.p.elemNode(containerElem(container)))
 		if key := mapKey(container); key != nil {
 			if n := g.p.elemNode(key); n != nil {
 				g.flowAll(g.value(l.Index, key), n)
-				g.t.stores = append(g.t.stores, storeTarget{elem: types.TypeString(key, nil)})
 			}
 		}
 	}
@@ -1239,7 +1225,6 @@ func (g *generator) atomicWrite(call *ast.CallExpr) {
 	}
 	if t := g.info.TypeOf(addr.X); g.p.tracked(t) {
 		g.t.writes = append(g.t.writes, write{place: pointerPlace(t), from: g.src(addr.X)})
-		g.t.stores = append(g.t.stores, storeTarget{pointee: types.TypeString(t, nil)})
 	}
 }
 

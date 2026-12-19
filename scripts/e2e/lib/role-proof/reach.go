@@ -241,14 +241,14 @@ func withoutRecv(sig *types.Signature) *types.Signature {
 	return types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
 }
 
-// reached is what one test's reach holds: the helpers of its own directory, the changed functions
-// among them, each kind of evidence, each as the inventory prints it, whether it starts a bubble,
-// and, for each list of evidence the boundary and clock rows judge, each piece's keys.
+// reached is what one test's reach holds: the helpers of its own directory, each kind of
+// evidence, each as the inventory prints it, whether it starts a bubble, and, for each list of
+// evidence the boundary and clock rows judge, each piece's keys.
 type reached struct {
-	helpers, touched, nats, socket, synctest, clock map[string]bool
-	bubbleSocket, unresolved, bubbleUnresolved      map[string]bool
-	bubbles                                         bool
-	ev                                              map[string]map[string]*evidenceOf
+	helpers, nats, socket, synctest, clock     map[string]bool
+	bubbleSocket, unresolved, bubbleUnresolved map[string]bool
+	bubbles                                    bool
+	ev                                         map[string]map[string]*evidenceOf
 }
 
 // evidenceKey is a piece of evidence of a test as the rows compare it with the base's, with no
@@ -315,16 +315,18 @@ type bubbleRef struct {
 
 // helper is how a body of a test's own directory is listed among its helpers.
 type helper struct {
-	label, dir, key string
+	label, dir string
 }
 
 // reader reads the evidence of reaches from one solved state, reading each body and each bubble
 // once however many reaches hold it. A binary's reader reads the calls that may start a bubble
 // the walk cannot see from the binary's signatures in sigs; a test's own reader from the
-// functions its reach uses as values.
+// functions its reach uses as values. bin is the test binary a test's own reader, or the reader of
+// the binary's seed, reads within.
 type reader struct {
 	s       *state
 	binary  bool
+	bin     *binary
 	sigs    []bubbleSig
 	bodies  map[*funcNode]*bodyRead
 	bubbles map[*callSite]*bubbleRead
@@ -356,8 +358,7 @@ func (r *reader) helper(fn *funcNode) helper {
 		return h
 	}
 	at := r.s.p.fset.Position(fn.decl.Pos())
-	key := funcKey(fn.decl)
-	h := helper{label: fmt.Sprintf("%s (%s:%d)", key, at.Filename, at.Line), dir: path.Dir(at.Filename), key: key}
+	h := helper{label: fmt.Sprintf("%s (%s:%d)", funcKey(fn.decl), at.Filename, at.Line), dir: path.Dir(at.Filename)}
 	r.helpers[fn] = h
 	return h
 }
@@ -449,10 +450,10 @@ func noPositions(text string) string {
 // reachOf reads a test's evidence from the bodies its reach holds, or with no test the evidence
 // of the bodies every test of the binary runs with. A bubble's callback starts the clock
 // question: the bodies reachable from it in the call graph run in the bubble.
-func (r *reader) reachOf(test *funcNode, bodies []*funcNode, changed map[string]string) reached {
+func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	s := r.s
 	found := reached{
-		helpers: map[string]bool{}, touched: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{},
+		helpers: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{},
 		bubbleSocket: map[string]bool{}, unresolved: map[string]bool{}, bubbleUnresolved: map[string]bool{},
 		ev: map[string]map[string]*evidenceOf{"real_nats": {}, "unresolved": {}, "synctest_socket": {}, "synctest_unresolved": {}},
 	}
@@ -470,9 +471,6 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode, changed map[string]
 		if test != nil && fn.decl != nil && fn.decl != test.decl {
 			if h := r.helper(fn); h.dir == testDir {
 				found.helpers[h.label] = true
-				if _, ok := changed[h.key]; ok {
-					found.touched[h.key] = true
-				}
 			}
 		}
 		if !r.binary {
@@ -638,14 +636,16 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode, changed map[string]
 	return found
 }
 
-// countedTarget names code the range adds or alters, held by the finding's own fixpoint st, that
-// assigns a value to the place a call that does not resolve reads the value it calls through, or
-// passes a value as an argument to a repository parameter that flows to that place, or is "".
-// The place is any target of a pointer of the type a value is read through, and otherwise the
-// variable, field or element whose address is taken. An address-taken variable, field or element
-// is a target of a pointer of its type, so a write through such a pointer is a write to it too, and
-// a write to it is a write to every target of such a pointer. st is the test's own fixpoint for a
-// test-keyed finding and the binary's TestMain and initializer reach for a binary-keyed one.
+// countedTarget names code the range adds or alters that assigns a value to the place a call that
+// does not resolve reads the value it calls through, or passes a value as an argument to a
+// repository parameter that flows to that place, or is "". The code is the finding's own
+// fixpoint st's, and for a place of shared package state also the binary's fixpoint's, since
+// another test or TestMain can leave a value there. The place is any target of a pointer of the
+// type a value is read through, and otherwise the variable, field or element whose address is
+// taken. An address-taken variable, field or element is a target of a pointer of its type, so a
+// write through such a pointer is a write to it too, and a write to it is a write to every target
+// of such a pointer. st is the test's own fixpoint for a test-keyed finding and the binary's
+// TestMain and initializer reach for a binary-keyed one.
 func (r *reader) countedTarget(it item, st *state) string {
 	if it.call == nil {
 		return ""
@@ -672,6 +672,22 @@ func (r *reader) countedTarget(it item, st *state) string {
 	if len(places) == 0 {
 		return ""
 	}
+	why := writesTo(st, places)
+	if r.bin != nil && r.bin.state != st {
+		if shared := r.bin.sharedPlaces(places); len(shared) > 0 {
+			why = append(why, writesTo(r.bin.state, shared)...)
+		}
+	}
+	if len(why) == 0 {
+		return ""
+	}
+	slices.Sort(why)
+	return why[0]
+}
+
+// writesTo describes each write to one of places by code the range adds or alters that st holds:
+// an assignment, or an argument passed to a repository parameter that flows there.
+func writesTo(st *state, places map[string]bool) []string {
 	p := st.p
 	var why []string
 	for _, a := range p.altered {
@@ -711,11 +727,7 @@ func (r *reader) countedTarget(it item, st *state) string {
 			}
 		}
 	}
-	if len(why) == 0 {
-		return ""
-	}
-	slices.Sort(why)
-	return why[0]
+	return why
 }
 
 // writtenPlaces lists the places a body's template writes: every place it writes, or with from

@@ -61,11 +61,13 @@ func (b goBuild) env() []string {
 	return env
 }
 
-func (b goBuild) logPrefix() string {
+// logPrefix names the logs of a go list step in the build: rdeps, which selects the tests, and
+// deps, which lists and type-checks them.
+func (b goBuild) logPrefix(step string) string {
 	if b == (goBuild{}) {
-		return "go-list-deps-"
+		return "go-list-" + step + "-"
 	}
-	return "go-list-deps-" + strings.NewReplacer("=", "-", ",", "-", " ", "-").Replace(strings.ToLower(b.String())) + "-"
+	return "go-list-" + step + "-" + strings.NewReplacer("=", "-", ",", "-", " ", "-").Replace(strings.ToLower(b.String())) + "-"
 }
 
 // listFields are the fields of go list's JSON the inventory reads.
@@ -82,11 +84,11 @@ type listedPkg struct {
 	DepsErrors                             []struct{ Err string }
 }
 
-// listing is one go list -test -deps -export -compiled of a module's affected directories in one
-// build: every package the test binaries link, the repository's type-checked from source and the
-// rest read from the export data go list wrote, with one importer for the listing. An unlisted
-// listing ran no go list, as the build's workspace could not be prepared; its finding says why. A
-// broken listing's inventory is incomplete, so no test of it counts as read.
+// listing is one go list -test -deps -export -compiled of the directories of a module's selected
+// test binaries in one build: every package the test binaries link, the repository's type-checked
+// from source and the rest read from the export data go list wrote, with one importer for the
+// listing. An unlisted listing ran no go list, as the build's workspace could not be prepared; its
+// finding says why. A broken listing's inventory is incomplete, so no test of it counts as read.
 type listing struct {
 	r        *runner
 	mod      module
@@ -141,13 +143,13 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		args = append(args, "-tags="+build.tags)
 	}
 	args = append(append(args, "-json="+listFields), importPaths...)
-	stdout := r.runGo(mod, build.logPrefix(), env, args)
+	stdout := r.runGo(mod, build.logPrefix("deps"), env, args)
 	decoder := json.NewDecoder(bytes.NewReader(stdout))
 	for {
 		pkg := &listedPkg{}
 		if err := decoder.Decode(pkg); err != nil {
 			if !errors.Is(err, io.EOF) {
-				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", l.r.logName(build.logPrefix(), mod, "out"), err)
+				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", l.r.logName(build.logPrefix("deps"), mod, "out"), err)
 			}
 			break
 		}
@@ -175,9 +177,12 @@ type prepared struct {
 	problem    string
 }
 
-// forcedOrder runs the head tree's own packages/envoy/scripts/forced-order-prepare.sh once for a
-// module, with the GOWORK the module's default listing has, into a new directory beside the head
-// tree that the run removes, and reads the go.env and go.flags it writes there.
+// prepareScript is the script that prepares a module's odatrace workspace, in the tree.
+const prepareScript = "packages/envoy/scripts/forced-order-prepare.sh"
+
+// forcedOrder runs the runner's tree's forced-order-prepare.sh once for a module, with the GOWORK
+// the module's default listing has, into a new directory beside the tree that the run removes,
+// and reads the go.env and go.flags it writes there.
 func (r *runner) forcedOrder(mod module) *prepared {
 	if p, ok := r.prepared[mod]; ok {
 		return p
@@ -190,8 +195,7 @@ func (r *runner) forcedOrder(mod module) *prepared {
 		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and its directory cannot be made: %v", err)
 		return p
 	}
-	script := filepath.Join(r.headTree, "packages", "envoy", "scripts", "forced-order-prepare.sh")
-	if _, exit := r.runLogged(mod, prefix, []string{r.goWork(mod)}, "bash", []string{script, "-C", filepath.Join(r.headTree, filepath.FromSlash(mod.dir)), "-out", out}); exit != 0 {
+	if _, exit := r.runLogged(mod, prefix, []string{r.goWork(mod)}, "bash", []string{filepath.Join(r.headTree, filepath.FromSlash(prepareScript)), "-C", filepath.Join(r.headTree, filepath.FromSlash(mod.dir)), "-out", out}); exit != 0 {
 		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and it exited %d (logs/%s)", exit, r.logName(prefix, mod, "err"))
 		return p
 	}
@@ -214,23 +218,32 @@ func (r *runner) forcedOrder(mod module) *prepared {
 }
 
 // incomplete adds the finding that this listing's inventory is incomplete to the boundary and
-// clock rows, with the head tree and the run's scratch directory beside it named alike in every
-// run, and, in a runner that keeps them, records the listing's module and build as failed.
+// clock rows and, in a runner that keeps them, records the listing's module and build as failed.
 func (l *listing) incomplete(format string, args ...any) {
 	l.broken = true
-	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, l.r.treeMark)
-	problem = strings.ReplaceAll(problem, filepath.Dir(l.r.headTree), "<scratch>")
+	problem := l.r.incompleteAt(l.where(), fmt.Sprintf(format, args...))
 	if l.r.failed != nil && l.r.failed[l.where()] == "" {
 		l.r.failed[l.where()] = problem
 	}
-	l.r.finding("boundary", "%s: the test inventory is incomplete: %s", l.where(), problem)
-	l.r.finding("clock", "%s: the test inventory is incomplete: %s", l.where(), problem)
+}
+
+// incompleteAt adds the finding that the test inventory of a module and build is incomplete to
+// the boundary and clock rows, with the head tree and the run's scratch directory beside it named
+// alike in every run, and answers the problem as the findings name it.
+func (r *runner) incompleteAt(where, problem string) string {
+	problem = strings.ReplaceAll(problem, r.headTree, r.treeMark)
+	problem = strings.ReplaceAll(problem, filepath.Dir(r.headTree), "<scratch>")
+	r.finding("boundary", "%s: the test inventory is incomplete: %s", where, problem)
+	r.finding("clock", "%s: the test inventory is incomplete: %s", where, problem)
+	return problem
 }
 
 // where names the listing's module and build, as its findings and progress lines do.
-func (l *listing) where() string {
-	where := l.mod.dir
-	if b := l.build.String(); b != "" {
+func (l *listing) where() string { return buildWhere(l.mod, l.build) }
+
+func buildWhere(mod module, build goBuild) string {
+	where := mod.dir
+	if b := build.String(); b != "" {
 		where += " (" + b + ")"
 	}
 	return where
@@ -242,7 +255,7 @@ func (l *listing) where() string {
 func (l *listing) reportErrors(roots map[string]bool) {
 	for _, root := range slices.Sorted(maps.Keys(roots)) {
 		if l.pkgs[root] == nil {
-			l.incomplete("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.build.logPrefix(), l.mod, "err"))
+			l.incomplete("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.build.logPrefix("deps"), l.mod, "err"))
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(l.pkgs)) {
@@ -259,11 +272,14 @@ func (l *listing) reportErrors(roots map[string]bool) {
 }
 
 // repoDir is the head tree's directory of a listed package, when the head tree holds it.
-func (l *listing) repoDir(pkg *listedPkg) (string, bool) {
+func (l *listing) repoDir(pkg *listedPkg) (string, bool) { return l.r.treeDir(pkg) }
+
+// treeDir is the runner's tree's directory of a listed package, when the tree holds it.
+func (r *runner) treeDir(pkg *listedPkg) (string, bool) {
 	if pkg == nil || pkg.Standard || pkg.Dir == "" {
 		return "", false
 	}
-	rel, err := filepath.Rel(l.r.headTree, pkg.Dir)
+	rel, err := filepath.Rel(r.headTree, pkg.Dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
 		return "", false
 	}
@@ -537,10 +553,43 @@ func subsets(items []string, n int) [][]string {
 	return out
 }
 
-// extraBuilds groups the test files of a root the default build leaves out by the build that
-// brings each in. A file whose constraint is ignore alone is skipped, as no build reads it; a
-// file no build brings in is a finding.
-func (l *listing) extraBuilds(dir, importPath string, builds map[goBuild]map[string][]string) {
+// fileBuild is the build that brings in a _test.go file: its //go:build line, whether it is
+// ignore alone, which no build reads, and otherwise the build, where one does.
+type fileBuild struct {
+	line   string
+	ignore bool
+	build  goBuild
+	ok     bool
+}
+
+// readFileBuild reads the build that brings in a _test.go file from its constraint and its name,
+// rel naming it in a parser's errors.
+func readFileBuild(file, rel string) (fileBuild, error) {
+	src, err := os.ReadFile(file)
+	var header *ast.File
+	if err == nil {
+		header, err = parser.ParseFile(token.NewFileSet(), rel, src, parser.PackageClauseOnly|parser.ParseComments)
+	}
+	if err != nil {
+		return fileBuild{}, err
+	}
+	fb := fileBuild{line: buildConstraint(header)}
+	if fb.line == "ignore" {
+		fb.ignore = true
+		return fb, nil
+	}
+	var expr constraint.Expr
+	if fb.line != "" {
+		expr, _ = constraint.Parse("//go:build " + fb.line)
+	}
+	fb.build, fb.ok = buildFor(expr, fileNameTags(path.Base(rel)))
+	return fb, nil
+}
+
+// leftOut adds a finding for each test file of a root the default build leaves out that no other
+// build reads: one that cannot be read, one no build satisfies, and one whose constraint holds in
+// the default build. A file whose constraint is ignore alone is read by no build.
+func (l *listing) leftOut(dir, importPath string) {
 	pkg := l.pkgs[importPath]
 	if pkg == nil {
 		return
@@ -550,34 +599,15 @@ func (l *listing) extraBuilds(dir, importPath string, builds map[goBuild]map[str
 			continue
 		}
 		rel := path.Join(dir, name)
-		src, err := os.ReadFile(filepath.Join(pkg.Dir, name))
-		var header *ast.File
-		if err == nil {
-			header, err = parser.ParseFile(token.NewFileSet(), rel, src, parser.PackageClauseOnly|parser.ParseComments)
-		}
-		if err != nil {
-			l.incomplete("%s: the default build leaves it out, and it cannot be read: %v", rel, err)
-			continue
-		}
-		line := buildConstraint(header)
-		if line == "ignore" {
-			continue
-		}
-		var expr constraint.Expr
-		if line != "" {
-			expr, _ = constraint.Parse("//go:build " + line)
-		}
-		build, ok := buildFor(expr, fileNameTags(name))
+		fb, err := readFileBuild(filepath.Join(pkg.Dir, name), rel)
 		switch {
-		case !ok:
-			l.incomplete("%s: no build on this toolchain satisfies its build constraint (%s), so its tests cannot be type-checked", rel, describeConstraint(line, name))
-		case build == (goBuild{}):
-			l.incomplete("%s: the default build leaves it out, though its build constraint (%s) holds there", rel, describeConstraint(line, name))
-		default:
-			if builds[build] == nil {
-				builds[build] = map[string][]string{}
-			}
-			builds[build][dir] = append(builds[build][dir], rel)
+		case err != nil:
+			l.incomplete("%s: the default build leaves it out, and it cannot be read: %v", rel, err)
+		case fb.ignore:
+		case !fb.ok:
+			l.incomplete("%s: no build on this toolchain satisfies its build constraint (%s), so its tests cannot be type-checked", rel, describeConstraint(fb.line, name))
+		case fb.build == (goBuild{}):
+			l.incomplete("%s: the default build leaves it out, though its build constraint (%s) holds there", rel, describeConstraint(fb.line, name))
 		}
 	}
 }

@@ -15,7 +15,7 @@ The other two are the notice-meaning proof, which "The notice-meaning capture" a
 `roles-v-architecture` runs `RoleChangeArchitectureCoverage` over the committed range from `--base` to `--head`, and the existing `architecture-check` at the head.
 `--base` is the merge base with main and `--head` the pull request's head, each a full commit or any name `git rev-parse` reads.
 `--out` names a new or empty directory.
-`--base-cache <dir>`, which is optional, keeps the base's evidence of each test a run reads (see "Against the base") in that directory, in one file for each base tree and inventory program.
+`--base-cache <dir>`, which is optional, keeps the base's evidence of each test a run reads (see "Against the base") in that directory, in one file for each base tree, inventory program and `forced-order-prepare.sh` the base's `odatrace` build runs.
 A later run on a base with the same tree reads at the base only the tests that no earlier run read there, so the planted ranges and controls of one base read it once.
 A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture --base "$(git merge-base origin/main <PR head>)" --head <PR head> --out <dir>`, in a Job of the builds namespace.
 
@@ -38,7 +38,7 @@ No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
 `<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `base-tree`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
-Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the affected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
+Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-rdeps-<module>.*` and `go-list-rdeps-<build>-<module>.*` for the listings that select the tests, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the selected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
 The base's own listings and runs of `forced-order-prepare.sh` (see "Against the base") leave theirs under the same names with `base-` in front.
 `logs/inventory.err` holds the test inventory's progress (see "The reach of a test"), the base's under `base`, and the time each of its phases took at the head and at the base.
@@ -107,7 +107,7 @@ A test reaches real NATS when its reach (see "The test and helper inventory") ho
 Each marker is the package-level object the type checker resolves the name to, so a local of the same name as a package or a helper, in any scope, hides nothing.
 
 A logic package whose test binary (the listing's `P.test`) links no `github.com/nats-io/` package cannot reach real NATS, and its tests need no more for this row.
-Otherwise each call in the reach of each affected test of the package that does not resolve is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`, judged against the base too.
+Otherwise each call in the reach of each selected test of the package that does not resolve is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`, judged against the base too.
 
 ### clock
 
@@ -187,36 +187,45 @@ A changed non-test file outside `packages/envoy/cmd/listener` that imports a NAT
 
 ## The test and helper inventory
 
-The affected tests are each top-level test (`TestXxx`, one parameter) of a changed `_test.go` file the head holds, and each test of a directory with a changed non-test Go file whose walk (see "The reach of a test") reaches a function or method whose declaration that file added or whose text it changed against the base.
-Every test of an affected directory's test binary is affected too where the binary's fixpoint holds code the range adds or alters that writes shared package state, since another test or `TestMain` can leave a value there that a test calls.
-Shared package state is a package-level variable of a package the binary links, and a field, element, key or pointer's target of a type such a variable holds, through pointers, struct fields and containers, whatever value holds it; a write is an assignment, or a `Store`, `Swap` or `CompareAndSwap` of a `sync/atomic` `Pointer`, of a value the fixpoint follows.
-Such tests are judged at the head and at the base under their own keys.
-Each test records why it was selected.
-A changed Go file whose build constraint is `ignore` alone is read by no build, so it holds no test and no function a test reaches, and it makes no directory affected.
+A test is selected when its test binary links a changed package: a package of a directory that holds a Go file the range adds, changes or deletes, both ends of a rename included.
+A changed `_test.go` file is in its own directory's test binary alone, since no other binary links a package's tests; a changed non-test Go file is in every binary that links its package.
+Every test of each such binary is selected, in each Go module of the head tree and each build its test files declare, so a test of another directory or another module that links the package is selected too.
+Such tests are judged at the head and at the base under their own keys, and each records why it was selected: `its test binary links <package>`.
+A changed Go file whose build constraint is `ignore` alone is read by no build, so it changes no package.
 
-For each Go module of the head tree that holds an affected directory, the inventory runs `go list -e -test -deps -export -compiled -json=<fields> <the affected directories' import paths>` once, through the head's `go.work` where it uses that module, and keeps its arguments, output and exit status as `logs/go-list-deps-<module>.*`.
-A directory in no module is a finding on the boundary and clock rows.
+The selection compiles nothing.
+For each Go module of the head tree, the inventory runs `go list -e -deps -test -json=ImportPath,Dir,Deps,Error,DepsErrors ./...` in the module's directory of the head tree, through the head's `go.work` where it uses that module, and keeps its arguments, output and exit status as `logs/go-list-rdeps-<module>.*`.
+A test binary of that listing, `P.test`, links a changed package where its own directory holds a changed Go file, or the directory of a package its `Deps` name holds a changed non-test Go file.
+A package is matched by its directory, not its import path, so a copy of a module that declares the same import paths in another directory links none of the changed packages.
+`./...` skips a directory that only a tag builds, so the module is listed once more for each build its test files declare (see below), as `logs/go-list-rdeps-<build>-<module>.*`.
+A selection listing that exits nonzero or writes no JSON stream is a finding on the boundary and clock rows, and so is a test binary it gives an error that links no changed package, which may link one the listing could not read.
+
+For each module, the inventory then runs `go list -e -test -deps -export -compiled -json=<fields> <import paths>` once over the directories of the default build's selected binaries and the directory of each changed Go file the head holds, through the head's `go.work` where it uses that module, and keeps its arguments, output and exit status as `logs/go-list-deps-<module>.*`.
+A directory of a changed Go file in no module is a finding on the boundary and clock rows.
 In that listing, `P [P.test]` holds the package with its own `_test.go` files, `P_test [P.test]` its external tests, and `P.test` the test binary, whose `Deps` say what the binary links.
 Each repository package of the listing, one whose `Dir` is in the head tree, is type-checked from source with `go/types`: its `CompiledGoFiles`, each import through its `ImportMap`, the module's Go version, and the `gc` sizes of the build's architecture.
 Every other package is read from the export data `go list` wrote, with one `go/importer` importer for the listing.
 Only the toolchain that wrote export data reads it, so `architecture.sh` takes `go env GOVERSION` in the head tree (`logs/head-go-version.*`), prints it, and builds and runs the inventory with `GOTOOLCHAIN` set to it.
-The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where a package of the listing carries an `Error`, an affected package carries `DepsErrors`, a package does not type-check, or export data does not read.
+The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where a package of the listing carries an `Error`, a listed directory's package carries `DepsErrors`, a package does not type-check, or export data does not read.
 
 A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GOOS` or `_GOARCH` file name, is read in a build that brings it in:
 
 - The build is the smallest that satisfies the file's constraint: the fewest `-tags`, the default `GOOS` and `GOARCH` wherever any set of tags satisfies it, and another operating system, then another architecture, only where none does, in the order `darwin`, `windows`, `linux` and the rest, so a `!linux` file is read as `GOOS=darwin`.
   The tag `ignore` is never set, and a file whose constraint is `ignore` alone is skipped, since no build reads it.
 
-- Each distinct build runs one more listing of the module, over every affected directory that has a file needing it, with `CGO_ENABLED=0` where the platform differs, kept as `logs/go-list-deps-<build>-<module>.*`.
+- A module's test files declare each build one of them needs: each `_test.go` file of the module's directories in the head tree, outside `testdata` and `vendor` directories and directories and files whose names start with `.` or `_`, as a go command reads them.
+
+- Each declared build runs one more selection listing of the module, and one more listing of it over each directory that has a file needing the build and whose binary in that build links a changed package, with `CGO_ENABLED=0` where the platform differs, kept as `logs/go-list-deps-<build>-<module>.*`.
 
 - That build inventories the tests declared in those files alone, so no test is inventoried twice, and each test's `build` names the build it was read in (`tags=e2e`, `GOOS=darwin`), empty for the default build; `build_constraint` keeps the file's `//go:build` line.
 
-- A file no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
+- A file of a directory the default build's listing reads that no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
 
-A file whose build needs the `odatrace` tag builds only against the hooked nats-server that `packages/envoy/scripts/forced-order.sh` prepares, so that build's listing runs in the workspace the head tree's own `packages/envoy/scripts/forced-order-prepare.sh` prepares, with no exception.
-For each module whose `odatrace` build it needs, the inventory runs that script once, as `bash <head>/packages/envoy/scripts/forced-order-prepare.sh -C <module> -out <dir>` with the `GOWORK` of the module's default listing and `<dir>` a new directory in the run's scratch directory, and keeps its arguments, output, standard error and exit status as `logs/forced-order-prepare-<module>.*`.
-The listing then runs with each line of `<dir>/go.env` added to its environment and the lines of `<dir>/go.flags` before its `-tags`.
-A preparation that fails leaves that build's inventory incomplete, one finding on the boundary and clock rows naming the script's log, and so does a listing or a type check in the prepared workspace that fails.
+A file whose build needs the `odatrace` tag builds only against the hooked nats-server that `packages/envoy/scripts/forced-order.sh` prepares, so that build's listings, the selection's and the inventory's, run in the workspace the head tree's own `packages/envoy/scripts/forced-order-prepare.sh` prepares, with no exception.
+For each module whose test files declare the `odatrace` build, the inventory runs that script once, as `bash <head>/packages/envoy/scripts/forced-order-prepare.sh -C <module> -out <dir>` with the `GOWORK` of the module's default listing and `<dir>` a new directory in the run's scratch directory, and keeps its arguments, output, standard error and exit status as `logs/forced-order-prepare-<module>.*`.
+At the base, the script is the base tree's own, and where the base holds none, as a base that predates it does, a copy of the head's placed in the base tree's `packages/envoy/scripts`, so it applies the base's own hooked patches, which it reads from its own directory.
+Each listing then runs with each line of `<dir>/go.env` added to its environment and the lines of `<dir>/go.flags` before its `-tags`.
+A preparation that fails leaves that build's selection incomplete, one finding on the boundary and clock rows naming the script's log, and so does a listing or a type check in the prepared workspace that fails.
 
 ### The reach of a test
 
@@ -225,10 +234,10 @@ Each test binary, the listing's `P.test`, has one fixpoint, from every body `go 
 A fixpoint's reach is each body its roots reach through calls, the bodies handed to code outside the repository, and the methods of the types converted to an interface in it.
 A function named or written as a value and never called, or handed to no code outside the repository, adds nothing to it.
 
-Each test of a changed `_test.go` file, each test of a directory whose changed non-test file changed a function, and each test of a binary whose fixpoint holds changed code that writes shared package state, is walked: its walk holds each body the binary's call graph reaches from the test, from its `TestMain` and from the initializers.
-The walk selects the test, and the test's helpers are the functions and methods of its own directory in the walk, each as its name or `Receiver.Name`, with its `file:line`, so a test of a directory whose changed non-test file changed an `init` function is selected.
+Each selected test is walked: its walk holds each body the binary's call graph reaches from the test, from its `TestMain` and from the initializers.
+The test's helpers are the functions and methods of its own directory in the walk, each as its name or `Receiver.Name`, with its `file:line`.
 The walk reads the test's evidence too.
-Where the walk starts a bubble, or its evidence gives the boundary or the clock row a finding, the test's own fixpoint, from the test, its `TestMain` and the initializers, reads its evidence again, and the rows judge that evidence; the test's selection and helpers stay the walk's.
+Where the walk starts a bubble, or its evidence gives the boundary or the clock row a finding, the test's own fixpoint, from the test, its `TestMain` and the initializers, reads its evidence again, and the rows judge that evidence; the test's helpers stay the walk's.
 The binary's fixpoint holds what each test's own fixpoint holds, so the boundary row's evidence, and the clock row's findings in a walk that starts no bubble, can only be larger in the walk.
 A bubble's verdict can be smaller in the walk: a connection counts as in-process only while every option it is given is `nats.InProcessServer`'s, and another test can fill the location a callback is read from.
 So a test whose walk starts no bubble and gives no finding has none in its own fixpoint either, and its evidence is the walk's.
@@ -282,9 +291,9 @@ For the walks, the functions used as values that reach `synctest.Test` or `synct
 For each signature through which a call that does not resolve may start a bubble, the binary keeps the first such function, or `synctest.Test` or `synctest.Run` itself where its reach names one as a value.
 A test's own fixpoint judges such a call with the functions its own reach uses as values.
 
-The inventory writes its progress to standard error, which `architecture.sh` keeps as `logs/inventory.err`: for each listing the packages it lists, for each type check the repository packages it checks, and for each test binary the roots and the bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
-Its last line has the time each phase took: `listing` (the `go list` runs and `forced-order-prepare.sh`), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints`.
-Each phase has the base's time beside it.
+The inventory writes its progress to standard error, which `architecture.sh` keeps as `logs/inventory.err`: for each selection listing the test binaries it lists and how many link a changed package, for each listing the packages it lists, for each type check the repository packages it checks, and for each test binary the roots and the bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
+Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints`.
+Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 
 ### Against the base
 
@@ -294,7 +303,7 @@ For the binary of each such test it reads the binary's shared evidence too: the 
 It reads only those tests and binaries, and a test or a package the base's tree does not hold holds no evidence there.
 It finds a test's package at the base by its import path, in the module of the longest path that holds it; where several modules declare that path, as a copy of a module a build tool keeps under `bazel/` does, the one the base's `go.work` uses wins, then the first whose directory holds the package.
 `architecture.json` records the base's root tree id as `base_tree`, and in `base_modules` each module and build the run reads a test or a binary from at the base, each with that root tree id: a module's `go.mod` or the `go.work` can make its build read other modules, as the daemon's `go.mod` replaces `../envoy`, so the root tree is what each module's base is read from.
-With `--base-cache`, the base's evidence of each test and binary is kept for each base tree, by its root tree id, and inventory program, and a later run on a base with the same tree reads at the base only the tests and binaries that no earlier run read there, so every range on one base takes the base's evidence of each test it selects from one computation.
+With `--base-cache`, the base's evidence of each test and binary is kept for each base tree, by its root tree id, inventory program and `forced-order-prepare.sh` that prepares the base's `odatrace` build, the base's own or the copy of the head's, and a later run on a base with the same tree reads at the base only the tests and binaries that no earlier run read there, so every range on one base takes the base's evidence of each test it selects from one computation.
 
 A test is the same test at both ends when its package's import path, with `_test` for an external test package, its build (`GOOS` and tags, as the listing names it) and its name are the same.
 So a test the range adds, renames or moves to another package has no base evidence of its own.
@@ -329,7 +338,7 @@ Any other key is written on one line with the test's pieces of it, its descripti
 
 A key the base holds fails its row however many occurrences the base holds, with its counts and why:
 
-- a call that does not resolve, or a bubble whose callback the walk cannot see, where code the range adds or alters, which the finding's own fixpoint holds, assigns a value to the place the call reads the value it calls through, or passes a value as an argument to a repository parameter that flows to that place;
+- a call that does not resolve, or a bubble whose callback the walk cannot see, where code the range adds or alters assigns a value to the place the call reads the value it calls through, or passes a value as an argument to a repository parameter that flows to that place: code the finding's own fixpoint holds, or, for a place of shared package state, code the test binary's fixpoint holds;
 
 - a call that does not resolve because one of its callees is a repository function whose body the walk cannot enter, which is a fault of the runner;
 
@@ -340,15 +349,19 @@ Otherwise the place is the variable, field or element whose address is taken, an
 An address-taken variable, field or element is a target of a pointer of its type, wherever the code takes the address: a store into it writes every target of such a pointer, and a store through such a pointer writes it.
 A parameter flows to the place where its function writes the parameter's value there, directly or through the locations the value reaches in two steps of that function's body, as `setRefused` stores its parameter into an `atomic.Pointer` that `knownRefused` reads.
 The finding's own fixpoint is the test's own for a test-keyed finding, and the binary's `TestMain` and initializer reach for a binary-keyed one.
+Shared package state, where another test or `TestMain` can leave a value, is every target of a pointer, since a read through a pointer names no target; an address-taken package-level variable of a package the binary links; and an address-taken field, and the elements and keys of a type, that the binary's package-level variables hold, through pointers, struct fields and containers, as a test's own fixpoint takes them from the binary's (see "The reach of a test").
+So a write through a pointer that code the range adds or alters makes, in any test of the binary or in its `TestMain` or initializers, fails the finding in each selected test of the binary whose fixpoint reads through a pointer of that type.
+Such a write fails a correct change too where the read it fails can only see another target; the run lists that failure as a finding like any other, for the reader of the result to decide.
 A changed candidate that no write routes fails by its count alone, since the fixpoint walks it.
-Code the range adds or alters is each function or method whose text the range adds or changes, and each function literal the range adds or changes.
+Code the range adds or alters is each function or method whose text the range adds or changes, each function literal the range adds or changes, and a package's variable initializers, which run as one body, where the range adds or changes the text of one of its package-level variable specifications.
+A function, a method or a specification matches an unused base declaration of the same name, a specification by its names, with identical text, and each base declaration matches once; so an altered specification makes the writes of its package's other specifications count too.
 A literal matches an unused base literal with identical text in the same enclosing declaration, a function or method or a package-level variable specification, and each base literal matches once; a literal that matches none is altered, so neither the literals' order nor a change elsewhere in their declaration alters one.
 
 The candidates of a call that does not resolve are what Rapid Type Analysis takes as its callees, and the fixpoint walks them as callees, so what they reach is keyed and counted like any other finding.
 A test-keyed finding's candidates come from the test's own fixpoint, the test-body reach with the binary's `TestMain` and initializer reach; a binary-keyed finding's from the `TestMain` and initializer reach alone.
 The candidates of a call through a method of an interface are that method of each runtime type of the reach that implements the interface (`types.Implements`).
 Those of a call through a function value the walk cannot see, and of a bubble's callback the walk cannot see, are the functions, method values and function literals of its signature that the reach uses as values, and such a bubble runs each of them.
-The binary's own fixpoint, which selects the tests, takes no candidates.
+The binary's own fixpoint, which the walks read, takes no candidates.
 A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or with the signature of a function that reaches `synctest.Test` or `synctest.Run`, and each of those gives the test its own fixpoint.
 
 A finding of no test, such as an incomplete inventory, a directory in no module, or a changed file whose functions cannot be told, fails its row whatever the base holds.
@@ -360,7 +373,7 @@ A key that does not fail is listed in its row's `preexisting` with its counts, s
 
 An occurrence already counted under its key adds nothing when a socket value, or a call path, reaches it by another route, and a new occurrence adds nothing while the range removes another occurrence of the same key, since a key fails only when the head's count of its occurrences is greater than the base's: the run accepts that limit.
 So does a store of a value into shared package state that already held it at the base.
-A write through a pointer of a function type that several pointer reads of one fixpoint share routes to each of those reads.
+A write through a pointer of a function type that several pointer reads of one test binary share routes to each of those reads.
 
 ## The notice-meaning capture
 
@@ -500,8 +513,8 @@ It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prin
 ## What it needs
 
 `roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
-It needs `go`, `git`, `tar` and `date` on `PATH`: `go` builds the inventory, runs `go list` in the head's modules, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`.
-A range that affects a test file needing the `odatrace` tag needs `jq` and `patch` too, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
+It needs `go`, `git`, `tar` and `date` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`.
+A head tree with a test file that needs the `odatrace` tag needs `jq` and `patch` too, since the selection lists that build, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
 It needs about half a gigabyte under `${TMPDIR:-/tmp}` for the head's tree.
 It starts no NATS, reads no database and reaches no deployed service.
 
