@@ -44,6 +44,11 @@ type Request struct {
 	// judged for.
 	Reader string
 	Who    model.Actor
+	// Viewer is the request's viewer as access.VisibilityArgument encodes it: an ask entry, and the
+	// counts the list reads, keep the asks of projects it sees (inboxsql.InboxListedAsks), and a
+	// thread entry, and the unread count, the threads of projects it sees or of none
+	// (inboxsql.ThreadVisible). A request with none sees no project.
+	Viewer []byte
 	// State is StateInbox or StateUnread. It narrows the thread and agent entries; every ask
 	// entry is kept.
 	State string

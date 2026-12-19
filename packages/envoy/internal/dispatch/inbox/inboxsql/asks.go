@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,17 +183,43 @@ func AskOpenOf(ask string) string {
 // again, as the Inbox read does.
 var AskReadFrom = AskRowFrom + AskedOfPersonJoins + LastReplyJoin
 
+// InboxOpenAsk is the part of the Inbox's filter (InboxListedAsks) that reads only the ask aliased
+// a and its issue i: an open ask, as its row and its node both say (AskOpenOf), on an open issue
+// where it has one. The Inbox number's count of the reader's waiting asks (package inbox) and the
+// recipients of a write (api/write_recipients.go) read it, so a condition added to it changes the
+// list, the number and the recipients alike.
+var InboxOpenAsk = AskOpenOf("a") + `
+		  and (i.key is null or i.closed_at is null)`
+
 // InboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
-// its own document ar (the joins of AskReadFrom): an open ask, as its row and its node both say
-// (AskOpenOf), on an open issue where it has one, of the project $1 names, or of any where $1 is
-// empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
-// its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
-// a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
-// resolved priority of null for want of a climb. The count reads take it as the filter of their one
-// statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
-var InboxListedAsks = AskOpenOf("a") + `
-		  and (i.key is null or i.closed_at is null)
-		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
+// its own document ar (the joins of AskReadFrom): an open ask on an open issue (InboxOpenAsk), of
+// the project project names, or of any where project is empty, which the viewer bound at viewer
+// sees (ProjectVisible). listInbox reads it twice, as its own filter and as the filter of
+// `subjects`, the issues its priority walk climbs from, so the walk climbs from the issue of every
+// ask the read can list: a change of which asks the Inbox lists moves the walk with it, and no
+// listed ask reads a resolved priority of null for want of a climb. The count reads take it as the
+// filter of their one statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the
+// asks this read lists, and GET /api/v2/me/inbox's ask half takes it with no project.
+func InboxListedAsks(project, viewer string) string {
+	return InboxOpenAsk + `
+		  and (` + project + ` = '' or coalesce(i.project_key, ar.project_key) = ` + project + `)
+		  and ` + ProjectVisible("coalesce(i.project_key, ar.project_key)", viewer)
+}
+
+// ProjectVisible passes a row of the project projectExpr names when the viewer bound at viewer
+// (access.VisibilityArgument) sees that project, and a row of no project when that viewer is open,
+// as access's rules let a viewer read (access.ProjectClause, access.OpenClause).
+func ProjectVisible(projectExpr, viewer string) string {
+	return `(` + access.ProjectClause(projectExpr, viewer) + ` or (` + projectExpr + ` is null and ` + access.OpenClause(viewer) + `))`
+}
+
+// ThreadVisible passes a thread row u (user_threads) of a project the viewer bound at viewer sees,
+// or of no project: the row is the reader's own, and a thread of no project is a conversation the
+// reader wrote in, which no project's access list governs. A thread of a project the reader
+// lost, or never saw, keeps no subject and no newest reply on their Inbox.
+func ThreadVisible(viewer string) string {
+	return `(u.project_key is null or ` + access.ProjectClause("u.project_key", viewer) + `)`
+}
 
 // AskThreadTypeOf is the type an ask's thread row carries (displaymodel.MyReplyRow.AskType) for the ask
 // aliased alias, by the rule the Inbox types the ask's own row with (rowType and isDecisionAsk in

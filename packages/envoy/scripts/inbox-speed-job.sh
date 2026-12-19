@@ -12,6 +12,13 @@
 # in PGPASSWORD (the clone's URL names no password). The seed database, inbox_seed, is kept as the
 # template of later runs; a run that finds it seeds nothing. Each run prints the seed's, each
 # clone's and the test's time.
+#
+# A scale-1 seed takes hours, so a seed can be kept as a pg_dump and restored in its place:
+#   INBOX_SEED_DUMP_OUT=<file>  after seeding, write the seed there (pg_dump, custom format)
+#   INBOX_SEED_DUMP=<file>      with no inbox_seed yet, restore it from that dump (pg_restore -j 6,
+#                               then ANALYZE) instead of seeding
+# The caller moves the file to and from storage (legion-remote-test.sh's rt-store, under the build
+# bucket). Measured at scale 1: SEED_DUMP_TIMES.
 set -euo pipefail
 
 scale=${1:?usage: inbox-speed-job.sh <0.001|1> [runs]}
@@ -36,9 +43,20 @@ seed_url="postgres://legion_test@127.0.0.1:$port/inbox_seed?sslmode=disable"
 if [ -z "$(sql "select 1 from pg_database where datname = 'inbox_seed'")" ]; then
   sql "create database inbox_seed owner legion_test"
   started=$(date +%s)
-  (cd "$root/packages/envoy" && go run ./cmd/dispatch-seed --database-url "$seed_url" \
-    --profile expert-press --scale "$scale" --inbox-reader "$reader")
-  echo "inbox-speed-job: seeded at scale $scale in $(($(date +%s) - started)) s"
+  if [ -n "${INBOX_SEED_DUMP:-}" ]; then
+    pg_restore --jobs=6 --no-owner --role=legion_test --dbname="$seed_url" "$INBOX_SEED_DUMP"
+    psql "$seed_url" -v ON_ERROR_STOP=1 -qc "analyze"
+    echo "inbox-speed-job: restored the seed from $INBOX_SEED_DUMP and analyzed it in $(($(date +%s) - started)) s"
+  else
+    (cd "$root/packages/envoy" && go run ./cmd/dispatch-seed --database-url "$seed_url" \
+      --profile expert-press --scale "$scale" --inbox-reader "$reader")
+    echo "inbox-speed-job: seeded at scale $scale in $(($(date +%s) - started)) s"
+    if [ -n "${INBOX_SEED_DUMP_OUT:-}" ]; then
+      started=$(date +%s)
+      pg_dump --format=custom --compress=zstd:3 --no-owner --file="$INBOX_SEED_DUMP_OUT" "$seed_url"
+      echo "inbox-speed-job: dumped the seed to $INBOX_SEED_DUMP_OUT in $(($(date +%s) - started)) s"
+    fi
+  fi
 fi
 
 for run in $(seq 1 "$runs"); do

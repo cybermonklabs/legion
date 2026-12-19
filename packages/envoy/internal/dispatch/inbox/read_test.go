@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -173,9 +174,16 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 					begins++
 				}
 			}
+			// The list's two shapes: the importer holds its connection before the ask statement ends
+			// and imports the snapshot (two begins, one import), or it holds none yet and the ask
+			// half reads the thread statement on the exporter's own transaction (no import; the
+			// importer's begin, where it was already sent, is cancelled by the drop). Either way
+			// two reads of one snapshot.
 			wantExports, wantImports, wantBegins := 1, 1, 2
 			if countsOnly {
 				wantExports, wantImports, wantBegins = 0, 0, 0
+			} else if imports == 0 && (begins == 1 || begins == 2) {
+				wantImports, wantBegins = 0, begins
 			}
 			if reads != 2 || exports != wantExports || imports != wantImports || begins != wantBegins {
 				t.Fatalf("counts only %t, trees %t: %d reads, %d exports, %d imports, %d repeatable-read begins; want 2, %d, %d, %d:\n%v",
@@ -186,6 +194,43 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestReadOnOneConnectionAnswersTheSharedPoolsPage reads the list on a pool of one connection,
+// which the exporter holds while the importer asks for a second: the ask half reads the thread
+// half itself on the exporter's transaction, and the page is the one the shared pool answers.
+// Before the importer could be dropped, the exporter's rollback ended its snapshot before the
+// import and the read failed with "invalid snapshot identifier".
+func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	single := storetest.SingleConnection(t, s.db).Pool
+	for _, r := range []inbox.Request{
+		request(alice, inbox.WaitingOnMe, inbox.StateInbox),
+		request(alice, inbox.WaitingOnAnyone, inbox.StateUnread),
+	} {
+		want, got := read(t, s.db.Pool, r), read(t, single, r)
+		if !reflect.DeepEqual(entryKeys(got), entryKeys(want)) || !reflect.DeepEqual(got.Counts, want.Counts) || got.Total != want.Total {
+			t.Fatalf("waiting on %q, %s: on one connection %v, counts %+v, total %d; on the shared pool %v, %+v, %d",
+				r.WaitingOn, r.State, entryKeys(got), got.Counts, got.Total, entryKeys(want), want.Counts, want.Total)
+		}
+	}
+}
+
+// entryKeys names each of page's entries by its kind and the id of its row, in the page's order.
+func entryKeys(page inbox.Page) []string {
+	keys := make([]string, 0, len(page.Entries))
+	for _, entry := range page.Entries {
+		switch entry.Kind {
+		case inbox.KindAsk:
+			keys = append(keys, "ask "+page.Asks[entry.Index].ID)
+		case inbox.KindThread:
+			keys = append(keys, "thread "+page.Threads[entry.Index].ThreadID)
+		default:
+			keys = append(keys, entry.Kind+" "+page.Agents[entry.Index].RootID)
+		}
+	}
+	return keys
 }
 
 func TestReadRowsAreTheReadersOwn(t *testing.T) {

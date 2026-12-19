@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,17 +67,41 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
 	}
 	var askPage, threadPage Page
-	err = beside(ctx, func(ctx context.Context) error {
+	// The importer may import the snapshot only while the exporter's transaction is open. The ask
+	// half waits for the import where the importer already holds its connection; where it holds
+	// none yet, the ask half reads the thread half itself on the exporter's transaction, the same
+	// snapshot, since waiting for a connection while it holds one could take every connection.
+	const (
+		importPending int32 = iota
+		importHeld
+		importDropped
+	)
+	var importState atomic.Int32
+	imported := make(chan struct{})
+	importerCtx, dropImporter := context.WithCancel(ctx)
+	defer dropImporter()
+	err = beside(importerCtx, func(ctx context.Context) error {
+		var signal sync.Once
+		done := func() { signal.Do(func() { close(imported) }) }
+		defer done()
 		importCtx, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			return err
 		}
 		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		if !importState.CompareAndSwap(importPending, importHeld) {
+			if err == nil {
+				endReadOnly(importCtx, importer)
+			}
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		if _, err := importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`); err != nil {
+		_, err = importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`)
+		done()
+		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
 		}
 		threadPage, err = readHalf(importCtx, importer, threads)
@@ -83,6 +109,14 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	}, func(context.Context) error {
 		var err error
 		askPage, err = readHalf(exportCtx, exporter, asks)
+		if importState.CompareAndSwap(importPending, importDropped) {
+			dropImporter()
+			if err == nil {
+				threadPage, err = readHalf(exportCtx, exporter, threads)
+			}
+		} else {
+			<-imported
+		}
 		endReadOnly(exportCtx, exporter)
 		return err
 	})
