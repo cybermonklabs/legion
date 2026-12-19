@@ -30,6 +30,9 @@ const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 /** How long a turn the thread's window holds undrawn may take to draw once it is scrolled into
  *  view: the window draws it on the scroll's next frame. */
 const WINDOWED_TURN_DRAW_MS = 5000;
+/** How long a drawn turn's pictures may take to load before the read takes the turn as it stands:
+ *  a picture whose bytes the page already holds loads within a frame or two of its draw. */
+const PICTURE_SETTLE_MS = 2000;
 
 /** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
@@ -1168,7 +1171,7 @@ export class ConversationPage {
     for (;;) {
       await this.#openFolds(thread, budget, expandTools, eventIds);
       const read = await thread.evaluate(
-        async (root, { drawMs, ms, openEvents, openTools }) => {
+        async (root, { drawMs, ms, openEvents, openTools, pictureMs }) => {
           const visibleText = (element: Element | null) =>
             element instanceof HTMLElement && element.getClientRects().length > 0
               ? element.innerText
@@ -1314,6 +1317,8 @@ export class ConversationPage {
             return promise;
           };
           const find = (key: string) => turns().find((turn) => turn.key === key);
+          // When the read first found each drawn turn's pictures, which it gives `pictureMs` to load.
+          const picturesSince = new Map<string, number>();
           const top = root.scrollTop;
           try {
             for (const key of order) {
@@ -1361,6 +1366,18 @@ export class ConversationPage {
                   }
                   const { event: eventClosed, all: closed } = closedFolds(id, node);
                   if (closed.length === 0) {
+                    // The window draws a picture again from its cached bytes each time it draws
+                    // the turn, and the picture loads a moment later: a reader sees it then.
+                    const settling =
+                      node.querySelector(
+                        '[data-slot="image-preview-loading"], [data-slot="image-generating"]'
+                      ) !== null;
+                    const since = picturesSince.get(drawnKey) ?? performance.now();
+                    picturesSince.set(drawnKey, since);
+                    if (settling && performance.now() - since < pictureMs) {
+                      opened = true;
+                      continue;
+                    }
                     rows.set(drawnKey, rowOf(node));
                     pending.delete(drawnKey);
                     continue;
@@ -1405,6 +1422,7 @@ export class ConversationPage {
           ms: budget.remaining(),
           openEvents: [...eventIds],
           openTools: expandTools,
+          pictureMs: PICTURE_SETTLE_MS,
         },
         { timeout: budget.remaining() }
       );
