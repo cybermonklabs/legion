@@ -55,11 +55,6 @@ const revokeBound = 10 * time.Second
 // revokeBound, and the control still fails.
 const revokeOpenBound = 3 * time.Second
 
-// revokeBrokerAfterOpen is when after its socket's open the broker token's revoke is sent: half a
-// second, so its answer comes well inside revokeOpenBound, and the row's time from the revoke to
-// the close keeps slack against its bound (the broker token's row says why).
-const revokeBrokerAfterOpen = 500 * time.Millisecond
-
 // revokeWriterEvery is how often the writer on A commits an event, so frames flow to B's sockets
 // while they are open.
 const revokeWriterEvery = 200 * time.Millisecond
@@ -465,16 +460,13 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			row.hold = time.Until(expires)
 		}
 		row.bound = row.hold + time.Second
-		// The revoke goes revokeBrokerAfterOpen after the socket's open, to be answered within
-		// revokeOpenBound, and the row's revocation time is when the broker answered it 200, before
-		// revokeAtTheBroker's confirming introspection, which a loaded runner can stretch past that
-		// bound. The verifier's kept answer began at the upgrade's introspection, just before the
-		// open, and B's checks run a second apart from the socket's start, so the check
-		// that first finds the answer ended comes up to a second after the hold: sent at once, the
-		// revoke would leave the row's time from it at the hold and that second, at its bound with
-		// no slack, and a loaded runner's few milliseconds of latency past it. Sent half a second
-		// on, the row reads about the hold and half a second, against the same bound.
-		testwait.Pause(revokeBrokerAfterOpen - time.Since(row.sockets["live socket"].opened))
+		// The revoke goes at once, and the row's revocation time is when the broker answered it
+		// 200, before revokeAtTheBroker's confirming introspection, which a loaded runner can
+		// stretch past revokeOpenBound. The verifier's kept answer began at the upgrade's
+		// introspection, before the open and so before the revoke. B's check wakes at the kept
+		// answer's end (whileCallerResolves) and waits for the broker at most CredentialCheck, so
+		// the socket closes within the hold and that second of the kept answer's start: inside the
+		// row's bound from the revoke by the time from that introspection to the broker's 200.
 		row.revoked = revokeAtTheBroker(t, rig, token)
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })
 		await(t, row)
