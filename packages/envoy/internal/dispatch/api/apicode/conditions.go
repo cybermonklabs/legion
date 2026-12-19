@@ -310,6 +310,26 @@ var (
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
 	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
+	// HeadApprovalInputInvalid is an approval of a head whose repository is no owner/name, whose
+	// number is below 1 or whose head is not 40 lowercase hexadecimal characters, or a read of the
+	// approvals of a pull request named so.
+	HeadApprovalInputInvalid = Condition{"head approval input invalid"}
+	// HeadApprovalCallerNotASession is an approval of a head under a credential that proves no
+	// session: the shared agent token, a personal token, a service-account token or a sign-in.
+	HeadApprovalCallerNotASession = Condition{"head approval under a credential that proves no session"}
+	// HeadApprovalWorkflowSession is an approval of a head by a session no person or role pod
+	// started: a job's token, a workflow's, a job pod's or a Google account's.
+	HeadApprovalWorkflowSession = Condition{"head approval by a job's session"}
+	// HeadApprovalPullRequestAbsent is an approval of a head of a pull request GitHub answers 404 or
+	// 410 for.
+	HeadApprovalPullRequestAbsent = Condition{"head approval of a pull request GitHub does not hold"}
+	// HeadApprovalHeadStale is an approval of a head that is not the pull request's current head.
+	HeadApprovalHeadStale = Condition{"head approval of a head that is not current"}
+	// HeadApprovalAuthorsUnknown is an approval of a head of a pull request that names no author
+	// session, or whose commits GitHub listed in part.
+	HeadApprovalAuthorsUnknown = Condition{"head approval of a pull request whose authors are unknown"}
+	// HeadApprovalFromAuthor is an approval of a head by one of the pull request's author sessions.
+	HeadApprovalFromAuthor = Condition{"head approval by an author session"}
 	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}

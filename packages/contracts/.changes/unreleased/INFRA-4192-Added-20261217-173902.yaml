@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch approve-head --repo <owner/name> --pr <number> --head <sha>` records this session's
+  approval of a pull request's current head (`dispatch_approve_head`), with the OpenAPI paths and
+  schemas of `POST` and `GET /api/v2/head-approvals` and `/api/v1/head-approvals`. A GitHub review
+  envelope's payload carries `author_type`, the account type of the review's author.
+time: 2026-12-17T17:39:02Z
+custom:
+  Issue: INFRA-4192

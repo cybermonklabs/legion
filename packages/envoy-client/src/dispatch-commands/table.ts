@@ -42,6 +42,7 @@ import {
   requestApprovalCommand,
 } from "./documents";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
+import { approveHeadCommand } from "./head-approvals";
 import {
   claimCommand,
   issueCommand,
@@ -221,6 +222,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_results: reading(resultsCommand),
   dispatch_deploy: acting(deployCommand),
   dispatch_deploys: acting(deploysCommand),
+  dispatch_approve_head: acting(approveHeadCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
   // `content` is the text `dispatch artifact` stores as a Markdown document, and `path` names the

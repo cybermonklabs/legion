@@ -209,7 +209,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
+		"PullRequestCommitMessages": true, "PullRequestCommits": true, "ScanCommitCheckRuns": true,
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,

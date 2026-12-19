@@ -395,6 +395,15 @@ export const WRITE_ROWS = {
       recorded_by: actor,
     }),
   }),
+  /** `approveHeadCommand` prints the approval Dispatch holds: its pull request, head, session and
+   *  id, and the whole answer under `--json`. */
+  approveHead: writeObject({
+    id: z.string(),
+    repo: z.string(),
+    number: z.number().int(),
+    head_sha: z.string(),
+    session: z.string(),
+  }),
   reviewArtifact: writeObject({
     version: z.number().int(),
     state: z.string(),

@@ -1158,6 +1158,10 @@ func githubPayload(event string, body map[string]any) string {
 			"title":       nestedString(body, "pull_request", "title"),
 			"parent_kind": "pr",
 			"author":      nestedString(body, "review", "user", "login"),
+			// GitHub's account type of the review's author: User for a person, Bot for an App. The
+			// merge window stores it beside the review, since only a person's approval counts as an
+			// approval of a head that no Legion issue owns.
+			"author_type": nestedString(body, "review", "user", "type"),
 			"url":         nestedString(body, "review", "html_url"),
 			"state":       nestedString(body, "review", "state"),
 			// Consumers order reviews by submitted_at, then review_id, rather than by delivery. The id

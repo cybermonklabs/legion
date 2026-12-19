@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor",
+      "description": "The actor that recorded it."
+    },
+    "created_at": {
+      "description": "When it was recorded.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "head_sha": {
+      "description": "The head the session approved, the pull request's head when it was recorded.",
+      "type": "string"
+    },
+    "id": {
+      "description": "The approval's id: a reader names it head_approvals:\u003cid\u003e.",
+      "type": "string"
+    },
+    "number": {
+      "description": "The pull request's number.",
+      "type": "integer"
+    },
+    "repo": {
+      "description": "The pull request's repository, owner/name in lower case.",
+      "type": "string"
+    },
+    "session": {
+      "description": "The session that approved it, the one its broker-issued token proved.",
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "id",
+    "repo",
+    "number",
+    "head_sha",
+    "session",
+    "actor",
+    "created_at"
+  ],
+  "type": "object"
+}

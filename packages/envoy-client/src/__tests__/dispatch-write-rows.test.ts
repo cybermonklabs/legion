@@ -180,6 +180,12 @@ const CASES: readonly WriteRowCase[] = [
       } as Parameters<DispatchClient["recordDeploy"]>[0]),
   },
   {
+    method: "approveHead",
+    route: "POST /api/v1/head-approvals",
+    call: (client) =>
+      client.approveHead({ repo: "acme/widgets", number: 7, head_sha: "c8".repeat(20) }),
+  },
+  {
     method: "reviewArtifact",
     route: "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
     call: (client) => client.reviewArtifact("doc-1", 2, { state: "approved" }),

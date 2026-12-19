@@ -102,6 +102,11 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/definitions",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
+	// dispatch_approve_head's approval of a pull request's head. goingToolRoutes gives it no row on
+	// purpose: only a session's own broker-issued token records one, every other credential is
+	// refused, and an approval stands for that session's review of a head. Keep it here; never give
+	// it a row.
+	"POST /api/v1/head-approvals",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
 	// turning it into a lens and its risks (spec requirement r-premortem-nodes), so the
 	// loop that proposes operations on the graph must never propose it, and goingToolRoutes gives

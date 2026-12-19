@@ -825,7 +825,9 @@ func TestTheDirectReadMarksOnlyThePullRequestGitHubRefused(t *testing.T) {
 }
 
 // A retained approval of a pull request that closed is read once: the direct read finds it closed,
-// which removes its reviews and its queue place, so the next pass does not read it again.
+// which removes its listed reviews and its queue place, so the next pass does not read it again.
+// The approval bob's review event wrote stays, at its event head, as every event's opinion does,
+// and counts for nothing: the read did not list bob.
 func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -843,13 +845,51 @@ func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 		}
 	}
 	var reviews int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 30`).Scan(&reviews); err != nil || reviews != 0 {
-		t.Fatalf("the merged #30 keeps %d reviews (%v), want none", reviews, err)
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 30 and not head_from_event`).Scan(&reviews); err != nil || reviews != 0 {
+		t.Fatalf("the merged #30 keeps %d reviews no event wrote (%v), want none", reviews, err)
+	}
+	var bob string
+	if err := r.pool.QueryRow(t.Context(), `select format('%s %s %s', commit_sha, write_access::text, write_access_read::text) from pull_request_reviews where repo = 'acme/widgets' and number = 30 and reviewer = 'bob'`).Scan(&bob); err != nil || bob != "head-30 false true" {
+		t.Fatalf("bob's event approval of the merged #30 = %q (%v), want head-30 false true: kept, and counting for nothing", bob, err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if fake.directReads != 1 {
 		t.Fatalf("two passes read the merged #30 directly %d times, want once", fake.directReads)
+	}
+}
+
+// A closed pull request whose event approval is a writer's, which the closed read confirms, still
+// leaves the retained set: the read records the head it answered closed at (closed_head), and a
+// pull request closed at its head is read directly no more, though its event approval stays.
+// Negative control: the first pass reads it once.
+func TestAClosedPullRequestWithAWritersEventApprovalLeavesTheRetainedSet(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"30","head_sha":"head-30","author":"alice","author_type":"User","review_id":"30","state":"approved","commit_id":"head-30","submitted_at":"2026-01-01T00:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	closed := windowTestPull(30, "main")
+	closed["state"] = "MERGED"
+	fake.mu.Lock()
+	fake.pulls, fake.direct[30] = nil, closed
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	fake.mu.Lock()
+	first := fake.directReads
+	fake.mu.Unlock()
+	if first != 1 {
+		t.Fatalf("the first pass read the merged #30 directly %d times, want once", first)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.directReads != 1 {
+		t.Fatalf("two passes read the merged #30 directly %d times, want once: a pull request closed at its head leaves the retained set", fake.directReads)
 	}
 }
 

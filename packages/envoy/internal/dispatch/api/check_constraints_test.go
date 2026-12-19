@@ -15,8 +15,11 @@ import (
 func TestTheCheckRowsAgreeWithResultCommitSHA(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	for _, check := range []string{"check_results_commit_sha_check", "spec_check_results_commit_sha_check", "deploys_commit_sha_check"} {
-		holdStringCheckRows(t, db, check, "commit_sha", resultCommitSHA.MatchString,
+	for _, check := range []struct{ name, column string }{
+		{"check_results_commit_sha_check", "commit_sha"}, {"spec_check_results_commit_sha_check", "commit_sha"},
+		{"deploys_commit_sha_check", "commit_sha"}, {"head_approvals_head_sha_check", "head_sha"},
+	} {
+		holdStringCheckRows(t, db, check.name, check.column, resultCommitSHA.MatchString,
 			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
 			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n")
 	}

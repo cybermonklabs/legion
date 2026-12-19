@@ -2834,6 +2834,30 @@ func TestGithubPayloadFields(t *testing.T) {
 			want: map[string]string{"review_id": "5325101010", "submitted_at": "2026-09-26T12:03:00Z"},
 		},
 		{
+			name:  "a review carries its author's account type, a person's",
+			event: "pull_request_review",
+			body: map[string]any{
+				"action":       "submitted",
+				"repository":   map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": 19, "head": map[string]any{"sha": "head-sha"}},
+				"review": map[string]any{"id": float64(5325101011), "state": "approved", "commit_id": "head-sha",
+					"submitted_at": "2026-09-26T12:03:00Z", "user": map[string]any{"login": "reviewer", "type": "User"}},
+			},
+			want: map[string]string{"author": "reviewer", "author_type": "User"},
+		},
+		{
+			name:  "a review carries its author's account type, an App's",
+			event: "pull_request_review",
+			body: map[string]any{
+				"action":       "submitted",
+				"repository":   map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": 19, "head": map[string]any{"sha": "head-sha"}},
+				"review": map[string]any{"id": float64(5325101012), "state": "approved", "commit_id": "head-sha",
+					"submitted_at": "2026-09-26T12:04:00Z", "user": map[string]any{"login": "reviewer-app[bot]", "type": "Bot"}},
+			},
+			want: map[string]string{"author": "reviewer-app[bot]", "author_type": "Bot"},
+		},
+		{
 			name:  "long comment body is capped and marked",
 			event: "issue_comment",
 			body: map[string]any{

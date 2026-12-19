@@ -2254,7 +2254,11 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	noPastAnswer := "; " + name + " holds no past answer"
 	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
+	refuseBeforeCaller := route.RefuseBeforeCaller
 	return func(w http.ResponseWriter, r *http.Request) {
+		if refuseBeforeCaller != nil && refuseBeforeCaller(w, r) {
+			return
+		}
 		r = s.resolvePersonalToken(r)
 		if introspection {
 			next(w, r)

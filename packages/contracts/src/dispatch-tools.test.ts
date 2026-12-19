@@ -319,6 +319,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_result",
       "dispatch_deploy",
       "dispatch_deploys",
+      "dispatch_approve_head",
       "dispatch_merge_bot_shadow",
       "dispatch_merge_bot_staging",
       "dispatch_results",

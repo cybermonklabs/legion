@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Dispatch records a session's approval of a pull request's head: `POST /api/v2/head-approvals`
+  (and `/api/v1/head-approvals`) takes the session from a broker-issued token alone, reads the pull
+  request from GitHub, and refuses another credential (`HEAD_APPROVAL_SESSION_REQUIRED`, a personal
+  token before its lookup), a workflow run's session or one of unknown origin
+  (`HEAD_APPROVAL_SESSION_ORIGIN`), a head that is not current (`HEAD_NOT_CURRENT`), an author
+  session (`HEAD_APPROVAL_BY_AUTHOR`) and a pull request whose authors it cannot know
+  (`HEAD_AUTHOR_UNKNOWN`). A new approval wakes the merge
+  window's evaluator. `GET /api/v2/head-approvals?repo=&number=` answers these approvals and the
+  GitHub reviews the merge window holds.
+  The merge window keeps the commit a review event carried, with the reviewer's account type: the
+  reconcile no longer deletes or rewrites a row a review event wrote, and changes only its write
+  access, matched by login and account type, and a dismissal. A non-writer's event approval stays,
+  counting for nothing, without leaving the pull request's reviews unread. A trigger takes the
+  event's provenance from an update of the row's commit or review by a writer that does not keep
+  it, as the release before writes them. The review event's payload carries `author_type`.
+time: 2026-12-17T17:39:02Z
+custom:
+  Issue: INFRA-4192

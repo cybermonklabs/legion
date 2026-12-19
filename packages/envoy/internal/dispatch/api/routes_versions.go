@@ -485,6 +485,13 @@ type routeRow struct {
 	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
 	// applies the credential's own limits inside its answer.
 	CallerIntrospection bool
+	// RefuseBeforeCaller, where set, decides from the request alone, its credential's form and its
+	// headers and never a read of the store, whether the route refuses it before anything resolves
+	// the caller: the limited-token gate runs it ahead of its personal token's lookup
+	// (refuseLimitedToken), and it writes the refusal and answers true, or answers false and the
+	// request goes on. POST /api/v2/head-approvals refuses every credential but a broker-issued one
+	// so (refuseHeadApprovalCredential); every other route leaves it nil.
+	RefuseBeforeCaller func(http.ResponseWriter, *http.Request) bool
 
 	// CLI lists the commands that call this operation, with the inputs that select and fill
 	// each command. Only /api/v2 publishes these bindings.

@@ -285,7 +285,15 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					after := databaseFingerprint(t, tour.database)
+					if request.As.Broker != nil {
+						// A broker caller's request spends its DPoP proof (dpop_proofs) as it is
+						// authenticated, before any route reads its query, as a read's does
+						// (read_classes.go): the route's own writes are the rest.
+						delete(before, "dpop_proofs")
+						delete(after, "dpop_proofs")
+					}
+					assertUnchanged(t, step.name()+" with an undeclared key", before, after)
 				}
 			})
 		}

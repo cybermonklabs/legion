@@ -970,6 +970,43 @@ A merge no longer closes the issue by itself: once the last pull request of the 
 its close merges, the issue moves to `verifying`, and [the close](#the-close) says what it waits
 for.
 
+### A pull request that no Legion issue owns
+
+A pull request that no Legion issue owns, such as one a person or a session outside Legion opens,
+has no tester, reviewer or architect. Beside its required checks, the approval it needs to merge is
+one that stands at its exact head SHA, from a session or a person other than its author; no Legion
+reviewer is required. Dispatch holds the two kinds of approval that count:
+
+- **A session's approval.** A session that wrote none of the pull request runs
+  `dispatch approve-head --repo <owner/name> --pr <number> --head <sha>`. Dispatch takes the session
+  from the session's own broker-issued credential and refuses the shared agent token. Only a
+  session a person or a role pod started approves (`HEAD_APPROVAL_SESSION_ORIGIN` otherwise): a
+  person's sign-in or machine login, a role pod's session, and the session of an account entry
+  that names no person and no project. Every job's token is refused, whether a workflow's, a job
+  pod's or a Google account's, and so are a Legion daemon's own token and a machine nobody signed
+  in on. Any other token of an entry that names a person and a project reads the same as a role
+  pod's, which the broker's answer does not tell apart, so it approves too. It reads the
+  pull request from GitHub and refuses a head that is not its current head
+  (`HEAD_NOT_CURRENT`). It refuses an author (`HEAD_APPROVAL_BY_AUTHOR`): each session that an
+  `Omp-Session` trailer of the pull request's commits names, and each session its body or its
+  Legion footer names. A task subagent records with its parent's session, so it counts as an
+  author when its parent does. Where no commit, body or footer names a session, where GitHub lists
+  only part of the pull request's commits (it lists at most 250), or where the commit list it
+  answers ends at another commit than the head it answered (a push between the two reads), Dispatch
+  cannot know the head's authors and refuses with `HEAD_AUTHOR_UNKNOWN`.
+- **A person's GitHub approving review.** It counts from an account of type `User` with write
+  access that is not the pull request's author, and only at the commit that its authenticated
+  review event carried: GitHub's own list of reviews moves a review's commit to the pull request's
+  current head, so Dispatch keeps the event's commit and never takes the list's. A review from an
+  App's account, a dismissed review and a review from an account without write access count for
+  nothing.
+
+An approval of an earlier head does not carry to a later one, so a push needs a new approval. A
+person's `CHANGES_REQUESTED` at the head still holds the pull request. Code-owner review still
+holds each path that the repository's `.github/CODEOWNERS` owns.
+`GET /api/v2/head-approvals?repo=<owner/name>&number=<number>` answers both kinds of approval
+Dispatch holds of one pull request.
+
 ## The close
 
 After its merge, the issue stands in `verifying`, with the Dispatch status `testing`.

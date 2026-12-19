@@ -118,6 +118,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   // A CI job's result of a check of the spec files (`dispatch result --project`).
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
+  { method: "POST", pattern: "/api/v1/head-approvals", commands: ["approve-head"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
   // The reasoning nodes: a lens, its findings and risks, a constraint, a node's pointers, its
   // state and its settle, and a pre-mortem document's conversion into a lens.
