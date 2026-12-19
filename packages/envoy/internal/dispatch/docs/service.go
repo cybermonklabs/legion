@@ -1351,7 +1351,7 @@ func New(deps Deps) *Service {
 	// A frame whose apply leaves part of it past the store - a guarded insert not yet judged, or
 	// a deletion parked in the ordinary pending queue - is answered 0, so the page keeps its rows:
 	// a landing can still refuse a guarded part, and a 1 would delete a row whose edit the room
-	// has not applied (INFRA-9179 R1, R2). Once the part lands the room asks the frame's sender
+	// has not applied. Once the part lands the room asks the frame's sender
 	// for its state again, and that state's 1 deletes the rows; a refused part gets the refusal
 	// (parked_resync.go).
 	srv.AnswerParkedNotApplied = true

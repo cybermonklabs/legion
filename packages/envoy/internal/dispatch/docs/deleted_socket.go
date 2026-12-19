@@ -99,7 +99,7 @@ func readDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64
 // restore that cleared the mark would leave nothing else to refuse it by. A count at the row's, or
 // above it, is the count of a page that read the document after the delete. An earlier page is held
 // to earlierDeletes, the count refuseEarlierPage read before the document's issue, which is 0 while
-// the capability check is on; one that carries a count, as an F0 page does, is held to it too.
+// the capability check is on; an earlier page that carries a count is held to it too.
 //
 // The room. A resident room instance that loaded at a lower count than the row's, or that has
 // dropped an update the gate refused and not closed yet, holds what its browsers typed while the

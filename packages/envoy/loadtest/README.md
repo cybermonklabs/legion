@@ -3774,7 +3774,7 @@ prepares the insert is not timed.
 
 ### Store wait parts
 
-Only for a build that serves `dispatch_rooms.hold_ms` (the store hold of dispatch://INFRA-9179):
+Only for a build that serves `dispatch_rooms.hold_ms`, Dispatch's store hold:
 each part of a browser update's wait for its store, as the window's difference of five
 histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000, 5,000 and
 10,000 ms. Each cell is p50 / p95 / p99, each the upper bound of the bucket it falls in
@@ -3790,14 +3790,14 @@ histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000
 
 ### Hold check
 
-c-hold-delay's judgments (dispatch://INFRA-9179, verification), for each step with editors.
+The store hold's delivery judgments, for each step with editors.
 Three floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
 editors sent under 90% of their target rate (every judgment), judgment 2 under 1,000 paired
 markers, and judgment 3 with no store wait measured. Under a floor, a judgment that would pass is
 `UNKNOWN`, naming the floor, and one that fails on what was measured is `FAIL`; a step short of
 the rate ends its `FAIL` cells with the share sent. A judgment with nothing measured is
-`UNKNOWN`. Which step each judgment binds at is the check's (10x for 1 and 2, 5x for 3), not the
-table's.
+`UNKNOWN`. Which step each judgment binds at is the measurement's (10x for 1 and 2, 5x for 3), not
+the table's.
 
 | Column | Judgment | Source |
 | --- | --- | --- |

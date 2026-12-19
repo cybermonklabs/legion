@@ -1226,9 +1226,9 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
   }
 });
 
-// The fresh copy a page of this build opens after 4410 (verification c-fresh-copy, S1 variant: the
-// delete and restore are the test hook's mark and clear; s2-browser-tests runs it at S2 with a
-// real delete and restore). The page's own socket sends nothing while
+// The fresh copy a page of this build opens after 4410. The test hook's mark and clear stand in for
+// a delete and a restore, since this build serves no delete that marks. The page's own socket sends
+// nothing while
 // `window.__dispatchHoldSocketSends` holds it, so text F is a saved row and not stored.
 // SLOW(>=2s): the page types F, the document is deleted and restored while the page's read of the
 // text is held, and what Postgres holds is watched, then read again from a room it loads.

@@ -11,7 +11,7 @@ import (
 // The resync of a frame answered 0. Dispatch runs ygo with Server.AnswerParkedNotApplied, so a
 // page's frame whose apply leaves part of it past the document's store - a guarded insert whose
 // predecessor the room lacks, not yet judged, or a deletion parked in the ordinary pending queue -
-// is answered 0, and the page keeps its row (INFRA-9179 R1, R2): a 1 would delete a row whose edit
+// is answered 0, and the page keeps its row: a 1 would delete a row whose edit
 // the room has not applied, and whose guarded part a landing can still refuse. The page sends
 // nothing again by itself while its socket stays open, so once those parts become applied - a
 // landing judges the guarded part applied, or the struct a parked deletion waits for integrates -

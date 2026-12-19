@@ -118,9 +118,10 @@ export interface ConnectionCallbacks {
    * (`ArtifactText.delete_count`), sent with every socket this connection opens, so the server
    * refuses a socket whose count is below the document's: the document was deleted after this
    * page read it, and what the page holds of it, or kept of it in IndexedDB, is not the
-   * document's to store. `undefined` when that answer carried none, a server of the build
-   * before; the socket then sends none, and a server of S1 or later holds it to a count of 0, so
-   * it closes it with 4410 (`DOCUMENT_DELETED_CLOSE_CODE`) once the document has been deleted.
+   * document's to store. `undefined` when that answer carried none, as a server that reads no
+   * count answers; the socket then sends none, and a server that reads the count holds it to a
+   * count of 0, so it closes it with 4410 (`DOCUMENT_DELETED_CLOSE_CODE`) once the document has
+   * been deleted.
    */
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
