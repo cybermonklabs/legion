@@ -656,7 +656,7 @@ func scopedEventPage(events page[model.Event]) page[scopedEvent] {
 // carries that post's text, by the id its `id` names: an ask's state events (askEventKinds), an
 // ask's rewrite events (ask.rewriting, ask.rewrite_failed), whose payload carries the ask's text
 // under rewrite.original (model.AskRewriteEventPayload), and the events of a comment or a message
-// that carry its body (postBodyEventKinds). The rewrite events are not in askEventKinds, since a
+// that carry its body (refs.EventPostKinds). The rewrite events are not in askEventKinds, since a
 // read adds an ask's fields to its state events alone (attachAskEventFields). A delete and a
 // receipt carry no text of their post, and no other event is of one.
 var eventSourceKinds = func() map[string]string {
@@ -667,7 +667,7 @@ var eventSourceKinds = func() map[string]string {
 	for kind := range askEventKinds {
 		kinds[kind] = string(refs.ItemAsk)
 	}
-	for kind, item := range postBodyEventKinds {
+	for kind, item := range refs.EventPostKinds {
 		kinds[kind] = string(item)
 	}
 	return kinds

@@ -1683,13 +1683,13 @@ func (at scopedTextAt) identify(object map[string]any) (string, string) {
 }
 
 // scopedEventText is the text an event object is about: a comment's or a message's event whose
-// payload carries the post's own text (postBodyEventKinds), or an ask.* event whose payload
+// payload carries the post's own text (refs.EventPostKinds), or an ask.* event whose payload
 // carries the ask's question, by payload.id.
 func scopedEventText(event map[string]any) (string, string) {
 	eventType, _ := event["type"].(string)
 	payload, _ := event["payload"].(map[string]any)
 	id, _ := payload["id"].(string)
-	if kind, ok := postBodyEventKinds[eventType]; ok {
+	if kind, ok := refs.EventPostKinds[eventType]; ok {
 		return string(kind), id
 	}
 	if _, asks := payload["question"].(string); asks && strings.HasPrefix(eventType, "ask.") {
