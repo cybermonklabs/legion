@@ -205,8 +205,8 @@ gate_jobs() {
 }
 
 # Each run's record, or `read: false` where its download or its jobs read failed: such a run may
-# have tested, so the approval reads it as unknown and starts nothing, while the gate reads the
-# head's other runs as before and that one as undecided.
+# have tested, or test now, so the approval waits for it or starts nothing, and a hold's end counts
+# it as testing while it runs (gate.py unread_going); the head's other runs are read as before.
 others='[]'
 while IFS=$'\t' read -r id attempt status conclusion; do
   [ -n "$id" ] || continue

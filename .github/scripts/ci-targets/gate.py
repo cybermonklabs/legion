@@ -141,8 +141,9 @@ def read_head_runs(path):
     its conclusion (`verdicts`); and each other run of ci.yaml at the head with its status, its gate
     decision, null where the gate job its current attempt carries recorded none, for a run that
     ended cancelled with no record how its gate and targets jobs ended and how many test jobs
-    started, else null, and `read`, false where that record or those jobs could not be read: the
-    gate reads such a run as undecided, and an approval starts nothing (`runs`). Unread as a whole,
+    started, else null, and `read`, false where that record or those jobs could not be read: such
+    a run may test, so an approval waits for it or starts nothing, and a hold's end that would test
+    counts it as testing while it runs (`unread_going`) (`runs`). Unread as a whole,
     it holds nothing and says so (`unread`): the gate then counts no pass and no run, and a hold
     fails the plain ci-ok, since a pass it could not read may stand at the head."""
     runs = read_json(path, "the head's other runs")
@@ -177,14 +178,27 @@ def standing_pass(head_runs):
     return None
 
 
+def held_cutoff(head_runs):
+    """The id of the head's newest run that decided `held`, 0 where none did. That run cancelled
+    each older run of its head (cancel-runs.sh), and a cancelled run reads in_progress for minutes
+    while its ci-ok waits for a runner, so an older run tests nothing more and its verdict will fail."""
+    return max((run["id"] for run in head_runs["runs"] if run["decision"] == "held"), default=0)
+
+
 def live_tests(head_runs):
-    """The head's other runs that decided `test` and that no later hold cancelled, newest first. A
-    run that decided `held` cancels each older run of its head (cancel-runs.sh), and a cancelled
-    run reads in_progress for minutes while its ci-ok waits for a runner, so a test run older than
-    the head's newest held run tests nothing more and its verdict will fail."""
-    held = max((run["id"] for run in head_runs["runs"] if run["decision"] == "held"), default=0)
+    """The head's other runs that decided `test` and that no later hold cancelled (held_cutoff),
+    newest first."""
+    held = held_cutoff(head_runs)
     return sorted((run for run in head_runs["runs"] if run["decision"] == "test" and run["id"] > held),
                   key=lambda run: run["id"], reverse=True)
+
+
+def unread_going(head_runs):
+    """The ids of the head's other runs that have not ended, whose record could not be read, and
+    that no later hold cancelled (held_cutoff), newest first: each may test the head now."""
+    held = held_cutoff(head_runs)
+    return sorted((run["id"] for run in head_runs["runs"]
+                   if not run["read"] and run["status"] != "completed" and run["id"] > held), reverse=True)
 
 
 # The decisions of a run whose plain ci-ok can still pass: it tests, or it re-posts the head's
@@ -251,6 +265,14 @@ def decide_run(kind, event_head, draft, state, head_runs):
         return ("unapproved", NOT_TESTED["unapproved"], head, None, f"not tested: {head} needs an approving review. A "
                 "pull request's CI runs its test jobs once an approving review stands on it (GitHub's review decision "
                 f"reads {state['review_decision'] or 'none'} now); the approval re-runs this run, which then tests the head")
+    # At the hold's end, a run of the head that has not ended and whose record could not be read
+    # may test it now: this run starts no second test.
+    going = unread_going(head_runs) if kind == "held-label" else []
+    if going:
+        return ("testing-now", f"ci-ok (run {going[0]} may test this head)", head, going[0],
+                f"run {going[0]} of {head} has not ended and its record could not be read, so it may test {head} "
+                f"now, and this run starts no second test of it; where run {going[0]} tests nothing, re-run this run "
+                "once it ends")
     return ("test", CHECK, head, None, f"{head} is the pull request's head, an approving review stands, and no hold does")
 
 

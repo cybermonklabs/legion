@@ -155,10 +155,20 @@ class Decide(unittest.TestCase):
          "unapproved", NOT_TESTED["unapproved"], None),
         ("the hold's end where the head's runs could not be read", event("unlabeled", HELD), state(), UNREAD,
          "test", "ci-ok", None),
-        # A run whose record could not be read counts as undecided, as before: one failed read does
-        # not make the hold's end test a head another run tested.
+        # A run whose record could not be read: an ended one is read by its verdict, so one failed
+        # read does not make the hold's end test a head another run tested.
         ("the hold's end where one run's record could not be read", event("unlabeled", HELD), state(),
          head_runs([(7, "success")], (7, "completed", None, None, False)), "tested-before", "ci-ok", 7),
+        # One that has not ended may test the head now, so the hold's end starts no second test run.
+        ("the hold's end beside a running run whose record could not be read", event("unlabeled", HELD), state(),
+         head_runs((), (8, "in_progress", None, None, False)), "testing-now", "ci-ok (run 8 may test this head)", 8),
+        ("the hold's end beside an ended run whose record could not be read", event("unlabeled", HELD), state(),
+         head_runs((), (8, "completed", None, None, False)), "test", "ci-ok", None),
+        ("the hold's end beside a running run it could not read, older than the hold", event("unlabeled", HELD),
+         state(), head_runs((), (8, "in_progress", None, None, False), (9, "completed", "held")), "test", "ci-ok", None),
+        ("the hold's end beside a running run it could not read, with no approval", event("unlabeled", HELD),
+         state(review="REVIEW_REQUIRED"), head_runs((), (8, "in_progress", None, None, False)), "unapproved",
+         NOT_TESTED["unapproved"], None),
         ("the hold's end at an older head", event("unlabeled", HELD), state(head=NEW_HEAD),
          head_runs([(7, "success")]), "stale", "ci-ok", None),
     ]
@@ -324,6 +334,16 @@ class Decide(unittest.TestCase):
                  "the hold's end beside a run that tests nothing"),
                 ('if run["decision"] == "test" and run["id"] > held)', 'if run["decision"] == "test")',
                  "the hold's end at a head whose test run the hold cancelled"),
+                # The rule before #10635: a running run whose record could not be read is undecided.
+                ('    going = unread_going(head_runs) if kind == "held-label" else []', "    going = []",
+                 "the hold's end beside a running run whose record could not be read"),
+                ('if not run["read"] and run["status"] != "completed" and run["id"] > held)',
+                 'if not run["read"] and run["id"] > held)', "the hold's end beside an ended run whose record could not be read"),
+                ('if not run["read"] and run["status"] != "completed" and run["id"] > held)',
+                 'if not run["read"] and run["status"] != "completed")',
+                 "the hold's end beside a running run it could not read, older than the hold"),
+                ('if not run["read"] and run["status"] != "completed" and run["id"] > held)',
+                 'if run["status"] != "completed" and run["id"] > held)', "the hold's end beside a run that tests nothing"),
                 ('        return ("test", CHECK, event_head, None, f"the pull request\'s state could not be read',
                  '        return ("held", CHECK, event_head, None, f"the pull request\'s state could not be read',
                  "a state that could not be read")):
@@ -377,6 +397,9 @@ class Approved(unittest.TestCase):
         # A run whose record or jobs could not be read may have tested: the job fails, to be re-run.
         ("a run whose record could not be read", state(),
          head_runs((), (5, "completed", "unapproved"), (6, "completed", None, None, False)), "fail", None),
+        # One that has not ended may test now: the approval waits for it.
+        ("a running run whose record could not be read", state(),
+         head_runs((), (5, "completed", "unapproved"), (6, "in_progress", None, None, False)), "wait", 6),
     ]
 
     def answers(self, program=GATE):
@@ -723,6 +746,21 @@ class Scripts(unittest.TestCase):
         decision, record, cancelled = self.gate_step(307, H2, H2, runs + [(307, H2, "in_progress")], labels=[HELD],
                                                      action="labeled", label=HELD, checks=[(305, "success")])
         self.assertEqual((decision, record["check"], record["run"], cancelled), ("held", "ci-ok", 305, [306]))
+
+    def test_the_hold_end_counts_a_running_run_it_cannot_read_as_testing(self):
+        # The hold's end (run 302, unlabeled) beside run 301 of the same head, which has not ended:
+        # where the download of 301's record fails, 301 may test the head now, so 302 decides
+        # testing-now and starts no second test run; it cancels nothing.
+        runs = [(301, EVENT_HEAD, "in_progress"), (302, EVENT_HEAD, "in_progress")]
+        (self.fake / "fail-download-301").write_text("gh: HTTP 502: Bad Gateway\n")
+        decision, record, cancelled = self.gate_step(302, EVENT_HEAD, EVENT_HEAD, runs, action="unlabeled", label=HELD)
+        self.assertEqual((decision, record["check"], record["run"], cancelled),
+                         ("testing-now", "ci-ok (run 301 may test this head)", 301, []))
+        lines = dict(line.split("=", 1) for line in (self.dir / "output").read_text().splitlines())
+        self.assertEqual(lines["tests"], "none")
+        # The control: run 301 read, with no record yet, is undecided as before, and the hold's end tests.
+        (self.fake / "fail-download-301").unlink()
+        self.assertEqual(self.gate_step(302, EVENT_HEAD, EVENT_HEAD, runs, action="unlabeled", label=HELD)[0], "test")
 
     def test_a_graphql_failure_tests_in_full_and_cancels_nothing(self):
         runs = [(101, self.H1, "in_progress"), (102, EVENT_HEAD, "in_progress")]
