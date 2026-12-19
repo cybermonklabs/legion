@@ -13,6 +13,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -64,12 +65,13 @@ type postCase struct {
 	written bool
 }
 
-// postedReading is what a postCase's run did: its exit, the report it writes, the stand-in's calls
-// in order and the comment's body.
+// postedReading is what a postCase's run did: its exit, the report it writes, as lines and as its
+// bytes, the stand-in's calls in order and the comment's body.
 type postedReading struct {
 	status int
 	err    error
 	output string
+	lines  []string
 	report []byte
 	calls  [][]string
 	body   string
@@ -118,7 +120,7 @@ func postReport(t *testing.T, c postCase) postedReading {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := postedReading{output: filepath.Join(dir, "report.txt"), report: []byte(strings.Join(lines, "\n") + "\n")}
+	p := postedReading{output: filepath.Join(dir, "report.txt"), lines: lines, report: []byte(strings.Join(lines, "\n") + "\n")}
 	t.Setenv("DISPATCH_ARTIFACTS", "[]")
 	if c.held != nil {
 		t.Setenv("DISPATCH_ARTIFACTS", c.held(p.report))
@@ -215,32 +217,6 @@ func countRows(text string, prefixes ...string) map[string]int {
 	return counts
 }
 
-// The comment is held to Dispatch's bounds as Dispatch cuts a body: at the starts of the blocks
-// its markdown parse reads, so a fence or a list holding empty lines, an indented list and an
-// indented code block are one block each, and a heading and the paragraph right under it are two;
-// and, for a body it cannot parse, at every line of only blanks.
-func TestCommentBlocksAreTheBlocksDispatchCuts(t *testing.T) {
-	t.Parallel()
-	body := "# Heading\nLead paragraph.\n\n```text\na\n\nb\n```\n\n  - parent\n    - child\n\n  - sibling\n\nThen.\n\n    code\n\n    more code\n\n" +
-		"| a | b |\n| --- | --- |\n| 1 | 2 |\n"
-	texts := func(blocks []markdownBlock) []string {
-		var got []string
-		for _, b := range blocks {
-			got = append(got, body[b.from:b.to])
-		}
-		return got
-	}
-	blocks, parsed := blockStarts(body)
-	want := []string{"# Heading", "Lead paragraph.", "```text\na\n\nb\n```", "  - parent\n    - child\n\n  - sibling", "Then.", "    code\n\n    more code", "| a | b |\n| --- | --- |\n| 1 | 2 |"}
-	if got := texts(blocks); !parsed || fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
-		t.Errorf("blocks at their starts %q (%t), want %q", got, parsed, want)
-	}
-	body = "a\r\n \t\r\nb\n\n\nc"
-	if got, want := texts(blankLineBlocks(body)), []string{"a", "b", "c"}; fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
-		t.Errorf("blocks at blank lines %q, want %q", got, want)
-	}
-}
-
 func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	p := postReport(t, postCase{report: sevenDayReport()})
@@ -256,12 +232,15 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := dispatchbody.Check(p.body); err != nil {
+		t.Errorf("Dispatch refuses the comment: %v", err)
+	}
 	units := 0
 	for i, block := range strings.Split(strings.TrimSuffix(p.body, "\n"), "\n\n") {
 		n := len(utf16.Encode([]rune(block)))
 		units += n
-		if n > commentBlockUnits {
-			t.Errorf("the comment's block %d is %d UTF-16 units, past Dispatch's %d", i+1, n, commentBlockUnits)
+		if n > dispatchbody.BlockUnits {
+			t.Errorf("the comment's block %d is %d UTF-16 units, past Dispatch's %d", i+1, n, dispatchbody.BlockUnits)
 		}
 	}
 	if units > commentUnitsCeiling {
@@ -315,51 +294,113 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 	}
 }
 
-func TestReadingReportRefusesABlockPastTheBoundAndPostsNothing(t *testing.T) {
+// The command posts the comment Dispatch takes and refuses, before it writes or uploads anything,
+// the one Dispatch refuses, with Dispatch's own refusal: each case is decided by dispatchbody.Check
+// over the comment the command builds, and refused says which way Dispatch decides it.
+func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
+	paragraphs := make([]string, 0, 2*dispatchbody.ItemBlocks)
+	for range dispatchbody.ItemBlocks {
+		paragraphs = append(paragraphs, "p", "")
+	}
+	headings := []string{"```", strings.Repeat("a", 17000), "", strings.Repeat("b", 17000), "```"}
+	for range 16400 {
+		headings = append(headings, "", "# h")
+	}
 	for _, c := range []struct {
-		name   string
-		report []string
-		want   string
+		name    string
+		report  []string
+		refused bool
 	}{
 		// A rune count would take 16,001 characters outside the Basic Multilingual Plane, which
 		// Dispatch counts as two units each, and a byte count would refuse 32,000 two-byte ones.
-		{"32,002 units in 16,001 characters", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("𝄞", 16001)},
-			`the comment's block 4, cut at its block starts, under "## Queue at the window's end", opening "` + strings.Repeat("𝄞", 60) + `…", is 32002 UTF-16 units, past Dispatch's 32000-unit block bound; nothing is posted`},
-		{"32,000 units in 64,000 bytes", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("é", 32000)}, ""},
-		// Dispatch keeps a fence whole across its empty lines: "body block 3 (code_block) is
-		// 8014 characters over the 32000-character block limit (40014/32000)".
-		{"a fence of 40,014 units", []string{"# Report", "", "```text", strings.Repeat("a", 20000), "", strings.Repeat("b", 20000), "```"},
-			"the comment's block 3, cut at its block starts, under \"# Report\", opening \"```text\", is 40014 UTF-16 units, past Dispatch's 32000-unit block bound; nothing is posted"},
+		{"32,002 units in 16,001 characters", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("𝄞", 16001)}, true},
+		{"32,000 units in 64,000 bytes", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("é", 32000)}, false},
+		// Dispatch keeps a fence whole across its empty lines.
+		{"a fence of 40,014 units", []string{"# Report", "", "```text", strings.Repeat("a", 20000), "", strings.Repeat("b", 20000), "```"}, true},
+		// Dispatch's own block parsers keep a typed block and a footnote definition whole across
+		// their empty lines too, where goldmark's stock ones read two paragraphs or code.
+		{"a callout of 34,043 units", []string{"# Report", "", `:::callout{kind="note" title="note"}`, strings.Repeat("a", 17000), "", strings.Repeat("b", 17000), ":::"}, true},
+		{"a footnote definition of 34,012 units", []string{"# Report", "", "See [^1].", "", "[^1]: " + strings.Repeat("a", 17000), "", "    " + strings.Repeat("b", 17000)}, true},
+		// Past 65,536 elements Dispatch reads no markdown and cuts at blank lines, so the fence of
+		// 34,010 units stands as two pieces under the bound, and Dispatch takes the comment.
+		{"a fence of 34,010 units among 16,400 headings", headings, false},
+		{"more blocks than Dispatch takes", paragraphs, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := postReport(t, postCase{report: c.report})
-			if c.want == "" {
-				if p.status != 0 || p.err != nil || len(p.calls) != 3 || !strings.Contains(p.body, c.report[len(c.report)-1]) {
-					t.Fatalf("status %d, error %v, calls %q: a block at the bound is not posted whole", p.status, p.err, p.calls)
+			body, err := buildComment(p.lines, postedRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dispatch := dispatchbody.Check(body)
+			if (dispatch != nil) != c.refused {
+				t.Fatalf("Dispatch decides the comment with %v, want refused %t", dispatch, c.refused)
+			}
+			if dispatch == nil {
+				if p.status != 0 || p.err != nil || len(p.calls) != 3 || p.body != body {
+					t.Fatalf("status %d, error %v, calls %d: the comment Dispatch takes is not posted as built", p.status, p.err, len(p.calls))
 				}
 				return
 			}
-			if p.status != 1 || p.err == nil || p.err.Error() != c.want {
-				t.Fatalf("status %d, error %v; want 1 and %q", p.status, p.err, c.want)
+			if want := "Dispatch refuses the comment: " + dispatch.Error() + "; nothing is posted"; p.status != 1 || p.err == nil || p.err.Error() != want {
+				t.Fatalf("status %d, error %v; want 1 and %q", p.status, p.err, want)
 			}
 			postedNothing(t, p)
 		})
 	}
 }
 
-func TestReadingReportRefusesMoreBlocksThanDispatchTakes(t *testing.T) {
+// A heading with a paragraph right under it is two blocks to Dispatch, so a comment that holds
+// them is taken however long the paragraph is up to the bound, though no blank line parts them.
+func TestAcceptCommentTakesWhatDispatchTakes(t *testing.T) {
+	t.Parallel()
+	body := "The whole report.\n\n# Heading\n" + strings.Repeat("a", 32000) + "\n"
+	if dispatch, got := dispatchbody.Check(body), acceptComment(body); dispatch != nil || got != nil {
+		t.Fatalf("Dispatch decides %v and the command %v, want both to take the comment", dispatch, got)
+	}
+}
+
+// A list whose first item is empty is one list to Dispatch over the ordered list under it, so the
+// comment keeps one list, cut to its first 100 items, and names the items the report's one list
+// holds: 151 for 150 children, 101 for 100.
+func TestReadingReportCutsAListWithAnEmptyFirstItemAsOneList(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
-	report := make([]string, 0, 2*commentBlocks)
-	for range commentBlocks {
-		report = append(report, "p", "")
+	for _, children := range []int{150, 100} {
+		t.Run(fmt.Sprintf("%d children", children), func(t *testing.T) {
+			report := []string{"# Report", "", "-"}
+			for i := range children {
+				report = append(report, fmt.Sprintf("  1. child %d", i))
+			}
+			p := postReport(t, postCase{report: report})
+			if p.status != 0 || p.err != nil {
+				t.Fatalf("status %d, error %v", p.status, p.err)
+			}
+			// Each list Dispatch reads in body, as the number of items it reads in each.
+			lists := func(body string) []int {
+				blocks, err := dispatchbody.Blocks(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var items []int
+				for _, block := range blocks {
+					if block.Type == "bullet_list" || block.Type == "ordered_list" {
+						items = append(items, len(block.Items))
+					}
+				}
+				return items
+			}
+			// The report's own concurrent changes are a second list, after this one.
+			inReport, inComment := lists(string(p.report)), lists(p.body)
+			if fmt.Sprint(inReport) != fmt.Sprint([]int{children + 1, concurrents}) || fmt.Sprint(inComment) != fmt.Sprint([]int{commentRows, commentRows}) {
+				t.Fatalf("lists of %v items in the report and %v in the comment, want [%d %d] cut to [%d %d]", inReport, inComment, children+1, concurrents, commentRows, commentRows)
+			}
+			note := fmt.Sprintf("\n  1. child %d\n\nThis list shows the first %d of its %d items; the report holds them all: %s.\n", commentRows-2, commentRows, children+1, postedRef)
+			if !strings.Contains(p.body, note) {
+				t.Errorf("the comment holds %q, want its list's last kept item and the note %q", p.body, note)
+			}
+		})
 	}
-	p := postReport(t, postCase{report: report})
-	if p.status != 1 || p.err == nil || !strings.HasPrefix(p.err.Error(), "the comment cut at its block starts is ") ||
-		!strings.HasSuffix(p.err.Error(), " blocks, past Dispatch's 32768-block bound; nothing is posted") {
-		t.Fatalf("status %d, error %v; want 1 and the block count refused", p.status, p.err)
-	}
-	postedNothing(t, p)
 }
 
 // A list whose items stand two columns in is a list, and the cap counts its items at every depth.

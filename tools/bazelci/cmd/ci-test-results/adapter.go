@@ -17,13 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
-	extast "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/text"
+	"github.com/sjawhar/envoy/dispatchbody"
 )
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
@@ -255,148 +250,45 @@ func qualificationLabel(s readingSummary) string {
 	return ""
 }
 
-// commentBlockUnits is the most UTF-16 units Dispatch takes in one block of a comment's body (a
-// paragraph, a list, a table, a heading). It refuses a comment with a longer block, as it refused a
-// seven-day reading's whole report: "CAP_EXCEEDED: body block 34 (text) is 184711 characters over
-// the 32000-character block limit (216711/32000)".
-const commentBlockUnits = 32000
-
-// commentBlocks is the most blocks Dispatch takes in one comment's body. It refuses more: "body
-// is 2 blocks over the 32768-block limit (32770/32768)".
-const commentBlocks = 32768
-
 // commentRows is how many rows of a table, and how many items of a list (at any depth), the
 // comment carries; the attached report holds them all. Dispatch reads a body that weighs more than
-// 65,536 elements as no markdown and cuts it at its blank lines into "(text)" blocks, as in that
-// refusal: it weighed the report at 91,393 elements, 76,870 of them in its table of 1,670 rows.
-// Cut to 100 rows, that report's comment is 77,411 units, weighs 12,390 elements by Dispatch's own
-// count, and its longest block is 15,877 units.
+// 65,536 elements as no markdown and cuts it at its blank lines into "(text)" blocks, each held to
+// 32,000 units, which made it refuse a seven-day reading's whole report as one comment: "body block
+// 34 (text) is 184711 characters over the 32000-character block limit (216711/32000)". It weighed
+// that report at 91,393 elements, 76,870 of them in its table of 1,670 rows. Cut to 100 rows, that
+// report's comment is 77,411 units, weighs 12,390 elements by Dispatch's own count, and its longest
+// block is 15,877 units.
 const commentRows = 100
 
-// What makes a line a heading, and --post-issue an issue key.
-var (
-	heading      = regexp.MustCompile(`^#{1,6} `)
-	postIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
-)
+// postIssueKey is what an issue key --post-issue names looks like.
+var postIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 
-// commonMark reads a body's blocks as Dispatch's own parser (internal/dispatch/pmdoc) reads those a
-// reading's report holds: goldmark v1.8.6, the version Dispatch builds with, with its CommonMark
-// block parsers and GFM tables. Dispatch's typed directives, footnotes and front matter are not
-// read here; a reading's report writes none of them.
-var commonMark = goldmark.New(goldmark.WithExtensions(extension.Table))
-
-// markdownBlock is one top-level block of a body, body[from:to], and the node goldmark read it as:
-// nil for a block cut at blank lines.
-type markdownBlock struct {
-	from, to int
-	node     ast.Node
-}
-
-// blockStarts cuts body as Dispatch's itemblocks.Split cuts a body it parses: each top-level block
-// from the start of the line where goldmark opened it (a paragraph where its first line's text
-// starts) to the next block's line, less the blanks and line ends that close it. It reports false
-// where a start is unknown or out of order or a block holds no text, where Split cuts at blank
-// lines instead.
-func blockStarts(body string) ([]markdownBlock, bool) {
-	var blocks []markdownBlock
-	for n := commonMark.Parser().Parse(text.NewReader([]byte(body))).FirstChild(); n != nil; n = n.NextSibling() {
-		start := n.Pos()
-		if _, paragraph := n.(*ast.Paragraph); paragraph || start < 0 {
-			if n.Lines().Len() == 0 {
-				return nil, false
-			}
-			start = n.Lines().At(0).Start
-		}
-		start = strings.LastIndexAny(body[:start], "\r\n") + 1
-		if k := len(blocks); k > 0 && start <= blocks[k-1].from {
-			return nil, false
-		}
-		blocks = append(blocks, markdownBlock{from: start, node: n})
-	}
-	for i := range blocks {
-		end := len(body)
-		if i+1 < len(blocks) {
-			end = blocks[i+1].from
-		}
-		blocks[i].to = blocks[i].from + len(strings.TrimRight(body[blocks[i].from:end], " \t\r\n"))
-		if blocks[i].to == blocks[i].from {
-			return nil, false
-		}
-	}
-	return blocks, true
-}
-
-// blankLineBlocks cuts body as itemblocks.Split cuts a body Dispatch cannot parse, one past its
-// element bound among them: at each line of only spaces and tabs.
-func blankLineBlocks(body string) []markdownBlock {
-	var blocks []markdownBlock
-	from, to := -1, 0
-	for start := 0; start < len(body); {
-		end := strings.IndexAny(body[start:], "\r\n")
-		if end < 0 {
-			end = len(body)
-		} else {
-			end += start
-		}
-		if strings.Trim(body[start:end], " \t") == "" {
-			if from >= 0 {
-				blocks = append(blocks, markdownBlock{from: from, to: to})
-			}
-			from = -1
-		} else {
-			if from < 0 {
-				from = start
-			}
-			to = end
-		}
-		start = end + 1
-		if end+1 < len(body) && body[end] == '\r' && body[end+1] == '\n' {
-			start++
-		}
-	}
-	if from >= 0 {
-		blocks = append(blocks, markdownBlock{from: from, to: to})
-	}
-	return blocks
-}
-
-// cutBlock is report[from:end], a block goldmark read as node, as the comment carries it: whole,
-// or, for a table or a list of more than commentRows rows or items, cut at the line of its first
-// row or item past them, then a line that says how many it shows of how many the report holds and
-// links the report at ref. Either keeps the report's lines as they are, less the blank ones that
-// end the block.
-func cutBlock(report string, from, end int, node ast.Node, ref string) []string {
-	var starts []int
+// cutBlock is report[from:end], which Dispatch reads as block, as the comment carries it: whole,
+// or, for a table or a list of more than commentRows rows or items as Dispatch counts them, cut at
+// the line where its first row or item past them starts, then a line that says how many it shows of
+// how many Dispatch reads in it and links the report at ref. Either keeps the report's lines as
+// they are, less the blank ones that end the block, so a cut keeps no part of a line, and where
+// items share a line it shows fewer than commentRows.
+func cutBlock(report string, from, end int, block dispatchbody.Block, ref string) []string {
 	what := ""
-	switch node.(type) {
-	case *extast.Table:
+	switch block.Type {
+	case "table":
 		what = "table shows the first %d of its %d rows"
-		for row := node.FirstChild(); row != nil; row = row.NextSibling() {
-			if _, ok := row.(*extast.TableRow); ok {
-				starts = append(starts, row.Pos())
-			}
-		}
-	case *ast.List:
+	case "bullet_list", "ordered_list":
 		what = "list shows the first %d of its %d items"
-		_ = ast.Walk(node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-			if _, ok := n.(*ast.ListItem); ok && entering {
-				starts = append(starts, n.Pos())
-			}
-			return ast.WalkContinue, nil
-		})
 	}
-	if len(starts) <= commentRows || starts[commentRows] < 0 {
+	if what == "" || len(block.Items) <= commentRows {
 		return []string{untilLastLine(report[from:end])}
 	}
-	cut := strings.LastIndexAny(report[:starts[commentRows]], "\r\n") + 1
+	cut := block.Items[commentRows]
 	shown := 0
-	for _, s := range starts {
-		if s >= 0 && s < cut {
+	for _, at := range block.Items {
+		if at < cut {
 			shown++
 		}
 	}
 	return []string{untilLastLine(report[from:cut]),
-		fmt.Sprintf("This "+what+"; the report holds them all: %s.", shown, len(starts), ref)}
+		fmt.Sprintf("This "+what+"; the report holds them all: %s.", shown, len(block.Items), ref)}
 }
 
 // untilLastLine is s less the blank lines that end it, its last line that is not blank kept whole.
@@ -408,75 +300,45 @@ func untilLastLine(s string) string {
 	return s
 }
 
-// utf16Units is s's length as Dispatch counts it, in UTF-16 code units.
-func utf16Units(s string) int {
-	n := 0
-	for _, r := range s {
-		n += utf16.RuneLen(r)
-	}
-	return n
-}
-
-// checkComment refuses body where Dispatch would refuse it for its blocks: more than commentBlocks
-// of them, or one past commentBlockUnits. Dispatch cuts a body it parses at its block starts, and
-// one it cannot parse, as one past its element bound, at its blank lines, so body is held to both.
-func checkComment(body string) error {
-	starts, parsed := blockStarts(body)
-	cuts := []struct {
-		name   string
-		blocks []markdownBlock
-	}{{"block starts", starts}, {"blank lines", blankLineBlocks(body)}}
-	if !parsed {
-		cuts = cuts[1:]
-	}
-	for _, cut := range cuts {
-		if n := len(cut.blocks); n > commentBlocks {
-			return fmt.Errorf("the comment cut at its %s is %d blocks, past Dispatch's %d-block bound; nothing is posted", cut.name, n, commentBlocks)
-		}
-		under := "the report's start"
-		for i, b := range cut.blocks {
-			block := body[b.from:b.to]
-			for _, l := range strings.Split(block, "\n") {
-				if heading.MatchString(l) {
-					under = fmt.Sprintf("%q", l)
-				}
-			}
-			if units := utf16Units(block); units > commentBlockUnits {
-				first, _, _ := strings.Cut(block, "\n")
-				opening := []rune(first)
-				if len(opening) > 60 {
-					opening = append(opening[:60], '…')
-				}
-				return fmt.Errorf("the comment's block %d, cut at its %s, under %s, opening %q, is %d UTF-16 units, past Dispatch's %d-unit block bound; nothing is posted", i+1, cut.name, under, string(opening), units, commentBlockUnits)
-			}
-		}
-	}
-	return nil
-}
-
-// readingComment is the comment that stands for a reading's report on the consumer's issue: a line
-// that links the whole report at ref, then the report's blocks, each table and list longer than
-// commentRows cut by cutBlock. It refuses a comment checkComment refuses, so nothing Dispatch would
-// refuse for its blocks is ever posted.
-func readingComment(report []string, ref string) (string, error) {
+// buildComment is the comment that stands for a reading's report on the consumer's issue: a line
+// that links the whole report at ref, then the report's blocks as Dispatch's parse reads them
+// (dispatchbody.Blocks), each table and list longer than commentRows cut by cutBlock.
+func buildComment(report []string, ref string) (string, error) {
 	whole := strings.Join(report, "\n")
-	blocks, parsed := blockStarts(whole)
-	if !parsed {
-		blocks = blankLineBlocks(whole)
+	blocks, err := dispatchbody.Blocks(whole)
+	if err != nil {
+		return "", fmt.Errorf("Dispatch's parse of the report: %w; nothing is posted", err)
 	}
 	parts := []string{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". Each table and list cut below says how many rows the report holds."}
-	for i, b := range blocks {
-		from, end := b.from, len(whole)
+	for i, block := range blocks {
+		from, end := block.From, len(whole)
 		if i == 0 {
 			from = 0
 		}
 		if i+1 < len(blocks) {
-			end = blocks[i+1].from
+			end = blocks[i+1].From
 		}
-		parts = append(parts, cutBlock(whole, from, end, b.node, ref)...)
+		parts = append(parts, cutBlock(whole, from, end, block, ref)...)
 	}
-	body := strings.Join(parts, "\n\n") + "\n"
-	if err := checkComment(body); err != nil {
+	return strings.Join(parts, "\n\n") + "\n", nil
+}
+
+// acceptComment refuses body with Dispatch's own refusal of it (dispatchbody.Check), which names
+// the block it refuses and its size, so the command posts nothing Dispatch would refuse.
+func acceptComment(body string) error {
+	if err := dispatchbody.Check(body); err != nil {
+		return fmt.Errorf("Dispatch refuses the comment: %w; nothing is posted", err)
+	}
+	return nil
+}
+
+// readingComment is buildComment's comment, once acceptComment accepts it.
+func readingComment(report []string, ref string) (string, error) {
+	body, err := buildComment(report, ref)
+	if err != nil {
+		return "", err
+	}
+	if err := acceptComment(body); err != nil {
 		return "", err
 	}
 	return body, nil

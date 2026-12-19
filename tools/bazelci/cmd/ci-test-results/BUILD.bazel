@@ -29,15 +29,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/ci-test-results",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/programfile",
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
         "@com_github_bazelbuild_buildtools//build",
-        "@com_github_yuin_goldmark//:goldmark",
-        "@com_github_yuin_goldmark//ast",
-        "@com_github_yuin_goldmark//extension",
-        "@com_github_yuin_goldmark//extension/ast",
-        "@com_github_yuin_goldmark//text",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -66,6 +62,7 @@ go_test(
     # The reader converts each test.log with `go tool test2json`.
     tools = ["go"],  # keep
     deps = [
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/testexec",
         "//tools/bazelci/bep",
     ],
