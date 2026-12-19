@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,9 +156,10 @@ const (
 // statement's table locks when it parses it and keeps them to the end of the transaction. So a
 // write stopped at one step may already hold those two modes on the tables of its later statements
 // without having run them. No writer's lock conflicts with either mode - only a `lock table` or a
-// schema change does - so neither can make a writer wait, and the order that can is the rows'
-// (rowsLocked). A stronger mode is taken only by a statement that asks for it, and held before
-// its step it still fails.
+// schema change does, and no hold takes one while the write runs: each gate's trigger is made and
+// committed before the run starts (holdTableWrites) - so neither can make a writer wait, and the
+// order that can is the rows' (rowsLocked). A stronger mode is taken only by a statement that asks
+// for it, and held before its step it still fails.
 func parseTimeMode(mode string) bool {
 	return mode == rowShareMode || mode == rowExclusiveMode
 }
@@ -214,7 +216,7 @@ type storeWriterRun struct {
 	// made is the one session or person node the run writes: the author's, the session the
 	// delivery reached, or the session a follow records. No write before the run has recorded it,
 	// so its row is new, and a new row is what an upsert waits on another transaction for. It is
-	// the zero node for a path whose nodes are a document's blocks, which are held by their table.
+	// the zero node for a path whose nodes are a document's blocks, held at their table's writes.
 	made graphstore.Node
 	// answered is the comment a reply answers, and empty for every other path.
 	answered string
@@ -288,9 +290,9 @@ const (
 // appends the tuples that event caused (graphstore.QueueCaused) and, in one statement, the
 // author's node and the authored_by tuple under that event (graphstore.QueueAuthored). The
 // comment's id is drawn inside its own transaction, so no other transaction can hold its node, its
-// row or its tuples before they exist: those steps are held as the tables they are written to.
-// Each run's author is a person no write has recorded, so the author's node is new and is held as
-// its row.
+// row or its tuples before they exist: those steps are held at their tables' writes
+// (holdTableWrites). Each run's author is a person no write has recorded, so the author's node is
+// new and is held as its row.
 func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) storeWriter {
 	return storeWriter{
 		name: name,
@@ -298,16 +300,16 @@ func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) stor
 			owner,
 			{
 				name: "the comment's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the comment's row", order: projectionStep, names: "the comment's node",
-				hold: holdTableWrites("comments"), at: commentInsertStatement,
+				hold: holdTableWrites(r, "comments"), at: commentInsertStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 			authorNodeStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -335,16 +337,16 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the reply's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the reply's row", order: projectionStep, names: "the reply's node",
-				hold: holdTableWrites("comments"), at: commentInsertStatement,
+				hold: holdTableWrites(r, "comments"), at: commentInsertStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 			authorNodeStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -476,26 +478,26 @@ func (r *storeWriterRig) messageDeliverySettle() storeWriter {
 // the run's interaction node and its author's node in one statement and appends their tuples, in
 // one batch of their own (graphstore.Write), and then writes the going_requests row that projects
 // the node. It appends no event. The run's uuid is drawn inside its own transaction, so no other
-// transaction can hold its node, its tuples or its row before they exist: each step is held as
-// the table it is written to. Each run's asker is a person no write has recorded, so both nodes
-// are new.
+// transaction can hold its node, its tuples or its row before they exist: each step is held at
+// the writes of the table it is written to (holdTableWrites). Each run's asker is a person no
+// write has recorded, so both nodes are new.
 func (r *storeWriterRig) goingRecord() storeWriter {
 	return storeWriter{
 		name: "recordGoingRequest",
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the run's tuples", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
 				name: "the run's row", order: projectionStep, names: "the run's interaction node",
-				hold: holdTableWrites("going_requests"), at: goingRequestInsertStatement,
+				hold: holdTableWrites(r, "going_requests"), at: goingRequestInsertStatement,
 				takes: []tableLock{{"going_requests", rowExclusiveMode}},
 			},
 		},
@@ -544,12 +546,12 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 			},
 			{
 				name: "the frame's value", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: frameValueStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: frameValueStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
 				name: "the frame's row", order: projectionStep, names: "the run's interaction node",
-				hold: holdTableWrites("going_events"), at: goingEventInsertStatement,
+				hold: holdTableWrites(r, "going_events"), at: goingEventInsertStatement,
 				takes: []tableLock{{"going_events", rowExclusiveMode}},
 			},
 		},
@@ -581,8 +583,9 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 // row, the tuple append - so the frame's row is the one of them a hold can stop it at. The node
 // the frame looks for is no row, so the first step is held as graph_nodes in exclusive mode, the
 // one level that waits on that table lock; the run's row is held `for update`; the node write and
-// the tuple append are held as their tables, since their rows are new, and so is the frame's row.
-// The asker is a person no write has recorded, so both nodes the frame writes are new.
+// the tuple append are held at their tables' writes, since their rows are new, and so is the
+// frame's row. The asker is a person no write has recorded, so both nodes the frame writes are
+// new.
 func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 	return storeWriter{
 		name: "appendGoingEvent of a run with no node",
@@ -607,17 +610,17 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 			},
 			{
 				name: "the run's interaction node and its author's", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the run's tuples", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
 				name: "the frame's row", order: projectionStep, names: "the run's interaction node and its author's",
-				hold: holdTableWrites("going_events"), at: goingEventInsertStatement,
+				hold: holdTableWrites(r, "going_events"), at: goingEventInsertStatement,
 				takes: []tableLock{{"going_events", rowExclusiveMode}},
 			},
 		},
@@ -657,10 +660,9 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 // state tuple (keptCauseMoveStatement); then it deletes the run's going_requests row, whose foreign
 // key cascades inside that statement to the run's going_events rows. It appends no event. The node,
 // the run's row and its frame exist before the run starts, so the node is held as its row at the
-// level the sweep takes it, the node's write and the state tuple as their tables - the batch parses
-// its statements before it runs them - and the run's row and its frame's row `for update`, the
-// level the delete and its cascade take. Each run is recorded, given one frame and dated an hour
-// and a minute back.
+// level the sweep takes it, the node's write and the state tuple at their tables' writes, and the
+// run's row and its frame's row `for update`, the level the delete and its cascade take. Each run
+// is recorded, given one frame and dated an hour and a minute back.
 func (r *storeWriterRig) goingRunGone() storeWriter {
 	return storeWriter{
 		name: "goRunGone",
@@ -675,12 +677,12 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 			},
 			{
 				name: "the run's interaction node, written gone", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the node's state tuple", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: keptCauseMoveStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: keptCauseMoveStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
@@ -736,7 +738,7 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 // (graphstore.QueueNodes, planned by graphstore.PlanChangedForRun), appends issue.updated, and
 // appends what the node states under that event with the node's changed_by_run to the run
 // (graphstore.QueueCaused over graphstore.LatestEvent). The issue's node exists from its create,
-// so the node step is held as the table it is written to, and the row's update as its table too.
+// so the node step is held at its table's writes, and so is the row's update.
 // Each run is a run of its own, its window moved an hour ahead, by a person no write has recorded,
 // and sets labels no run has set, so every run changes the issue.
 //
@@ -748,7 +750,7 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 // or without a run, and not the project of its event, which an issue's event does not name
 // (projectKeyShare).
 func (r *storeWriterRig) issuePatchForRun() storeWriter {
-	event := eventAppendStep()
+	event := r.eventAppendStep()
 	event.takes = append(event.takes, tableLock{"projects", rowShareMode})
 	return storeWriter{
 		name: "patchIssue under a run",
@@ -756,16 +758,16 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the issue's row", order: projectionStep,
-				hold: holdTableWrites("issues"), at: patchRowStatement,
+				hold: holdTableWrites(r, "issues"), at: patchRowStatement,
 				takes: []tableLock{{"issues", rowExclusiveMode}},
 			},
 			{
 				name: "the issue's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			event,
-			tupleAppendStep(),
+			r.tupleAppendStep(),
 		},
 		projectKeyShare: true,
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -794,7 +796,7 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 // (graphstore.QueueNodes, planned by graphstore.PlanChangedForRun), appends ask.edited, and then
 // appends what the node states under that event with the node's changed_by_run to the run
 // (graphstore.QueueCaused over graphstore.LatestEvent). The ask's node exists from its create, so
-// the node step is held as the table it is written to, and the row's update as its table too.
+// the node step is held at its table's writes, and so is the row's update.
 // Each run edits an ask of its own, opened for it, to words no run has written, under a run of its
 // own, its window moved an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) askEditForRun() storeWriter {
@@ -804,16 +806,16 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the ask's words", order: projectionStep,
-				hold: holdTableWrites("asks"), at: askWordsStatement,
+				hold: holdTableWrites(r, "asks"), at: askWordsStatement,
 				takes: []tableLock{{"asks", rowExclusiveMode}},
 			},
 			{
 				name: "the ask's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := createIssueAsk(t, r.handler, r.issue, r.fresh("Which words do the lock steps hold"))
@@ -842,10 +844,10 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 // updates the comment's row, writes its blocks, then the comment's node (graphstore.QueueNodes,
 // planned by graphstore.PlanChangedForRun), appends comment.edited, and then appends what the node
 // states under that event with the node's changed_by_run to the run (graphstore.QueueCaused over
-// graphstore.LatestEvent). The comment's node exists from its create, so the node step is held as
-// the table it is written to, and the row's update as its table too. Each run edits a comment of
-// its own, written for it, to words no run has written, under a run of its own, its window moved
-// an hour ahead, by a person no write has recorded.
+// graphstore.LatestEvent). The comment's node exists from its create, so the node step is held at
+// its table's writes, and so is the row's update. Each run edits a comment of its own, written for
+// it, to words no run has written, under a run of its own, its window moved an hour ahead, by a
+// person no write has recorded.
 func (r *storeWriterRig) commentEditForRun() storeWriter {
 	return storeWriter{
 		name: "editComment under a run",
@@ -853,16 +855,16 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the comment's words", order: projectionStep,
-				hold: holdTableWrites("comments"), at: commentWordsStatement,
+				hold: holdTableWrites(r, "comments"), at: commentWordsStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
 			{
 				name: "the comment's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockcommenter")
@@ -897,10 +899,10 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 // blocks, then the message's node (graphstore.QueueNodes, planned by
 // graphstore.PlanChangedForRun), appends message.edited, and then appends what the node states
 // under that event with the node's changed_by_run to the run (graphstore.QueueCaused over
-// graphstore.LatestEvent). The message's node exists from its create, so the node step is held as
-// the table it is written to, and the row's update as its table too. Each run edits a message of
-// its own, written for it, to words no run has written, under a run of its own, its window moved
-// an hour ahead, by a person no write has recorded.
+// graphstore.LatestEvent). The message's node exists from its create, so the node step is held at
+// its table's writes, and so is the row's update. Each run edits a message of its own, written for
+// it, to words no run has written, under a run of its own, its window moved an hour ahead, by a
+// person no write has recorded.
 func (r *storeWriterRig) messageEditForRun() storeWriter {
 	return storeWriter{
 		name: "editMessage under a run",
@@ -908,16 +910,16 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the message's words", order: projectionStep,
-				hold: holdTableWrites("messages"), at: messageWordsStatement,
+				hold: holdTableWrites(r, "messages"), at: messageWordsStatement,
 				takes: []tableLock{{"messages", rowExclusiveMode}},
 			},
 			{
 				name: "the message's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockmessager")
@@ -949,7 +951,7 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 // (graphstore.QueueNodes, planned by graphstore.PlanChangedForRun), appends comment.deleted, and
 // then appends what the node states under that event with the node's changed_by_run to the run
 // (graphstore.QueueCaused over graphstore.LatestEvent). The comment's node exists from its create,
-// so the node step is held as the table it is written to, and the row's clear as its table too.
+// so the node step is held at its table's writes, and so is the row's clear.
 // Each run deletes a comment of its own, written for it, under a run of its own, its window moved
 // an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) commentDeleteForRun() storeWriter {
@@ -959,16 +961,16 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the comment's clear", order: projectionStep,
-				hold: holdTableWrites("comments"), at: commentClearStatement,
+				hold: holdTableWrites(r, "comments"), at: commentClearStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
 			{
 				name: "the comment's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockdeleter")
@@ -1002,9 +1004,9 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 // writes the message's node (graphstore.QueueNodes, planned by graphstore.PlanChangedForRun),
 // appends message.deleted, and then appends what the node states under that event with the node's
 // changed_by_run to the run (graphstore.QueueCaused over graphstore.LatestEvent). The message's
-// node exists from its create, so the node step is held as the table it is written to, and the
-// row's clear as its table too. Each run deletes a message of its own, written for it, under a
-// run of its own, its window moved an hour ahead, by a person no write has recorded.
+// node exists from its create, so the node step is held at its table's writes, and so is the
+// row's clear. Each run deletes a message of its own, written for it, under a run of its own, its
+// window moved an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 	return storeWriter{
 		name: "deleteMessage under a run",
@@ -1012,16 +1014,16 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the message's clear", order: projectionStep,
-				hold: holdTableWrites("messages"), at: messageClearStatement,
+				hold: holdTableWrites(r, "messages"), at: messageClearStatement,
 				takes: []tableLock{{"messages", rowExclusiveMode}},
 			},
 			{
 				name: "the message's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockunsender")
@@ -1052,8 +1054,8 @@ func (r *storeWriterRig) askFollow() storeWriter {
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			followNodeStep("the follower's node"),
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-follower")
@@ -1088,8 +1090,8 @@ func (r *storeWriterRig) askCreate() storeWriter {
 				hold: holdNewNode, at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-asker")
@@ -1119,8 +1121,8 @@ func (r *storeWriterRig) approvalRetry() storeWriter {
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			followNodeStep("the requester's node"),
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-requester")
@@ -1154,7 +1156,7 @@ func (r *storeWriterRig) approvalFollowerRetry() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the tuple append", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 		},
@@ -1189,7 +1191,7 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 		name: "renewApprovalAsk handing the request back",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
-			eventAppendStep(),
+			r.eventAppendStep(),
 			{
 				name: "the requester's node", order: nodeStep, caused: true,
 				hold: holdNewNode, at: followStatement,
@@ -1225,7 +1227,7 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 // before the fence: the fence row's foreign key names the document's row, whose node comes before
 // it, and the fence orders the document's block statement alone. The document is new, so no
 // transaction can hold its node, its row, its fence row or its block rows before the upload writes
-// them, and each of those steps is held as the table it writes. The block nodes are the second
+// them, and each of those steps is held at its table's writes. The block nodes are the second
 // write of graph_nodes, so they are held by the node of the block the run's document names
 // (heldBlockNodesStep). Its artifacts row names the issue's project, so the upload holds that
 // project's row `for key share` (projectKeyShare). Its controls are the document's node written
@@ -1236,12 +1238,12 @@ func (r *storeWriterRig) documentUpload() storeWriter {
 	return storeWriter{
 		name: "storeArtifact creating a document", projectKeyShare: true,
 		steps: append(append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
-			newFenceStep(),
-			heldBlockNodesStep(),
-			blockRowsStep(),
-			eventAppendStep(),
-			blockTuplesStep(),
+			r.objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
+			r.newFenceStep(),
+			r.heldBlockNodesStep(),
+			r.blockRowsStep(),
+			r.eventAppendStep(),
+			r.blockTuplesStep(),
 		),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			name := r.fresh("Lock steps upload")
@@ -1262,8 +1264,8 @@ func (r *storeWriterRig) documentUpload() storeWriter {
 // block index stated under that event (graphstore.QueueCaused). It takes the document's owner lock,
 // applies the edit to the live document, writes the version, whose insert takes the document's
 // fence row, and indexes the version as an upload does. The fence row is there from the
-// document's first version, so it is held as a row; the new paragraph's node and row are held as
-// their tables.
+// document's first version, so it is held as a row; the new paragraph's node and row are held at
+// their tables' writes.
 func (r *storeWriterRig) documentEdit() storeWriter {
 	return storeWriter{
 		name: "commitArtifactVersionEvent after an edit",
@@ -1277,10 +1279,10 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 				at:    versionStatement,
 				takes: []tableLock{{"document_block_versions", rowExclusiveMode}},
 			},
-			blockNodesStep(),
-			blockRowsStep(),
-			eventAppendStep(),
-			blockTuplesStep(),
+			r.blockNodesStep(),
+			r.blockRowsStep(),
+			r.eventAppendStep(),
+			r.blockTuplesStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			paragraph := r.fresh("A paragraph the lock steps edit adds, number")
@@ -1312,24 +1314,24 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 			ownerLockStep(store.ProjectOwner(r.project)),
 			{
 				name: nodes, order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the issue's row", order: projectionStep, names: nodes,
-				hold: holdTableWrites("issues"), at: "insert into issues (",
+				hold: holdTableWrites(r, "issues"), at: "insert into issues (",
 				takes: []tableLock{{"issues", rowExclusiveMode}},
 			},
 			{
 				name: "the spec's row", order: projectionStep, names: nodes,
-				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
+				hold: holdTableWrites(r, "artifacts"), at: "insert into artifacts (",
 				takes: []tableLock{{"artifacts", rowExclusiveMode}},
 			},
-			newFenceStep(),
-			heldBlockNodesStep(),
-			blockRowsStep(),
-			eventAppendStep(),
-			blockTuplesStep(),
+			r.newFenceStep(),
+			r.heldBlockNodesStep(),
+			r.blockRowsStep(),
+			r.eventAppendStep(),
+			r.blockTuplesStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			title := r.fresh("The lock steps of a created issue")
@@ -1358,7 +1360,7 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 func (r *storeWriterRig) settleSteps() []storeStep {
 	return []storeStep{
 		ownerLockStep(store.IssueOwner(r.issue)),
-		eventAppendStep(),
+		r.eventAppendStep(),
 		{
 			name: "the session's node", order: nodeStep, caused: true,
 			hold: holdNewNode, at: armsStatement,
@@ -1385,24 +1387,24 @@ func ownerLockStep(owner store.Owner) storeStep {
 }
 
 // eventAppendStep is the event's append: the lock of its owner's row, which the write phase takes
-// for the event, then its own insert, whose row nobody can hold before it exists: the events table
-// is held instead.
-func eventAppendStep() storeStep {
+// for the event, then its own insert, whose row nobody can hold before it exists: the events
+// table's writes are held instead.
+func (r *storeWriterRig) eventAppendStep() storeStep {
 	return storeStep{
 		name: "the event", order: eventStep,
-		hold: holdTableWrites("events"), at: eventAppendStatement,
+		hold: holdTableWrites(r, "events"), at: eventAppendStatement,
 		takes: []tableLock{{"events", rowExclusiveMode}},
 	}
 }
 
 // tupleAppendStep is caused's append of the tuples the event caused: the node's base attributes
-// and any relation it holds, about a node whose id the path drew, so the table is held. Before it,
-// caused moves the node onto the event (graphstore.QueueCaused), an update of the node row the path has
-// held since its node step, which takes no lock the path does not already hold.
-func tupleAppendStep() storeStep {
+// and any relation it holds, about a node whose id the path drew, so the table's writes are held.
+// Before it, caused moves the node onto the event (graphstore.QueueCaused), an update of the node
+// row the path has held since its node step, which takes no lock the path does not already hold.
+func (r *storeWriterRig) tupleAppendStep() storeStep {
 	return storeStep{
 		name: "the tuple append", order: tupleStep, caused: true,
-		hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+		hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 		takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 	}
 }
@@ -1431,31 +1433,31 @@ func followNodeStep(name string) storeStep {
 // newFenceStep is the revision fence's row of a document the write creates. The version's insert
 // writes it (document_block_versions_owe), so no transaction can hold the row before the write
 // makes it: the table's writes are held instead.
-func newFenceStep() storeStep {
+func (r *storeWriterRig) newFenceStep() storeStep {
 	return storeStep{
 		name: "the revision fence", order: fenceStep,
-		hold: holdTableWrites("document_block_versions"), at: versionStatement,
+		hold: holdTableWrites(r, "document_block_versions"), at: versionStatement,
 		takes: []tableLock{{"document_block_versions", rowExclusiveMode}},
 	}
 }
 
 // blockNodesStep is the block index's node write: the nodes of the blocks the version changed, in
 // one statement and in ascending (kind, id) (graphstore.QueueNodes). Their ids are the document's,
-// and the write is the first to name them, so the table is held.
-func blockNodesStep() storeStep {
+// and the write is the first to name them, so the table's writes are held.
+func (r *storeWriterRig) blockNodesStep() storeStep {
 	return storeStep{
 		name: "the block nodes", order: nodeStep, fenced: true,
-		hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+		hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 		takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 	}
 }
 
 // heldBlockNodesStep is the block index's node write in a path that wrote the node of what it
-// creates before it: holding graph_nodes would stop the path at that earlier write, so the step is
-// held by one node of the statement, the run's held block (heldBlockNode), whose upsert waits for
-// the holder's uncommitted row of the same key.
-func heldBlockNodesStep() storeStep {
-	step := blockNodesStep()
+// creates before it: holding the writes of graph_nodes would stop the path at that earlier write,
+// so the step is held by one node of the statement, the run's held block (heldBlockNode), whose
+// upsert waits for the holder's uncommitted row of the same key.
+func (r *storeWriterRig) heldBlockNodesStep() storeStep {
+	step := r.blockNodesStep()
 	step.hold = holdNewNode
 	return step
 }
@@ -1481,10 +1483,10 @@ func (r *storeWriterRig) heldBlockNode(refKey string) graphstore.Node {
 }
 
 // blockRowsStep is the block index's document_blocks rows, each naming its block's node.
-func blockRowsStep() storeStep {
+func (r *storeWriterRig) blockRowsStep() storeStep {
 	return storeStep{
 		name: "the block rows", order: projectionStep, names: "the block nodes", fenced: true,
-		hold: holdTableWrites("document_blocks"), at: blockRowStatement,
+		hold: holdTableWrites(r, "document_blocks"), at: blockRowStatement,
 		takes: []tableLock{{"document_blocks", rowExclusiveMode}},
 	}
 }
@@ -1492,8 +1494,8 @@ func blockRowsStep() storeStep {
 // blockTuplesStep is the append of what the block index stated, under the event that recorded
 // the version (graphstore.QueueCaused): the block nodes moved onto that event, an update of rows the
 // path holds since its node step, then the tuples.
-func blockTuplesStep() storeStep {
-	step := tupleAppendStep()
+func (r *storeWriterRig) blockTuplesStep() storeStep {
+	step := r.tupleAppendStep()
 	step.name = "the block index's tuple append"
 	step.fenced = true
 	return step
@@ -1513,14 +1515,47 @@ func holdRow(t *testing.T, ctx context.Context, holder pgx.Tx, statement string,
 	}
 }
 
-// holdTableWrites holds a table in share mode. That mode conflicts with the row exclusive lock
-// every insert, update and delete takes on the table and with no read and no row lock, so the
-// write stops at its first write of the table and nowhere before it. It is how a step is held
-// whose row the write makes under a key it draws in its own transaction.
-func holdTableWrites(table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
+// gateFunction is the trigger function every gate of holdTableWrites runs: it takes, in share
+// mode, the advisory key its trigger names, which waits while a holder takes that key alone.
+const gateFunction = `
+	create or replace function lock_steps_gate() returns trigger language plpgsql as $$
+	begin
+		perform pg_advisory_xact_lock_shared(tg_argv[0]::bigint);
+		return new;
+	end $$`
+
+// gateKeys hands out the advisory key of each gate, one no other gate of the test binary takes.
+var gateKeys atomic.Int64
+
+// holdTableWrites holds the writes of table: a gate before each insert, update and delete
+// statement on table, a trigger that waits on an advisory key the holder takes, so the write
+// stops as its first statement that writes table runs, once every statement before it in its
+// write phase has run, and nowhere before it. It is how a step is held whose row the write makes
+// under a key it draws in its own transaction. The trigger is made through the rig's pool,
+// outside the holder, so it is committed before the run starts; it stays when the run is over and
+// takes its key at each later write of table, which nothing holds again: each gate has a key of
+// its own. A lock of the table itself would stop the write sooner wherever the rig's one
+// connection has not prepared that statement: pgx prepares every statement its connection has not
+// cached in one round trip before the first of them runs (sendBatchExtendedWithDescription), and
+// Postgres takes a statement's table locks when it parses it, so the write would wait in that
+// round trip with no statement of its write phase run, holding only the table locks of the
+// statements its connection had not prepared. Which statements that connection has cached turns on
+// the runs before it, and a connection the pool replaced has cached none, so what an earlier step
+// showed there would turn on them too. The gate is a trigger of the whole statement, so a
+// statement that writes no row of table stops the write as well, as a statement that takes the
+// table's row exclusive lock does.
+func holdTableWrites(r *storeWriterRig, table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 		t.Helper()
-		if _, err := holder.Exec(ctx, "lock table "+table+" in share mode"); err != nil {
+		key := 1_150_000_000 + gateKeys.Add(1)
+		trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before insert or update or delete on %s for each statement execute function lock_steps_gate('%d')`,
+			key, table, key)
+		for _, statement := range []string{gateFunction, trigger} {
+			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("make the gate of the writes of %s: %v", table, err)
+			}
+		}
+		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
 			t.Fatalf("hold the writes of %s: %v", table, err)
 		}
 	}

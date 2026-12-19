@@ -76,6 +76,8 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 			if err != nil {
 				continue
 			}
+			// The peer stays for what the room sends it in 100 ms and then leaves: the length of its
+			// stay is the churn the test makes, and it ends no wait of the test's.
 			connection.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 			for {
 				if _, _, err := connection.ReadMessage(); err != nil {

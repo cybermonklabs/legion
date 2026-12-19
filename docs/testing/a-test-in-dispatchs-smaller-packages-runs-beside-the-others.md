@@ -49,15 +49,18 @@ Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABA
 The selected builds run one after the other under `nice -n 19`, alongside the serial tests: the newer-schema overlay first, then the stamped build of the NATS-down and native-receipt tests, then the merge-group-cancel stamped build, then the reader.
 The reader's build starts only when the receipt smoke is selected, so a run without that smoke builds and waits for no reader.
 The early reader build is `nativeReceiptReaderCommand` with the environment `TestMain` read before any test: the same `cmdtest` build that the smoke asks for after it has shut Dispatch down, once the serial tests have restored that environment.
-`cmdtest.StartBuild` logs each early build's start and end.
+`cmdtest.StartBuild` logs each early build's start and end, and `cmdtest` logs a stop.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
+A test that asks while its build still runs under `nice` stops that build, which runs again without `nice` from what the stopped build left in the build cache, and waits for it; a build that starts after a test asked for it runs without `nice`.
+Beside busy processes at nice 0, a build at nice 19 gets about 1.4 % of each CPU they share (CFS weights 15 and 1024), so on a loaded runner a niced build a test waits for can outlast the test binary's deadline.
+Once the tests have ended, `TestMain` stops each early build no test asked for (`cmdtest.StopUnaskedBuilds`) before it waits for them, so that wait is on no niced build that no test needs.
 
 `TestMain` also starts cached generation of the two GitHub Apps' signing keys (`groupCancelKeyPair`) when `TestMergeGroupCancelInTwoDispatchProcesses`, `TestMergeGroupCancelDisabledMakesNoCalls` or `TestMergeGroupCancelOffWithoutThePrimaryAppKey` is selected.
 Each test reads the same memo's keys and generation error, but keeps its own GitHub stand-in, clients and mutable state.
 `storetest.MainEager` makes `issueSessionsBootTemplate`, the filled template of `TestDispatchBootFillsIssueSessionsBeforeItStartsAReader`, before the tests run.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
-the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).
+the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval`, contracts' `githubEventKinds`).
 It also stays serial when it holds a wall-clock bound, a quiet window or a step a sleep orders, which the parallel tests' load could make it miss on a correct product or pass with the defect present; the comment names the span.
 A seam that takes the deciding clock out lets the test run beside the others.
 A wait for an event takes `testwait` (`Receive`, `Until`, `Context`), bounded only by the test binary's deadline, and a product bound the test does not mean to race takes `testwait.PastTheRun`.

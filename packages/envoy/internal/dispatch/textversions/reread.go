@@ -87,11 +87,12 @@ type rereadProgress struct {
 // bounded as a batch is: its read takes at most maxEvents events and maxBytes of what the read
 // counts, under the statement time batchBoundsQuery set; its decision ends it at the first event
 // that takes what the batch reads of the events, of their versions' whole bodies and of the bodies
-// it redoes past maxBytes; its writes take the statement time of its bytes; the pause runs before
-// it and the rest after it (batchesTo). The cursor does not move. A re-read stopped before its
-// last batch commits leaves the rules version stored as it was, so the next batch reads again; and
-// a batch of a lower version that writes again lowers it again (advanceCursorQuery), so the next
-// batch of this build reads again everything up to the new cursor.
+// it redoes past maxBytes, or the entries of the keyword index those versions and the rows it
+// redoes write past maxEntries; its writes take the statement time of its bytes; the pause runs
+// before it and the rest after it (batchesTo). The cursor does not move. A re-read stopped before
+// its last batch commits leaves the rules version stored as it was, so the next batch reads again;
+// and a batch of a lower version that writes again lowers it again (advanceCursorQuery), so the
+// next batch of this build reads again everything up to the new cursor.
 func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, cursor int64, stored int) (batchResult, error) {
 	if f.reread.cursor != cursor {
 		f.reread = rereadProgress{cursor: cursor}
@@ -102,7 +103,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideReread(ctx, tx, f.logger, f.rules, read, cursor, again, f.maxBytes)
+	got, n, err := decideReread(ctx, tx, f.logger, f.rules, read, cursor, again, f.maxBytes, f.maxEntries)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
@@ -111,7 +112,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	whole := n == len(read)
 	read = read[:n]
 	result := batchResult{
-		reread: true, events: n, bytes: got.Bytes, rows: len(got.Versions), cut: got.Cut,
+		reread: true, events: n, bytes: got.Bytes, entries: got.Entries, rows: len(got.Versions), cut: got.Cut,
 		redone: len(got.redone), cursor: cursor,
 	}
 	if n > 0 {
@@ -174,11 +175,14 @@ type rereadPost struct {
 // only redoes, whose own batch above the cursor stops there in its turn.
 //
 // Each event counts against maxBytes, in order, what a batch counts of it (decider.size), and, at
-// the first event of a post, the bodies of the post's redone rows: the first event past the bound,
-// after the first, ends the events decided, and the redone rows of the posts it alone names are
-// left with it. It answers what it decided, how many events from the first it took, and the error
-// naming an unreadable payload where one ended them.
-func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, cursor int64, again []string, maxBytes int64) (rereadDecided, int, error) {
+// the first event of a post, the bodies of the post's redone rows; and against maxEntries what a
+// batch counts of it (decider.entries), and at that first event the lexemes of each redone row's
+// body (keywordEntries), since the redo writes each one's vector again (redoQuery) and so writes
+// its lexemes into the index again. The first event past either bound, after the first, ends the
+// events decided, and the redone rows of the posts it alone names are left with it. It answers
+// what it decided, how many events from the first it took, and the error naming an unreadable
+// payload where one ended them.
+func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, cursor int64, again []string, maxBytes, maxEntries int64) (rereadDecided, int, error) {
 	decide := make(map[string]bool, len(again))
 	for _, eventType := range again {
 		decide[eventType] = true
@@ -225,7 +229,8 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 		last[post.key] = e.Seq
 	}
 	events, posts = events[:read], posts[:read]
-	d := &decider{tx: tx, logger: logger, rules: rules, batch: map[item]*version{}, specs: map[specVersion]specText{}}
+	d := &decider{tx: tx, logger: logger, rules: rules, batch: map[item]*version{}, specs: map[specVersion]specText{},
+		tokens: map[uint64]struct{}{}}
 	var out rereadDecided
 	redone, err := d.redo(ctx, items, last)
 	if err != nil {
@@ -245,6 +250,7 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 	for index, e := range events {
 		post := posts[index]
 		size := e.PayloadBytes + e.RowBodyBytes
+		var entries int64
 		var v version
 		var starts bool
 		if post.again {
@@ -254,18 +260,21 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 			if size, err = d.size(e, v, starts); err != nil {
 				return rereadDecided{}, 0, eventError(e, err)
 			}
+			entries = d.entries(v, starts)
 		}
 		first := post.named && !counted[post.key]
 		if first {
 			for _, row := range redone[post.key] {
 				size += int64(len(row.Body))
+				entries += keywordEntries(d.tokens, row.Body)
 			}
 		}
-		if index > 0 && d.out.Bytes+size > maxBytes {
+		if index > 0 && (d.out.Bytes+size > maxBytes || d.out.Entries+entries > maxEntries) {
 			out.decided = d.out
 			return out, index, nil
 		}
 		d.out.Bytes += size
+		d.out.Entries += entries
 		if first {
 			counted[post.key] = true
 			out.redone = append(out.redone, redone[post.key]...)

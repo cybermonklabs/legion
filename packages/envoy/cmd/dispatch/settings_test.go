@@ -940,7 +940,7 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each duration and count of
+// (newDocumentService, through documentDeps): boot's eight values, each duration and count of
 // them distinct and each flag set, are each found on the dependencies the service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
@@ -951,6 +951,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		EditNoticeQuiet:   14 * time.Second,
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
+		RoomQueryWait:     17 * time.Second,
 		TestHooksEnabled:  true,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
@@ -960,6 +961,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	}{
 		{"Settle", got.Settle, boot.SettleDelay},
 		{"MarkWait", got.MarkWait, boot.MarkWait},
+		{"RoomQueryWait", got.RoomQueryWait, boot.RoomQueryWait},
 		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
 		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},

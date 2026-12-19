@@ -40,7 +40,7 @@ func TestAPersonsRemovalOfAnAnsweredAskTakesTheStoreLockOrder(t *testing.T) {
 // which opens its ask, and answers the ask; the run's person is new to it, so the person's node is
 // held as a row another transaction inserted and has not committed, in the block index's node
 // statement. The fence row is there from the document's first version, so it is held as a row; the
-// block statement's node, rows and the event and the tuples are held as their tables.
+// block statement's node, rows and the event and the tuples are held at their tables' writes.
 func (r *docsWriterRig) personsRemoval() docsWriter {
 	return docsWriter{
 		name: "removalsOf after a person's edit",
@@ -50,7 +50,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 				name: "the revision fence", order: docsFenceStep, hold: holdFenceRow, at: "with head as (select ",
 				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
 			},
-			docsBlockNodesStep(),
+			r.docsBlockNodesStep(),
 			{
 				name: "the person's node", order: docsNodeStep, fenced: true,
 				hold: holdDocsNewNode, at: docsNodeStatement,
@@ -58,18 +58,18 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			},
 			{
 				name: "the block rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites("document_blocks"), at: "delete from document_blocks",
+				hold: holdDocsTableWrites(r, "document_blocks"), at: "delete from document_blocks",
 				takes: []docsTableLock{{"document_blocks", docsRowExclusiveMode}},
 			},
 			{
 				name: "the tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
-			docsEventAppendStep(),
+			r.docsEventAppendStep(),
 			{
 				name: "the block index's tuples and the removal", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},

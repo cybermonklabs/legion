@@ -23,6 +23,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	}{
 		{"DISPATCH_TEST_SETTLE_DELAY", &boot.SettleDelay},
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
+		{"DISPATCH_TEST_ROOM_QUERY_WAIT", &boot.RoomQueryWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},

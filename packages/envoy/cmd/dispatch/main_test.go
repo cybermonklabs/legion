@@ -1974,10 +1974,11 @@ var twoBuildCLIDir string
 // leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
 // run of other tests by name too, such as dispatch_alone_test's run of the rows whose bound is on
 // time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose origin each
-// merge-window harness copies. A
-// copy run as the server makes neither template: it runs main and exits before MainEager. Only
-// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
-// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
+// merge-window harness copies. A copy run as the server makes neither template: it runs main
+// and exits before MainEager. Once the tests have ended, it stops each selected build no test
+// asked for (cmdtest.StopUnaskedBuilds) before it waits for them. Only TestMain makes a server
+// of a copy a test starts: without it, such a copy runs the tests, each of which starts copies
+// that run them again. dispatchCopy refuses to start a copy in such a process
 // (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain and
 // TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in such a build by name.
 func TestMain(m *testing.M) {
@@ -1999,6 +2000,7 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int { return storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate) })
+		cmdtest.StopUnaskedBuilds()
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

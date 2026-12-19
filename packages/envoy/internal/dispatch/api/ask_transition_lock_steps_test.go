@@ -46,7 +46,7 @@ import (
 // answers, closes or keeps something of its own, made just before it through the rig's own server;
 // the answer and the Keep are a person's no write has recorded, whose node is held as a row another
 // transaction inserted and has not committed. Every other write of a step is the path's first of
-// its table, held as that table.
+// its table, held at that table's writes (holdTableWrites).
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -69,11 +69,12 @@ func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 const settledRowStatement = "update asks set state = $2,"
 
 // askRowWrittenStep is the step every path here takes of the ask it settles: the row written by
-// the settle after the node it states, held as the table, which no row lock conflicts with.
-func askRowWrittenStep() storeStep {
+// the settle after the node it states, held at the table's writes, whose gate stops no read and no
+// row lock.
+func (r *storeWriterRig) askRowWrittenStep() storeStep {
 	return storeStep{
 		name: "the ask's row written", order: projectionStep,
-		hold: holdTableWrites("asks"), at: settledRowStatement,
+		hold: holdTableWrites(r, "asks"), at: settledRowStatement,
 		takes: []tableLock{{"asks", rowExclusiveMode}},
 	}
 }
@@ -106,9 +107,9 @@ func (r *storeWriterRig) askAnswer() storeWriter {
 				hold: holdNewNode, at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			askRowWrittenStep(),
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.askRowWrittenStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := decodeBody[model.Ask](t, created(t, "open the ask the run answers", dispatchRequest(t, r.handler, http.MethodPost,
@@ -145,14 +146,14 @@ func (r *storeWriterRig) plainIssueWithAsk(t *testing.T) string {
 // patchIssueSteps are the steps a close or a reopen takes: the issue's owner lock, its ask's row
 // written, the ask's event and the facts its settle held for it. The settle of a withdrawal or a
 // restore writes no node, so its facts are graphstore's plain tuple append. issue is the run's.
-func patchIssueSteps(issue *string) []storeStep {
-	return []storeStep{runOwnerLockStep(issue), askRowWrittenStep(), eventAppendStep(), plainTupleAppendStep()}
+func (r *storeWriterRig) patchIssueSteps(issue *string) []storeStep {
+	return []storeStep{runOwnerLockStep(issue), r.askRowWrittenStep(), r.eventAppendStep(), r.plainTupleAppendStep()}
 }
 
 // plainTupleAppendStep is tupleAppendStep for a write that wrote no node, whose tuples graphstore
 // appends with a plain insert (queueAppend).
-func plainTupleAppendStep() storeStep {
-	step := tupleAppendStep()
+func (r *storeWriterRig) plainTupleAppendStep() storeStep {
+	step := r.tupleAppendStep()
 	step.at = plainTupleAppendStatement
 	return step
 }
@@ -169,7 +170,7 @@ func (r *storeWriterRig) issueCloseWithdrawing() storeWriter {
 	var issue string
 	return storeWriter{
 		name: "recordWithdrawnAsksTx closing", projectKeyShare: true,
-		steps: patchIssueSteps(&issue),
+		steps: r.patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)
 			closing := issue
@@ -193,7 +194,7 @@ func (r *storeWriterRig) issueReopenRestoring() storeWriter {
 	var issue string
 	return storeWriter{
 		name: "queueRestoredAskEvents reopening", projectKeyShare: true,
-		steps: patchIssueSteps(&issue),
+		steps: r.patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)
 			if closed := dispatchRequest(t, r.handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
@@ -239,11 +240,11 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 			},
 			{
 				name: "the Keep's row", order: projectionStep, names: "the keeper's node",
-				hold: holdTableWrites("decision_keeps"), at: "insert into decision_keeps (",
+				hold: holdTableWrites(r, "decision_keeps"), at: "insert into decision_keeps (",
 				takes: []tableLock{{"decision_keeps", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			login := r.fresh("lock-keeper")

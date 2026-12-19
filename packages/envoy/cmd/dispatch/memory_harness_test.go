@@ -557,18 +557,20 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 }
 
 // writeOwedBlockIndex writes, through service, the block index the server would have written, and
-// reports what it indexed.
+// reports what it indexed. Its ticks run in the shared wait until one finds nothing owed, and a
+// give-up names what the last tick left owed and each document still owed.
 func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(120 * time.Second)
 	var cursors docs.BlockIndexCursors
 	// liveAheadTicks counts the ticks in a row that indexed nothing and found a document live
 	// ahead: a document whose stored text is ahead of its latest version is moved on by a
 	// settlement, which settleOwed has already run for every issue that owed one, so two such
 	// ticks say the drain cannot finish.
 	liveAheadTicks := 0
-	for {
+	// A document a tick could not index is logged and left owed, so a tick that indexes nothing
+	// is asked again at the shared wait's pace, as every reading is.
+	testwait.Until(t, "the drain to leave no document, item, item block or text owed a block index", func() (withOutput[string], bool) {
 		tick, err := service.ReconcileBlockIndex(ctx, cursors, nil)
 		if err != nil {
 			t.Fatalf("write the block index a starting server would write: %v", err)
@@ -580,7 +582,7 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		texts += tick.Texts
 		indexed := tick.Documents + tick.Items + tick.ItemBlocks + tick.Texts
 		if tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks+tick.OwedTexts == 0 {
-			return documents, items, itemBlocks, texts
+			return withOutput[string]{}, true
 		}
 		if indexed == 0 && tick.LiveAhead > 0 {
 			liveAheadTicks++
@@ -591,19 +593,19 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		} else {
 			liveAheadTicks = 0
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the block index was still owed %d documents, %d items, %d item blocks and %d texts two minutes into the drain: %s",
-				tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts, strings.Join(h.owedDocumentNames(t), "; "))
-		}
-		if indexed == 0 {
-			// A document the tick could not index is logged and left owed, so a loop that indexes
-			// nothing would otherwise read the whole owed set as fast as the database answers
-			// until the deadline. Wait as the settlement poll does, so the drain costs the
-			// database no more than ten reads a second while it gets nowhere.
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
+		return readWith(fmt.Sprintf("the block index is still owed %d documents, %d items, %d item blocks and %d texts:",
+			tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts),
+			lazyText(func() string { return strings.Join(h.owedDocumentNames(t), "; ") })), false
+	})
+	return documents, items, itemBlocks, texts
 }
+
+// lazyText is a fmt.Stringer that reads its text only when it is printed: the output of a wait's
+// reading (withOutput), which the shared wait formats only as it gives up, so no attempt of the
+// wait pays for it.
+type lazyText func() string
+
+func (text lazyText) String() string { return text() }
 
 // owedDocumentNames names each document still owed a block index, with the marked_at of its
 // pending settlement where it has one: a document live ahead owes one.

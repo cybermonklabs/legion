@@ -150,10 +150,8 @@ func (o *Outbox) watchExpiryPass(ctx context.Context, changed <-chan struct{}, r
 		case !failed && o.clock.Now().Sub(began) < probeTimeout:
 			return expiryPassFinished
 		}
-		// A probe left behind, at a stop or a connection event, answers into its buffer.
 		sent := o.clock.Now()
-		answer := make(chan error, 1)
-		go func() { answer <- o.deps.Publisher.WindowUntil(nil).Probe(probeTimeout) }()
+		answer := probeInBackground(o.deps.Publisher.WindowUntil(nil))
 		var err error
 		select {
 		case <-ctx.Done():

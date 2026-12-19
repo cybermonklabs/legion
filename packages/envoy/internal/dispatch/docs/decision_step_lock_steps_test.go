@@ -93,12 +93,12 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // document, which holds no section any more.
 //
 // The decisions document's block nodes, block rows, tie rows, version event and tuples are the
-// pass's first writes of their tables, so each is held as its table, and its fence row, which its
-// first version wrote, is held as a row; so is the spec's. The spec's decision is a new node, whose
-// address is the spec's ref_key and the section's heading id, which the decision keeps, and the
-// keeper is new to each run: each is held as a row another transaction inserted and has not
-// committed. The decision_keeps row is the pass's first write of that table. Every other step
-// comes after a write of its table and is held by its gate.
+// pass's first writes of their tables, so each is held at its table's writes, and its fence row,
+// which its first version wrote, is held as a row; so is the spec's. The spec's decision is a new
+// node, whose address is the spec's ref_key and the section's heading id, which the decision
+// keeps, and the keeper is new to each run: each is held as a row another transaction inserted
+// and has not committed. The decision_keeps row is the pass's first write of that table. Every
+// other step comes after a write of its table and is held by its gate.
 //
 // A version's insert takes the document's fence row and, through the insert's triggers, the
 // document's search row, its question-map revisions, its re-index mark and its version count
@@ -165,17 +165,17 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			versionFence(decisionsFence, &decisions),
 			fenced(docsStep{
 				name: "the decisions document's block nodes", order: docsNodeStep,
-				hold: holdDocsTableWrites("graph_nodes"), at: docsNodeStatement,
+				hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			}, decisionsFence),
 			fenced(docsStep{
 				name: "the decisions document's block rows", order: docsProjectionStep, names: "the decisions document's block nodes",
-				hold: holdDocsTableWrites("document_blocks"), at: "delete from document_blocks",
+				hold: holdDocsTableWrites(r, "document_blocks"), at: "delete from document_blocks",
 				takes: []docsTableLock{{"document_blocks", docsRowExclusiveMode}},
 			}, decisionsFence),
 			fenced(docsStep{
 				name: "the decisions document's tie rows", order: docsProjectionStep, names: "the decisions document's block nodes",
-				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			}, decisionsFence),
 			fenced(docsStep{
@@ -188,12 +188,12 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}, decisionsFence),
 			{
 				name: "the decisions document's version event", order: docsEventStep,
-				hold: holdDocsTableWrites("events"), at: docsEventStatement,
+				hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
 				takes: []docsTableLock{{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode}},
 			},
 			fenced(caused(docsStep{
 				name: "the decisions document's block tuples", order: docsTupleStep,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			}, "the decisions document's version event"), decisionsFence),
 			versionFence(specFence, &spec),
@@ -245,7 +245,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}, specEvent),
 			{
 				name: "the Keep's row", order: docsProjectionStep, names: "the keeper's node, the move and the Keep",
-				hold: holdDocsTableWrites("decision_keeps"), at: "insert into decision_keeps (",
+				hold: holdDocsTableWrites(r, "decision_keeps"), at: "insert into decision_keeps (",
 				takes: []docsTableLock{{"decision_keeps", docsRowExclusiveMode}},
 			},
 			{
@@ -258,7 +258,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			},
 			{
 				name: "the retired document's retirement row", order: docsProjectionStep, names: "the retired document's node",
-				hold:  holdDocsTableWrites("artifact_retirements"),
+				hold:  holdDocsTableWrites(r, "artifact_retirements"),
 				at:    "insert into artifact_retirements",
 				takes: []docsTableLock{{"artifact_retirements", docsRowExclusiveMode}},
 			},
@@ -404,8 +404,8 @@ func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, 
 // the ask's row, marks the follower row, which names the ask's node, and then writes the session's
 // node and the ask node's followed_by under that event. The issue's and the ask's rows are held as
 // rows, and the follower row, the session's node and the followed_by, each the pass's first write
-// of its table, as their tables. The follow's event was in the log before the pass, so no event
-// step orders the followed_by.
+// of its table, at their tables' writes (holdDocsTableWrites). The follow's event was in the log
+// before the pass, so no event step orders the followed_by.
 func followCatchUpPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	r := decisionStepRig(t)
 	// The run under way's issue and ask, which the holds name.
@@ -424,17 +424,17 @@ func followCatchUpPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			},
 			{
 				name: "the follower row", order: docsProjectionStep,
-				hold: holdDocsTableWrites("ask_followers"), at: "update ask_followers f set node_kind",
+				hold: holdDocsTableWrites(r, "ask_followers"), at: "update ask_followers f set node_kind",
 				takes: []docsTableLock{{"ask_followers", docsRowExclusiveMode}},
 			},
 			{
 				name: "the session's node", order: docsNodeStep,
-				hold: holdDocsTableWrites("graph_nodes"), at: docsNodeStatement,
+				hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			},
 			{
 				name: "the followed_by", order: docsTupleStep,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},

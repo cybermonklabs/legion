@@ -173,18 +173,18 @@ func loggedLine(message string, attrs ...string) func(string) bool {
 // 1's cut unstamped: a record of version 1's cut at version 2 then writes that cut stamped 2 on
 // every row (RecordExcerpts' rule 2), where a row stamped 1 whose cut did not change would be
 // left at 1 (rule 4). The loop runs on its own, with no wake, on a fake clock (Deps.Clock),
-// which stamps and judges its retries.
+// which stamps and judges its retries and runs the loop's timer.
 //
 // Its first pass reads version 1's text and records nothing: once that pass has ended, each
 // mention row is still owed, holding version 1's cut unstamped, the freshness is still 1, the
 // document is still owed whole at version 2, and a backoff row at version 2 holds it out of the
-// drift, while the loop holds a timer for that retry rather than resting. The fake is moved past
-// that backoff, and a pass at the loop's own timer, armed on the wall clock for the wait the fake
-// judges, reads version 2 and records it. Once that pass has ended and the loop reports that it
-// rests with nothing owed and nothing due (excerptSchedule.idle, duty.WokenLoop.Idle), every
-// mention holds version 2's cut, its block and text, stamped 2, the freshness is 2, and neither
-// the owed row nor the backoff row is left. At no commit in between does any mention hold
-// version 1's cut as version 2's (watchStaleCuts).
+// drift, while the loop holds a timer for that retry rather than resting. Once that timer stands
+// at the retry on the fake, the fake is moved past it, and the pass the timer fires reads version
+// 2 and records it. Once that pass has ended and the loop reports that it rests with nothing owed
+// and nothing due (excerptSchedule.idle, duty.WokenLoop.Idle), every mention holds version 2's
+// cut, its block and text, stamped 2, the freshness is 2, and neither the owed row nor the backoff
+// row is left. At no commit in between does any mention hold version 1's cut as version 2's
+// (watchStaleCuts).
 //
 // A pass that records version 1's cut at version 2 fails at the record of stale cuts read once
 // the first pass has ended, naming each mention it holds, before any wait for the retry; a
@@ -283,9 +283,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("the drift lists %+v (%v), want %s at version %d", drifted, err, document, listed)
 	}
 
-	// The retry's wait is short (runRestingExcerpts) because the loop arms its timer on the wall
-	// clock for the wait the fake judges (reconcileExcerptPass): until the fake is moved, each pass
-	// at that timer finds the document not yet due and arms the same wait again.
 	rested := runRestingExcerpts(t, database, reconciler)
 	lines := logs.Stream()
 	passEnded := loggedLine("dispatch duty: leased pass ran", "lease="+ReferenceExcerptLease)
@@ -324,6 +321,9 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	default:
 	}
 
+	// The fake moves only once the loop's timer stands at the retry, so the move cannot land
+	// between the loop's reading of the fake and its arm, which would arm the timer past the move.
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))
@@ -892,6 +892,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	}
 	retry := backoffRetryAt(t, database, document)
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))

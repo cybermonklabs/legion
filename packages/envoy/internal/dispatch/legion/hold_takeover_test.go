@@ -735,7 +735,8 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 // has served the write's own starting read alone by then. The later message is acknowledged while
 // the owed read it calls for is held at the new daemon's gate, and once the test lets that read go
 // and INFRA's runner has run what was queued behind it, the new daemon has served that one read
-// more. Each read reaches its daemon once.
+// more, and the intake has deferred no call (Intake.startLater), whose read no barrier on the
+// runner waits for. Each read reaches its daemon once.
 //
 // At 3e6a6784 the old message's redelivery waits on the project's runner behind the write's
 // starting read of the new daemon, then makes the new daemon's read owed for retry
@@ -789,13 +790,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 		return fmt.Sprintf("the new daemon served %d reads, %d messages wait on INFRA's runner", served, waiting), served == 1 && waiting == 1
 	})
 	answer()
-	finishedThrough := func(seq uint64) func() bool {
-		return func() bool {
-			info := rig.consumerInfo()
-			return info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0
-		}
-	}
-	rig.waitFor(time.Minute, finishedThrough(holder), func() string {
+	rig.waitFor(time.Minute, rig.finishedThrough(holder), func() string {
 		return fmt.Sprintf("the old daemon's held message is not finished a minute after the write: %+v", rig.consumerInfo())
 	})
 	if took := time.Since(wroteAt); took >= readWindow+time.Second {
@@ -817,6 +812,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	}
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	before := named.served()
+	deferredBefore, madeBefore := rig.clock.deferrals()
 	reads := len(wholeReadsOf(t, rig.database, "INFRA"))
 	// The read the later message calls for is held at the new daemon's gate until the test lets it
 	// go, so it is recorded only after that: the message is acknowledged while no read of INFRA has
@@ -826,7 +822,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	published := time.Now()
 	rig.publish("INFRA", change(13, "INFRA-1", moved("phase", "testing")))
 	later := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, finishedThrough(later), func() string {
+	rig.waitFor(time.Minute, rig.finishedThrough(later), func() string {
 		return fmt.Sprintf("the later message of the old daemon's store is not finished: %+v", rig.consumerInfo())
 	})
 	if took := time.Since(published); took >= finishedWithin {
@@ -846,6 +842,10 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 		return recorded, recorded > reads
 	})
 	rig.drained("INFRA")
+	if deferred, made := rig.clock.deferrals(); deferred != deferredBefore || made != madeBefore {
+		t.Errorf("the intake deferred %d calls and made %d of them by then, want %d and %d, as before the later message of the old daemon's store: a deferred call makes a read of its own",
+			deferred, made, deferredBefore, madeBefore)
+	}
 	if served := named.served(); served != before+1 {
 		t.Errorf("the daemon the setting names served %d reads after the later message of the old daemon's store, want %d: that message called for more than the one owed read", served, before+1)
 	}

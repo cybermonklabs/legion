@@ -122,6 +122,14 @@ type bootConfig struct {
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
 	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
 	MarkWait time.Duration
+	// RoomQueryWait is how long a document room query waits for the other processes' answers,
+	// and how long a flush this process answers waits for its room's updates to be stored, zero
+	// for the document service's own 500 ms; where it is longer than the 2 s an answer's send is
+	// bounded at, or the 10 s a published write's loss check is, it bounds those too
+	// (docs.Deps.RoomQueryWait). Only DISPATCH_TEST_ROOM_QUERY_WAIT, under the test hooks, sets
+	// it, so a test whose verdict reads what another process stored waits for that process's
+	// answer rather than a latency budget a loaded machine overruns.
+	RoomQueryWait time.Duration
 	// UnrecordedMarkTTL is how long a mark no row records is kept before the settlement sweep
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
