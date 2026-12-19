@@ -62,11 +62,16 @@ func (r *outbox) validatePauseStop(ctx context.Context, row record.OutboxRow, pa
 // those rows without acting, the reservation would never confirm and the re-admitted tree would
 // wait forever. A close that reserved, or found reserved, its tree's cleanup goes to its executor
 // with the reservation and no fence (reservedTreeClose). One that reserved nothing finishes without
-// acting on the first fence that holds it, in the order the reservation leaves them: its issue's
-// generation (superviseFences), a claim this daemon supervises, and the linger it closes
-// (workflow.StopActs). The fences read after the reservation's transaction: read before it, a
-// re-admission could commit between the read and the reservation, and the close would retire the
-// claim of the tree's new run.
+// acting on the first fence that holds it, in this order: its issue's generation (superviseFences),
+// read on the issue validateSupervise read before the reservation, as the executor's fence read it
+// before this validator took that fence; a claim this daemon supervises, looked up after the
+// reservation; and the linger it closes (workflow.StopActs), read on the tree's root, which
+// outbox.root reads in a transaction of its own after the reservation's. The linger fence is the
+// one a re-admission ends, and it must read after the reservation: read before it, a re-admission
+// could commit between that read and the reservation, which then reserves nothing, and the close
+// would retire the claim of the tree's new run. A re-admission that commits after the issue's read
+// and before the root's passes the generation fence on that issue, and the linger fence finishes
+// the close.
 func (r *outbox) validateTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
 	lifecycle, reserved, err := r.trees.ReserveWorkflowTreeCleanup(ctx, r.project, payload.Tree, payload.Linger)
 	if err != nil {

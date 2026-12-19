@@ -451,11 +451,11 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //
 // A tree that lingers, a member out of the workflow, one that merged, or one whose phase has no
 // holder is owed nothing (record.OwedNews), so nothing is queued for it. Each start reads again,
-// when it runs, what it carries and whether it may reach its claim (the start executor's
-// newsForStart and newsOnlyRefusal), since the record can move before then. The lines that say
-// what the settlement queued and raised are hooks of its commit (pg.OnCommit), so a settlement
-// that rolls back says nothing, and one whose commit reply is lost says it once the store says it
-// committed.
+// when it runs, what it carries and whether it may reach its claim (the start's validator,
+// startNewsOf: newsForStart and newsOnlyRefusal), since the record can move before then. The
+// lines that say what the settlement queued and raised are hooks of its commit (pg.OnCommit), so a
+// settlement that rolls back says nothing, and one whose commit reply is lost says it once the
+// store says it committed.
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
 	if err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {

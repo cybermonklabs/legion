@@ -149,9 +149,10 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, _ 
 // unconfirmed recipient can still be told. A nil end leaves the row's end to its settle.
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
-// Zero sets no minimum. reviews is whether role is a review role on the issue, which the caller
-// reads once for this attempt (supervise.Deps.RoleCommits; mergeForwardMessage composes its text
-// by it), so the delivery reads no role's definition; the merger, one of Legion's roles, is none.
+// Zero sets no minimum. reviews is whether role is a review role on the issue, which the row's
+// validator reads once for this attempt (supervise.Deps.RoleCommits; validateMergeForwardMessage
+// composes the message's text by it), so the delivery reads no role's definition; the merger, one
+// of Legion's roles, is none.
 type heldMessage struct {
 	issue               record.Issue
 	phase               phase.Phase

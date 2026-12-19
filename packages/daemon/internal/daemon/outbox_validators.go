@@ -333,9 +333,11 @@ type superviseValidation struct {
 // its tree's cleanup reservation and then the fences (validateTreeClose), a stop of a tree the
 // issue left to the claim still standing there (validateLeftTreeStop), and a look's retirement to
 // a machine (validateRetireLook). Every other row is held to the issue's generation
-// (superviseFences); then a task's retirement to a machine (validateRetireTask), a release to its
-// mark (validateRelease), and a suspend, step stop or issue close to its claim (a machine, or a
-// stored claim that may still run, and something to stop), its supersession by a newer start
+// (superviseFences); then a task's retirement to a machine (validateRetireTask), and a step stop,
+// an issue close or a release of a tree its issue does not stand in is refused
+// (superviseTreeMismatch), as a start of one is after its own fences (staleStart); then a release
+// to its mark (validateRelease), and a suspend, step stop or issue close to its claim (a machine,
+// or a stored claim that may still run, and something to stop), its supersession by a newer start
 // (workflow.StopActs) and a left pod's close's turn fence (turnHoldsSuspend).
 func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (superviseValidation, outboxkit.Verdict, error) {
 	var read superviseValidation
@@ -375,7 +377,10 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 	if payload.Op == "retire_task" {
 		return r.validateRetireTask(ctx, row, payload, read)
 	}
-	if payload.Tree != issue.Tree || (payload.Op != "suspend" && payload.Op != "step_stop" && payload.Op != "issue_close" && payload.Op != "release") {
+	if payload.Tree != issue.Tree {
+		return read, outboxkit.Verdict{}, superviseTreeMismatch(row, payload, issue)
+	}
+	if payload.Op != "suspend" && payload.Op != "step_stop" && payload.Op != "issue_close" && payload.Op != "release" {
 		return read, outboxkit.Verdict{}, nil
 	}
 	if payload.Op == "release" {
@@ -425,6 +430,16 @@ func (r *outbox) dropSupervise(ctx context.Context, row record.OutboxRow, payloa
 		return superviseValidation{}, outboxkit.Verdict{}, err
 	}
 	return superviseValidation{}, outboxkit.Verdict{Drop: why}, nil
+}
+
+// superviseTreeMismatch refuses a supervise row of a tree its issue does not stand in, once the
+// fences that can finish the row have let it through, so a row one of them finds stale is still
+// dropped: a start's after its generation, check, retro and first-message fences (staleStart), and
+// a step stop's, an issue close's or a release's after its generation (validateSupervise). A
+// suspend or a tree close of a tree the issue left is validateLeftTreeStop's instead. It is an
+// error, so the row retries as on any failed read.
+func superviseTreeMismatch(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
+	return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 }
 
 // superviseFences holds a supervise row to its issue's generation, to the step its start serves

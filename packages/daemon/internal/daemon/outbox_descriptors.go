@@ -54,7 +54,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		// No stale check here: the handler fences the fact in its own transaction (workflow's lingerExpired).
 		effect(r, r.linger, none),
 		validated(r, r.validateWorkspaceRemove, r.removeWorkspace, none),
-		// No stale check here: the handlers fence its facts in their own transactions (workflow's gate.go and gate_basis.go).
+		// No validator: the handlers fence its facts in their own transactions (workflow's gate.go and gate_basis.go), and seedGateBasis's read of the gate stays in the executor because it reads the gate after the fact seedGateDocument applies.
 		effect(r, r.seedGate, none),
 		// No stale check here: the handler fences the fact in its own transaction (workflow's pendingBasisRead).
 		effect(r, r.seedPendingBasis, none),

@@ -203,11 +203,12 @@ type outbox struct {
 	streamAt func(ctx context.Context) (intake.StreamPoint, error)
 	// deployment is the roles a step can name under the settings this daemon booted with
 	// (config.Config.Deployment), the deployment its workflow engine reads, set by attach after
-	// newOutbox. A merge forward's message reads it (mergeForwardMessage, workflow.MergeForwardAt):
-	// a row queued for a role of the deployment by a daemon before a restart whose settings no
-	// longer define that role ends undelivered. A test that builds the outbox by hand and leaves
-	// it zero defines no role of the deployment, and such a row to a role of the deployment ends
-	// undelivered there; a row to one of Legion's own roles is judged the same either way.
+	// newOutbox. A merge forward's message reads it in its validator (validateMergeForwardMessage,
+	// workflow.MergeForwardAt): a row queued for a role of the deployment by a daemon before a
+	// restart whose settings no longer define that role ends undelivered. A test that builds the
+	// outbox by hand and leaves it zero defines no role of the deployment, and such a row to a role
+	// of the deployment ends undelivered there; a row to one of Legion's own roles is judged the
+	// same either way.
 	deployment stepplan.Deployment
 	// podEnded is what the end of an issue's pod runs, for the issues whose pod ended: the drop of
 	// a repository kept for each (workflowRuntime.dropLaunchedRepository) and this release's
@@ -215,7 +216,7 @@ type outbox struct {
 	// places only, each once the runtime's own call has answered that the pod is gone: an idle
 	// release's teardown, after ReleaseIssue returns and before the release's mark is cleared
 	// (releaseIssue); an issue close, after SuspendIssue returns nil on a close the store did not
-	// refuse (suspendIssue, the record.IssueSuspend case of execute); and a workflow tree close,
+	// refuse (suspendIssue, the executor of record.IssueSuspend); and a workflow tree close,
 	// after the tree's cleanup, for each issue of the tree (endTreePods). Never after a pod
 	// update's ReplacePod, which starts the next pod at once. Set by attach after newOutbox; a test
 	// that builds the outbox by hand leaves it nil, and the end of a pod then runs nothing.
@@ -3107,12 +3108,13 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 // agent can be a second agent of the role, on its own numbered claim, so the role's own token
 // would reach the wrong agent.
 //
-// Its one caller is mergeQueueRemoval, which reads it while a merge-queue removal row runs, with
-// that row's own issue (record.OutboxRow.Issue), for the merger's step, and delivers the row's
-// message to that claim's Envoy topic (deliverHeld, under notify.RoleTopicPrefix). phaseEnded,
-// hookPrompt and updateAsk publish to the claim their row names, else the role's own token, and
-// roleDecline names the claim its workspace check names, else the role's own token, in the role
-// message of a decline (record.ClaimOrOwn): none of them reads the record for it.
+// Its one caller is validateMergeQueueRemoval, which reads it first, with the row's own issue
+// (record.OutboxRow.Issue), for the merger's step; the row's executor (mergeQueueRemoval) then
+// delivers the row's message to that claim's Envoy topic (deliverHeld, under
+// notify.RoleTopicPrefix). phaseEnded, hookPrompt and updateAsk publish to the claim their row
+// names, else the role's own token, and roleDecline names the claim its workspace check names,
+// else the role's own token, in the role message of a decline (record.ClaimOrOwn): none of them
+// reads the record for it.
 func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
 	token, err := store.ReadOnly(ctx, r.pool, "read the claim that works its step", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 		return roleWorkerTx(ctx, tx, r.records, r.project, issue, role)
@@ -3630,7 +3632,8 @@ func (r *outbox) finishCheckerWake(ctx context.Context, row record.OutboxRow, is
 // boot's relaunch of it is decided. A claim that relaunch's decision leaves queued is owed no launch,
 // so the row then runs as it would with no mark. The row stays retryable, with no phase fence of its
 // own: an obsolete marked start can finish without acting and this row still resumes the claim.
-// supervise calls this before every claim mutation, especially StartedBy and step preparation.
+// A start's validator (validateStart) calls this first, before any of its fences and so before the
+// executor makes any claim mutation, StartedBy and step preparation among them.
 // An older supervise start does not chronologically hold another supervise start
 // (record's outboxInOrder). Branch, teardown and slot holds still apply. This wait releases the
 // lane for the marked start rather than waiting on a row held behind this one.
@@ -3683,9 +3686,9 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 // supervise is a supervise row's executor. It acts on what its validator (validateSupervise) read
 // and decided before it: the row's issue and claim, for a start every fence that finishes it before
 // it acts and the claim, check and news it read (validateStart), and, for a row that is no start,
-// the claim it acts on (claimStop), every row a fence finishes having been finished there. A row
-// whose whole work its validator decided runs that work (superviseValidation.act) and nothing
-// below.
+// the claim it acts on (claimStop), every row a fence finishes having been finished there and every
+// row of a tree its issue does not stand in refused there (superviseTreeMismatch). A row whose
+// whole work its validator decided runs that work (superviseValidation.act) and nothing below.
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) error {
 	if read.act != nil {
 		return read.act(ctx)
@@ -3694,18 +3697,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A start was held to the fences that finish it before it acts — its check, its retro, its
 	// generation, step and entry, its issue's standing and its tree's linger, its wait, its step's
 	// agent and the news it carries — by its validator (validateStart), which read its claim's
-	// machine once for it.
+	// machine once for it; every stop that reaches here had its claim read by its validator
+	// (claimStop).
 	var machine *supervise.Machine
 	var found bool
 	if read.stop != nil {
 		machine, found = read.stop.machine, read.stop.found
 	} else if read.start != nil {
 		machine, found = read.start.machine, read.start.found
-	} else {
-		machine, found = r.supervisor.Machine(token)
-	}
-	if payload.Tree != issue.Tree {
-		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
 	switch payload.Op {
 	case "start":
@@ -4263,9 +4262,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// has no machine and no stored claim of it may run, where it has nothing to stop, where a
 		// newer start superseded it (workflow.StopActs) and where a turn after a left pod's close's
 		// check holds it (turnHoldsSuspend, validateSupervise).
-		if read.stop == nil {
-			return fmt.Errorf("outbox row %d: its %s reached its executor without its validator's read of the claim", row.ID, payload.Op)
-		}
 		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon}); err != nil {
 			return fmt.Errorf("suspend claim %s: %w", token, err)
 		}
@@ -4282,9 +4278,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// over does nothing at all. The validator read the mark before anything about the claim,
 		// and finished the row where the release is over, where the claim has no machine and no
 		// stored claim of it may run, and where it has nothing to stop (validateRelease).
-		if read.stop == nil {
-			return fmt.Errorf("outbox row %d: its %s reached its executor without its validator's read of the claim", row.ID, payload.Op)
-		}
 		if decision := read.stop.release; decision.Act == store.ReleaseCancel {
 			hold, why := releaseHold(decision.Cause)
 			return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
@@ -4304,9 +4297,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// again, resumes that session on a pod and a disk of its own (a new one once supervise's
 		// Machine.forgetSession has dropped it). Its validator fenced it as a suspend is, on a
 		// machine or a stored claim that may still run and on a newer start (validateSupervise).
-		if read.stop == nil {
-			return fmt.Errorf("outbox row %d: its %s reached its executor without its validator's read of the claim", row.ID, payload.Op)
-		}
 		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
 		}
@@ -4315,9 +4305,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		r.forgetIdleRelease(ctx, row.Issue)
 		return nil
 	case "tree_close":
-		// A close of the issue's own tree that reserved nothing: its validator held it, after the
-		// reservation, to its generation, a machine and the linger it closes (validateTreeClose),
-		// and it closes its claim alone.
+		// A close of the issue's own tree that reserved nothing: its validator held it to its
+		// generation, a machine and the linger it closes (validateTreeClose, which says what each
+		// fence reads and when), and it closes its claim alone.
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
@@ -4736,8 +4726,8 @@ func (r *outbox) endTreePods(ctx context.Context, issue, tree string) {
 	r.podEnded(ctx, issues)
 }
 
-// root is issue's tree root as recorded, nil when it is not, read in a transaction of its own
-// just before the executor acts on a row.
+// root is issue's tree root as recorded, nil when it is not, read in a transaction of its own at
+// the call, so a caller that read issue earlier reads the root as it stands then.
 func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, error) {
 	var root *record.Issue
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -4796,11 +4786,11 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 	return root, waitsFor, nil
 }
 
-// stopWithoutMachine is a stop row — a suspend or an issue close — that finds no machine for its
-// claim. Creation persists a claim before publishing its machine in memory, and the stop must not
-// be consumed in that interval: while the stored claim may still hold a process, the row waits for
-// the machine the later publish brings; a claim that runs nothing, or none at all, leaves it
-// nothing to stop.
+// stopWithoutMachine is a stop row — a suspend, a step stop, an issue close or a release, read by
+// its validator (dropWithoutMachine) — that finds no machine for its claim. Creation persists a
+// claim before publishing its machine in memory, and the stop must not be consumed in that
+// interval: while the stored claim may still hold a process, the row waits for the machine the
+// later publish brings; a claim that runs nothing, or none at all, leaves it nothing to stop.
 func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, token claim.Token) error {
 	pending, err := r.trees.StoredClaimMayRun(ctx, token, row.ID)
 	if err != nil {
@@ -6102,12 +6092,13 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 // nil for every other start, and for one the gate lets act. Those starts are a merger's start,
 // which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
 // approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRun, the run of the start's claim the executor read), which the waiting line gives only while the
-// gate is open (record.Waiting), and which waits here while the record reads it closed
-// (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
-// start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
-// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the work
-// in progress only the merge waits on a closed gate, so no other start reads the gate here.
+// roleRun, the run of the start's claim the entry fence read, superviseFences), which the waiting
+// line gives only while the gate is open (record.Waiting), and which waits here while the record
+// reads it closed (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch).
+// A merger's start queued for news alone (record.SuperviseRequest.News) is a merger already at
+// work, which reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord).
+// Of the work in progress only the merge waits on a closed gate, so no other start reads the gate
+// here.
 func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRun record.Run) error {
 	switch {
 	case payload.Role == claim.RoleMerger && payload.News:
@@ -6707,7 +6698,8 @@ func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload r
 }
 
 // runRetro is issue's record of run (record.RunRetro), nil for none, read in a transaction of its
-// own just before the executor acts on a row, as productionCheck reads a check.
+// own for a row's validator (retroHolds, validateRetroBound) before the row's executor acts, as
+// productionCheck reads a check.
 func (r *outbox) runRetro(ctx context.Context, issue string, run uint64) (*record.RunRetro, error) {
 	var retro *record.RunRetro
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -6854,7 +6846,9 @@ func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow, payload r
 	return nil
 }
 
-// productionCheck reads the check named by the row just before the executor acts.
+// productionCheck reads the check of issue opened at openedAt, the one a row names, in a
+// transaction of its own for the row's validator (checkLookHolds, validateCheckLook) before the
+// row's executor acts.
 func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt time.Time) (*record.ProductionCheck, error) {
 	var check *record.ProductionCheck
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

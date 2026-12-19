@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -237,4 +238,47 @@ func staleSuperviseStopCases(t *testing.T) {
 			record.SuperviseRequest{Op: "tree_close", Tree: tree, Role: claim.RoleTester, Generation: 1, Linger: 1}, time.Now()))
 		s.run(t, runner, pool, row, "this daemon supervises no claim of its role")
 	})
+}
+
+// A supervise row of a tree its issue does not stand in, other than a suspend or a tree close
+// (validateLeftTreeStop's), is refused by its validator once the fences that can finish it have let
+// it through (superviseTreeMismatch): at the issue's generation a start, a step stop, an issue close
+// and a release each fail with the error that names both trees, and no executor runs; at a
+// generation the issue has left each is dropped by its generation fence instead, as it was before
+// the refusal moved from the executor to the validator.
+func TestARowOfATreeItsIssueDoesNotStandInIsRefusedAfterItsFences(t *testing.T) {
+	t.Parallel()
+	const left = "LEGION-207"
+	for _, op := range []record.SuperviseOp{"start", "step_stop", "issue_close", "release"} {
+		payload := func(generation uint64) record.SuperviseRequest {
+			if op == "start" {
+				return record.SuperviseRequest{Op: op, Tree: left, Role: claim.RoleTester, Generation: generation, Task: "Test it."}
+			}
+			return record.SuperviseRequest{Op: op, Tree: left, Role: claim.RoleTester, Generation: generation, Reason: "the tree of LEGION-207 lingers"}
+		}
+		t.Run(string(op)+" at the issue's generation", func(t *testing.T) {
+			t.Parallel()
+			runner, pool, _ := superviseStopRig(t)
+			var s staleRun
+			s.watch(runner)
+			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload(1), time.Now()))
+			want := fmt.Sprintf("supervise row %d tree %s does not match issue LEGION-208 tree LEGION-208", row.ID, left)
+			if err := runner.execute(context.Background(), row); err == nil || err.Error() != want {
+				t.Fatalf("the row's run = %v, want %q", err, want)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if len(s.executed) != 0 {
+				t.Fatalf("the executor ran for rows %v, want row %d refused before it", s.executed, row.ID)
+			}
+		})
+		t.Run(string(op)+" of a generation its issue has left", func(t *testing.T) {
+			t.Parallel()
+			runner, pool, _ := superviseStopRig(t)
+			var s staleRun
+			s.watch(runner)
+			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload(2), time.Now()))
+			s.run(t, runner, pool, row, "it serves generation 2, and the issue is at 1")
+		})
+	}
 }

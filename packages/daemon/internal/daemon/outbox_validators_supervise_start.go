@@ -76,7 +76,8 @@ func (r *outbox) validateStart(ctx context.Context, row record.OutboxRow, payloa
 }
 
 // staleStart is why start's row finishes before it acts, "" for a start every fence lets through,
-// or the wait one of them holds it on (an error, as any other failed read). Each fence writes the
+// or the wait one of them holds it on, or the refusal of a start of a tree its issue does not stand
+// in (superviseTreeMismatch), each an error, as any other failed read. Each fence writes the
 // line it wrote when the executor read it, and run is the run the entry fence read (superviseFences),
 // which the design gate's fence of a first phase reads its move from (firstPhaseStart). start is
 // the claim's machine as validateStart looked it up; this fills in what the executor acts on: the
@@ -120,10 +121,10 @@ func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload r
 			return why, err
 		}
 	}
-	// A start of a tree its issue does not stand in is refused by its executor, ahead of every
-	// fence below (supervise).
+	// A start of a tree its issue does not stand in is refused here, after the fences above, which
+	// can finish it, and ahead of every fence below (superviseTreeMismatch).
 	if payload.Tree != issue.Tree {
-		return "", nil
+		return "", superviseTreeMismatch(row, payload, issue)
 	}
 	// A wake's start (WakeKind) brings a released role back, and one a park, a close or a moved
 	// phase took over while the row waited — the pause holds a wake's row for as long as it stands —
