@@ -320,17 +320,14 @@ for want in "${settings[@]}"; do
   shows+=(-c "show ${want%%=*}")
 done
 shows+=(-c "show shared_memory_size")
-if [ -n "${DATA_TMPFS:-}" ]; then
-  shows+=(-c "show data_directory")
-fi
 if ! values=$(docker exec "$id" psql -U postgres -XAt -v ON_ERROR_STOP=1 "${shows[@]}"); then
   echo "::error::$label: docker exec into $id could not read the server's settings"
   exit 1
 fi
 mapfile -t read_values <<<"$values"
-if [ "${#read_values[@]}" -ne $((${#shows[@]} / 2)) ]; then
+if [ "${#read_values[@]}" -ne $((${#settings[@]} + 1)) ]; then
   echo "::error::$label: the server in $id answered ${#read_values[@]} lines for" \
-    "$((${#shows[@]} / 2)) settings: $values"
+    "$((${#settings[@]} + 1)) settings: $values"
   exit 1
 fi
 if ! shm=$(docker inspect --format '{{.HostConfig.ShmSize}}' "$id"); then
@@ -342,7 +339,10 @@ if [ -n "${DATA_TMPFS:-}" ]; then
     echo "::error::$label: docker inspect could not read the tmpfs mounts of $id"
     exit 1
   fi
-  data_directory=${read_values[${#settings[@]} + 1]}
+  if ! data_directory=$(docker exec "$id" psql -U postgres -XAt -v ON_ERROR_STOP=1 -c "show data_directory"); then
+    echo "::error::$label: docker exec into $id could not read the server's data_directory"
+    exit 1
+  fi
   if ! mount=$(docker exec "$id" stat -c %m -- "$data_directory"); then
     echo "::error::$label: docker exec into $id could not read the mount of the data directory $data_directory"
     exit 1
