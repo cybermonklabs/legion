@@ -348,15 +348,23 @@ await_line() {
   "$rig" await -log "$listener_log" "$@"
 }
 
-# await_start runs refillrig await in the background into file, for a line due while this shell is
-# busy: a recreate it runs, or a listener it is about to continue, whose line must be acted on the
-# moment it appears. await_finish waits for it, sets awaited to what it printed, and fails when it
-# found no line. Both run in this shell, never a command substitution, which could not wait for it.
+# await_start starts the log reader and waits for it to open and seek the log before returning.
+# This guarantees it is armed before the listener continues; await_finish reaps it and reads its
+# result. Both functions run in this shell, never a command substitution.
 await_start() {
   awaiter_out=$1
   shift
-  "$rig" await -log "$listener_log" "$@" >"$awaiter_out" &
+  local ready="${awaiter_out}.ready" deadline=$((SECONDS + 30))
+  rm -f -- "$ready"
+  "$rig" await -log "$listener_log" -ready-file "$ready" "$@" >"$awaiter_out" &
   awaiter=$!
+  while [[ ! -f "$ready" ]]; do
+    if ! kill -0 "$awaiter" 2>/dev/null || ((SECONDS >= deadline)); then
+      say "ERR: log awaiter did not become ready"
+      return 1
+    fi
+    sleep 0.01
+  done
 }
 
 await_finish() {
@@ -547,7 +555,7 @@ reread_phase() {
   # the polls end once both lists have answered after_polls times past that.
   if [[ -n "$completed" ]]; then
     wait_polls $((${completed%% *} + 1000000000)) "$after_polls" \
-      "${run_dir}/${name}-sessions.jsonl" "${run_dir}/${name}-interests.jsonl" || true
+      "${run_dir}/${name}-sessions.jsonl" "${run_dir}/${name}-interests.jsonl"
   fi
   poll_stop
   phase_result="$(judge reread -log "$listener_log" -offset "$offset" -registry "$registry" \
@@ -614,7 +622,7 @@ run_interrupt() {
   [[ "$mode" == stop ]] || signal=KILL
   await_start "${run_dir}/read.await" -offset "$offset" -match 'session registry bucket was recreated;' \
     -timeout 75s -signal "$signal" -pid "$nats_pid"
-  sleep 0.2
+  # await_start returns only after the reader is armed.
   kill -CONT "$listener_pid"
   if await_finish; then
     line=$awaited
@@ -651,9 +659,10 @@ run_interrupt() {
   # read that completed while it waited.
   if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
     -after-ns "$interrupted" -timeout 120s)"; then
-    while wait_polls $((${completed%% *} + 2000000000)) "$after_polls" "${run_dir}/interrupt-sessions.jsonl" &&
+    while :; do
+      wait_polls $((${completed%% *} + 2000000000)) "$after_polls" "${run_dir}/interrupt-sessions.jsonl"
       later="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
-        -after-ns "${completed%% *}" -timeout 0s 2>/dev/null)"; do
+        -after-ns "${completed%% *}" -timeout 0s 2>/dev/null)" || break
       completed=$later
     done
   fi
@@ -729,7 +738,7 @@ live_shape() {
     -after-ns "$((recreate_ms * 1000000))" -timeout 60s)"; then
     completed=${completed%% *}
     wait_polls $((completed > filled ? completed + 1000000000 : filled + 1000000000)) "$after_polls" \
-      "${run_dir}/live-sessions.jsonl" || true
+      "${run_dir}/live-sessions.jsonl"
   fi
   poll_stop
   phase_result="$(judge recreate-live -log "$listener_log" -offset "$offset" \
@@ -826,7 +835,7 @@ run_refuse() {
   # judge boot reads the lists' answers after they are whole: the polls end once each has answered
   # after_polls times past that.
   wait_polls "$(date +%s%N)" "$after_polls" "${run_dir}/boot-sessions.jsonl" "${run_dir}/boot-interests.jsonl" \
-    "${run_dir}/boot-metrics.jsonl" || true
+    "${run_dir}/boot-metrics.jsonl"
   poll_stop
   parts+=("boot: $(judge boot -sessions-obs "${run_dir}/boot-sessions.jsonl" \
     -interests-obs "${run_dir}/boot-interests.jsonl" -metrics-obs "${run_dir}/boot-metrics.jsonl" \
@@ -861,7 +870,7 @@ run_refuse() {
   poll_start outage metrics "" -interval 250ms
   # The judged window opens on an answer of each poll from before the outage.
   wait_polls "$(date +%s%N)" 1 "${run_dir}/outage-sessions.jsonl" "${run_dir}/outage-interests.jsonl" \
-    "${run_dir}/outage-metrics.jsonl" || true
+    "${run_dir}/outage-metrics.jsonl"
   down_ns="$(date +%s%N)"
   say "refuse (outage): NATS stopped; waiting past the ${bound} s bound"
   stop_nats
@@ -869,7 +878,7 @@ run_refuse() {
   # the bound (its -margin): NATS stays down until each poll has answered after_polls times past
   # that.
   wait_polls $((down_ns + (bound + 5) * 1000000000)) "$after_polls" "${run_dir}/outage-sessions.jsonl" \
-    "${run_dir}/outage-interests.jsonl" "${run_dir}/outage-metrics.jsonl" || true
+    "${run_dir}/outage-interests.jsonl" "${run_dir}/outage-metrics.jsonl"
   say "refuse (outage): GET /v1/sessions answers: $(list_answer /v1/sessions)"
   say "refuse (outage): GET /v1/interests/ answers: $(list_answer /v1/interests/)"
   run_hook during-refuse "$during_refuse"
@@ -881,7 +890,7 @@ run_refuse() {
   # judge outage reads the lists' answers once NATS is back and they are whole: the polls end once
   # each has answered after_polls times past that.
   wait_polls "$(date +%s%N)" "$after_polls" "${run_dir}/outage-sessions.jsonl" "${run_dir}/outage-interests.jsonl" \
-    "${run_dir}/outage-metrics.jsonl" || true
+    "${run_dir}/outage-metrics.jsonl"
   # The judged window ends before the after-refuse hook runs: a hook may register a session of its
   # own (an MCP server's envoy_sessions check does), which is not a record the rig seeded.
   poll_stop

@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -58,5 +60,69 @@ func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 	}
 	if after, err := js.StreamInfo("KV_" + bus.InterestBucket); err != nil || after.Created.Equal(before.Created) {
 		t.Fatalf("control: the recreate left the interest bucket as it was: %v", err)
+	}
+	if err := runSeed([]string{"-nats", uri, "-buckets", "sessions,interests", "-sets", "", "-create", "-ttl", "120s"}); err != nil {
+		t.Fatalf("set both buckets' max age: %v", err)
+	}
+	for _, bucket := range []string{bus.SessionBucket, bus.InterestBucket} {
+		info, err := js.StreamInfo("KV_" + bucket)
+		if err != nil || info.Config.MaxAge != 120*time.Second {
+			t.Fatalf("%s MaxAge: info=%v err=%v, want 120s", bucket, info, err)
+		}
+	}
+}
+
+func TestAwaitSignalsReadyOnlyAfterOpeningLog(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "listener.log")
+	ready := filepath.Join(dir, "ready")
+	if err := runAwait([]string{"-log", log, "-ready-file", ready, "-match", "found"}); err == nil {
+		t.Fatal("await accepted a missing log")
+	}
+	if _, err := os.Stat(ready); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing-log await created a ready file: %v", err)
+	}
+	if err := os.WriteFile(log, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runAwait([]string{"-log", log, "-ready-file", ready, "-match", "found", "-timeout", "5s"})
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("awaiter ended before ready: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("awaiter never signaled readiness")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(time.Now().Format("2006/01/02 15:04:05") + " found\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("awaiter missed line after ready: %v", err)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("awaiter did not finish")
 	}
 }
