@@ -58,8 +58,6 @@ Both ordinary and fresh execution use this same frozen configuration.
 `ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
-The CI configuration gives Bazel `--keep_going`, so a failure to build or run one target does not stop independent targets in that part.
-The BEP records each failure, and the verdict still fails the leg.
 
 `evidence`, under `!cancelled()` once the leg's checkout succeeded (after a failed checkout there is no `ci-leg.sh` to run, and its failure would read as the change's), copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
