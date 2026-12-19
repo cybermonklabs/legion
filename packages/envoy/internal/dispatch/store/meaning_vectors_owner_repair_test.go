@@ -260,7 +260,11 @@ func TestMeaningVectorOwnerRepairWaitsOutABriefUnreadableStart(t *testing.T) {
 	}
 	ended := make(chan end, 1)
 	go func() {
-		time.Sleep(held)
+		select {
+		case <-time.After(held):
+		case <-t.Context().Done():
+			return
+		}
 		committing := time.Now()
 		ended <- end{committing, tx.Commit(ctx)}
 	}()

@@ -820,8 +820,11 @@ func TestAHeldSuggestionCursorDefersThePassWithoutWaiting(t *testing.T) {
 	}
 	released := make(chan error, 1)
 	go func() {
-		time.Sleep(6 * time.Second)
-		released <- holder.Commit(ctx)
+		select {
+		case <-time.After(6 * time.Second):
+			released <- holder.Commit(ctx)
+		case <-t.Context().Done():
+		}
 	}()
 	// Warm the pass's connection before measuring the no-wait decision.
 	if _, err := database.Pool.Exec(ctx, `select 1`); err != nil {

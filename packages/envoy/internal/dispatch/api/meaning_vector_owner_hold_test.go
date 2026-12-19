@@ -203,7 +203,7 @@ func TestAMeaningVectorSourceWriteWaitsForItsOwnerBeforeItsTransaction(t *testin
 						}
 						return
 					}
-					time.Sleep(meaningHoldPast)
+					testwait.Span(t, meaningHoldPast, "the holder keeps what the request waits for this long, past a transaction's bound, the stimulus the request's transactions are measured against; nothing of the request shows the hold has lasted it")
 					if err := holder.Rollback(ctx); err != nil {
 						t.Fatal(err)
 					}

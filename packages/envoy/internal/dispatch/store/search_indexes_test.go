@@ -1142,10 +1142,9 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 	// The writer holds the build for a second more, ten of the database's connection check
 	// intervals, so a check the build's session left on ends the backend here. With no write to the
 	// client and no check, Postgres cannot see the close, and the backend waits on.
-	for watched := time.Now(); time.Since(watched) < time.Second; time.Sleep(testwait.Poll) {
-		if backendState(t, store, pid) == "" {
-			t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
-		}
+	testwait.Span(t, time.Second, "a backend that ended stays gone, so one read after the second shows whether a connection check ended it within it; nothing reports a check that does not come")
+	if backendState(t, store, pid) == "" {
+		t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
 	}
 	if err := writing.Rollback(ctx); err != nil {
 		t.Fatalf("end the writer: %v", err)

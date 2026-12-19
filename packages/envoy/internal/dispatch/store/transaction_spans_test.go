@@ -136,7 +136,7 @@ func TestASpanPastTheThresholdWritesItsOpenAndEndRecordsAndAShortOneNone(t *test
 		_ = tx.Rollback(ctx)
 		t.Fatalf("read the transaction's backend: %v", err)
 	}
-	time.Sleep(hold)
+	testwait.Span(t, hold, "the transaction is held open this long, past the span threshold, the stimulus the span records are measured against; nothing of the watch shows the hold has lasted it")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
@@ -445,7 +445,7 @@ func TestASpanThePoolsPingOfAnEndedBackendOpensEndsAtItsAnswer(t *testing.T) {
 	if err := admin.QueryRow(ctx, `select pg_terminate_backend($1, 5000)`, pid).Scan(&terminated); err != nil || !terminated {
 		t.Fatalf("terminate backend %d: %t, %v", pid, terminated, err)
 	}
-	time.Sleep(1100 * time.Millisecond)
+	testwait.Span(t, 1100*time.Millisecond, poolPingIdleWhy)
 	if _, err := store.Pool.Exec(ctx, `select 1`); err != nil {
 		t.Fatalf("a statement after the pool's ping of the ended backend: %v", err)
 	}

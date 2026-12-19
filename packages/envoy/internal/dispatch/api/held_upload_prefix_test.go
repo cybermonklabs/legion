@@ -82,6 +82,7 @@ func TestTheUploadPrefixWaitsStayOutsideTheirTransactions(t *testing.T) {
 	// storetest.HeldWaitTransactionBound, store.SessionLockTry (2 s) and its margin, spelled here
 	// because the pull request's base names neither.
 	const bound = 2*time.Second + 250*time.Millisecond
+	const uploadPrefixSampleWhy = "the route's backend is sampled at this pace across the hold, the stimulus whose span the samples cover; nothing of the route shows how long it has waited"
 	for _, row := range uploadPrefixRows() {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -111,7 +112,7 @@ func TestTheUploadPrefixWaitsStayOutsideTheirTransactions(t *testing.T) {
 			}
 			var longest time.Duration
 			samples := 0
-			for started := time.Now(); time.Since(started) < span; time.Sleep(50 * time.Millisecond) {
+			for started := time.Now(); time.Since(started) < span; testwait.Span(t, 50*time.Millisecond, uploadPrefixSampleWhy) {
 				var age *time.Duration
 				if err := database.Pool.QueryRow(ctx, `select clock_timestamp() - xact_start from pg_stat_activity where pid = $1`, pid).Scan(&age); err != nil {
 					t.Fatalf("sample backend %d: %v", pid, err)

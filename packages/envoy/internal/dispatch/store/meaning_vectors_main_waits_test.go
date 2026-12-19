@@ -66,7 +66,7 @@ func requireNoTransactionPastFiveSeconds(t *testing.T, db *Store, holder *pgx.Co
 	stop := oldestTransaction(t, db, holder.PgConn().PID())
 	done := make(chan error, 1)
 	go func() { done <- site(ctx) }()
-	time.Sleep(meaningHold)
+	testwait.Span(t, meaningHold, "the holder keeps its lock this long, past a transaction's bound, the stimulus the site's transactions are measured against; nothing of the site shows the hold has lasted it")
 	if _, err := holder.Exec(ctx, release); err != nil {
 		t.Fatalf("release the holder: %v", err)
 	}

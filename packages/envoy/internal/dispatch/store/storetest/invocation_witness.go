@@ -429,7 +429,7 @@ func WitnessInvocation[T any](t testing.TB, database *store.Store, application s
 		}
 		return true, seen.seen.Load()
 	})
-	time.Sleep(time.Until(held.Add(InvocationHoldSpan)))
+	testwait.Span(t, time.Until(held.Add(InvocationHoldSpan)), "the holder keeps its lock this long from the moment it took it, the stimulus the call's transactions are sampled against; nothing of the call shows the hold has lasted it")
 	var released time.Time
 	if err := holder.QueryRow(ctx, `select clock_timestamp()`).Scan(&released); err != nil {
 		t.Fatalf("read the server's time before the release: %v", err)

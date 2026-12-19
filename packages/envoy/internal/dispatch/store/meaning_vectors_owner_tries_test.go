@@ -86,7 +86,7 @@ func TestAMeaningVectorOwnerHeldLastWaitsBeforeItsTransactionAndEndsWithIt(t *te
 					t.Fatal("the request whose waiting backend was terminated began its transaction")
 				}
 			default:
-				time.Sleep(meaningHold)
+				testwait.Span(t, meaningHold, "the holder keeps the owner's key this long, past a transaction's bound, the stimulus the request's transaction is measured against; nothing of the request shows the hold has lasted it")
 				if _, err := holder.Exec(ctx, `select pg_advisory_unlock(`+key+`)`); err != nil {
 					t.Fatal(err)
 				}

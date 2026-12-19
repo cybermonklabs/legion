@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
@@ -1865,7 +1866,11 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, earlier []tableLock, what string) (string, []tableLock) {
 	t.Helper()
 	deadline := time.Now().Add(storeStepWait)
-	for {
+	type sight struct {
+		running string
+		held    []tableLock
+	}
+	seen := testwait.Until(t, what+" to queue outside its transaction", func() (sight, bool) {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting there: %v", what, err)
@@ -1880,14 +1885,15 @@ func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder p
 		after := r.activity(t, ctx, backend)
 		if queued && sameStatement(before, after) &&
 			!slices.ContainsFunc(held, func(lock tableLock) bool { return slices.Contains(earlier, lock) }) {
-			return normalizedStatement(after.query), held
+			return sight{normalizedStatement(after.query), held}, true
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s, a try, never queued there outside its transaction within %s: it holds %v and runs %q",
 				what, storeStepWait, held, normalizedStatement(after.query))
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return sight{normalizedStatement(after.query), held}, false
+	})
+	return seen.running, seen.held
 }
 
 // statementSpace is a run of whitespace in a statement, which normalizedStatement folds.

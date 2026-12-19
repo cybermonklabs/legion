@@ -317,12 +317,8 @@ func TestClosingABlockAskWaitsForTheWriterSlotOutsideItsTransaction(t *testing.T
 				if err := fixture.database.Pool.QueryRow(context.Background(), `select xact_start is not null from pg_stat_activity where pid = $1`, fixture.pid).Scan(&open); err != nil || open {
 					t.Errorf("the close's transaction is open while waiting for the writer slot: %t, %v", open, err)
 				}
-				select {
-				case answer := <-closed:
-					t.Fatalf("close answered while its slot was held: status=%d body=%s", answer.Code, answer.Body.String())
-				default:
-				}
-				time.Sleep(200 * time.Millisecond)
+				testwait.Quiet(t, "the close's answer while its writer slot is held", closed, 200*time.Millisecond,
+					"the close's wait for the parked writer's slot is read twice, this far apart, to show it holds no transaction across it; an answer is the one sign it stopped waiting, and nothing reports a wait that goes on")
 			}
 			if _, err := fixture.documents.ReleaseLiveWritePause(fixture.doc, docs.PauseAfterCommit); err != nil {
 				t.Fatal(err)

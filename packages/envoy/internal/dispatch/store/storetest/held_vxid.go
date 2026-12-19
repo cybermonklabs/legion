@@ -612,25 +612,34 @@ func (w *writeWitness) holdWrites(ctx context.Context, table, reads string) (pgx
 		hold += `; savepoint ` + heldReadSavepoint + `; lock table ` + pgx.Identifier{reads}.Sanitize() + ` in access exclusive mode nowait`
 	}
 	deadline := time.Now().Add(holdWritesWithin)
-	for {
+	var held pgx.Tx
+	var failed error
+	if err := testwait.InHelper("holdWrites", "the write witness's blocker to hold back every write", func() bool {
 		tx, err := w.blocker.Begin(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("begin the write witness's blocker: %w", err)
+			failed = fmt.Errorf("begin the write witness's blocker: %w", err)
+			return true
 		}
 		_, err = tx.Exec(ctx, hold)
 		if err == nil {
-			return tx, nil
+			held = tx
+			return true
 		}
 		_ = tx.Rollback(ctx)
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-			return nil, fmt.Errorf("hold back every write: %w", err)
+			failed = fmt.Errorf("hold back every write: %w", err)
+			return true
 		}
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("a table stayed written for %v, so no write could be held back: %w", holdWritesWithin, err)
+			failed = fmt.Errorf("a table stayed written for %v, so no write could be held back: %w", holdWritesWithin, err)
+			return true
 		}
-		time.Sleep(time.Millisecond)
+		return false
+	}); err != nil {
+		return nil, err
 	}
+	return held, failed
 }
 
 // heldReadSavepoint is the savepoint of a read witness's blocker before it takes ACCESS EXCLUSIVE on
@@ -647,23 +656,30 @@ func letReadsThrough(ctx context.Context, blocker pgx.Tx, reads string) error {
 	}
 	hold := `savepoint ` + heldReadSavepoint + `; lock table ` + pgx.Identifier{reads}.Sanitize() + ` in share mode nowait`
 	deadline := time.Now().Add(holdWritesWithin)
-	for {
+	var failed error
+	if err := testwait.InHelper("letReadsThrough", "the writes of "+reads+" to be held back after its read", func() bool {
 		_, err := blocker.Exec(ctx, hold)
 		if err == nil {
-			return nil
+			return true
 		}
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-			return fmt.Errorf("hold back the writes of %s after its read: %w", reads, err)
+			failed = fmt.Errorf("hold back the writes of %s after its read: %w", reads, err)
+			return true
 		}
 		if _, err := blocker.Exec(ctx, `rollback to savepoint `+heldReadSavepoint); err != nil {
-			return fmt.Errorf("hold back the writes of %s after its read: %w", reads, err)
+			failed = fmt.Errorf("hold back the writes of %s after its read: %w", reads, err)
+			return true
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%s stayed written for %v after its read, so its writes could not be held back: %w", reads, holdWritesWithin, err)
+			failed = fmt.Errorf("%s stayed written for %v after its read, so its writes could not be held back: %w", reads, holdWritesWithin, err)
+			return true
 		}
-		time.Sleep(time.Millisecond)
+		return false
+	}); err != nil {
+		return err
 	}
+	return failed
 }
 
 // end stops the sampler after one last sample and answers what it saw of pid, with problem, why no

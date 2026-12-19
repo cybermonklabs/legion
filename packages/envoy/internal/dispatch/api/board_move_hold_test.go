@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // runScaleProjects is ten times today's 24 projects, each holding one issue of the run the move
@@ -126,17 +127,16 @@ func TestABoardMoveWhosePlanTurnedOrdinaryWaitsForItsRankKeyOutsideItsTransactio
 		go func() { answered <- move.write.call() }()
 		// This runs on a goroutine of the hold's, where nothing may fail the test: a step that fails
 		// answers what failed, and wrote fails the test on the move's answer.
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		var readErr error
+		if err := testwait.InHelper(t.Name(), "the move to queue behind the run's owner", func() bool {
 			queued, err := storetest.QueuedBehind(ctx, ownerHolder, move.write.pid)
-			if err != nil {
-				return "read whether the move queued behind the run's owner: " + err.Error()
-			}
-			if queued {
-				break
-			}
-			if time.Now().After(deadline) {
-				return "the move never queued behind the run's owner"
-			}
+			readErr = err
+			return err != nil || queued
+		}); err != nil {
+			return err.Error()
+		}
+		if readErr != nil {
+			return "read whether the move queued behind the run's owner: " + readErr.Error()
 		}
 		if _, err := move.write.database.Pool.Exec(ctx, `update issues set rank = 'L' where key = $1`, move.neighbours[0]); err != nil {
 			return "lower the first neighbour's rank: " + err.Error()

@@ -167,10 +167,18 @@ var transactionWays = []transactionWay{
 // dedicatedApplicationName is the name beginOnDedicated's connection takes.
 const dedicatedApplicationName = "dispatch-test-dedicated"
 
+// holdFor holds its caller for hold, the span a way keeps its transaction open, or until ctx ends.
+func holdFor(ctx context.Context, hold time.Duration) {
+	select {
+	case <-time.After(hold):
+	case <-ctx.Done():
+	}
+}
+
 // holdThenEnd holds tx open for hold, then rolls it back where fail is set and commits it
 // otherwise.
 func holdThenEnd(ctx context.Context, tx pgx.Tx, hold time.Duration, fail bool) error {
-	time.Sleep(hold)
+	holdFor(ctx, hold)
 	if fail {
 		return tx.Rollback(ctx)
 	}
@@ -197,7 +205,7 @@ func beginTxOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail boo
 // which rolls it back whether its read answers or fails.
 func readOnlyOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	return pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(pgx.Tx) error {
-		time.Sleep(hold)
+		holdFor(ctx, hold)
 		if fail {
 			return errors.New("the test's read fails")
 		}
@@ -271,7 +279,7 @@ func queueBeginOnRoomAppends(ctx context.Context, pool *Pool, hold time.Duration
 	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
 		return err
 	}
-	time.Sleep(hold)
+	holdFor(ctx, hold)
 	ending := &pgx.Batch{}
 	if fail {
 		ending.Queue(`rollback`)
@@ -316,8 +324,9 @@ func sendBatchAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bo
 }
 
 // heldRows is a copy's one row, which comes hold after the copy starts, or a failure there where
-// fail is set.
+// fail is set; ctx is the copy's, whose end ends the hold.
 type heldRows struct {
+	ctx  context.Context
 	hold time.Duration
 	fail bool
 	sent bool
@@ -327,7 +336,7 @@ func (r *heldRows) Next() bool {
 	if r.sent {
 		return false
 	}
-	time.Sleep(r.hold)
+	holdFor(r.ctx, r.hold)
 	r.sent = true
 	return !r.fail
 }
@@ -342,7 +351,7 @@ func (r *heldRows) Err() error {
 }
 
 func copyAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
-	_, err := pool.CopyFrom(ctx, pgx.Identifier{"transaction_watch_copy"}, []string{"n"}, &heldRows{hold: hold, fail: fail})
+	_, err := pool.CopyFrom(ctx, pgx.Identifier{"transaction_watch_copy"}, []string{"n"}, &heldRows{ctx: ctx, hold: hold, fail: fail})
 	return err
 }
 
@@ -462,7 +471,7 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 				latest = run.opened
 			}
 		}
-		time.Sleep(time.Until(latest.Add(c.readAt)))
+		testwait.Span(t, time.Until(latest.Add(c.readAt)), "the logs are read this far into the ways' transactions, a moment of the transactions' own time that no state of the run reports")
 		for i := range runs {
 			runs[i].before = runs[i].log.text.String()
 		}
@@ -975,6 +984,9 @@ func TestATransactionOpenPast16sLogsALineEach5sUnderOneID(t *testing.T) {
 	}
 }
 
+// keptPastThresholdWhy is the reason a test keeps a short query's rows past the log's threshold.
+const keptPastThresholdWhy = "the rows are kept past the log's 5 s threshold after the server's transaction ended, the stimulus the log must not take for a long transaction; nothing reports a line that is not written"
+
 // A query whose server transaction has ended must not become a long transaction just because
 // its caller retains buffered rows. This regression exposes the pgx QueryTracer observability
 // limit: the trace currently ends only when the rows close.
@@ -990,7 +1002,7 @@ func TestAShortQueryWhoseRowsAreHeldPast5sLogsNothing(t *testing.T) {
 			t.Fatalf("the query answered fewer than 3 rows: %v", rows.Err())
 		}
 	}
-	time.Sleep(5500 * time.Millisecond)
+	testwait.Span(t, 5500*time.Millisecond, keptPastThresholdWhy)
 	if rows.Next() {
 		t.Fatal("the query answered more than 3 rows")
 	}
@@ -1062,7 +1074,10 @@ func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 			releasedErr = err
 			return
 		}
-		time.Sleep(hold)
+		select {
+		case <-time.After(hold):
+		case <-t.Context().Done():
+		}
 		conn.Release()
 	})
 	ended.Go(func() {
@@ -1076,7 +1091,10 @@ func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 			dedicatedErr = err
 			return
 		}
-		time.Sleep(hold)
+		select {
+		case <-time.After(hold):
+		case <-t.Context().Done():
+		}
 		dedicatedErr = conn.Close(context.Background())
 	})
 	ended.Wait()
@@ -1248,7 +1266,7 @@ func TestATLSBufferedQueryKeepsChannelBindingAndLogsNothing(t *testing.T) {
 			t.Fatalf("read 3 buffered rows: %v", rows.Err())
 		}
 	}
-	time.Sleep(5500 * time.Millisecond)
+	testwait.Span(t, 5500*time.Millisecond, keptPastThresholdWhy)
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -1286,7 +1304,7 @@ func TestAnUnreadImplicitResponseDoesNotBecomeALongTransaction(t *testing.T) {
 		}
 		return idle, idle
 	})
-	time.Sleep(5500 * time.Millisecond)
+	testwait.Span(t, 5500*time.Millisecond, keptPastThresholdWhy)
 	rows.Close()
 	if text := log.text.String(); text != "" {
 		t.Errorf("the server was idle, but retaining its unread response logged:\n%s", text)
