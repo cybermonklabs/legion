@@ -2415,15 +2415,16 @@ func identifierOwnRowsOf(processesBefore, processesAfter, holds map[string]map[s
 // before and after a window that is not a renewal of the stack's own: only the renewal column of
 // an own row may move, forward, to a value the clock rule binds to window. A hold of
 // identifierOwnHolds under an own holder moves expires_at, to now() + its TTL (duty/hold.go
-// renewHold); a pass row of a timer of identifierOwnTimers moves boundary, to the start of the
-// period its tick was due in (duty/exclusive.go recordPass, periodBoundary), a tick due at most one
-// period before the window; an own registry row moves heartbeat_at, to now(). A process the stack
-// stopped or launched in the window writes what its shutdown or start writes
-// (identifierProcessRowChange). Any insert but a timer's first pass (identifierTimerFirstPass) or a
-// launched process's own row, any delete but a stopped process's own row, any other column, any
-// row of another holder, timer or process, and a renewal going backwards or outside the window is
-// a violation. The table guard calls it on a stack's two snapshots (identifierJudgedViolations); a
-// comparator or an R4 window that holds both tables' rows calls it as well.
+// renewHold), a stamp after the before image's and no later than the window's end; a pass row of a
+// timer of identifierOwnTimers moves boundary, to the start of the period its tick was due in
+// (duty/exclusive.go recordPass, periodBoundary), a tick due at most one period before the window;
+// an own registry row moves heartbeat_at, to now(). A process the stack stopped or launched in the
+// window writes what its shutdown or start writes (identifierProcessRowChange). Any insert but a
+// timer's first pass (identifierTimerFirstPass) or a launched process's own row, any delete but a
+// stopped process's own row, any other column, any row of another holder, timer or process, and a
+// renewal going backwards or outside its bounds is a violation. The table guard calls it on a
+// stack's two snapshots (identifierJudgedViolations); a comparator or an R4 window that holds both
+// tables' rows calls it as well.
 func identifierOwnRowChanges(table string, before, after map[string]map[string]any, own identifierOwnRows, window identifierTimeWindow) []string {
 	var violations []string
 	refuse := func(key, format string, args ...any) {
@@ -2437,8 +2438,10 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 			refuse(key, "%s is no time (before=%v after=%v)", column, old, next)
 		case !now.After(was):
 			refuse(key, "%s went backwards (before=%s after=%s)", column, was.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
-		case now.Add(-shift).Before(earliest) || now.Add(-shift).After(latest):
-			refuse(key, "%s=%s outside the window %s..%s", column, now.Format(time.RFC3339Nano), window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		case !earliest.IsZero() && now.Add(-shift).Before(earliest):
+			refuse(key, "%s=%s before the window %s..%s", column, now.Format(time.RFC3339Nano), window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		case now.Add(-shift).After(latest):
+			refuse(key, "%s=%s after the window %s..%s", column, now.Format(time.RFC3339Nano), window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
 		}
 	}
 	for _, key := range sortedMapKeys(before, after) {
@@ -2482,7 +2485,13 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 			case !slices.Equal(moved, []string{"expires_at"}):
 				refuse(key, "changed %s, not only its renewal's expires_at", strings.Join(moved, ", "))
 			default:
-				renewed(key, "expires_at", old["expires_at"], next["expires_at"], window.Start, window.End, ttl)
+				// No window.Start: a renewal the window sees committed after the before snapshot, but
+				// its now() is its statement's start, and one goroutine sends a hold's renewals in turn
+				// (duty/hold.go:269-299 at W 6cece6d2, B b8d58194 and H), so a renewal whose statement
+				// waited, or that its context abandoned and that reached the database later (:115),
+				// stamps an instant before the window. The renewal before it, the before image's stamp,
+				// bounds it from below through the went-backwards check.
+				renewed(key, "expires_at", old["expires_at"], next["expires_at"], time.Time{}, window.End, ttl)
 			}
 		case "duty_passes":
 			timer, _, _ := strings.Cut(key, "/")
@@ -3724,12 +3733,14 @@ func identifierRuleRows(rows map[string]map[string]any) map[string]map[string]an
 // expires_at, the CI record watch's of B and H among them, the own timer's boundary and the own
 // process's heartbeat moving forward into the window pass, and a timer's first pass inserting
 // exactly its pair of rows, its boundary as early as two periods before the window, passes, as
-// does the CI record watch's renewal under the holder its row held live at the window's start.
-// Another holder's row moving, the CI record watch's included, a renewal of a hold no build takes,
-// a renewal going backwards, an insert, a delete, a non-renewal column, an unlisted timer, a
-// second insert of one timer, a third inserted row, one row of the pair alone, a first pass of an
-// unlisted timer, a boundary one period earlier than the bound allows and a pass time after the
-// window fail.
+// does the CI record watch's renewal under the holder its row held live at the window's start. A
+// hold renewal stamped 27 ms before the window and after the before image's stamp passes, and so
+// does a hold whose expires_at did not change. Another holder's row moving, the CI record watch's
+// included, a renewal of a hold no build takes, a renewal going backwards, a renewal stamped after
+// the window's end, an expires_at written again at the same instant in another fraction width, an
+// insert, a delete, a non-renewal column, an unlisted timer, a second insert of one timer, a third
+// inserted row, one row of the pair alone, a first pass of an unlisted timer, a boundary one period
+// earlier than the bound allows and a pass time after the window fail.
 func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -3746,6 +3757,16 @@ func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 	}
 	renewedWatch := identifierRuleRows(watch)
 	renewedWatch["dispatch-ci-record-watch"]["expires_at"] = at(time.Second + 15*time.Second)
+	fillHold := map[string]map[string]any{
+		"search-text-versions-fill": {"name": "search-text-versions-fill", "holder": "holder-own", "token": "", "expires_at": at(15*time.Second - 5*time.Second - 27*time.Millisecond)},
+	}
+	fillRenewedEarly := identifierRuleRows(fillHold)
+	fillRenewedEarly["search-text-versions-fill"]["expires_at"] = at(15*time.Second - 27*time.Millisecond)
+	holdsAt := func(expires string) map[string]map[string]any {
+		rows := identifierRuleRows(holds)
+		rows["dispatch-outbox"]["expires_at"] = expires
+		return rows
+	}
 	heldBy := func(rows map[string]map[string]any, holder string) map[string]map[string]any {
 		out := identifierRuleRows(rows)
 		for _, row := range out {
@@ -3813,6 +3834,10 @@ func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 			rows["dispatch-outbox"]["expires_at"] = at(0)
 			return rows
 		}(), true},
+		{"a hold renewal stamped 27 ms before the window, after the before image's stamp", "duty_holds", fillHold, fillRenewedEarly, false},
+		{"a hold whose expires_at did not change", "duty_holds", holds, holdsAt(at(time.Second)), false},
+		{"a hold renewal stamped after the window's end", "duty_holds", holds, holdsAt(at(3*time.Second + 6*time.Second)), true},
+		{"an expires_at written again at the same instant in another fraction width", "duty_holds", holds, holdsAt(start.Add(time.Second).Format("2006-01-02T15:04:05.000000Z07:00")), true},
 		{"an insert", "duty_holds", map[string]map[string]any{}, holds, true},
 		{"a delete", "duty_holds", holds, map[string]map[string]any{}, true},
 		{"a non-renewal column", "duty_holds", holds, func() map[string]map[string]any {
