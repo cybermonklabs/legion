@@ -192,7 +192,6 @@ func (o *transactionObserver) run() {
 		case <-o.quit:
 			return
 		case <-tick:
-			o.lifecycle(longtx.CoveredMessage)
 			continue
 		case <-o.wake:
 			if armed != nil {
