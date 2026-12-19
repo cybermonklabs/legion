@@ -414,6 +414,7 @@ go_test(
         "pull_request_task_test.go",
         "pull_request_tasks_test.go",
         "pullrequest_head_repository_test.go",
+        "quint_6542_classify_test.go",
         "reads_by_branch_test.go",
         "ready_reviewer_round_by_task_test.go",
         "ready_worker_task_test.go",
