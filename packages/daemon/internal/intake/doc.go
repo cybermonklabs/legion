@@ -25,8 +25,9 @@
 //     connection (natsgrant.Daemon reaches every consumer of the stream); a daemon NATS
 //     connection keeps no reconnect buffer (natsauth.Connect), so nothing sent while it is cut is
 //     sent after the reconnect. The daemon reads nothing of the stream for these names and deletes
-//     no consumer: a name it retires is the operator's `envoy-infra consumer-names cleanup` to
-//     delete.
+//     none of them: a name it retires is the operator's `envoy-infra consumer-names cleanup` to
+//     delete. In either mode the one delete a start sends is of an earlier release's consumer
+//     (deletePreviousConsumers), which is no name of the four.
 //
 // Any other value of `consumer_names` refuses the daemon's start, naming it. The daemon logs its mode
 // first at its boot, before any NATS connect (package daemon's consumerNamesLine).

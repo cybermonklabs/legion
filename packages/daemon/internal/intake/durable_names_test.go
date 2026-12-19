@@ -613,7 +613,8 @@ func TestADialEndsWithItsContext(t *testing.T) {
 // The fixed-name spy (`TestNoConsumerNameIsCreatedTwice`): across a project's first boot, a second
 // boot, a repositories change, a consumer deleted outside the daemon and the boot that makes it
 // again, and two daemons booting at once on one database and stream, the server is sent no create
-// of one name twice, no fixed name at all, and no delete from the daemon.
+// of one name twice, no fixed name at all, and no delete from the daemon but each start's delete of
+// an earlier release's consumer (deletePreviousConsumers), which names none of its durables.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
 	t.Run("boots, a repositories change and a missing current", func(t *testing.T) {
@@ -638,8 +639,8 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			t.Fatalf("the boot after %s went selected %s, want another fresh name", gone, again)
 		}
 		calls.noNameCreatedTwice(t, spec.Project)
-		if deleted := calls.deleted(t); !slices.Equal(deleted, []string{gone}) {
-			t.Fatalf("the server was sent deletes of %v, want only the test's own of %s", deleted, gone)
+		if deleted := calls.deletedBeyondEarlier(t, spec.Project); !slices.Equal(deleted, []string{gone}) {
+			t.Fatalf("the server was sent deletes of %v beyond the earlier releases' consumers, want only the test's own of %s", deleted, gone)
 		}
 	})
 	t.Run("two daemons booting at once", func(t *testing.T) {
@@ -669,8 +670,8 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			t.Fatalf("the stream holds %v, want the three currents %v and nothing else", names, currents)
 		}
 		calls.noNameCreatedTwice(t, spec.Project)
-		if deleted := calls.deleted(t); len(deleted) != 0 {
-			t.Fatalf("the daemons sent deletes of %v, want none: the daemon's grant has no consumer delete", deleted)
+		if deleted := calls.deletedBeyondEarlier(t, spec.Project); len(deleted) != 0 {
+			t.Fatalf("the daemons sent deletes of %v beyond the earlier releases' consumers, want none: the daemon deletes none of its own names", deleted)
 		}
 	})
 }
@@ -905,7 +906,8 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 }
 
 // A daemon name is retired only after a create nobody answered, and the daemon itself never deletes
-// it (its grant has no consumer delete): the operator's status lists it from the daemon's records
+// it (its grant has no consumer delete, and its one delete at a start is of an earlier release's
+// consumer, deletePreviousConsumers): the operator's status lists it from the daemon's records
 // (pgstore.Store.List on the daemon's database) and judges each record by the family's
 // naming (consumernames.CheckFamily), and its cleanup deletes it, once it has landed and the owner
 // check by the same naming passes (consumernames.OwnsFamily), and touches nothing the record selects.
@@ -929,8 +931,8 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 		Metadata: map[string]string{consumernames.LogicalMetadataKey: wake}}); err != nil {
 		t.Fatalf("land the unanswered create: %v", err)
 	}
-	if deleted := calls.deleted(t); len(deleted) != 0 {
-		t.Fatalf("the daemon sent deletes of %v, want none", deleted)
+	if deleted := calls.deletedBeyondEarlier(t, spec.Project); len(deleted) != 0 {
+		t.Fatalf("the daemon sent deletes of %v beyond the earlier releases' consumers, want none", deleted)
 	}
 
 	listed, err := storeOf(t, rigFamily(), pool).List(context.Background())

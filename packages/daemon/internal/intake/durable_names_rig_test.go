@@ -290,6 +290,16 @@ func (c *consumerCalls) deleted(t testing.TB) []string {
 	return slices.Clone(c.deletes)
 }
 
+// deletedBeyondEarlier are the names the server was sent a delete of, but the deletes every start
+// sends of project's earlier releases' consumers (deletePreviousConsumers, previousConsumerNames),
+// which natsgrant.Daemon() does not hold and which name no durable of the daemon's family: a delete
+// of one of the daemon's own names, logical or fresh, or of any other consumer, stays in.
+func (c *consumerCalls) deletedBeyondEarlier(t testing.TB, project string) []string {
+	t.Helper()
+	earlier := previousConsumerNames(project)
+	return slices.DeleteFunc(c.deleted(t), func(name string) bool { return slices.Contains(earlier, name) })
+}
+
 // noNameCreatedTwice fails t when any name was sent to a create more than once, or when a fixed
 // name of project was created, updated or deleted: on fresh names the daemon never meets one.
 func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
