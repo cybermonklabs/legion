@@ -794,11 +794,14 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 		return fmt.Sprintf("the new daemon served %d reads, %d messages wait on INFRA's runner", served, waiting), served == 1 && waiting == 1
 	})
 	answer()
-	rig.waitFor(time.Minute, rig.finishedThrough(holder), func() string {
-		return fmt.Sprintf("the old daemon's held message is not finished a minute after the write: %+v", rig.consumerInfo())
+	// The wait ends at the message's finish or at a hand-back of it after the write, whichever comes
+	// first, so a product that hands it back once more is told from state, not by a wait that ends.
+	testwait.Until(t, "the old daemon's held message to be finished, or to go back to the stream once more", func() (string, bool) {
+		info := rig.consumerInfo()
+		return fmt.Sprintf("%+v", info), rig.finishedThrough(holder)() || len(rig.logRecords(heldLine)) > len(atWrite)
 	})
 	if got := rig.heldValues(holder, "delivery"); !slices.Equal(got, atWrite) {
-		t.Errorf("the old daemon's held message went back to the stream from deliveries %v after the write naming another daemon, want none: R3 finishes it at its next redelivery",
+		t.Fatalf("the old daemon's held message went back to the stream from deliveries %v after the write naming another daemon, want none: R3 finishes it at its next redelivery",
 			got[len(atWrite):])
 	}
 	if served := named.served(); served != 1 {
@@ -808,8 +811,9 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	// The new daemon's failed starting read is due again a minute on. A later message of the old
 	// daemon's store is acknowledged unapplied at its first delivery, and the one owed read of the
 	// new daemon follows it while the new URL is unverified.
-	rig.waitFor(time.Minute, func() bool { return cursorOf(t, rig.database, "INFRA").readOwed }, func() string {
-		return fmt.Sprintf("the new daemon's starting read has not failed a minute after the write: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
+	testwait.Until(t, "the new daemon's starting read to fail, owing INFRA's read for retry", func() (string, bool) {
+		c := cursorOf(t, rig.database, "INFRA")
+		return c.String(), c.readOwed
 	})
 	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonRetry}) || c.stateID != nil || c.readHolder != nil {
 		t.Fatalf("INFRA's cursor after the new daemon's failed starting read is %s, want the read owed for retry, no store and no holder", c)
@@ -825,11 +829,12 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	owed := named.holds(t)
 	rig.publish("INFRA", change(13, "INFRA-1", moved("phase", "testing")))
 	later := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, rig.finishedThrough(later), func() string {
-		return fmt.Sprintf("the later message of the old daemon's store is not finished: %+v", rig.consumerInfo())
+	testwait.Until(t, "the later message of the old daemon's store to be finished, or to go back to the stream", func() (string, bool) {
+		handedBack := slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) })
+		return fmt.Sprintf("%+v", rig.consumerInfo()), rig.finishedThrough(later)() || handedBack
 	})
 	if slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) }) {
-		t.Errorf("the later message of the old daemon's store went back to the stream before it was finished, want it acknowledged at its first delivery: it waited on a read, or held one")
+		t.Fatalf("the later message of the old daemon's store went back to the stream before it was finished, want it acknowledged at its first delivery: it waited on a read, or held one")
 	}
 	if recorded := wholeReadsOf(t, rig.database, "INFRA"); len(recorded) != reads {
 		t.Errorf("INFRA's whole reads once the later message of the old daemon's store was acknowledged are %v, %d of them since its publish, want none while the read it calls for is held at the new daemon's gate: it waited for that read, or made it",
