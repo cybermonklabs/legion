@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The shared-Codex tests (`tests/codex-shared.test.ts`) run under the test command's own guard: each wait ends at its row's deadline and names what it waited for, a hook that never exits fails by its name with what it wrote, and a failed wait stops the row's processes at once. The blocked-SessionStart test reads the hook's 3 s gate deadline, and the time from it to the hook's exit, from the hook itself: a slow process start no longer fails it, and a hook that runs on past Codex's 20 s hook timeout still does. The stand-in servers of `tests/codex-shared.test.ts` and `tests/codex-shared-faults.test.ts` listen at an address of their own, and the listeners refuse by name a body that is not JSON, so a client of another test no longer changes their results.
+time: 2026-12-18T22:31:35Z
+custom:
+  Issue: pr10621
