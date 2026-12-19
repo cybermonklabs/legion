@@ -228,3 +228,11 @@ func timeText(t *time.Time) string {
 }
 
 func sameTime(got *time.Time, want time.Time) bool { return got != nil && got.Equal(want) }
+
+// deref is *p for a message, or "null" for nil.
+func deref[T any](p *T) any {
+	if p == nil {
+		return "null"
+	}
+	return *p
+}

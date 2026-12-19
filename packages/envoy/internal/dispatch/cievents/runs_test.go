@@ -110,7 +110,7 @@ func TestACheckRunDeliveryIsStoredWhole(t *testing.T) {
 		{"first_delivery_at", timeText(got.FirstDeliveryAt), timeText(new(at(12)))},
 		{"last_delivery_at", timeText(got.LastDeliveryAt), timeText(new(at(12)))},
 		{"last_message_at", timeText(&got.LastMessageAt), timeText(new(at(12)))},
-		{"read facts", fmt.Sprint(got.ReadAt, got.ReadStatus, got.ReadPhase, got.ReadBoundary, got.ReadBoundaryEpoch), "<nil> <nil> <nil> <nil> <nil>"},
+		{"read facts", fmt.Sprint(deref(got.ReadAt), deref(got.ReadStatus), deref(got.ReadPhase), deref(got.ReadBoundary), deref(got.ReadBoundaryEpoch)), "null null null null null"},
 		{"stream position", fmt.Sprint(got.StreamEpoch, got.StreamSeq), fmt.Sprint(testEpoch, 12)},
 		{"delivery", got.Delivery, "delivery-12"},
 	} {
@@ -258,7 +258,7 @@ func TestARepairAnswerAndADeliveryOfOneRunEndAsTheSourcesOrderSaysInEitherOrder(
 	apply(t, pool, answer(a, completedBody(a, "success"), 10, 11))
 	apply(t, pool, delivery(t, inProgress(a), 12))
 	if got := want("a", a, "completed", "success", false); got.ReadBoundary == nil || *got.ReadBoundary != 10 {
-		t.Errorf("row a: the state's read boundary is %v, want 10", got.ReadBoundary)
+		t.Errorf("row a: the state's read boundary is %v, want 10", deref(got.ReadBoundary))
 	}
 
 	b := newTestRun(7502)
@@ -513,7 +513,7 @@ func TestARepairAnswersEpochThroughJSONComparesEqualToTheRows(t *testing.T) {
 			t.Errorf("boundary %d: the row's epoch is %d, want %d", tc.boundary, got.StreamEpoch, testEpoch)
 		}
 		if !tc.unresolved && (got.ReadBoundaryEpoch == nil || *got.ReadBoundaryEpoch != testEpoch) {
-			t.Errorf("boundary %d: the state's read boundary epoch is %v, want %d", tc.boundary, got.ReadBoundaryEpoch, testEpoch)
+			t.Errorf("boundary %d: the state's read boundary epoch is %v, want %d", tc.boundary, deref(got.ReadBoundaryEpoch), testEpoch)
 		}
 	}
 }
@@ -543,7 +543,7 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 		apply(t, pool, failedRead(run, status, contracts.RepairPhaseObject, at(12), 13))
 		got := mustStored(t, pool, run.id)
 		if !got.Gone || got.ReadStatus == nil || int(*got.ReadStatus) != status || !sameTime(got.ReadAt, at(12)) || got.Status != before.Status {
-			t.Errorf("%d: the run is gone %t, read %v at %s, %s: want gone, %d at %s, its state kept", status, got.Gone, got.ReadStatus,
+			t.Errorf("%d: the run is gone %t, read %v at %s, %s: want gone, %d at %s, its state kept", status, got.Gone, deref(got.ReadStatus),
 				timeText(got.ReadAt), got.Status, status, at(12).Format(time.RFC3339))
 		}
 		head := readHead(t, pool, testRepo, run.sha)
@@ -562,7 +562,7 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 	apply(t, pool, delivery(t, recorded(t, "created", token, withStatus("queued", nil, nil)), 10))
 	apply(t, pool, failedRead(token, 404, contracts.RepairPhaseToken, at(12), 13))
 	if got := mustStored(t, pool, token.id); got.Gone || got.ReadStatus == nil || *got.ReadStatus != 404 {
-		t.Errorf("a 404 while minting the token leaves the run gone %t, read status %v: want not gone, 404", got.Gone, got.ReadStatus)
+		t.Errorf("a 404 while minting the token leaves the run gone %t, read status %v: want not gone, 404", got.Gone, deref(got.ReadStatus))
 	}
 
 	answered := newTestRun(8122)
@@ -570,8 +570,8 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 	apply(t, pool, failedRead(answered, 410, contracts.RepairPhaseObject, at(12), 13))
 	queued := restAnswer(t, recorded(t, "created", answered, withStatus("queued", nil, nil)))
 	apply(t, pool, repairOf(t, readAnswer(answered, queued, 14, at(15)), 15))
-	if got := mustStored(t, pool, answered.id); got.Gone || *got.ReadStatus != 200 {
-		t.Errorf("a 200 answer leaves the run gone %t, read status %d: want not gone, 200", got.Gone, *got.ReadStatus)
+	if got := mustStored(t, pool, answered.id); got.Gone || got.ReadStatus == nil || *got.ReadStatus != 200 {
+		t.Errorf("a 200 answer leaves the run gone %t, read status %v: want not gone, 200", got.Gone, deref(got.ReadStatus))
 	}
 }
 

@@ -63,12 +63,12 @@ func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
 	if !sameTime(after.ReadAt, readTime) || after.ReadStatus == nil || *after.ReadStatus != 0 ||
 		after.ReadPhase == nil || *after.ReadPhase != contracts.RepairPhaseObject {
 		t.Fatalf("after the parked answer the run's read is at %s, status %v, phase %v: want %s, 0, object",
-			timeText(after.ReadAt), after.ReadStatus, after.ReadPhase, readTime.Format(time.RFC3339))
+			timeText(after.ReadAt), deref(after.ReadStatus), deref(after.ReadPhase), readTime.Format(time.RFC3339))
 	}
 	if after.state() != before.state() || after.StreamSeq != before.StreamSeq || after.ReadBoundary != nil ||
 		!after.LastMessageAt.Equal(before.LastMessageAt) || !sameTime(after.LastDeliveryAt, *before.LastDeliveryAt) {
 		t.Errorf("the parked answer changed the run beyond its read:\nbefore %s seq %d\nafter  %s seq %d boundary %v",
-			before.state(), before.StreamSeq, after.state(), after.StreamSeq, after.ReadBoundary)
+			before.state(), before.StreamSeq, after.state(), after.StreamSeq, deref(after.ReadBoundary))
 	}
 
 	older := answer

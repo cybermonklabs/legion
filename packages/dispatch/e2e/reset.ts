@@ -54,6 +54,13 @@ const tables = [
   // named here.
   "branch_commits",
   "ci_merged_head_runs",
+  // The CI record of check runs, the CI-lane messages the intake parked and the stream ranges it
+  // never read (migration 20261219054623_ci_check_runs): no foreign key reaches them, and a row a
+  // scenario left would serve as the next scenario's run of the same id or head, replay into it, or
+  // read its statuses as incomplete.
+  "ci_check_runs",
+  "ci_event_parked",
+  "ci_event_gaps",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
@@ -447,6 +454,10 @@ const kept: Readonly<Record<string, string>> = {
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
     "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+  ci_event_positions:
+    "a live process's position on its CI-lane durable (migration 20261219054623_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
+  ci_event_projections:
+    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261219054623_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
