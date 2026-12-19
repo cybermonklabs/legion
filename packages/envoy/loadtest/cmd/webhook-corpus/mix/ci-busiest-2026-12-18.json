@@ -1,0 +1,17 @@
+{
+  "provisional": true,
+  "reading": "The GitHub-lane plan, plan-ci-on-github-lane.md part 2: 2026-12-18 busiest hour. The four kinds total 276,526 deliveries.",
+  "about": [
+    "The source gives counts by kind, not action. The completed action represents each kind; the file does not claim an action distribution.",
+    "The source gives mean sizes by kind, not a size histogram. The body-size bucket is an approximation, not a measured distribution. Use the recorded bodies for the intake measurement."
+  ],
+  "routes": [
+    { "route": "github", "body_bytes": [{ "le": 15000, "share": 1 }] }
+  ],
+  "pairs": [
+    { "route": "github", "event": "workflow_job", "action": "completed", "share": 0.4860121652213535, "basis": { "deliveries": 134395 } },
+    { "route": "github", "event": "check_run", "action": "completed", "share": 0.4383385287459407, "basis": { "deliveries": 121212 } },
+    { "route": "github", "event": "workflow_run", "action": "completed", "share": 0.053799642709907926, "basis": { "deliveries": 14877 } },
+    { "route": "github", "event": "check_suite", "action": "completed", "share": 0.021849663322797856, "basis": { "deliveries": 6042 } }
+  ]
+}
