@@ -80,7 +80,9 @@ func (shape rollShape) written(s string) string {
 
 // answerAskedReadings has the test's person answer, through p, the ask of each asked shape in the
 // document id of issue key, whose block ids take suffix s, and the agent then insert that shape's
-// reading into the answered ask.
+// reading into the answered ask. The document's settlement writes the ask's row, so each read of
+// the asks first closes p's documents, which settles them: a row that starts its processes with
+// checkedPageSettleEnv settles nothing by itself within the test.
 func answerAskedReadings(t *testing.T, p *dispatchProcess, key, id, s string) {
 	t.Helper()
 	for _, shape := range rollShapes() {
@@ -89,6 +91,7 @@ func answerAskedReadings(t *testing.T, p *dispatchProcess, key, id, s string) {
 		}
 		block := "q" + s
 		ask := testwait.Until(t, "the ask of block "+block+" to be indexed", func() (string, bool) {
+			p.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
 			var asks []struct {
 				ID      string  `json:"id"`
 				BlockID *string `json:"block_id"`
