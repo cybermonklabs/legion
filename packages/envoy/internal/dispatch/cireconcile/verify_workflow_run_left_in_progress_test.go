@@ -12,11 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// stuckWorkflowRun is one GitHub Actions workflow run GitHub left in_progress, as read from
-// GitHub at about 16:00Z on 2026-12-11: the run, its check suite and the suite's newest change
-// (updated_at), and the completed check runs a step of it posted through the Checks API, each a
-// name and its conclusion. The read gave no check run's own completion time; each is taken at the
-// suite's newest change, which no completion can follow.
+// stuckWorkflowRun is one GitHub Actions workflow run GitHub left in_progress: the run, its check
+// suite and the suite's newest change (updated_at), and the completed check runs a step of it
+// posted through the Checks API, each a name and its conclusion. Each check run is taken as
+// completed at the suite's newest change, which no completion can follow.
 type stuckWorkflowRun struct {
 	run       int64
 	suite     int64
@@ -37,18 +36,13 @@ type concludedSuite struct {
 
 // A GitHub Actions workflow run can stand in_progress for days, its check suite in_progress
 // beside it, while every check run in that suite has completed, and nothing GitHub offers closes
-// it. On 2026-12-11 three heads held one such run each, open since 2026-12-07, and the verify loop
-// of the time held its answer to each head's verify request while the suite stayed open. This
-// replays those three suites on the GitHub stand-in, each on a head of one kind: a merged pull
-// request's head (legion #7010, run 47899819869), a head its open pull request moved past (legion
-// #7796, which moved on; run 47900314099, its check run neutral), and the current head of an open
-// pull request (run 47900080474, three check runs of one name; its pull request had merged by
-// then, and no open head of this shape was seen, so it stands for one). The moved-on head's row
-// learns another head after the listener asked, and no push names the asked head a former one,
-// so the head is read and answered rather than stopped as a former head. A fourth head, open,
-// holds a stuck suite of the same shape beside two completed suites: one of a cancelled run, as
-// the grading-tools head held one, and one of a failed run. The read of 2026-12-11 gave only that
-// run's conclusion, so its name, ids and times are the test's, as are the failed run's.
+// it. Three heads each hold one such suite on the GitHub stand-in, each a head of one kind: a
+// merged pull request's head (#7010, run 47899819869), a head its open pull request moved past
+// (#7796, run 47900314099, its check run neutral), and the current head of an open pull request
+// (run 47900080474, three check runs of one name). The moved-on head's row learns another head
+// after the listener asked, and no push names the asked head a former one, so the head is read and
+// answered rather than stopped as a former head. A fourth head, open, holds a stuck suite of the
+// same shape beside two completed suites: one of a cancelled run and one of a failed run.
 //
 // One verify pass, at 16:09Z, days past each suite's newest change and actionsSuiteQuiet, reads
 // each head whole once, keeps each check run's conclusion as GitHub gave it, writes the request's

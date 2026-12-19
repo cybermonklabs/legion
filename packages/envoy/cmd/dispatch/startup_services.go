@@ -155,9 +155,10 @@ func (startup *startupState) configureRuntime() {
 	gitHubCalls.SetReceiptStream(receipts)
 	go receipts.Run(ctx)
 	// The process's one store of the answers its GitHub clients keep for their conditional reads
-	// (githubapp.ConditionalReads), which three App clients of the process keep theirs in: the
-	// API's, the CI reconcile's and the webhook redelivery sweep's. One store holds the process's
-	// answers to one share of its memory, where a store each would hold them to three.
+	// (githubapp.ConditionalReads), which every App client of the process keeps theirs in: the
+	// API's, the CI reconcile's, the webhook redelivery sweep's and the merge-group cancel's. One
+	// store holds the process's answers to one share of its memory, where a store each would hold
+	// them to four.
 	gitHubConditional := githubapp.NewConditionalReads()
 
 	// The answers reads this process serves, each timed from the moment it enters the route's

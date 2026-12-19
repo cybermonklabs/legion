@@ -52,7 +52,7 @@ func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, err
 // (ConditionalReads), and a full page whose body has not changed can since have gained a page
 // after it. So where walk counts its pages' items, a replayed page that holds perPage of them
 // and whose Link names no next page is followed by the page after it, whatever its Link says,
-// unless the cap is reached, where the listing ends as at a last page.
+// and is taken as a page with a next page at the cap too: the listing ends with capped.
 func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*github.Response, bool, error)) error {
 	target, q, err := c.pageTarget(path, walk.perPage)
 	if err != nil {
@@ -91,9 +91,6 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 			}
 			page = response.NextPage
 		case walk.items != nil && *walk.items >= walk.perPage && replayedPage(response):
-			if walk.maxPages > 0 && count == walk.maxPages {
-				return nil
-			}
 			page++
 		default:
 			return nil

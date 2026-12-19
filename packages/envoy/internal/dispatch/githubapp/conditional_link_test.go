@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -283,6 +284,47 @@ func TestAPagedFileOrPullListThatGainsAPageBehindANotModifiedIsComplete(t *testi
 				t.Errorf("GitHub answered no page of the second reading 304: no page was replayed")
 			}
 		})
+	}
+}
+
+// A listing that fails rather than stand short at its cap does so behind a replayed page too: a
+// commit's pull requests read with a cap of one page are one full page, and after one more pull
+// request GitHub answers that page 304, whose kept Link names no next page. The page may not be the
+// last, so the second reading fails with the cap's PageLimitError, as it would on a page whose Link
+// named a next page, and sends no request past its cap.
+func TestAListingAtItsCapAfterAReplayedFullPageFails(t *testing.T) {
+	t.Parallel()
+	client, github := newLinkGitHub(t)
+	read := func() ([]string, error) {
+		var numbers []string
+		err := client.ListCommitPullRequests(t.Context(), "acme", "widgets", mainCommit, 1, nil, func(body []byte) error {
+			var pulls []struct {
+				Number int `json:"number"`
+			}
+			if err := json.Unmarshal(body, &pulls); err != nil {
+				return err
+			}
+			for _, pull := range pulls {
+				numbers = append(numbers, "pull "+strconv.Itoa(pull.Number))
+			}
+			return nil
+		})
+		return numbers, err
+	}
+	github.addPulls(commitPullsPerPage)
+	if got, err := read(); err != nil || !slices.Equal(got, linkIDs("pull", 1, commitPullsPerPage)) {
+		t.Fatalf("the first reading answered %d pull requests, %v; want the %d of its one page", len(got), err, commitPullsPerPage)
+	}
+	github.take()
+	github.addPulls(1)
+	_, err := read()
+	var capped PageLimitError
+	if !errors.As(err, &capped) || capped != 1 {
+		t.Fatalf("the second reading, at its cap behind a replayed full page, answered %v, want PageLimitError(1)", err)
+	}
+	second := github.take()
+	if len(second) != 1 || second[0].status != http.StatusNotModified {
+		t.Fatalf("the second reading was answered %+v, want its one page 304 and no request past its cap", second)
 	}
 }
 

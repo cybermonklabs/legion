@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 )
 
 // IssueComment is a comment on a GitHub issue or pull request.
@@ -61,51 +63,39 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 }
 
 // ListIssueCommentsSince reads every page of comments GitHub lists since the given time, oldest
-// first. The caller supplies an ordinary installation read token. GitHub pages the comments by
-// number, and each page is one request at that page's URL under the reader's own path,
-// conditional on the answer the client kept for it (ConditionalReads). A 304 is read as the kept
-// page with the Link kept with it, since a 304 carries none, and that Link can be out of date: a
-// full page whose comments have not changed can since have gained a page after it. So the reader
-// reads the page a page's Link names next, and the page after a replayed full page of comments
-// (numberedPerPage) whose Link names none, and stops at a page that is neither. Where a replayed
-// page is the last and full, that is one request more, for the page after it.
+// first, following GitHub's next-page links, each page conditional on the answer the client kept
+// for it (ConditionalReads). The caller supplies an ordinary installation read token. A 304 is
+// read as the kept page with the Link kept with it, and a full page of comments (numberedPerPage)
+// whose comments have not changed can since have gained a page after it, so after such a replayed
+// page the walk reads the page after it whatever its Link says (walkPages).
 func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]IssueComment, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	target, q, err := c.pageTarget(issueCommentsPath(owner, repo, number)+"?since="+url.QueryEscape(since.UTC().Format(time.RFC3339)), numberedPerPage)
+	path := issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
+	options := restOptions{scope: c.TokenScope(token)}
+	var comments []IssueComment
+	var items int
+	err := c.walkPages(path, pageWalk{perPage: numberedPerPage, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := checkStatus(status, body); err != nil {
+			return nil, false, err
+		}
+		var page []IssueComment
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, false, fmt.Errorf("decode issue comments: %w", ShownErr(err))
+		}
+		comments = append(comments, page...)
+		items = len(page)
+		return response, false, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	options := restOptions{scope: c.TokenScope(token)}
-	var comments []IssueComment
-	for page := 1; ; {
-		q.Set("page", strconv.Itoa(page))
-		target.RawQuery = q.Encode()
-		body, status, _, response, err := c.readListPage(ctx, token, target.String(), options, nil)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkStatus(status, body); err != nil {
-			return nil, err
-		}
-		var items []IssueComment
-		if err := json.Unmarshal(body, &items); err != nil {
-			return nil, fmt.Errorf("decode issue comments: %w", ShownErr(err))
-		}
-		comments = append(comments, items...)
-		next, err := c.linkedPage(response.Header, "next", response.NextPage)
-		switch {
-		case err != nil:
-			return nil, err
-		case next != 0:
-			page = next
-		case len(items) == numberedPerPage && replayedPage(response):
-			page++
-		default:
-			return comments, nil
-		}
-	}
+	return comments, nil
 }
 
 func issueCommentsPath(owner, repo string, number int) string {

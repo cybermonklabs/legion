@@ -70,12 +70,8 @@ const conditionalReadsLogEvery = time.Minute
 // replayed full page whose Link names none (walkPages, numberedPerPage). NewestIssueCloseEventSince
 // goes from the first page to the furthest page a Link names by last or next, and then walks back
 // by each page's prev, reading a page it skipped only when it needs it. None of them reads a page
-// again without its validator. No read of ReadConditionalWithin, of CancelClient.Read or of
-// BranchRuleChecks is made conditional on a kept answer (Unconditional): they keep validators of
-// their own and read the Link of each answer as GitHub gave it. Nor is a GET whose URL never
-// repeats, which its caller marks so (the delivery reconcile's listing of the runs created since
-// its last pass), nor one GitHub charges nothing for whose body its caller reads as GitHub's of
-// that moment (the rate reading's GET /rate_limit).
+// again without its validator. A read made under Unconditional is never conditional on a kept
+// answer; Unconditional says which reads take it.
 //
 // It sits in the REST transport above the rate counter, the native receipts and the request
 // observer (buildREST), so each of them sees GitHub's own answer: the request observer counts a
@@ -142,13 +138,14 @@ func WithConditionalReads(reads *ConditionalReads) Option {
 // to them, and their answers are neither kept nor take away one kept (Unconditional).
 type unconditionalKey struct{}
 
-// Unconditional is ctx with its GETs left unconditional (unconditionalKey). ReadConditionalWithin,
-// CancelClient.Read and BranchRuleChecks read under it (ConditionalReads), and so does a caller's
-// GET whose URL never repeats, such as a listing whose window ends at the caller's own moment: no
-// later GET sends that URL, so a kept answer to it could never be sent as a validator and would
-// only push out answers that do repeat. So does a GET GitHub charges nothing for whose body its
-// caller reads as GitHub's of that moment, the rate reading's GET /rate_limit. It is not for a
-// list paged by GitHub's Link header, which is read conditionally, its kept Link taken as a hint
+// Unconditional is ctx with its GETs left unconditional (unconditionalKey). A read takes it where a
+// kept answer is no evidence or no use: a read whose caller keeps validators of its own; a read
+// whose answer is evidence of GitHub's present state, such as a pull request read by its number to
+// prove its head current; a GET whose URL never repeats, such as a listing whose window ends at the
+// caller's own moment, since a kept answer to it could never be sent as a validator and would only
+// push out answers that do repeat; and a GET GitHub charges nothing for whose body its caller reads
+// as GitHub's of that moment, the rate reading's GET /rate_limit. It is not for a list paged by
+// GitHub's Link header, which is read conditionally, its kept Link taken as a hint
 // (ConditionalReads).
 func Unconditional(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unconditionalKey{}, true)

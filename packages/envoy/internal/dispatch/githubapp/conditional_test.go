@@ -398,6 +398,58 @@ func TestACancelClientReadWithItsValidatorIsNotKept(t *testing.T) {
 	}
 }
 
+// The merge-group cancel lists runs created in a window that ends at its pass's own moment, so
+// no later listing sends the same URL: CancelClient.ReadListPages reads each page unconditionally,
+// and the store it shares with the process's other clients keeps nothing of it. A second listing
+// of the same URL, which no pass sends but which a kept answer would make conditional, sends no
+// If-None-Match though GitHub answered the first with an ETag.
+func TestACancelListingIsReadUnconditionallyAndNotKept(t *testing.T) {
+	t.Parallel()
+	const route = "/repos/acme/web/actions/workflows/ci.yaml/runs"
+	const path = route + "?event=merge_group&created=2026-12-01T00:00:00Z..2026-12-01T01:00:00Z"
+	const etag = `"runs-1"`
+	fake := startCancelGitHub(t)
+	fake.change(func(f *cancelGitHub) {
+		f.answer["GET "+route] = func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("ETag", etag)
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":5}]}`)
+		}
+	})
+	reads := newConditionalReads(conditionalReadsBytes)
+	cancel := fake.cancelClient(t, WithConditionalReads(reads))
+	for i := range 2 {
+		pages := 0
+		err := cancel.ReadListPages(t.Context(), "acme", "web", path, 100, nil, func(body []byte, _ int) (bool, error) {
+			pages++
+			if !strings.Contains(string(body), `"id":5`) {
+				t.Errorf("listing %d visited %s, want the run", i+1, body)
+			}
+			return false, nil
+		})
+		if err != nil || pages != 1 {
+			t.Fatalf("listing %d: %d pages, %v; want one", i+1, pages, err)
+		}
+	}
+	var sent []string
+	fake.mu.Lock()
+	for _, request := range fake.requests {
+		if strings.HasPrefix(request.line, "GET "+route+"?") {
+			sent = append(sent, request.ifNoneMatch)
+		}
+	}
+	fake.mu.Unlock()
+	if !slices.Equal(sent, []string{"", ""}) {
+		t.Fatalf("the two listings sent If-None-Match %q, want none on either", sent)
+	}
+	if held := reads.kept.Held(); held != 0 {
+		t.Fatalf("the store holds %d bytes after the listings, want none", held)
+	}
+}
+
 // The cache keys an answer by the Accept the request asks for as well as by its URL: Ref asks a
 // branch's commit for the SHA alone where Read asks it for JSON, GitHub answers the two apart
 // under ETags of their own, and each second read sends its own representation's ETag and gets its

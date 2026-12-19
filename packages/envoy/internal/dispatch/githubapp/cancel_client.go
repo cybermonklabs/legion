@@ -191,12 +191,15 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 // token and observes those calls too. A nil retry sends each page once.
 // Returning true from visit stops before following or validating another page's link,
 // so a caller can split a creation window after its first page reports too many runs. It is for a
-// listing whose every page carries the list's total_count, such as a workflow's runs, since each
-// page is conditional on the answer the client kept for it, as Client.ReadListPages' are.
+// listing whose every page carries the list's total_count, such as a workflow's runs. Each page is
+// read unconditionally (Unconditional): the cancel lists runs created in a window that ends at its
+// pass's own moment, so no later read sends the same URL, and a kept answer to it would only push
+// out answers of the process's other clients that do repeat (ConditionalReads).
 func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func([]byte, int) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
+	ctx = Unconditional(ctx)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return err
 	}

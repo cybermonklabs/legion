@@ -151,7 +151,6 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 Only GitHub is an HTTP fake.
 The listener, Dispatch, NATS and Postgres are real processes.
 It never patches tested source or changes production scheduling, quiet periods, claim lifetimes, request rewrites or episode limits.
-No R5 production fix is part of this harness.
 
 Run the builds, the probe and the full scenario in a builds Job, not an issue pod.
 The parent submits the Job through the MultiKueue manager and preserves its output before the worker pod disappears.
@@ -200,7 +199,7 @@ The default fixture is:
 | `-unread-heads` | `694` | Rows whose `ci_read_sha` differs from `head_sha`; seeded with a null stamp |
 | `-stamped-heads` | `1053` | Rows whose stamp equals `head_sha`; unread plus stamped must equal open |
 | `-held-heads-reference-min`, `-held-heads-reference-max` | `469`, `719` | Two separate samples of reconcile `heads_held` in production pass lines, not one simultaneous census: 719 on the old process at 2026-12-06T06:49:04Z and 06:57:56Z, 469 on the new process at 2026-12-06T08:23:13.887215094Z; a reported reference only |
-| `-verify-heads-per-hour` | `3780` | Accepted chosen stress workload: 63 new heads per minute, above what the merge base's verify loop answers and below what the head's loop answers (Judgment, below); **not** a measured production arrival rate |
+| `-verify-heads-per-hour` | `3780` | A stress workload of 63 new heads a minute, above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 at once serves (Judgment, below); **not** a measured production arrival rate |
 | `-min-distinct-verify-heads-per-hour` | `3615` | Require this many distinct actual listener verify-request heads in **each** measured hour, not pushed events or retry lines |
 | `-read-heads-per-hour` | `12` | Fixture choice, not a measured read rate: one withheld-completion head every five minutes |
 | `-github-latency` | `688ms` | Upper end of six measured check-run proxy samples; applied to every check-run, check-suite and status answer, including 304 |
@@ -307,7 +306,6 @@ The default output path is a timestamped child of that root.
 
 ### Full baseline and fixed invocations in the Job
 
-Run the baseline **before** an R5 fix is authorized.
 Both Dispatch processes must be built at the merge base, and the harness requires the baseline's `-dispatch-commit` to equal `-base-commit`.
 The baseline uses the same workload, observer and kill logic as the fixed mode.
 
@@ -333,10 +331,9 @@ A valid baseline reports `BASELINE_REPRODUCED` only when at least one verify req
 If every verify request was answered within ten minutes of its write, or its episode ended unanswered sooner, it reports `BASELINE_NOT_REPRODUCED`: the base does not reproduce the defect, and the fixed run does not count.
 Listener give-ups are reported, and decide no baseline.
 A baseline is valid only when its reconcile showed the background state in the rest of the first hour and in the ten minutes after the kill (Judgment, below); without it the harness, not production, failed, and the judge reports `INVALID`.
-Tell the architect that result before any fix.
 Do not manufacture a failure by changing tested scheduling or quietly raising latency or counts.
 
-Only after that reproduction and authorization, build fixed Dispatch and the listener separately from the clean head source export at `FIXED_SRC`, set its full `FIXED_COMMIT`, and run:
+Build fixed Dispatch and the listener separately from the clean head source export at `FIXED_SRC`, set its full `FIXED_COMMIT`, and run:
 
 ```bash
 (cd "$FIXED_SRC/packages/envoy" && go build -o "$TMPDIR/envoy-dispatch-fixed" ./cmd/dispatch)
@@ -384,10 +381,10 @@ The achieved hourly and per-window distinct-head counts deduplicate actual liste
 The pull-request number is not part of a measured head, so one commit requested on two pull requests is one head.
 Request, record and settlement correlation keep the number, since cistore keeps one record per pull request.
 Repeated puts, listener retry episodes and repeated log lines do not create additional distinct heads.
-The 1,205 production requesting heads were distinct over a three-hour log window; the accepted target, 63 new verify-request heads a minute with at least 3,615 distinct in each measured hour, is a chosen stress workload, not a conversion of those logs into a measured arrival rate.
-It is chosen above what the merge base's verify loop answers and below what the head's loop answers.
-The merge base's loop answers one head at a time, about 2.1 s a head at the 688 ms latency, so about 28 heads a minute.
-The head's loop answers up to 8 heads at once and starts at most five GitHub requests a second, so about 100 heads a minute at three reads a head.
+The target, 63 new verify-request heads a minute with at least 3,615 distinct in each measured hour, is a stress workload, not a measured production arrival rate.
+It lies above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 heads at once serves.
+One head at a time, about 2.1 s a head at the 688 ms latency, is about 28 heads a minute.
+The loop that answers up to 8 heads at once starts at most five REST requests for heads a second, so about 100 heads a minute at three reads a head.
 Those capacities are arithmetic, not measurements; the baseline and fixed runs decide them.
 A stress failure alone does not establish production's cause.
 The judge accepts a stamp only for the current requested revision, matching stream identity and claim generation.
