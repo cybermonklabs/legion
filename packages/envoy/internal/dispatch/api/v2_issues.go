@@ -825,12 +825,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// A page of an unpinned request without route_status reads priority= and advances= from
 	// priority_members and issue_resolved once the fill of each filter it names reads done
 	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
-	// (listingSource); one whose filters test only the issue's own columns (open, the windows,
-	// label) counts its issues beside its page, in one pass over them.
+	// (listingSource). Such a page, and one whose filters test only the issue's own columns (open,
+	// the windows, label), counts its issues beside its page in one pass over them: a stored page's
+	// count in a statement of its own would walk the reader's chain a second time.
 	plainPage := !filters.Pinned && routeStatus == ""
 	stored := plainPage && (namesAdvances || namesPriority) &&
 		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
-	counted := plainPage && !index && parent == "" && !namesPriority && !namesAdvances && order == v2OrderStatus
+	counted := plainPage && !index && parent == "" && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	read := v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index,

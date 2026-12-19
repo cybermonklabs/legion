@@ -541,9 +541,10 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 //
 // It runs twice, over two databases: one whose fills of priority_members and issue_resolved read
 // not done and one whose fills read done, where the plain list's priority= and advances= send the
-// stored texts (plain_stored_keys, plain_stored_count). Each reads the same oracle, so the two
-// answer the same: the member, who sees both projects, reads the stored tables, and the
-// non-member, who sees every project but PB, reads them less each row a hidden issue cuts.
+// stored texts (plain_stored_counted_keys, and plain_stored_keys and plain_stored_count under
+// parent=). Each reads the same oracle, so the two answer the same: the member, who sees both
+// projects, reads the stored tables, and the non-member, who sees every project but PB, reads them
+// less each row a hidden issue cuts.
 //
 // Base verdict: fails at the base commit (ancestor is 400 QUERY_KEY_UNKNOWN and no access clause).
 // At #6938's head 121f2e14 the hidden-middle rows fail: the non-member gets g2 under ancestor=p
@@ -2102,9 +2103,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	// under parent=, a filter the index texts do not take and that does not count beside its page;
 	// the keys that count beside their page under open=true; its index keys and count with no
 	// filter; its routed routes under route_status=live, which the routes with the listener down stand
-	// beside; its pinned keys, count and routes; and the stored keys and count, which only priority=
-	// and advances= send once the fills read done, which the rows read below with each filter's
-	// oracle.
+	// beside; its pinned keys, count and routes; and the stored keys counted beside their page, which
+	// only priority= and advances= send once the fills read done, and the stored keys and count,
+	// which such a page sends under parent=, which the rows read below with each filter's oracle.
 	isRootChild := func(_ accessCred, m storedIssueMeta) bool { return m.Parent != nil && *m.Parent == corpus.Root }
 	for _, scope := range []struct {
 		prefix, query string
@@ -2128,7 +2129,8 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, false, func(c accessCred, m storedIssueMeta) bool {
 				return isPinned(c, m) && isLiveRoute(m)
 			}},
-			{[]string{"_stored_keys", "_stored_count"}, "", false, true, func(accessCred, storedIssueMeta) bool { return true }},
+			{[]string{"_stored_counted_keys"}, "", false, true, func(accessCred, storedIssueMeta) bool { return true }},
+			{[]string{"_stored_keys", "_stored_count"}, "parent=" + corpus.Root, false, true, isRootChild},
 		} {
 			target := "/api/v2/issues"
 			for _, query := range []string{scope.query, text.query} {

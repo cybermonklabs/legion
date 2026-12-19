@@ -130,9 +130,9 @@ type v2PageForm struct {
 	pinned bool
 	// chains is priority= and advances=, which test an issue through the issues above it.
 	chains bool
-	// countedBeside is a form whose filters test only the issue's own columns (open, closed,
-	// updated, label), whose page counts its issues beside itself in one statement: a page past
-	// the end still answers the total.
+	// countedBeside is a form whose page counts its issues beside itself in one statement: one
+	// whose filters test only the issue's own columns (open, closed, updated, label), and priority=
+	// and advances= once their fills read done. A page past the end still answers the total.
 	countedBeside bool
 	// filtered is the set of the list's own filters the form names (ref= resolves into the key
 	// set), the zero set for a plain form, and across a form GET /api/v2/projects/{key}/issues does
@@ -208,7 +208,7 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{corpus.ClosedWindow.From, corpus.ClosedWindow.To},
 		},
 		{
-			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, readable: true,
+			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, readable: true, countedBeside: true,
 			count: `with recursive climb as (
 				select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key = any($1::text[])
 				union all
@@ -219,7 +219,7 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			select count(distinct start) from climb where priority = 0`,
 		},
 		{
-			name: "advances", values: url.Values{"advances": {priority}}, chains: true, readable: true,
+			name: "advances", values: url.Values{"advances": {priority}}, chains: true, readable: true, countedBeside: true,
 			count: stated + `, below as (
 				select s.key, 0 as depth from seeds s join issues i on i.key = s.key where i.project_key = any($3::text[])
 				union all
@@ -230,7 +230,7 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{priority},
 		},
 		{
-			name: "advances own", values: url.Values{"advances": {priority}, "own": {"true"}}, chains: true, readable: true,
+			name: "advances own", values: url.Values{"advances": {priority}, "own": {"true"}}, chains: true, readable: true, countedBeside: true,
 			count: stated + `, above as (
 				select s.key as start, p.key, p.parent_key, 1 as depth
 				from seeds s join issues i on i.key = s.key join issues p on p.key = i.parent_key
@@ -326,9 +326,9 @@ type v2PageCorpus struct {
 
 // newV2PageCorpus seeds profile into the database of a server of its own. filled writes the fills
 // of priority_members and issue_resolved recorded done before the server's first read, so a
-// priority= or advances= page sends the stored texts (plain_stored_keys and plain_stored_count),
-// as on a deployment whose boot fills have finished; otherwise both read not done, and the page
-// walks the parent chains.
+// priority= or advances= page sends the stored texts (plain_stored_counted_keys, and
+// plain_stored_count for a page past the end), as on a deployment whose boot fills have finished;
+// otherwise both read not done, and the page walks the parent chains.
 func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile, filled bool) v2PageCorpus {
 	t.Helper()
 	roster := &fakeRoster{}
@@ -644,12 +644,12 @@ func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 // of the issues the form keeps that the reader may read, which the test counts by a statement of
 // its own (v2PageForm.count over v2PageReadableProjects), priority= by the resolved priority as
 // that reader reads it, whose climb ends at the first issue of a project it may not read. A form
-// that counts beside its page (open, closed, updated, label) is read once more at a page past the
-// end, which holds no issue and still answers the total. AccessTree is read twice, once with the
-// fills of priority_members and issue_resolved recorded not done and once recorded done, and must
-// answer the same each time: person-0 and person-1 see both its projects and read priority= and
-// advances= from the stored tables once the fills are done, and person-2, who may not read PB,
-// reads them through the cut chain either way.
+// that counts beside its page (open, closed, updated, label, and priority= and advances= once their
+// fills read done) is read once more at a page past the end, which holds no issue and still answers
+// the total. AccessTree is read twice, once with the fills of priority_members and issue_resolved
+// recorded not done and once recorded done, and must answer the same each time: person-0 and
+// person-1 see both its projects and read priority= and advances= from the stored tables once the
+// fills are done, and person-2, who may not read PB, reads them through the cut chain either way.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {

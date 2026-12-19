@@ -43,10 +43,11 @@ const (
 // API caller (no `own`, with `open`), the second also as GET /api/v2/issues answers it, the
 // largest priority's pinned issues of two projects updated before a bound, which only /api/v2 can
 // ask (a project named twice, updated_to), and two pages of 250 of priority 0 on /api/v2, across
-// projects and in one project. Each /api/v2 request is read twice: by its page's keys read, the
-// plain /api/v2 keys text a request with no route_status sends (issuePlainListingV2Query), which
-// no /api/v1 request sends, and by the count of every issue its filters keep, which such a page
-// sends after its keys in its transaction (plainV2CountTexts).
+// projects and in one project. Each /api/v2 request is read by its page's keys read, the plain
+// /api/v2 keys text a request with no route_status sends (issuePlainListingV2Query), which no
+// /api/v1 request sends, and which carries the count of every issue its filters keep where the page
+// counts beside its keys; the pinned request, which counts apart, is read also by that count, which
+// it sends after its keys in its transaction (plainV2CountTexts).
 // The test writes nothing to the seeded database but what a test server writes when it starts: its
 // two people.
 //
@@ -92,15 +93,20 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		"/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true", listingStatements, false},
 		planStableRequest{"the priorities page's parked list", corpus.database,
 			"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true", listingStatements, false})
-	for _, v2 := range []struct{ name, target string }{
-		{"the priorities page's parked list on /api/v2", "/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
+	for _, v2 := range []struct {
+		name, target string
+		countsApart  bool
+	}{
+		{"the priorities page's parked list on /api/v2", "/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true", false},
 		{"a priority's pinned issues of two projects on /api/v2",
-			"/api/v2/issues?advances=" + corpus.priorities[0] + "&pinned=true&project=PRD01&project=PRD02&updated_to=2100-01-01T00:00:00Z"},
-		{"a page of priority 0 on /api/v2", "/api/v2/issues?priority=0&limit=250"},
-		{"a page of priority 0 of one project on /api/v2", "/api/v2/projects/PRD01/issues?priority=0&limit=250"},
+			"/api/v2/issues?advances=" + corpus.priorities[0] + "&pinned=true&project=PRD01&project=PRD02&updated_to=2100-01-01T00:00:00Z", true},
+		{"a page of priority 0 on /api/v2", "/api/v2/issues?priority=0&limit=250", false},
+		{"a page of priority 0 of one project on /api/v2", "/api/v2/projects/PRD01/issues?priority=0&limit=250", false},
 	} {
-		requests = append(requests, planStableRequest{v2.name, corpus.database, v2.target, listingStatements, true},
-			planStableRequest{"the count of " + v2.name, corpus.database, v2.target, plainV2CountTexts(), true})
+		requests = append(requests, planStableRequest{v2.name, corpus.database, v2.target, listingStatements, true})
+		if v2.countsApart {
+			requests = append(requests, planStableRequest{"the count of " + v2.name, corpus.database, v2.target, plainV2CountTexts(), true})
+		}
 	}
 
 	for _, request := range requests {

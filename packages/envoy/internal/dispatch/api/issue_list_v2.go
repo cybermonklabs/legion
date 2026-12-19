@@ -715,12 +715,12 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 // buildV2IssueListTexts writes every /api/v2 issue-list statement text, keyed by what the handler
 // reads it by: for the plain set, across every project and over one, the keys, the count and the
 // routes, pinned or not, the index keys and count, the stored keys and count, and the keys counted
-// beside their page (issuePlainListingV2Query), each text with an order in every order but the
-// keys counted beside their page, which the status order alone reads; the unpinned keys in the one
-// board order over every project apart from those over the projects named, and the routed keys and
-// count of that order; the routed routes in the status order, either way; for each set of the list's
-// own filters, the paged and the routes text, pinned or not, in every order, and a changed_after
-// set's texts, in the status order alone, with its examined count.
+// beside their page, plain or stored (issuePlainListingV2Query), each text with an order in every
+// order but the keys counted beside their page, which the status order alone reads; the unpinned
+// keys in the one board order over every project apart from those over the projects named, and the
+// routed keys and count of that order; the routed routes in the status order, either way; for each
+// set of the list's own filters, the paged and the routes text, pinned or not, in every order, and
+// a changed_after set's texts, in the status order alone, with its examined count.
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
 	add := func(key v2IssueListTextKey) { texts[key] = issuePlainListingV2Query(key) }
@@ -729,7 +729,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			{}, {count: true}, {routes: true},
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
 			{index: true}, {index: true, count: true},
-			{stored: true}, {stored: true, count: true},
+			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
 			{counted: true},
 		} {
 			key.filters = plain
