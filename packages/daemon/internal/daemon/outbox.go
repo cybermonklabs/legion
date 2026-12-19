@@ -143,7 +143,7 @@ type outbox struct {
 	// owedDelivered tells the workflow core that the task one of its effects owed reached its claim
 	// at at, the moment the outbox saw it delivered on the core's clock (coreTime), which is the
 	// event's source time (workflowRuntime.owedTaskDelivered).
-	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
+	owedDelivered func(ctx context.Context, issue string, id core.EffectID, generation uint64, at time.Time) error
 	// corePoint applies the point a core_point row carries in the workflow core's runner, which
 	// takes it once its time has come on the runner's clock (workflowRuntime.deliverCorePoint,
 	// corerun.Runner.DeliverPoint).
@@ -416,7 +416,7 @@ type outboxTrees interface {
 // deployment names no pane user, and in that user's own helper where it names one — over the git
 // and jj boot resolved (newPaneActs, daemonTools).
 func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler,
-	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error, corePoint func(ctx context.Context, issue string, point record.CorePoint) error, coreNow func() time.Time,
+	owedDelivered func(ctx context.Context, issue string, id core.EffectID, generation uint64, at time.Time) error, corePoint func(ctx context.Context, issue string, point record.CorePoint) error, coreNow func() time.Time,
 	gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts workspaceActs, controllerLaunched bool, log *slog.Logger) *outbox {
 	if log == nil {
 		log = slog.Default()
@@ -4282,10 +4282,20 @@ func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload recor
 	if payload.OwedEffect == 0 {
 		return nil
 	}
-	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
+	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), owedDeliveryGeneration(payload), r.coreTime()); err != nil {
 		return fmt.Errorf("tell the workflow core that the outbox is done with the start of %s's %s it owed: %w", issue, payload.Role, err)
 	}
 	return nil
+}
+
+// owedDeliveryGeneration is the generation of the obligation this payload
+// read. Older payloads carry no explicit obligation identity and use their
+// start generation instead.
+func owedDeliveryGeneration(payload record.SuperviseRequest) uint64 {
+	if payload.ObligationGeneration != 0 {
+		return payload.ObligationGeneration
+	}
+	return payload.Generation
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
@@ -5125,7 +5135,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row's entry, or taken by the declared wait the claim resumes. A claim that holds an
 		// earlier entry's task has not been given this one.
 		if payload.OwedEffect != 0 && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
-			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
+			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), owedDeliveryGeneration(payload), r.coreTime()); err != nil {
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
 		}

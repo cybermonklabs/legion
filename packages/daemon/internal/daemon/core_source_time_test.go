@@ -32,7 +32,7 @@ func TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime(t *testing.T) {
 
 	delivered := time.UnixMilli(1811840460456).UTC()
 	const owed = core.EffectID(9)
-	if err := w.owedTaskDelivered(ctx, issue, owed, delivered); err != nil {
+	if err := w.owedTaskDelivered(ctx, issue, owed, 1, delivered); err != nil {
 		t.Fatalf("tell the core of the delivery of %d: %v", owed, err)
 	}
 	if got, want := coreSourceTime(t, pool, issue, workflowcore.DeliveredKey(owed)), core.Time(delivered.UnixMilli()); got != want {

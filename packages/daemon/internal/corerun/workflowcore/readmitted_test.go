@@ -15,6 +15,7 @@ import (
 
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -288,6 +289,37 @@ func TestTheOpeningOfAGenerationCarriesAnOweWithItsStartAndItsPoints(t *testing.
 			}
 			if owed := r.load(workflow.NewReadmitted(0)).Owed; owed != nil {
 				t.Errorf("after the opening the issue owes %+v, want nothing", owed)
+			}
+		})
+	}
+}
+
+// A handed start that the core already owes is distinguished from one at a
+// place the task has left, so the engine does not log a refused start for it.
+func TestHandedStartAnswersAlreadyOwedOnlyAtTheOwedPlace(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	r.apply(report.Key, workflow.NewReport(0, report))
+	core := r.adapter()
+	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
+	for _, tc := range []struct {
+		name     string
+		position int
+		want     record.StartAnswer
+	}{
+		{name: "the owed step", position: 2, want: record.StartOwedAlready},
+		{name: "the step the task left", position: 1, want: record.StartNothing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got record.StartAnswer
+			err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				got, err = events.Start(ctx, tx, issueKey, "already-owed:"+tc.name, "default",
+					record.TaskPlace{Kind: record.PlaceStep, Position: tc.position}, false, "", record.WaitedStart{})
+				return err
+			})
+			if err != nil || got != tc.want {
+				t.Fatalf("handed start at step %d = %v, %v; want %v", tc.position, got, err, tc.want)
 			}
 		})
 	}

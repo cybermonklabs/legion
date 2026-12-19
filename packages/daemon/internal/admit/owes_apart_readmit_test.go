@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -289,4 +292,67 @@ func stepOwes(t *testing.T, pool *pgxpool.Pool, key string) []string {
 		}
 	})
 	return owes
+}
+
+// A carried orphan whose previous start was delivered still needs a start or
+// core wait in the hand-over's own fact, even while it waits for a slot.
+// Merely carrying the open run cannot deliver work to the new generation.
+func TestACarriedOrphanWithoutAnOwedStartGetsOneInTheHandoverFact(t *testing.T) {
+	t.Parallel()
+	pool, admission, engine, run, _ := apartFixture(t)
+	ctx := context.Background()
+	var rowID, episode int64
+	if err := pool.QueryRow(ctx, `select id, (payload->>'owedEffect')::bigint from outbox
+		where issue=$1 and kind='supervise' and payload->>'op'='start' and payload->>'role'='merger'
+			and coalesce((payload->>'owedEffect')::bigint, 0) > 0 order by id desc limit 1`, apartChild).Scan(&rowID, &episode); err != nil {
+		t.Fatalf("read the owed merger start: %v", err)
+	}
+	// The previous start reached its claim, so its episode closes, but its run
+	// remains open while the worker is working.
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.NewStore().FinishOutbox(ctx, tx, rowID, ""); err != nil {
+			return err
+		}
+		return engine.OwedStartFinished(ctx, tx, record.OwedStart{Issue: apartChild, OwedEffect: episode})
+	}); err != nil {
+		t.Fatalf("deliver the old start: %v", err)
+	}
+	if owes := stepOwes(t, pool, apartChild); len(owes) != 0 {
+		t.Fatalf("after delivery the old run still owes %q, want none", owes)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.BindSlot(ctx, tx, apartChild, record.SlotBinding{Tree: apartRoot, Generation: run.Ref.Generation(), Task: run.Ref.Place().Task,
+			PullRequest: 42, ReviewEntry: 1, Head: "approved-head", ApprovedAt: fixedNow}); err != nil {
+			t.Fatal(err)
+		}
+		root, err := records.Issue(ctx, tx, apartRoot)
+		if err != nil || root == nil {
+			t.Fatalf("read the root: %+v, %v", root, err)
+		}
+		until := fixedNow.Add(time.Hour)
+		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
+		if err := seedPut(ctx, tx, records, *root); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.ReleaseSlot(ctx, tx, apartRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutHandover(ctx, tx, record.Handover{Issue: apartChild, Tree: apartRoot, Generation: root.Generation}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	seedSlotted(t, pool, apartFiller, "0")
+	applyUnsettled(t, pool, "dispatch", "handover-no-owe", intake.DispatchIssue{Key: apartChild, ResolvedRepo: "acme/widgets",
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: "merging child", Parent: apartRoot, Rank: "B",
+		HandedOver: true, DaemonActor: true}, engine, admission)
+	for _, slot := range slots(t, pool) {
+		if slot.Issue == apartChild {
+			t.Fatal("the carried orphan took a slot despite the filler")
+		}
+	}
+	if gens, starts := liveStepGenerations(t, pool, apartChild), workerStarts(t, pool, apartChild); !slices.Equal(gens, []uint64{2}) ||
+		!slices.Equal(starts, []string{"merger/merging@2"}) {
+		t.Fatalf("after the hand-over's own fact: owe generations %v, starts %v; want a generation-2 owe and start", gens, starts)
+	}
 }

@@ -245,15 +245,26 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
-// owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
-// (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
-// it. at is the event's source time, which the core's runner stores beside its runner time. The
-// runner's Apply opens the transaction, takes the fact lock and waits its turn among the composed
-// facts, as the core-point lane's DeliverPoint does.
-func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
-	e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
-	_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
-	return err
+// owedTaskDelivered applies a start's delivery only if the live episode is
+// still in the generation the lane read. A carry moves that episode and
+// queues its row again; an older lane must not close the carried owe. The read
+// and apply share the fact lock with the carry, including at the race boundary.
+func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, generation uint64, at time.Time) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		current, found, err := w.records.LiveStepObligationGeneration(ctx, tx, issue, int64(id))
+		if err != nil {
+			return err
+		}
+		if found && current != generation {
+			return nil
+		}
+		e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
+		_, err = w.runner.ApplyIn(ctx, tx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
+		return err
+	})
 }
 
 // deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue

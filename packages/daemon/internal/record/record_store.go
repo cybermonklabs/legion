@@ -1688,6 +1688,9 @@ type Store interface {
 	// start error recorded against it, from generation from to generation to, in tree: a
 	// re-admission carries that owe (the core's carry_owe).
 	CarryOwedStart(ctx context.Context, tx pgx.Tx, project, issue string, owedEffect int64, from, to uint64, tree string) error
+	// LiveStepObligationGeneration reads the live generation of a workflow
+	// step episode; its caller holds the fact lock.
+	LiveStepObligationGeneration(ctx context.Context, tx pgx.Tx, issue string, episode int64) (uint64, bool, error)
 	// IssuesOwingLeftGenerations is each issue of project the workflow core owes a start of a
 	// generation the issue has left, with those generations.
 	IssuesOwingLeftGenerations(ctx context.Context, tx pgx.Tx, project string) ([]LeftOwes, error)
