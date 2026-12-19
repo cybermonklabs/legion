@@ -22,7 +22,10 @@ import { ROW_SELECTOR } from "./row-marker";
  * `useLeavingWatch` until what was clicked leaves or the reader moves (`ControlRow`'s `handOff`),
  * and the Agents page's follow of a row the reader's own pin moved (`AgentsPage`'s
  * `focusAfterPin`), which keeps a pin made from the row holding the focus until the commit that
- * draws it. A hold on what answers the press keeps it live (`holdHandOff`) - a hold over a write
+ * draws it. The Inbox's reading column, row and empty-list hand-offs move the focus only on a
+ * record of the reader's own act that took the row or moved the selection (`Inbox.tsx`'s
+ * `takenByReader` and `readerStep`, and its own Send's `tookRow`), so a press alone hands nothing
+ * on. A hold on what answers the press keeps it live (`holdHandOff`) - a hold over a write
  * holds the press that write began under (`pressOfWrite`), never a later press of the reader's -
  * and so does its control's own hold, up to the write deadline and only until a hold on what
  * answers the press has begun: a control still held once that hold has ended says only that

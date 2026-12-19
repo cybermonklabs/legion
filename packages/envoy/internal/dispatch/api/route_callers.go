@@ -27,6 +27,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -491,6 +492,9 @@ func declaredSocket(pattern string) routeDecl {
 //   - A credential that does not hold a scope the rule implies (callerRule.scopes: callerPerson's
 //     and callerPersonApprove's), the first in that order, is refused 403 OAUTH_SCOPE_REQUIRED
 //     under the challenge RFC 6750 section 3.1 gives it (refuseMissingScope).
+//
+// The gate's work, the resolution it makes included, is the request's time on authentication
+// (authTime), which ends before anything is answered or the handler runs.
 func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := route.Caller.Kind.facts()
 	if facts.noCredential {
@@ -500,17 +504,24 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 	// held it would copy it to the heap for every route the table mounts.
 	scopes := facts.scopes
 	return func(w http.ResponseWriter, r *http.Request) {
+		timed := authTimeOf(r.Context())
+		timed.start()
 		actor, human, err := s.optionalActor(r)
+		lacked := -1
+		if err == nil {
+			lacked = slices.IndexFunc(scopes, func(scope string) bool {
+				return !actor.Credential.Holds(scope)
+			})
+		}
+		timed.stop()
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		for _, scope := range scopes {
-			if !actor.Credential.Holds(scope) {
-				refuseMissingScope(w, r, scope, fmt.Sprintf(
-					"this request's credential does not hold the %s scope, which this route requires", scope))
-				return
-			}
+		if lacked >= 0 {
+			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+			return
 		}
 		admitted := resolvedCaller{actor: actor, human: human}
 		ctx := r.Context()
@@ -1013,12 +1024,14 @@ func (s *server) socketGate(pattern string, service documentSocket, next http.Ha
 // service reads no bearer; a deployment with no Identity signs nobody in. The chain has no
 // decideBrokerToken, so the gate reads no token: a DPoP proof the request carries is never spent
 // here. The login it admitted rides the request (admittedLogin), so the sight gate and the document
-// check behind it read the sign-in no second time.
+// check behind it read the sign-in no second time. Its read is the upgrade's one resolution of its
+// caller, so it adds its time to the upgrade's authentication time and observes it as it returns
+// (DocumentSocketIdentity), since the upgraded request runs for the socket's whole life.
 func (s *server) gateBrowserCaller(service documentSocket, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		login, err := "", error(identity.ErrNoIdentity)
 		if s.deps.Identity != nil {
-			login, err = s.deps.Identity.Login(r)
+			login, err = DocumentSocketIdentity(s.deps.Identity).Login(r)
 		}
 		if err != nil {
 			service.RefuseSignIn(w, err)

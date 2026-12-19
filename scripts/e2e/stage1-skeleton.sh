@@ -170,11 +170,20 @@ readyz_200() {
 # tmux on PATH; any other failure of mise, and no real tmux, fail loudly. Each daemon's PATH then
 # starts with its own launcher directory (legion_path, below), and that real binary stands right
 # behind it.
-# CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
-# trusted under XDG_STATE_HOME, so this runs before the run moves that.
+# Under Bazel the first tmux is the declared tmux tool (the target's tools), whose directory
+# with-tools.sh puts under $TEST_SRCDIR first on PATH: Ubuntu's tmux behind the runner script of
+# bazel/deb/repositories.bzl, which starts with #! too but runs the real binary with the package's
+# own libraries, so this leaves it alone. mise reads which configs are trusted under
+# XDG_STATE_HOME, so this runs before the run moves that.
 first_tmux=$(command -v tmux || true)
 mise_bin=$(command -v mise || true)
-if [ -n "$first_tmux" ] && {
+declared_tmux=
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  case "$first_tmux" in
+  "$TEST_SRCDIR"/*) declared_tmux=1 ;;
+  esac
+fi
+if [ -n "$first_tmux" ] && [ -z "$declared_tmux" ] && {
   [ "$(head -c 2 "$first_tmux")" = "#!" ] || {
     [ -n "$mise_bin" ] && [ "$(readlink -f "$first_tmux")" = "$(readlink -f "$mise_bin")" ]
   }
@@ -203,7 +212,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   docker ps >/dev/null # a broken docker is a failure of this run, not of the daemon
   # ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 18 (.github/ci-images.yaml), the major
   # version CI's service and Cloud SQL run
-  docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
+  docker run -d --name "$container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
     -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
   # Over TCP, not the container's unix socket: the entrypoint's bootstrap phase answers on the

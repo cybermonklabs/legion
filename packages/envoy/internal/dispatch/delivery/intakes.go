@@ -50,6 +50,8 @@ const (
 // timer, which notices a silent cut, waits behind the same writes. The intakes' clients publish only
 // acknowledgements and hand-backs, a few hundred bytes each, so a link that takes none of them for
 // 5 s is not one that is merely slow.
+// The stop's drain wait and hand-backs read a frozen link as down once this deadline fails the
+// stalled write and nats.go reports the connection reconnecting (intakeDelivery.natsConnected).
 const IntakeWriteDeadline = 5 * time.Second
 
 type IntakeLeases struct {
@@ -151,9 +153,10 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), each a repository
 // and a workflow file, whose repositories' merge group events the event intake records for the
 // cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
-// has the intake take its repositories' merge group events.
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
+// has the intake take its repositories' merge group events. options set the parts of both
+// intakes' tuning a caller may set (IntakeOption), production's where none is given.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
+	return startIntakes(ctx, tunedBy(options), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by

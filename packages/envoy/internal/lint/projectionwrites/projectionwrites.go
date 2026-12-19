@@ -160,6 +160,9 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "delete from", Table: `s.table("nats_hold_records")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "insert into", Table: `s.table("nats_hold_record_deletes")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.PutCutover"}, Verb: "insert into", Table: `s.table("nats_cutover")`},
+	// The HNSW freeze fixture's open transaction (freezetest.Harness.Scenario, case a): one row
+	// of freeze_proof.first or freeze_proof.second, the fixture's own tables, neither projected.
+	{Function: Function{"internal/dispatch/hnswfreeze/freezetest/scenarios.go", "freezetest.Harness.Scenario"}, Verb: "delete from", Table: "name"},
 }
 
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a

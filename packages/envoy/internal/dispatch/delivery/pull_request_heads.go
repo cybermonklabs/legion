@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -100,7 +101,7 @@ type PullRequestHead struct {
 	// or state differs from the row's leaves the row unread, unless it says merged
 	// (headReadConflict).
 	FromEvent bool
-	// Before is the head a `synchronize` push replaced, the event's 40-hex `before`, and "" for
+	// Before is the head a `synchronize` push replaced, the event's whole-commit `before`, and "" for
 	// every other write: an envelope of another action, the reconcile's refresh and a
 	// read-through, none of which names a push. A write that carries it records it as a former
 	// head of the pull request while the push belongs to the pull request's current open
@@ -2356,16 +2357,13 @@ func pushMergedNumber(subject string) int64 {
 	return number
 }
 
-// deletedRef is the `after` of a push that deleted its branch: GitHub's zero commit.
-const deletedRef = "0000000000000000000000000000000000000000"
-
 // LeaveClosedHeadsUnread leaves unread each open head row of repository whose close or merge a
 // branch push says may have happened without its `pull_request` event reaching Dispatch, and
 // answers how many rows it left unread:
 //
 //   - a push to branch whose head commit's subject is a merge GitHub wrote, naming a pull request
 //     (pushMergedNumber), where that pull request's row is open with branch as its base;
-//   - a push that deleted branch (after is GitHub's zero commit), where an open row has branch as
+//   - a push that deleted branch (after is GitHub's zero commit, commitid.Zero), where an open row has branch as
 //     its head: a pull request's head branch is deleted once it has merged or closed.
 //
 // The `closed` event of such a pull request reaches the intake beside the push, in either order,
@@ -2379,7 +2377,7 @@ const deletedRef = "0000000000000000000000000000000000000000"
 // it is, and so is a closed or merged one.
 func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, pool *store.Pool, repository, branch, after, subject string) (int64, error) {
 	merged := pushMergedNumber(subject)
-	deleted := after == deletedRef
+	deleted := commitid.Zero(after)
 	if merged == 0 && !deleted {
 		return 0, nil
 	}
@@ -2580,7 +2578,9 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // routes call, pass slog.Default(), where those callers write. The commit pages wait between their
 // tries on waits, the caller's clock (readGitHubPage). messages is the results read's memo of its
 // commit-message reads, so one read pages one pull request's commits once however many of its
-// commits name that pull request (CommitMessageReads), and nil for every other caller.
+// commits name that pull request (CommitMessageReads), the intake's last read of a pull request's
+// commits for an `edited` envelope at that read's head and base (headCommitMessages.commitReads),
+// and nil for every other caller.
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), messages *CommitMessageReads, facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
 	if err != nil || !attributed.commitMessagesCanDecide() {

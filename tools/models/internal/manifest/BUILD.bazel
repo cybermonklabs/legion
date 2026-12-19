@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "manifest_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 121.2 s
     srcs = [
         "depth_budget_test.go",
         "entries_test.go",
@@ -45,6 +46,8 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/listenerwire/native:all_files",  # keep
+        "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:tree",  # keep
@@ -52,5 +55,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":manifest"],
+    tools = ["go"],  # keep
     deps = ["//tools/internal/testcheckout"],
 )

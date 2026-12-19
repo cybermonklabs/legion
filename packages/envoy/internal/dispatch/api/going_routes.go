@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,11 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -129,7 +130,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	// Counted as search counts its own query, after trimming, so a question this route accepts
 	// is one the answerer can send whole.
-	if length := itemblocks.Units16(words); length > contracts.GoingWordsMax {
+	if length := text.Units16(words); length > contracts.GoingWordsMax {
 		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}
@@ -221,8 +222,8 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // whose credential the searches read access by. Once the answerer returns, the run logs its one
 // run record (modelrun.Log), aid bar-card, beside Rewrite's and Define's: answered where its end
 // frame was stored, else failed, with when its first words and its end frame were stored on the
-// server's clock and the tokens its model calls used (going.Outcome.Usage). A server with no
-// model configured runs no model, so its runs log none.
+// server's clock and the tokens its model calls used (going.Request.OnUsage), whatever the run
+// ended by. A server with no model configured runs no model, so its runs log none.
 func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
@@ -253,11 +254,9 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		Words:  request.Words,
 		Search: s.goingSearch(origin, request.Project, request.Author, caller),
 		Bodies: s.goingBodies(request.ID),
-		OnOutcome: func(outcome going.Outcome) error {
-			used := outcome.Usage
+		OnUsage: func(used agentloop.Usage) {
 			record.InputTokens, record.OutputTokens = used.Input, used.Output
 			record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
-			return nil
 		},
 	}, emit)
 	modelrun.Log(s.log(), record)
