@@ -122,7 +122,7 @@ type checkStatesSettler struct {
 	// backlog is what run read at its start (readBacklog); nil before, and then no event is quiet.
 	backlog *checkStatesBacklog
 	// buildCommit is the commit this process serves (Deps.BuildCommit): a settle of an issue the
-	// backlog holds waits until every live process serves it (fleetServesThisBuild).
+	// backlog holds waits until every live process serves it (processes.EveryLiveServes, pass).
 	buildCommit string
 }
 
@@ -306,33 +306,18 @@ func (b *checkStatesBacklog) holds(issue string) bool {
 	return held
 }
 
-// fleetServesThisBuild reports whether every live server process (processes.Live) serves this
-// process's commit. The outbox's publisher marks an event quiet on the wire by its own build's
-// events.Quiet, and a build that withholds check.state_changed reads no Quiet of the event, so
-// while a process of another build lives, it may hold the outbox and send a backlog's quiet event
-// to every follower of its issue as a card.
-func (c *checkStatesSettler) fleetServesThisBuild(ctx context.Context) (bool, error) {
-	live, err := processes.Live(ctx, c.pool)
-	if err != nil {
-		return false, err
-	}
-	for _, process := range live {
-		if process.Commit != c.buildCommit {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // pass settles up to batch issues that hold a due mark or a state no event published (owedIssues),
 // each under its own lease, and answers when the loop next runs with no wake: minGap from now where
 // it skipped an issue another process held or the backlog holds, read a full batch or left a due
 // mark after an issue's last round; retry from now where a settle failed; else the earliest due
 // time of a mark it did not settle, now where one fell due while it ran; and the zero time, no next
 // pass, where no mark is held. While the backlog holds an issue and a live process serves another
-// build, it leaves that issue for a later pass (fleetServesThisBuild), its due marks with it, so a
-// rolling deploy delays such an issue's states by the deploy and sends none of its backlog as a
-// card.
+// build, it leaves that issue for a later pass, its due marks with it, so a rolling deploy delays
+// such an issue's states by the deploy and sends none of its backlog as a card. The outbox's
+// publisher marks an event quiet on the wire by its own build's events.Quiet, and a build that
+// withholds check.state_changed reads no Quiet of the event, so while a process of another build
+// lives (processes.EveryLiveServes), it may hold the outbox and send a backlog's quiet event to
+// every follower of its issue as a card.
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -346,7 +331,7 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	failed := false
 	holdBacklog := false
 	if c.backlog.holds("") {
-		uniform, err := c.fleetServesThisBuild(ctx)
+		uniform, err := processes.EveryLiveServes(ctx, c.pool, c.buildCommit)
 		if err != nil {
 			if ctx.Err() != nil {
 				return time.Time{}

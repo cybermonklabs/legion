@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -531,6 +533,89 @@ func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 			row, held := readParentRow(t, ctx, pool, tc.wantKey, 60)
 			if !held || row.readViaText() != tc.wantVia {
 				t.Fatalf("(%s, 60) = %+v (held %v), want it read via %q", tc.wantKey, row, held, tc.wantVia)
+			}
+		})
+	}
+}
+
+// A rate limit on a read the read-through makes to key a parent's pull request, the read of the
+// fork's parent or the installation lookup of the parent, is the read's own failure, not the
+// answer's: the read-through answers it as a rate limit githubapp.AsRateLimit names, with the
+// rows attributed before it, so the results read that made it fails its claim rather than
+// completing it (api's storeClaimed), and the next read asks GitHub again. The read stops at the
+// limit, so it reads the fork's parent once, and nothing about the second parent's pull request.
+// The fork's own pull request, named first, is stored.
+//
+// Mutant: readThroughRowKey skips the answer on a rate limit as on any other failure (the read
+// answers no error, and goes on to the next answer).
+func TestARateLimitOnTheParentsReadsStopsTheReadThrough(t *testing.T) {
+	t.Parallel()
+	limit := func(w http.ResponseWriter) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	}
+	for _, tc := range []struct {
+		name          string
+		limitsParent  bool
+		limitsInstall bool
+	}{
+		{name: "the read of the fork's parent", limitsParent: true},
+		{name: "the installation lookup of the parent", limitsInstall: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			const sha = "6262626262626262626262626262626262626262"
+			fake := newFakeGitHub(t)
+			var parentReads, lookups atomic.Int32
+			fake.handle("GET /repos/"+forkRepo, func(w http.ResponseWriter, _ *http.Request) {
+				parentReads.Add(1)
+				if tc.limitsParent {
+					limit(w)
+					return
+				}
+				mustEncode(t, w, map[string]any{"full_name": forkRepo, "fork": true, "parent": map[string]any{"full_name": parentRepo}})
+			})
+			fake.handle("GET /repos/"+parentRepo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+				lookups.Add(1)
+				if tc.limitsInstall {
+					limit(w)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+			})
+			own := parentPullJSON(61, "the work", "legion/"+issue, sha, "open")
+			own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/61", forkRepo)
+			own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{own,
+					parentPullJSON(66, "the work", "legion/"+issue, sha, "open"),
+					parentPullJSON(67, "the work", "legion/"+issue, sha, "open")})
+			})
+
+			_, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, forkRepo, sha, time.Now())
+			if _, limited := githubapp.AsRateLimit(err); !limited {
+				t.Fatalf("the read-through answered %v; want the rate limit, so its caller does not complete its claim", err)
+			}
+			if row, held := readParentRow(t, ctx, pool, forkRepo, 61); !held || creditedTo(row.issueKey) != issue {
+				t.Fatalf("control: the fork's own (%s, 61), named before the limit, = %+v (held %v), want it stored as %s", forkRepo, row, held, issue)
+			}
+			for _, number := range []int{66, 67} {
+				for _, repo := range []string{forkRepo, parentRepo} {
+					if row, held := readParentRow(t, ctx, pool, repo, number); held {
+						t.Errorf("a row is stored as (%s, %d): %+v; want none, the read stopped at the limit", repo, number, row)
+					}
+				}
+			}
+			if got := parentReads.Load(); got != 1 {
+				t.Errorf("the read asked for the parent of %s %d times, want once: it stops at the limit", forkRepo, got)
+			}
+			if want := map[bool]int32{true: 1, false: 0}[tc.limitsInstall]; lookups.Load() != want {
+				t.Errorf("the read looked up the installation of %s %d times, want %d", parentRepo, lookups.Load(), want)
 			}
 		})
 	}

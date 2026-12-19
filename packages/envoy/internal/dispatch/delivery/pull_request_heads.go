@@ -2146,11 +2146,13 @@ const PullRequestHeadBatch = 200
 // behind the merged backlog.
 //
 // Neither select offers a row with a read_via, a pull request of a fork's parent: the parent pull
-// requests step reads those, with the fork's installation token and under its own caller kind,
-// once each row's last read is ParentPullRequestReadEvery old
-// (Reconcile.ReadParentPullRequests). A refresh here would mint for the row's own repository,
-// which the App is installed on nowhere, and the step stamps a read that failed, so an offer
-// here would only read the row twice.
+// requests step reads an open one, with the fork's installation token (readPullRequestHead mints
+// read_via's, whoever reads the row) and under its own caller kind, once its last read is
+// ParentPullRequestReadEvery old (Reconcile.ReadParentPullRequests). An offer here would read the
+// row a second time, counted under delivery_reconcile. A merged parent row left unread, which a
+// read-through leaves where its attribution was incomplete (ReadCommitPulls stores no read time
+// then), so gets no reader until a read-through of its commit reads it again, and a raised
+// AttributionRuleVersion judges no merged parent row again.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
@@ -2785,53 +2787,60 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 }
 
 // readThroughRowKey is the key ReadCommitPulls stores payload's pull request under and the read_via
-// it gives the row, and "" for a pull request it stores nowhere. A pull request whose head branch
-// lives in repoFull and whose repository is another (crossRepositoryBase) is a parent's only where
-// that repository is the one GitHub names as repoFull's parent, which forkParent reads once a read
-// (parentRepositoryOf): a parent's pull request of a repository the App is not installed on is
-// keyed under that repository and read through repoFull; any other such pull request, another
-// fork's, is stored nowhere, since a row of it under repoFull would name a pull request of repoFull
-// that does not exist, and could stand on a pull request of repoFull's of its number. Every other
-// answer, a parent's pull request whose name does not split and one of an installed parent
-// included, is keyed under repoFull with none.
+// it gives the row, or skip for a pull request it stores nowhere, or the rate limit that stops the
+// read. A pull request whose head branch lives in repoFull and whose repository is another
+// (crossRepositoryBase) is a parent's only where that repository is the one GitHub names as
+// repoFull's parent, which forkParent reads once a read (parentRepositoryOf): a parent's pull
+// request of a repository whose events do not reach Dispatch (installedForEvents) is keyed under
+// that repository and read through repoFull; any other such pull request, another fork's, is
+// skipped, since a row of it under repoFull would name a pull request of repoFull that does not
+// exist, and could stand on a pull request of repoFull's of its number. Every other answer, a
+// parent's pull request whose name does not split and one of an installed parent included, is
+// keyed under repoFull with none.
 //
-// An installation GitHub lists and mints no token for (githubapp.ErrInstallationSuspended) is not
-// installed for this purpose: no event of it reaches Dispatch and no read of it can be made, so
-// its pull request is keyed under the parent and read through repoFull, as one of a repository
-// the App was never installed on is. A lookup that failed otherwise answers skip, and the caller
-// leaves that one pull request unstored and goes on with the rest (ReadCommitPulls): the next
-// read of the commit asks again. A failed read of repoFull's parent answers skip too, for the
-// same reason, and the memo keeps no answer, so the next pull request of that shape reads it
-// again.
-func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, skip bool) {
+// A rate limit on the read of repoFull's parent or on the installation lookup is returned, as
+// githubapp.AsRateLimit names it, and stops the read: its caller answers the rows attributed
+// before it with it, so a results read fails its claim rather than completing it, and asks
+// nothing more of GitHub while the limit holds. Any other failure of either skips this one pull
+// request, logged at WARN, and the read goes on with the rest; the next read of the commit asks
+// again. Every answer it skips it logs.
+func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, skip bool, err error) {
 	base := crossRepositoryBase(payload, repoFull)
 	if base == "" {
-		return repoFull, "", false
+		return repoFull, "", false, nil
 	}
 	parentOfFork, err := forkParent(ctx)
 	if err != nil {
+		if _, limited := githubapp.AsRateLimit(err); limited {
+			return "", "", false, fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
+		}
 		slog.Warn("dispatch delivery: read the parent of a repository a commit's pull request may be of",
 			"repo", repoFull, "number", payload.Number, "base_repo", base, "error", err)
-		return "", "", true
+		return "", "", true, nil
 	}
 	parent := parentRepositoryOf(payload, repoFull, parentOfFork)
 	if parent == "" {
-		return "", "", false
+		slog.Info("dispatch delivery: a commit's pull request is of a repository neither its own nor its parent",
+			"repo", repoFull, "number", payload.Number, "base_repo", base, "parent", parentOfFork)
+		return "", "", true, nil
 	}
 	parentOwner, parentName, splitErr := refs.SplitGitHubRepo(parent)
 	if splitErr != nil {
-		return repoFull, "", false
+		return repoFull, "", false, nil
 	}
-	installed, err := client.Installed(ctx, parentOwner, parentName)
-	if err != nil && !errors.Is(err, githubapp.ErrInstallationSuspended) {
+	installed, err := installedForEvents(ctx, client, parentOwner, parentName)
+	if err != nil {
+		if _, limited := githubapp.AsRateLimit(err); limited {
+			return "", "", false, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
+		}
 		slog.Warn("dispatch delivery: check whether the App is installed on a parent's repository",
 			"repo", parent, "number", payload.Number, "error", err)
-		return "", "", true
+		return "", "", true, nil
 	}
 	if installed {
-		return repoFull, "", false
+		return repoFull, "", false, nil
 	}
-	return parent, repoFull, false
+	return parent, repoFull, false, nil
 }
 
 // mergeCommitOf is the commit GitHub made when a pull request merged, as its answer names it,
@@ -3283,10 +3292,11 @@ type CommitPulls struct {
 // from its own repository (attributePayload). Where the App is installed on the parent, the
 // parent's own `pull_request` events keep its row, under the parent and attributed against it,
 // and the read-through keys the answer under repoFull as before. Each such answer costs one
-// installation lookup (githubapp.Client.Installed), which nothing caches; a failed lookup, and a
-// failed read of repoFull's parent, answers the rows attributed before it with its error, as a
-// failed attribution does. A pull request of that shape whose base is any other repository is
-// another fork's, which anyone can open on any branch of repoFull: it is stored nowhere
+// installation lookup (installedForEvents), which nothing caches. A rate limit on that lookup, or
+// on the read of repoFull's parent, answers the rows attributed before it with the limit, as a
+// failed attribution does; any other failure of either leaves that one pull request unstored and
+// the read goes on. A pull request of that shape whose base is any other repository is another
+// fork's, which anyone can open on any branch of repoFull: it is stored nowhere
 // (readThroughRowKey). Its reads wait between their tries on the Attributor's page clock
 // (readGitHubPage, Attributor.WithPageWaits): the results routes, its callers, pass none.
 //
@@ -3306,7 +3316,8 @@ func (a *Attributor) ReadCommitPulls(
 	}
 	var pulls CommitPulls
 	// parentOfRepo is the repository GitHub names as repoFull's parent, read once the first answer
-	// that may be a parent's pull request asks for it (readThroughRowKey).
+	// that may be a parent's pull request asks for it (readThroughRowKey). A failed read keeps no
+	// answer: a rate limit stops the read, and any other failure lets the next such answer ask again.
 	var parentOfRepo string
 	parentRead := false
 	forkParent := func(ctx context.Context) (string, error) {
@@ -3320,13 +3331,11 @@ func (a *Attributor) ReadCommitPulls(
 		return parentOfRepo, nil
 	}
 	for _, payload := range payloads {
-		key, readVia, skip := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
-		if skip {
-			continue
+		key, readVia, skip, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
+		if err != nil {
+			return pulls, err
 		}
-		if key == "" {
-			slog.Info("dispatch delivery: a commit's pull request is of a repository neither its own nor its parent",
-				"repo", repoFull, "commit", sha, "number", payload.Number, "base_repo", payload.Base.Repo.FullName, "parent", parentOfRepo)
+		if skip {
 			continue
 		}
 		if payload.Head.SHA == sha {

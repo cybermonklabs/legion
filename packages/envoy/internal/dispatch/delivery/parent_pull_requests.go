@@ -45,7 +45,7 @@ import (
 // still noted on delivery_reconcile (githubreads).
 //
 // The move. Before it reads, and only while every live server process serves this build
-// (fleetServesThisBuild), the step moves to the parent's own key each row the release before keyed
+// (processes.EveryLiveServes), the step moves to the parent's own key each row the release before keyed
 // under the fork: a row with no read_via whose url is a pull request URL (refs.PullRequestURLPattern)
 // of another repository with the row's own number. A pod of the release before reads such a row's
 // head as a commit of the parent, so while one lives its read-through would write the row back under
@@ -212,39 +212,36 @@ type parentRowCandidate struct {
 	urlRepo string
 }
 
-// fleetServesThisBuild reports whether every live server process (processes.Live) serves this
-// process's build (Reconcile.buildCommit), as the check states settler's own guard reads it
-// (api's fleetServesThisBuild). A process of the release before reads a moved row's head as a
-// commit of the parent, so while one lives it would settle the issue the move marks at the
-// parent's head rather than the fork's, and its read-through would write the row under the fork
-// again, which the next pass would move once more. A build stamped with no commit compares with
-// nothing and waits for nothing.
-func (r *Reconcile) fleetServesThisBuild(ctx context.Context) (bool, error) {
-	if r.buildCommit == "" {
-		return true, nil
+// installedForEvents reports whether the App is installed on owner/repo so that the repository's
+// own events reach Dispatch (githubapp.Client.Installed), with an installation GitHub lists and
+// mints no token for (githubapp.ErrInstallationSuspended) answered as not installed: no event of
+// it reaches Dispatch, so its pull request belongs under it, read through the fork. The
+// read-through (readThroughRowKey) and the move (moveParentPullRequests) both ask it. Every other
+// failure of the lookup is returned as Installed returns it, a rate limit among them.
+func installedForEvents(ctx context.Context, client *githubapp.Client, owner, repo string) (bool, error) {
+	installed, err := client.Installed(ctx, owner, repo)
+	if errors.Is(err, githubapp.ErrInstallationSuspended) {
+		return false, nil
 	}
-	live, err := processes.Live(ctx, r.pool)
-	if err != nil {
-		return false, fmt.Errorf("read the live server processes: %w", err)
-	}
-	for _, process := range live {
-		if process.Commit != r.buildCommit {
-			return false, nil
-		}
-	}
-	return true, nil
+	return installed, err
 }
 
 // moveParentPullRequests moves each candidate row the package comment's move names, once every
-// live process serves this build (fleetServesThisBuild), and answers how many moved. While a
-// process of another build lives it moves none and reads nothing of GitHub.
+// live process serves this build (processes.EveryLiveServes, Reconcile.buildCommit), and answers
+// how many moved. A process of the release before reads a moved row's head as a commit of the
+// parent, so while one lives its settle would publish the issue the move marks at the parent's
+// head rather than the fork's, and its read-through would write the row under the fork again,
+// which the next pass would move once more; so while a process of another build lives the move
+// moves none and reads nothing of GitHub.
 func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
-	if uniform, err := r.fleetServesThisBuild(ctx); err != nil || !uniform {
-		if err == nil {
-			r.logger().Info("dispatch delivery: the parent pull requests move waits for the fleet to serve one build",
-				"build", r.buildCommit)
-		}
+	uniform, err := processes.EveryLiveServes(ctx, r.pool, r.buildCommit)
+	if err != nil {
 		return 0, err
+	}
+	if !uniform {
+		r.logger().Info("dispatch delivery: the parent pull requests move waits for the fleet to serve one build",
+			"build", r.buildCommit)
+		return 0, nil
 	}
 	rows, err := r.pool.Query(ctx, parentRowCandidatesQuery, refs.PullRequestURLPattern)
 	if err != nil {
@@ -279,13 +276,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 				r.refuseParentRow(row, rowKey, "", err)
 				continue
 			}
-			installed, err = r.github.Installed(ctx, owner, name)
-			// An installation GitHub lists and mints no token for is not installed for this
-			// purpose: no event of it reaches Dispatch, so the row belongs under the parent,
-			// read through the fork, as the read-through keys one (readThroughRowKey).
-			if errors.Is(err, githubapp.ErrInstallationSuspended) {
-				installed, err = false, nil
-			}
+			installed, err = installedForEvents(ctx, r.github, owner, name)
 			if err != nil {
 				if _, limited := githubapp.AsRateLimit(err); limited {
 					return moved, err

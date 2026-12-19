@@ -81,9 +81,9 @@ type Reconcile struct {
 	// runs it on one goroutine.
 	installedParents map[string]bool
 	notParents       map[pullRequestKey]bool
-	// buildCommit is the commit this process serves (ServesBuild), "" where the caller named none:
-	// the move of the parent pull requests runs only while every live process serves it
-	// (fleetServesThisBuild).
+	// buildCommit is the commit this process serves (ServesBuild), "" for an unstamped build: the
+	// move of the parent pull requests runs only while every live process serves it
+	// (processes.EveryLiveServes, moveParentPullRequests).
 	buildCommit string
 	// log is where the pass writes each recovered_by_search line (logRecovered) and where the parent
 	// pull requests step writes its lines: slog.Default where nil, as NewReconcile leaves it, and a
@@ -112,8 +112,9 @@ func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 }
 
 // ServesBuild names the commit this process serves, which the move of the parent pull requests
-// waits for every live process to serve (fleetServesThisBuild). An empty commit leaves the move
-// waiting for nothing, as a build stamped with none has no commit to compare.
+// waits for every live process to serve (processes.EveryLiveServes). An unstamped build names ""
+// (or never calls it), which is one build with every other unstamped process and not with a
+// stamped one.
 func (r *Reconcile) ServesBuild(commit string) *Reconcile {
 	r.buildCommit = commit
 	return r

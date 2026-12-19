@@ -606,6 +606,51 @@ func TestTheMoveWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	}
 }
 
+// A build nothing stamped (an empty commit: a test binary, a devbox `go run`, an end-to-end
+// harness) is compared as every build is, by its commit (processes.EveryLiveServes): beside only
+// other unstamped processes its fleet serves one build, and the move runs; beside a stamped
+// process it does not, and the move waits, as the check states settler's backlog waits.
+//
+// Mutant: an empty own commit answers that the fleet serves this build (the move runs beside the
+// stamped process).
+func TestAnUnstampedBuildMovesOnlyBesideUnstampedProcesses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		fleet     []string
+		wantMoved int
+	}{
+		{name: "every process unstamped", fleet: []string{"", ""}, wantMoved: 1},
+		{name: "a stamped process beside an unstamped one", fleet: []string{"", "3333333333333333333333333333333333333333"}, wantMoved: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 66)
+			storeForkKeyedRow(t, ctx, pool, 96, parentURL(96), "open", issue, time.Now().Add(-48*time.Hour))
+			for _, commit := range tc.fleet {
+				registerLiveProcess(t, ctx, pool, commit)
+			}
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			servePulls(t, fake, &parentReads{}, map[string]map[string]any{
+				parentRepo + "#96": parentPullJSON(96, "the work", "legion/work", fmt.Sprintf("%040x", 96), "open"),
+			})
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild("")
+
+			moved, err := reconcile.moveParentPullRequests(ctx)
+			if err != nil || moved != tc.wantMoved {
+				t.Fatalf("the move of an unstamped build beside the commits %q answered %d, %v; want %d and no error", tc.fleet, moved, err, tc.wantMoved)
+			}
+			_, underFork := readParentRow(t, ctx, pool, forkRepo, 96)
+			if wantUnderFork := tc.wantMoved == 0; underFork != wantUnderFork {
+				t.Errorf("(%s, 96) is under the fork: %v, want %v", forkRepo, underFork, wantUnderFork)
+			}
+		})
+	}
+}
+
 // registerLiveProcess records a live server process serving commit, as a process registers once it
 // has bound its port, and answers the call that deregisters it; the test's cleanup deregisters it
 // too where the test has not.
