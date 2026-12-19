@@ -287,13 +287,7 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 	ctx := context.Background()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.RoleHolder = opts.roleHolder
-	claimStore := sup.deps.Store.(*outboxClaimStore)
-	holder := mustClaimToken(t, "LEGION-943", claim.RoleImplementer)
-	for _, s := range taken {
-		if _, err := claimStore.HoldSessions(ctx, "legion", holder, supervise.RecordedHolds(s, "")); err != nil {
-			t.Fatalf("hold %s for %s, the claim that recorded it first: %v", s, holder, err)
-		}
-	}
+	takeSessions(t, sup, taken...)
 	for _, c := range claims {
 		c.Project, c.Generation, c.SessionFile = "legion", 1, "/sessions/"+c.Session+".jsonl"
 		if _, _, err := sup.Create(ctx, c, ""); err != nil {

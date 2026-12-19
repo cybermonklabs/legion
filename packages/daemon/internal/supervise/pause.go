@@ -66,8 +66,8 @@ func (m *Machine) pauseHolds() (int64, bool) {
 // PauseHolding is pauseHolds' rule, for a claim that is the project controller's or not: the open
 // pause paused (Deps.Paused) names, and whether one is open. It is apart from the machine so the
 // rule that says whether the gate paces a launch reads it too (PacedLaunch), and so does the
-// outbox's read of a claim its own exit suspended, which is never the controller's
-// (internal/daemon's claimWakeOf).
+// outbox's wake of a claim its own exit suspended, which is never the controller's
+// (internal/daemon's exitWake).
 func PauseHolding(paused func() (int64, bool), controller bool) (int64, bool) {
 	if paused == nil || controller {
 		return 0, false

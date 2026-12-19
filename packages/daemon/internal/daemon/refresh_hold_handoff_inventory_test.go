@@ -232,8 +232,8 @@ func assertsTheOwnersNotice(init ast.Stmt) bool {
 }
 
 // suspendedOwnerWrittenBeforeTheWake is whether deliverNotice checks for an owner whose claim is
-// suspended (waitsOnSuspendedOwner) and calls the writer there, before its wake of the owner
-// (deliveryWake) and its fence (earlierNoticeFor).
+// suspended (waitsOnSuspendedOwner) and calls the writer there, before its wake of a released owner
+// (wakeForDelivery) and its fence (earlierNoticeFor).
 func suspendedOwnerWrittenBeforeTheWake(fn *ast.FuncDecl) bool {
 	var check, wake, fence token.Pos
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -243,7 +243,7 @@ func suspendedOwnerWrittenBeforeTheWake(fn *ast.FuncDecl) bool {
 				check = node.Pos()
 			}
 		case *ast.CallExpr:
-			if wake == token.NoPos && callsNamed(node, "deliveryWake") {
+			if wake == token.NoPos && callsNamed(node, "wakeForDelivery") {
 				wake = node.Pos()
 			}
 			if fence == token.NoPos && callsNamed(node, "earlierNoticeFor") {

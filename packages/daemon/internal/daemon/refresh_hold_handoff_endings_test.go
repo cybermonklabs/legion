@@ -442,33 +442,34 @@ func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAhead
 	}
 }
 
-// The owner is the tree root's architect, suspended, in a tree that does not linger. Where the
-// telling's own attempt brings it back — its own exit suspended it, a wake reaches its issue, no
-// pause holds its resume (claimWake.bringsBack) and the rule resumes it — the woken owner takes the
-// telling once: nothing is written on the issue, nothing is alerted and the controller is told
-// nothing. Where the attempt resumes nothing, the claim stays suspended by its source, the telling
-// is written and alerted once with why, and the owner's row keeps waiting for it: an owner its own
-// exit suspended whose root left the workflow while the operator runs a tree under its key, a leave
-// that takes no linger, so that no wake reaches the issue (wakeableIssue); the same owner while a
-// project's pause holds its resume; the same owner whose recorded session another claim holds, so
-// that the rule refuses the resume the wake asks (supervise's resumeRefusal); and an owner the
-// controller or the daemon suspended, which the delivery never resumes. The pause stands in the
-// supervisor's Deps.Paused alone: a notice row does not run while an open pause names its project,
-// so the attempt is one leased before the pause. The operator's suspension is
+// The owner is the tree root's architect, suspended other than by the idle release, in a tree that
+// does not linger. Whatever the telling's wake then does, the telling is written on its issue and
+// alerted once with why, ahead of the wake, and the controller is told nothing. Where its own exit
+// suspended it and a wake reaches its issue, that wake resumes it, and the woken owner takes the
+// telling once. Everywhere else the claim stays suspended by its source and the owner's row keeps
+// waiting for it: the same owner whose root left the workflow while the operator runs a tree under
+// its key, a leave that takes no linger, so that no wake reaches the issue (wakeableIssue); the
+// same owner while a project's pause holds its resume; the same owner whose recorded session
+// another claim holds, so that the rule refuses the resume the wake asks (supervise's
+// resumeRefusal), and the same again with a start of it queued, which that refusal keeps queued;
+// and an owner the controller or the daemon suspended, which the delivery never resumes. The pause
+// stands in the supervisor's Deps.Paused alone: a notice row does not run while an open pause names
+// its project, so the attempt is one leased before the pause. The operator's suspension is
 // TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAheadOfTheFence's.
-func TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeIt(t *testing.T) {
+func TestAHeldRefreshTellsASuspendedRootByAMessageAndAnAlertWhateverItsWakeDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                               string
-		by                                 supervise.SuspendSource
-		leftWorkflow, paused, sessionTaken bool
-		// resumed is whether the telling's attempt resumes the owner, which then takes it itself.
+		name                                            string
+		by                                              supervise.SuspendSource
+		leftWorkflow, paused, sessionTaken, startQueued bool
+		// resumed is whether the telling's wake resumes the owner, which then takes it itself.
 		resumed bool
 	}{
 		{name: "its own exit, of an issue a wake reaches", by: supervise.SuspendedByExit, resumed: true},
+		{name: "its own exit, its recorded session held by another claim", by: supervise.SuspendedByExit, sessionTaken: true},
+		{name: "its own exit, its session held by another claim and a start of it queued", by: supervise.SuspendedByExit, sessionTaken: true, startQueued: true},
 		{name: "its own exit, its root out of the workflow under the operator's tree", by: supervise.SuspendedByExit, leftWorkflow: true},
 		{name: "its own exit, while the project is paused", by: supervise.SuspendedByExit, paused: true},
-		{name: "its own exit, its recorded session held by another claim", by: supervise.SuspendedByExit, sessionTaken: true},
 		{name: "the controller", by: supervise.SuspendedByController},
 		{name: "the daemon", by: supervise.SuspendedByDaemon},
 	} {
@@ -484,7 +485,10 @@ func TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeI
 				r.runner.supervisor.deps.Paused = func() (int64, bool) { return 7, true }
 			}
 			if tc.sessionTaken {
-				r.takeSession(owner.Session)
+				takeSessions(t, r.runner.supervisor, owner.Session)
+			}
+			if tc.startQueued {
+				r.queueExitWakeStart(owner)
 			}
 			machine, found := r.runner.supervisor.Machine(owner.Token)
 			if !found {
@@ -496,15 +500,15 @@ func TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeI
 			row := r.queue("LEGION-3", told)
 			r.drain(3)
 
+			r.wantUnheard(unheardWant{told: told, sentences: unheardSentences(claim.RoleTester, "LEGION-3", "outbox:41"), issue: "LEGION-3",
+				architect: "LEGION-1", why: "its architect's claim is suspended", commands: unheardCommands(mustClaimToken(t, "LEGION-3", claim.RoleTester), false)})
+			if !r.unheardMarked(record.OutboxKey(row.ID)) {
+				t.Errorf("no once-only mark of the message and the alert of telling row %d", row.ID)
+			}
 			held := machine.View()
 			if !tc.resumed {
 				if held.State != supervise.StateSuspended || held.SuspendedBy != tc.by {
-					t.Fatalf("the owner's claim is %s by %q, want it still suspended by %q: the telling's attempt resumes nothing", held.State, held.SuspendedBy, tc.by)
-				}
-				r.wantUnheard(unheardWant{told: told, sentences: unheardSentences(claim.RoleTester, "LEGION-3", "outbox:41"), issue: "LEGION-3",
-					architect: "LEGION-1", why: "its architect's claim is suspended", commands: unheardCommands(mustClaimToken(t, "LEGION-3", claim.RoleTester), false)})
-				if !r.unheardMarked(record.OutboxKey(row.ID)) {
-					t.Errorf("no once-only mark of the message and the alert of telling row %d", row.ID)
+					t.Fatalf("the owner's claim is %s by %q, want it still suspended by %q: the telling's wake resumes nothing", held.State, held.SuspendedBy, tc.by)
 				}
 				if waiting := r.tellings(); len(waiting) != 1 {
 					t.Fatalf("the owner's telling rows %v, want the one still waiting for the owner", waiting)
@@ -526,7 +530,9 @@ func TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeI
 			if waiting := r.tellings(); len(waiting) != 0 {
 				t.Errorf("the owner's telling rows %v are still queued, want the one published", waiting)
 			}
-			r.wantNoUnheard()
+			if posts, alerts := len(r.dispatch.postsTo("LEGION-3")), len(r.alertsTaken()); posts != 1 || alerts != 1 {
+				t.Errorf("once the owner resumed, Dispatch took %d messages and the alert topic %d alerts, want still one each", posts, alerts)
+			}
 			r.wantNoControllerCopy()
 		})
 	}

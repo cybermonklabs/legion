@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // unheardSince is the start of the hold every telling of these tests names, and unheardSinceText
@@ -367,16 +369,16 @@ func (r *unheardRig) leaveUnderOperator() {
 	putOutboxIssue(r.t, r.pool, r.records, left)
 }
 
-// takeSession holds session for another claim, LEGION-943's implementer, as that claim recording it
-// first does, so the rule refuses to resume a claim of the rig's supervisor that records it
-// (supervise's resumeRefusal). The supervisor's claims are made, and hold no session yet.
-func (r *unheardRig) takeSession(session string) {
+// queueExitWakeStart queues the start a wake of a role message queues for the root's architect its
+// own exit suspended (workflow's listenerWakeExited), due an hour on, so no drain of these tests
+// runs it and the delivery's wake meets it queued (store.StartQueuedTx): as a start does that the
+// rule refuses at each run, and so stays queued.
+func (r *unheardRig) queueExitWakeStart(owner supervise.Claim) {
 	r.t.Helper()
-	holder := mustClaimToken(r.t, "LEGION-943", claim.RoleImplementer)
-	sessions := r.runner.supervisor.deps.Store.(*outboxClaimStore)
-	if _, err := sessions.HoldSessions(r.ctx, "legion", holder, supervise.RecordedHolds(session, "")); err != nil {
-		r.t.Fatalf("hold %s for %s, the claim that recorded it first: %v", session, holder, err)
-	}
+	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, owner.Issue, record.SuperviseRequest{
+		Op: "start", Tree: owner.Tree, Role: owner.Role, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(owner.Token),
+		Task: workflow.WakeTask(pods.WakeRoleMessage, string(owner.Token), workflow.StoppedByExit), ExitWake: true,
+	}, r.clock.Add(time.Hour)))
 }
 
 // queue enqueues notice on issue, due at the rig's clock, and answers its row with its id.

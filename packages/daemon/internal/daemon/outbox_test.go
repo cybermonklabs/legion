@@ -4649,6 +4649,19 @@ type outboxClaimStore struct {
 	onPut func(supervise.Claim)
 }
 
+// takeSessions holds each of sessions for another claim, LEGION-943's implementer, as that claim
+// recording it first does (supervise.Store.HoldSessions), so a claim of sup that records one does
+// not hold it: the rule refuses its resume, and its own forget waits (supervise's resumeRefusal).
+func takeSessions(t *testing.T, sup *supervisor, sessions ...string) {
+	t.Helper()
+	holder := mustClaimToken(t, "LEGION-943", claim.RoleImplementer)
+	for _, s := range sessions {
+		if _, err := sup.deps.Store.(*outboxClaimStore).HoldSessions(context.Background(), "legion", holder, supervise.RecordedHolds(s, "")); err != nil {
+			t.Fatalf("hold %s for %s, the claim that recorded it first: %v", s, holder, err)
+		}
+	}
+}
+
 // afterPut sets, or clears, the hook every later claim write runs (onPut).
 func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
 	s.mu.Lock()
