@@ -39,6 +39,7 @@ go_library(
 
 go_test(
     name = "session_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 169.3 s
     srcs = [
         "bucket_age_test.go",
         "cache_test.go",
@@ -50,6 +51,7 @@ go_test(
         "delete_leader_lost_test.go",
         "expiry_test.go",
         "export_test.go",
+        "first_read_window_test.go",
         "handler_test.go",
         "instance_test.go",
         "jetstream_twins_test.go",
@@ -69,6 +71,7 @@ go_test(
         "list_by_ids_twenty_thousand_test.go",
         "parallel_rule_test.go",
         "read_test.go",
+        "reap_last_seen_test.go",
         "reaper_forms_test.go",
         "reaper_test.go",
         "record_binding_decode_test.go",
@@ -99,9 +102,11 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/store",
@@ -118,6 +123,7 @@ go_test(
 # keep
 go_test_part(
     name = "session_stale_bound_ten_runs_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 119.8 s
     of = "session_test",
     args = [
         "-test.count=10",

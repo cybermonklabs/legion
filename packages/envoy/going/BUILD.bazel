@@ -29,11 +29,13 @@ go_library(
 
 go_test(
     name = "going_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "answer_check_test.go",
         "answer_steps_test.go",
         "answerer_test.go",
         "blocks_test.go",
+        "estimate_test.go",
         "events_test.go",
         "export_test.go",
         "filter_golden_test.go",
