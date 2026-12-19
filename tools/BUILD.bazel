@@ -173,6 +173,7 @@ filegroup(
 # keep
 tool_harness_test(
     name = "gofmt",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "//.github/scripts:gofmt-check.sh",
     args = ["tools"],
     data = [":tree"],

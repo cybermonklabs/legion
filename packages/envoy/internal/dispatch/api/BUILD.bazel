@@ -70,6 +70,7 @@ go_library(
         "dashboard_builds.go",
         "decision_entries.go",
         "decisions.go",
+        "declared_routes.go",
         "decode_v2.go",
         "definitions.go",
         "delivery.go",
@@ -975,6 +976,9 @@ NORACE_COUNTED = [
 
 go_test(
     name = "api_test",
+    # 2655.0 s in the scheduled run of 2026-12-14, more than half of eternal's 4200 s, so it can
+    # time out on a loaded runner; ShardApiTests splits it at its cause.
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 2730.5 s
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "access_log_bench_test.go",
@@ -1287,6 +1291,7 @@ go_test(
         "duplicate_titles_test.go",
         "duplicates_force_test.go",
         "duplicates_test.go",
+        "edit_decode_cap_plain_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
         "embedding_project_key_test.go",
@@ -1702,7 +1707,6 @@ go_test(
         "reference_reads_test.go",
         "reference_targets_citation_test.go",
         "reference_targets_finding_test.go",
-        "reference_targets_private_project_test.go",
         "reference_targets_stored_project_test.go",
         "reference_targets_test.go",
         "references_in_plan_test.go",
@@ -1738,6 +1742,7 @@ go_test(
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
         "repository_applicability_test.go",
+        "request_duration_test.go",
         "request_keys_precision_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
@@ -1990,6 +1995,7 @@ go_test(
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
+        "units16_cases_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
@@ -2094,6 +2100,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # key_cases_test.go reads the shared key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
         "//packages/envoy/internal/dispatch/textversions:go_files",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
@@ -2247,6 +2254,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
@@ -2298,9 +2306,11 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -2328,6 +2338,7 @@ go_test(
 # keep
 go_test_part(
     name = "api_group1_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1609.1 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2346,6 +2357,9 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_group2_test",
+    # 3853.8 s in the scheduled run of 2026-12-13, near eternal's 4200 s, so it can time out on a
+    # loaded runner; ShardApiTests splits it at its cause.
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 3853.8 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2367,6 +2381,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_access_plan_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 490.0 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2388,6 +2403,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -2420,6 +2436,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_no_database_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 348.3 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2443,6 +2460,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 185.4 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2459,6 +2477,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_pg_stat_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 407.5 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2475,21 +2494,25 @@ go_test_part(
     tags = ["resources:memory:1500"],
 )
 
-# Four of the six tests the race build cannot run, in the plain build, at full size and on the
+# Five of the seven tests the race build cannot run, in the plain build, at full size and on the
 # service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
 # judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
 # the two tests of the priorities read across the fill of the fields priority_members stores
-# (priority_read_fields_fill_test.go); and the test of what that fill costs an append
-# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1). The other
-# two, which read raceEnabled, run in api_norace_counted_test.
+# (priority_read_fields_fill_test.go); the test of what that fill costs an append
+# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1); and the
+# edits route's answer to an edit past the decode cap of 1 << 20 items
+# (edit_decode_cap_plain_test.go). The other two, which read raceEnabled, run in
+# api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 394.7 s
     of = "api_test",
     args = [
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
@@ -2508,6 +2531,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_counted_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 445.6 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2529,6 +2553,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_claim_model_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -2552,6 +2577,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_source_guards_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 391.5 s
     of = "api_test",
     args = [
         "-test.run",

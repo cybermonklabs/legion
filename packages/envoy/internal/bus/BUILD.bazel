@@ -86,6 +86,7 @@ go_library(
 
 go_test(
     name = "bus_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
@@ -384,6 +385,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "bus_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "bus_test",
     deadline = 600,
     env = {
@@ -402,6 +404,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "bus_norace_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "bus_test",
     args = [
         "-test.run",

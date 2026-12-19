@@ -66,7 +66,8 @@ of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST w
 and that reader reads either).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
-  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
+  deadline:<seconds>, and runs under the lesser of it and its timeout's seconds (bazel/timeouts.bzl,
+  deadline_limits): the deadline never raises the timeout. The inner gets no
   -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
   deadline.sh sets to the deadline (wrapper.sh, which runs a tagged or checked inner, to the whole
   seconds left of it less one), so t.Deadline(), and each wait a test budgets from it, has what is
@@ -91,6 +92,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:timeouts.bzl", "test_timeout")
 load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
@@ -325,7 +327,9 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     if deadline == None and check == None and tagged == None and not tools and not services and not images:
         if not keep_inner_args:
             fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)
-        _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **attrs)
+        public_tags = test_tags(tags, cacheable = cacheable)
+        attrs["timeout"] = test_timeout(public_tags, attrs.get("timeout"), attrs.get("size"))
+        _go_test(name = name, data = data, tags = public_tags, **attrs)
         return
     if services:
         data = service_data(services, data)
@@ -410,6 +414,8 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     run_attrs = {attr: public[attr] for attr in _SERVICE_RUN_ATTRS + ["visibility"] if attr in public}
     if attrs.get("target_compatible_with") != None:
         run_attrs["target_compatible_with"] = attrs["target_compatible_with"]
+    if deadline == None:
+        run_attrs["timeout"] = test_timeout(public_tags, run_attrs.get("timeout"), run_attrs.get("size"))
     service_test(
         name = service_name,
         test = ":" + name + "_run",
@@ -439,8 +445,9 @@ def anchored(names):
 
 # Parts inherit user env and build attributes from the inner, and run attributes from the public
 # test. The public test's env also holds generated tool variables: inheriting those would give a
-# part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary.
-_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags", "target_compatible_with"]
+# part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary. A part gives its
+# own timeout, measured from its own runs (bazel/timeouts.bzl), never its base's.
+_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "tags", "target_compatible_with"]
 _BUILD_INHERITS = ["env", "x_defs", "gc_goopts"]
 
 def _of(name, of):
@@ -476,7 +483,10 @@ def _inherit(attrs, public, build, cacheable):
     for attr in _PART_INHERITS:
         service = _service_of(public)
         source = build if attr in _BUILD_INHERITS else (service if attr == "env_inherit" and service else public)
-        if attr not in attrs and source.get(attr):
+        # native.existing_rule gives every test a size, medium where it gave none, Bazel's default.
+        # A part that took that medium would run under moderate, not the short a test that gives no
+        # timeout runs under (bazel/timeouts.bzl), and it is a medium test anyway, so it is not taken.
+        if attr not in attrs and source.get(attr) and not (attr == "size" and source[attr] == "medium"):
             value = source[attr]
             if attr == "tags":
                 # An IMAGE_TAG tag is written from this target's own images, as a job-service= tag
@@ -565,13 +575,13 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     inner Go test with this part's args, so of and its shared parts take one compile and link of the
     package. of is a go_test with a deadline and shared_inner, whose inner keeps no args: an
     inner's args must be each of its wrappers' too (bazel/test-inventory.sh), and the part's args
-    differ. The part takes of's data, env, env_inherit, size, timeout, tags and
+    differ. The part takes of's data, env, env_inherit, size, tags and
     target_compatible_with unless it gives its own, its data in addition to of's inner's, and of's
     services and job_services unless it names its own, as go_test_part's other parts do; with
-    services, the wrapper is deadline_test's service owner. Its tools are its own, as every part's:
-    with tools, with_tools_test is that wrapper, so with-tools.sh puts each tool first on PATH and
-    sets its variables before it runs the inner, as the service owner's runner when there are
-    services."""
+    services, the wrapper is deadline_test's service owner. It gives its own timeout. Its tools are
+    its own, as every part's: with tools, with_tools_test is that wrapper, so with-tools.sh puts each
+    tool first on PATH and sets its variables before it runs the inner, as the service owner's runner
+    when there are services."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
     if build.get("args"):
@@ -626,8 +636,9 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     files carries the tag, give go_test `tagged` instead, which keeps the plain label.
 
     It takes, unless it gives its own, `of`'s sources, dependencies, embedded library, data and
-    the attributes a go_test_part inherits (env, env_inherit, x_defs, gc_goopts, size, timeout,
-    tags), from `of`'s inner for a wrapper; never `of`'s race, as a tagged run is a plain one.
+    the attributes a go_test_part inherits (env, env_inherit, x_defs, gc_goopts, size, tags), from
+    `of`'s inner for a wrapper; never `of`'s race, as a tagged run is a plain one, nor its timeout,
+    which it gives itself.
 
     Args:
       name: the public test's name.

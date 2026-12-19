@@ -4,6 +4,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -16,6 +17,7 @@ bun_test(
 # (.github/scripts/undeclared-tools.txt).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     data = glob(["**"]),
     tools = ["node"],
 )

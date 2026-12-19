@@ -152,7 +152,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "daemon_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1786.0 s
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -487,6 +487,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group1_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 860.3 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -504,6 +505,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group2_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 562.4 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -531,6 +533,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group3_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -553,6 +556,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group4_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -575,6 +579,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -602,6 +607,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -631,6 +637,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -676,6 +683,7 @@ _PLUGIN_PACK_ENV = {
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -736,6 +744,7 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     args = [
         "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",
@@ -788,6 +797,7 @@ with_tools_test(
 # keep
 harness_test(
     name = "step_models_chain_run_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "step-models-chain-run.test.sh",
     data = ["step-models-chain-run.sh"],
 )
