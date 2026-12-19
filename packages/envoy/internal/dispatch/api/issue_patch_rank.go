@@ -35,10 +35,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	if move.After != nil || move.Before != nil {
 		// The neighbours are held to the request's one read of what the writer sees (viewerAt),
-		// the read the sight gate made, so a move resolves its caller no second time.
-		caller := call.writer.actor
-		caller.Credential = call.writer.credential
-		viewer, err := s.viewerAt(ctx, caller)
+		// the read the sight gate made of the request's caller, so a move resolves its caller no
+		// second time.
+		viewer, err := s.viewerAt(ctx, call.writer.caller)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
