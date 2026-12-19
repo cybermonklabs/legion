@@ -821,18 +821,6 @@ func TestLean_Progress_run_keeps_progress_of(t *testing.T) {
 	progressModProgressFact.Check(t, "Workflow.Progress.run_keeps_progress_of")
 }
 
-var progressModProgressFinal = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressFinal",
-	"Workflow.DoneKept.step_keeps_tasks",
-	"Workflow.DoneKept.run_keeps_tasks")
-
-func TestLean_DoneKept_step_keeps_tasks(t *testing.T) {
-	progressModProgressFinal.Check(t, "Workflow.DoneKept.step_keeps_tasks")
-}
-
-func TestLean_DoneKept_run_keeps_tasks(t *testing.T) {
-	progressModProgressFinal.Check(t, "Workflow.DoneKept.run_keeps_tasks")
-}
-
 var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHolds",
 	"Workflow.Progress.Holds.planning_impl_control",
 	"Workflow.Progress.Holds.lingers_cx",

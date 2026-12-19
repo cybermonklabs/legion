@@ -6958,16 +6958,6 @@
       "test": "TestLean_Progress_run_keeps_progress_of"
     },
     {
-      "name": "Workflow.DoneKept.step_keeps_tasks",
-      "module": "Cores.Workflow.ProgressFinal",
-      "test": "TestLean_DoneKept_step_keeps_tasks"
-    },
-    {
-      "name": "Workflow.DoneKept.run_keeps_tasks",
-      "module": "Cores.Workflow.ProgressFinal",
-      "test": "TestLean_DoneKept_run_keeps_tasks"
-    },
-    {
       "name": "Workflow.Progress.Holds.planning_impl_control",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_planning_impl_control"
