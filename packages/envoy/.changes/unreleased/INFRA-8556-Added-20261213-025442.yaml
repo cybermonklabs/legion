@@ -42,11 +42,14 @@ body: |-
 
   A deleted copy's graph entry stays dead until the index upkeep (INFRA-8789) rebuilds the graph. A
   dense group of dead entries with no live member among them, as a hidden owner's copies are, traps
-  pgvector's walk: on the seeded INFRA partition, 100 such copies near a query cost no recall, 110
-  left the walk one row, and 500 too; raising hnsw.max_scan_tuples does not help, and re-embeds
-  beside a live vector cost none. So a hide that deletes 100 copies or more from one partition asks
-  the index upkeep, in its own transaction, for a rebuild of that partition's graph
-  (store.MeaningVectorRebuildCopies). pg_prewarm is created where the login may
+  pgvector's walk: on the seeded INFRA partition, 110 such copies near a query cost little recall,
+  150 left the walk one row, and four hides of 50 trapped it as one of 200 did; raising
+  hnsw.max_scan_tuples does not help, and re-embeds beside a live vector cost none. So each removal of
+  one hidden owner's copies from a partition is recorded under its transaction's id, and once the
+  removals of at least 10 copies not covered by a rebuild whose snapshot is past them sum to 100,
+  the removing
+  transaction asks the index upkeep for a rebuild of that partition's graph
+  (store.MeaningVectorRebuildCopies, store.MeaningVectorRemovalMinimumCopies). pg_prewarm is created where the login may
   (Cloud SQL's dispatch login); elsewhere a superuser creates it, or every large project is skipped.
   Shared buffers must hold every named partition and the rows the arms read; the store runbook gives
   the check. Do not deploy to production before INFRA-8789's graph rebuilder, the embeddings cleanup

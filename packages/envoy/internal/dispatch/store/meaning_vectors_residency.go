@@ -99,17 +99,30 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 // 288 CPUs, so a quiet server reads faster (the store README's "Exact reads of small projects").
 const MeaningVectorExactWindows = 10000
 
-// MeaningVectorRebuildCopies is the count of copies one hide deletes from one partition at which
-// the hiding transaction asks the index upkeep (INFRA-8789) to rebuild that partition's graph
-// (meaning_vectors_want_rebuild, applied by meaning_vectors_delete_copies and
+// MeaningVectorRebuildCopies is the count of removed copies of one partition, summed over the
+// removals a finished rebuild has not covered (meaning_vectors_hidden_since_rebuild), at which the
+// removing transaction asks the index upkeep (INFRA-8789) to rebuild that partition's graph
+// (meaning_vectors_count_removal, called by meaning_vectors_delete_copies and
 // meaning_vectors_embedding_delete_stmt, migration 20261215200438). It is the count at which a walk
-// near the deleted owner's content was measured to collapse, not a safety margin: on the
+// near the removed copies' content was measured to collapse, not a safety margin: on the
 // production-shaped seeded corpus's INFRA windows (149,457, graph m 48, ef_construction 400, the
-// arm's walk), 100 dead copies of one owner nearer the queries than every readable window left
-// recall@100 at 1.000, and 110 left the walk one document row and no comment (2026-12-19, store
-// README "Dead graph entries and recall"). The count is one hide's, not a sum over hides since the
-// last rebuild.
+// arm's walk), 100 and 110 dead copies of one owner nearer the queries than every readable window
+// left recall@100 at 1.000 and 0.994, and 150 left the walk one document row and no comment; two
+// hides of 50 left it whole and four hides of 50 trapped it as one of 200 did (2026-12-19, store
+// README "Dead graph entries and recall"). So the count is a sum over removals, not one removal's.
 const MeaningVectorRebuildCopies = 100
+
+// MeaningVectorRemovalMinimumCopies is the fewest copies one removal - one owner's copies that one
+// transaction removed from one partition - must hold to count toward MeaningVectorRebuildCopies
+// (meaning_vectors_hidden_since_rebuild). It filters the scattered churn of one- and two-window
+// posts, which leaves dead entries spread over the graph rather than packed near one topic, while
+// the sum still catches several medium removals near one topic. Production's read (INFRA's
+// controller, 2026-12-19): comment deletes 58 and message deletes 23 a week (events of the seven days
+// to 2026-12-19T02:19Z), and 17 artifact rows deleted in the 52 days since 2026-10-28
+// (pg_stat_user_tables); with the owner sizes of the same read, about 2.9 owner removals a week
+// across every project hold 10 copies or more, against 83 at 1, and a median document (12 windows)
+// still counts.
+const MeaningVectorRemovalMinimumCopies = 10
 
 // MeaningVectorReach is how a search's meaning arm of one kind reaches one project's copies.
 type MeaningVectorReach int
