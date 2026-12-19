@@ -50,14 +50,16 @@ POSIX_DSM = [
     "TestIndexUpkeepRetriesARebuildWhoseSharedMemoryIsRefused",
 ]
 
-# The whole-process staging proof (merge_bot_runtime_test.go): it builds the server and the merge
-# window worker with -overlay in the checkout, stamps the server with the checkout's HEAD, and runs
-# the checkout's dispatch command under bun and its merge-group script; its next-poll recovery case
-# runs the same harness alone (not parallel). dispatch_merge_bot_runtime_test runs both.
+# The whole-process staging proof (merge_bot_runtime_test.go) and the person-order proof that runs
+# its harness (merge_bot_person_order_runtime_test.go): they build the server and the merge window
+# worker with -overlay in the checkout, stamp the server with the checkout's HEAD, and run the
+# checkout's dispatch command under bun; the next-poll recovery case runs the same harness alone
+# (not parallel). dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
+    "TestMergeBotPersonOrderRuntime",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
@@ -150,6 +152,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -174,6 +177,7 @@ go_library(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/indexupkeep",
         "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
+        "//packages/envoy/internal/dispatch/issuerecords",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/legionfacts",
@@ -342,6 +346,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",  # keep
         # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
+        "//packages/envoy/internal/dispatch/asks:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergebot:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",  # keep
@@ -596,8 +601,7 @@ go_test_part(
 # `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
 # (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
 # Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
-# packages among it, and the scripts the staging check runs: merge-group-entries.sh, and the
-# edited-migrations-base.sh it calls.
+# packages among it.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -609,8 +613,6 @@ go_test_part(
     data = [
         ":commands_go_srcs",
         "//:.github/workflows/ci.yaml",
-        "//.github/scripts:edited-migrations-base.sh",
-        "//.github/scripts:merge-group-entries.sh",
         "//packages/cipher-client:tree",
         "//packages/contracts:srcs",
         "//packages/envoy-client:tree",
@@ -753,6 +755,18 @@ dispatch_build_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+)
+
+# .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to
+# ci.yaml's job names.
+# keep
+exports_files(
+    [
+        "testdata/merge-bot-runtime/jobs.json",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 
