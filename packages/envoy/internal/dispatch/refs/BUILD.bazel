@@ -16,6 +16,7 @@ go_library(
         "backlink_counts.go",
         "block_containers.go",
         "block_nodes.go",
+        "block_spans.go",
         "block_stand.go",
         "block_texts.go",
         "blocks.go",
@@ -93,8 +94,12 @@ go_test(
         "backlink_reasoning_test.go",
         "base_attribute_event_test.go",
         "block_changed_version_test.go",
+        "block_history_plans_test.go",
+        "block_history_reads_test.go",
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
+        "block_spans_test.go",
+        "block_spans_writer_test.go",
         "block_stale_links_test.go",
         "blocks_test.go",
         "caused_lock_steps_test.go",
@@ -115,6 +120,7 @@ go_test(
         "excerpt_writes_test.go",
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
+        "export_test.go",
         "external_ref_test.go",
         "github_repository_names_test.go",
         "gone_block_pointers_test.go",
@@ -173,12 +179,17 @@ go_test(
     # Its inner keeps no args, so refs_head_cuts_test (go_test_part's shared) runs this one binary
     # with its own args, compiled and linked once.
     shared_inner = True,  # keep
+    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH:
+    # TestEachBlockTextReadAnswersAsBeforeTheRule restores a dump (storetest.Restore), and the
+    # runner's own clients are older than the server.
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -186,10 +197,12 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",

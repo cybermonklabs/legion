@@ -42,6 +42,7 @@ go_library(
         "awareness_relay.go",
         "block_index.go",
         "block_index_roll.go",
+        "block_spans_copy.go",
         "check_branches.go",
         "ci_check.go",
         "closed_version_blocks.go",
@@ -241,8 +242,10 @@ go_test(
         "backfill_order_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
+        "block_history_plans_test.go",
         "block_id_bound_test.go",
         "block_index_backlog_test.go",
+        "block_index_cost_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
         "block_index_older_read_test.go",
@@ -251,6 +254,7 @@ go_test(
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
+        "block_spans_copy_test.go",
         "check_branches_test.go",
         "ci_check_test.go",
         "clock_seams_test.go",
@@ -297,6 +301,7 @@ go_test(
         "deleted_socket_test.go",
         "delivery_record_test.go",
         "disconnect_settlement_test.go",
+        "doc_updates_rule_test.go",
         "document_copy_plain_test.go",
         "document_copy_test.go",
         "dropped_refusal_test.go",
@@ -562,6 +567,10 @@ go_test(
     tags = [
         "resources:memory:2600",
     ],  # keep
+    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH: its restore
+    # tests restore a dump (storetest.Restore), and the runner's own clients are older than the
+    # server.
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -588,6 +597,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",

@@ -100,6 +100,8 @@ go_test(
         "block_id_key_migrations_test.go",
         "block_index_migrations_test.go",
         "block_refs_index_migrations_test.go",
+        "block_spans_copy_tick_test.go",
+        "block_spans_migrations_test.go",
         "btree_gin_migration_test.go",
         "check_constraints_test.go",
         "check_results_no_role_migration_test.go",
@@ -343,8 +345,10 @@ go_test(
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/pgclienttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
@@ -377,6 +381,9 @@ go_test(
 )
 
 # The race legs' first group of the package's tests (test_groups.bzl); store_test runs the rest.
+# Its postgresql tool puts PostgreSQL 18's pg_dump and pg_restore on PATH, which
+# TestADumpTakenBetweenC1AndC2RestoresInParallel runs (pgclienttest.Require): the runner's own
+# clients are older than the server, and a client older than its server refuses its dump.
 # keep
 go_test_part(
     name = "store_group1_test",
@@ -388,6 +395,7 @@ go_test_part(
     deadline = 1800,
     race = "on",
     services = ["postgres"],
+    tools = ["postgresql"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -412,6 +420,18 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# The contract SQL ContractFile reads for every test that imports refstest.
+# keep
+filegroup(
+    name = "files_block_texts_contract",
+    srcs = [
+        "testdata/block_texts_contract_1_drained.census.sql",
+        "testdata/block_texts_contract_1_drained.sql",
+        "testdata/block_texts_contract_2_drop.sql",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/refs/refstest:__pkg__"],
 )
 
 # Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that

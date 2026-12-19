@@ -1110,6 +1110,8 @@ go_test(
         "block_containers_test.go",
         "block_cut_hook_test.go",
         "block_edits_test.go",
+        "block_history_plans_test.go",
+        "block_history_reads_test.go",
         "block_id_bound_test.go",
         "block_id_write_test.go",
         "block_index_deferral_test.go",
@@ -1120,6 +1122,7 @@ go_test(
         "block_pointer_links_test.go",
         "block_pointers_test.go",
         "block_references_test.go",
+        "block_rules_test.go",
         "block_table_test.go",
         "block_text_content_corpus_test.go",
         "block_text_content_test.go",
@@ -1276,6 +1279,7 @@ go_test(
         "document_roles_test.go",
         "document_search_backfill_test.go",
         "document_search_oracle_test.go",
+        "document_search_rule_test.go",
         "document_search_test.go",
         "document_search_trigger_test.go",
         "document_size_test.go",
@@ -1961,6 +1965,7 @@ go_test(
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
         "sweep_runners_test.go",
+        "table_sizes_test.go",
         "task_progress_worker_hooks_test.go",
         "test_hooks_fanout_test.go",
         "test_model_test.go",
@@ -2117,10 +2122,14 @@ go_test(
         "slow",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree).
+    # packages/contracts' schema in the tree of the declared files (source_tree); and the
+    # PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH, since its restore
+    # tests restore a dump (storetest.Restore) and the runner's own clients are older than the
+    # server.
     tools = [
         "bun",
         "bun_checkout",
+        "postgresql",
         "source_tree",
     ],  # keep
     deps = [
@@ -2228,6 +2237,7 @@ go_test(
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -2240,6 +2250,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/pgclienttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",

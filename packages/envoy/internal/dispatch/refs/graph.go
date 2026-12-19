@@ -1042,7 +1042,7 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 		  ) else exists (
 		      select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = b.pin
 		  ) and coalesce((
-		      select t.text is not null from document_block_texts t
+		      select t.present from document_block_history t
 		      where t.artifact_id = a.id and t.block_id = b.block_id and t.version <= b.pin
 		      order by t.version desc limit 1
 		  ), false) end`, documents, ids, pins, VisibilityArg(who))
