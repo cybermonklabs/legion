@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -88,11 +87,12 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 	h := &heldConnectionLines{entered: make(chan struct{}), release: make(chan struct{})}
-	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
+	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(h)))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// No shared wait: a per-send wait; EnsureKeyValue goes on past a send left unanswered.
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
@@ -101,11 +101,13 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 	// Cleanups run last-registered first, so the held lines are let go before the bucket's delete
 	// and the client's Close, and no write the row held outlives it.
 	t.Cleanup(func() { close(h.release) })
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
-	if _, err := kv.Put(key, []byte("row")); err != nil {
+	// The put is setup the row needs answered, so it waits to the row's give-up (rowWait), not the
+	// ten seconds of the context EnsureKeyValue was handed.
+	if _, err := kv.PutWithin(rowWait(t), key, []byte("row")); err != nil {
 		t.Fatalf("write the key the row reads: %v", err)
 	}
 
@@ -117,11 +119,7 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 
 	// The client wrote a line through this handler, which holds it until the row's cleanup, so the
 	// read failed while the line was not yet written.
-	select {
-	case <-h.entered:
-	case <-time.After(lostRequestWait):
-		t.Fatalf("the client wrote no line through its logger within %s of the read's failure", lostRequestWait)
-	}
+	testwait.Receive(t, "the client's first line through its logger, which the handler holds", h.entered)
 }
 
 // firstLineHeld is a log handler that keeps every record it is handed, in order, and holds the

@@ -15,15 +15,15 @@ import (
 
 // HeldClient is a client (Client) of the server at uri whose calls the test needs answered, on
 // Held's options and then options: its own timers run on a clock nothing moves before the test's
-// give-up, and its requests and its start wait to that give-up. It is the client a test opens a
-// bus handle on (bus.EnsureKeyValue, bus.WrapKeyValue, bus.OpenKeyValue), a registry or a
-// watcher's Rewatch: each deadline the bus arms itself for a bucket call on a connection
-// (bus.RequestTimeout) runs on the clock of the client that owns that connection, and on the wall
-// clock for one no client owns, which a raw testnats.Connect connection is; and each request whose
-// context names no deadline on a jetstream handle the bus opens on the connection, a write's
-// acknowledgement among them, waits the owning client's default timeout
-// (bus.WithJetStreamDefaultTimeout), and the owning client's request wait where it set none, which
-// a connection no client owns waits too (bus.RequestTimeout), except on a
+// give-up, and while that give-up is still ahead its request wait and start hang guard are the time
+// left to it (Answered). It is the client a test opens a bus handle on (bus.EnsureKeyValue,
+// bus.WrapKeyValue, bus.OpenKeyValue), a registry or a watcher's Rewatch: each deadline the bus
+// arms itself for a bucket call on a connection (bus.RequestTimeout) runs on the clock of the
+// client that owns that connection, and on the wall clock for one no client owns, which a raw
+// testnats.Connect connection is; and each request whose context names no deadline on a jetstream
+// handle the bus opens on the connection, a write's acknowledgement among them, waits the owning
+// client's default timeout (bus.WithJetStreamDefaultTimeout), and the owning client's request wait
+// where it set none, which a connection no client owns waits too (bus.RequestTimeout), except on a
 // handle opened with a wait of its own (bus.OpenKeyValueWaiting, the known-session store's serve
 // wait), which waits that wait instead.
 func HeldClient(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client {
@@ -88,6 +88,8 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 		if dialling == nil {
 			dialling = make(chan start, 1)
 			go func(ended chan<- start) {
+				// No shared wait: a caller that needs the start answered passes Answered,
+				// AnsweredOnTheWallClock or Held; a row about the bus's own bounds passes none.
 				connected, err := bus.Connect(strings.Split(uri, ","), options...)
 				ended <- start{client: connected, err: err}
 			}(dialling)

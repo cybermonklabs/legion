@@ -80,8 +80,8 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 
 // The acceptance clause this holds: the stall is exposed so cmd/listener can answer 200
 // "degraded" on /healthz. A rewatch that keeps failing ends no watcher, so nothing else tells the
-// listener its caches are off their buckets: before HookStall, hooks that never succeeded were
-// invisible to /healthz, which is the regression this catches. HookStall reports the time since
+// listener its caches are off their buckets: without HookStall, hooks that never succeed are
+// invisible to /healthz, which is the defect this catches. HookStall reports the time since
 // the connection event they have not covered, measured on the client's own clock
 // (bus.WithReconnectErrClock, so the test moves bus.RepairGrace rather than waiting it out), and
 // the error of the last run that failed, so the answer names what is broken and for how long.

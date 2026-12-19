@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectWithHandler connects a client with opts, whose JetStream requests wait to the test's
-// give-up (bus.Answered) unless opts set a wait of their own, subscribes a core handler on its
+// connectWithHandler connects a client with opts, whose request wait (bus.WithRequestWait) and
+// start hang guard, while the test's give-up is still ahead, are the time left to that give-up
+// (bus.Answered) unless opts set a wait of their own, subscribes a core handler on its
 // connection, and publishes one delivery to it, returning once the delivery has reached the
 // handler. The handler holds the delivery until release is called, and finished is closed once the
 // handler has returned. The test's cleanup calls release too, so a failed test never leaves the
@@ -417,14 +418,15 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 // close ends the bind, which binds nothing: nats.go ends a request still waiting at a close with
 // ErrConnectionClosed, where the lost lookup left to itself ends with its context's
 // DeadlineExceeded once its wait has passed. The client waits shortReconnectWait between its
-// rounds of reconnect attempts, and its JetStream requests, the bind's lookup among them, wait to
-// the test's give-up (bus.Answered), past every wait of the row, so the lost lookup still holds
-// the bind in flight at the drain however late a loaded runner reaches it. Drain's deadline and its
-// deliveries' share of it run on the client's clock (WithClock), a fake whose Now stands still
-// until the test's give-up (bus.MovedAtTheGiveUp), so the timers Drain arms from it do not end
-// before the give-up, however long the row's own work takes on the wall clock: no verdict reads
-// them, and their end on the real clock would fail a drain that a loaded runner had only slowed. A
-// Drain that waited for the bind is failed by the shared wait (testwait.Returns).
+// rounds of reconnect attempts, and while the test's give-up is still ahead its request wait, which
+// the bind's lookup takes, is the time left to that give-up (bus.Answered), read once as the client
+// is made, past every wait of the row, so the lost lookup still holds the bind in flight at the
+// drain however late a loaded runner reaches it. Drain's deadline and its deliveries' share of it
+// run on the client's clock (WithClock), a fake whose Now stands still until the test's give-up
+// (bus.MovedAtTheGiveUp), so the timers Drain arms from it do not end before the give-up, however
+// long the row's own work takes on the wall clock: no verdict reads them, and their end on the real
+// clock would fail a drain that a loaded runner had only slowed. A Drain that waited for the bind
+// is failed by the shared wait (testwait.Returns).
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)

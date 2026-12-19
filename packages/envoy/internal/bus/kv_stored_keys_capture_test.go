@@ -57,11 +57,15 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
 	ctx := testwait.Context(t)
-	client, err := Connect(cluster.URLs())
+	// Plain answered, not sendsAgain: Connect's start ensures nothing, and its one read, of the
+	// deployed subjects, ends at its own firstStreamSubjectsRead; the bucket's start below sends
+	// through js, not through the client's own JetStream context.
+	client, err := Connect(cluster.URLs(), answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// No shared wait: a per-send wait; EnsureKeyValue goes on past a send left unanswered.
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -71,13 +75,15 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	for _, key := range captureKeys {
-		if _, err := kv.Put(key, []byte("1")); err != nil {
+		if _, err := kv.PutWithin(ctx, key, []byte("1")); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 	}
 	stream := "KV_" + captureBucket
 	cluster.AwaitReplicated(t, stream)
-	info, err := js.StreamInfo(stream)
+	// The read of the stream's leader is one the row needs answered, so it waits the span
+	// testnats.MaxWait reads once, to the end of a wait on the server's own fact (clusterJetStream).
+	info, err := clusterJetStream(t, cluster.URL()).StreamInfo(stream)
 	if err != nil || info.Cluster == nil || cluster.Member(info.Cluster.Leader) < 0 {
 		t.Fatalf("read the bucket's stream for its leader: %+v, %v", info, err)
 	}

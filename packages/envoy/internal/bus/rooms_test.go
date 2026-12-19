@@ -63,6 +63,7 @@ func TestRoomReplyShapes(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(func() {
 					require.NoError(t, queries.Unsubscribe())
+					// No shared wait: a flush in a t.Cleanup, which runs after the test's context ends.
 					require.NoError(t, responder.Flush())
 				})
 				require.NoError(t, responder.FlushWithContext(testnats.Context(t)))
@@ -196,6 +197,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 			close(closed)
 			select {
 			case <-replace:
+			// No shared wait: this frees the held hook at the test's end, and bounds no request.
 			case <-t.Context().Done():
 			}
 		}
@@ -209,6 +211,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	const subject, stoppedSubject = "dispatch.rooms.doc-1.relay", "dispatch.rooms.doc-2.relay"
 	var published, last atomic.Uint64
 	started, publisherDone := make(chan error, 1), make(chan error, 1)
+	// No shared wait: this context only stops the publisher goroutine, and bounds no request.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
@@ -319,13 +322,14 @@ func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, sub.Close()) })
 
 			if row.supersede {
+				// No shared wait: the subject is a run already superseded, and rebind sends no request.
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 				require.ErrorIs(t, rooms.rebind(ctx, replacement), errRunSuperseded)
 				require.Empty(t, sub.Lost(), "a superseded rebind must not signal Lost")
 			}
 
-			require.NoError(t, rooms.rebind(t.Context(), replacement))
+			require.NoError(t, rooms.rebind(testwait.Context(t), replacement))
 			if row.wantLoss {
 				select {
 				case <-sub.Lost():
@@ -337,7 +341,7 @@ func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
 			}
 
 			if row.supersede {
-				require.NoError(t, rooms.rebind(t.Context(), replacement))
+				require.NoError(t, rooms.rebind(testwait.Context(t), replacement))
 				require.Empty(t, sub.Lost(), "another run on the same connection must not signal Lost again")
 			}
 		})

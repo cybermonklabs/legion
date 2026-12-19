@@ -45,10 +45,13 @@ func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitS
 
 // heldClient is a client of its own on a server of its own, connected through a hold
 // (testnats.ReplyHold), owning the stream so the stream's requests have a stream to answer for.
+// While the test's give-up is still ahead, its request wait (WithRequestWait) and start hang guard
+// are the time left to that give-up (answered); each request a row holds carries the row's own
+// deadline (ownWait).
 func heldClient(t *testing.T) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -78,6 +81,7 @@ const (
 func requireLostAtTheDrop(t *testing.T, hold *testnats.ReplyHold, client *Client, prefix string, flush flushes, send func(ctx context.Context) error) {
 	t.Helper()
 	report := watchDropReport(t, client.Connection())
+	// No shared wait: own is the request's own deadline, which the row proves unspent at the answer.
 	own, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	held := hold.Hold(prefix)
@@ -231,14 +235,15 @@ func TestARequestWhoseReplyTheDropLostFailsAtTheDrop(t *testing.T) {
 // listener opens its buckets (EnsureKeyValue through a JetStream context of the connection with a
 // MaxWait of its own, as session.OpenSessionRegistry opens the session bucket). The handle's calls
 // take no context, so their own deadline is that context's MaxWait, which is the row's (ownWait),
-// and a row that bounds a call by the loss of its connection makes it through BoundedOn.
+// and a row that bounds a call by the loss of its connection makes it through BoundedOn. The open
+// itself waits to the test's give-up (testwait.Context).
 func lostReplyBucket(t *testing.T, c *Client) KeyValue {
 	t.Helper()
 	js, err := c.Conn.JetStream(nats.MaxWait(ownWait(t)))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), c.Conn, js, &nats.KeyValueConfig{Bucket: "envoy_lost_reply", Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), c.Conn, js, &nats.KeyValueConfig{Bucket: "envoy_lost_reply", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -249,21 +254,20 @@ func lostReplyBucket(t *testing.T, c *Client) KeyValue {
 // consumer call waits on, gives up a read whose reply the connection's drop lost at the drop, before
 // that read's own deadline (sessionStreamReadWait) fires, and the read made once the connection is
 // back is answered: a session registration after a reconnect, which waits on that read before its
-// consumer call, no longer waits behind the one the drop cut off (the held-reconnect harness: 7 of
-// 30 registrations answered 503 at main).
+// consumer call, does not wait behind the one the drop cut off, which would cost it its budget and
+// answer it 503.
 //
-// The control is the same row with the binding taken out, and at main a97cd59397: the read cut off
-// waits out its own sessionStreamReadWait (5 s) and answers that deadline's error, not
-// ErrRequestLostWithConnection.
+// The control is the same row with the binding taken out: the read cut off waits out its own
+// sessionStreamReadWait (5 s) and answers that deadline's error, not ErrRequestLostWithConnection.
 func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
@@ -272,8 +276,7 @@ func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 		_, err := consumers.StreamID(ctx)
 		return err
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	testwait.Until(t, "the session consumers' connection to be back (the last read is whether nats.go read it connected)", func() (bool, bool) {
 		connected := natsReadsConnected(consumers.client)
 		return connected, connected
@@ -294,17 +297,18 @@ func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 // (ErrSessionPullStalled). That stall is the pull's own end, so the order is seen through the
 // error: ErrSessionPullReconnected, which only the end of the connection's life gives it.
 //
-// The control is the same row at main a97cd59397: Next goes on waiting for the server that will
-// never send on the lost pull, until it stalls at twice sessionPullHeartbeat (30 s).
+// The control is the same row with the pull's end at the loss of its connection taken out: Next
+// goes on waiting for the server that will never send on the lost pull, until it stalls at twice
+// sessionPullHeartbeat (30 s).
 func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
@@ -312,8 +316,7 @@ func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	waits := newNextWaits()
 	consumers.pullClock = waits
 	const sessionID = "ses_lost_pull"
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0)
 	if err != nil {
 		t.Fatalf("create the session's consumer: %v", err)
@@ -326,6 +329,7 @@ func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	report := watchDropReport(t, consumers.client.Connection())
 	answered := make(chan error, 1)
 	go func() {
+		// No shared wait: Next's own end, the drop or its stall, is what the row's error tells apart.
 		_, err := pull.Next(context.Background())
 		answered <- err
 	}()
@@ -333,7 +337,7 @@ func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	// both, read rather than slept for: the server holds the pull request (the consumer's waiting
 	// requests, read on a connection of the row's own), and Next is in its wait for the server
 	// (nextWaits).
-	server, err := testnats.Connect(t, testnats.URL(t)).JetStream()
+	server, err := testnats.Connect(t, testnats.URL(t)).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -11,6 +12,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// acknowledgedAtTheGiveUp is the acknowledgement clock (WithPublishAcknowledgementClock) of a
+// client whose window sends the row needs answered: each window send's wait for the stream's
+// acknowledgement ends at the test's give-up (testwait.GiveUpAt), not at the bus's 5 s
+// (publishAcknowledgementTimeout), which a loaded runner can pass with nothing wrong. It lifts that
+// wait alone: a stored publish (Client.Publish) arms its own bound on the client's clock before it
+// reaches this one, and the earlier deadline stands. Under -timeout 0, whose waits have no end, the
+// window sends wait past the run (testwait.PastTheRun).
+type acknowledgedAtTheGiveUp struct{ end time.Time }
+
+func acknowledgementsAtTheGiveUp(t *testing.T) acknowledgedAtTheGiveUp {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		end = time.Now().Add(testwait.PastTheRun)
+	}
+	return acknowledgedAtTheGiveUp{end: end}
+}
+
+func (a acknowledgedAtTheGiveUp) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(parent, a.end)
+}
 
 // On a three-copy stream with a byte limit (in-process three-server cluster), a GitHub delivery,
 // built as the webhook builds it and so published under its Nats-Msg-Id, that the full stream
@@ -24,8 +46,8 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
-	js := cluster.JetStream(t)
+	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit), WithPublishAcknowledgementClock(acknowledgementsAtTheGiveUp(t)))
+	js := clusterJetStream(t, cluster.URL())
 	testnats.AwaitSettledStream(t, js, Stream)
 
 	// delivery is the envelope the webhook publishes for a push to branch, GitHub's delivery id.
@@ -52,11 +74,11 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 		t.Fatalf("both deliveries publish to %s, want a topic each", published.Topic)
 	}
 
-	testnats.FillStream(t, client.JS(), Stream, "notifications.github.fill")
+	testnats.FillStream(t, js, Stream, "notifications.github.fill")
 	if err := client.Publish(published); !errors.Is(err, ErrStreamFull) {
 		t.Fatalf("a publish of the delivery into the full stream = %v, want ErrStreamFull", err)
 	}
-	if err := <-client.WindowUntil(nil).PublishAsync(sent); !errors.Is(err, ErrStreamFull) {
+	if err := testwait.Receive(t, "a window's send of the delivery into the full stream to be answered", client.WindowUntil(nil).PublishAsync(sent)); !errors.Is(err, ErrStreamFull) {
 		t.Fatalf("a window's send of the delivery into the full stream = %v, want ErrStreamFull", err)
 	}
 
@@ -87,7 +109,7 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	retry := func(when string) (publishErr, sendErr error) {
 		t.Helper()
 		publishErr = client.Publish(published)
-		sendErr = <-client.WindowUntil(nil).PublishAsync(sent)
+		sendErr = testwait.Receive(t, "a window's send of "+sent.Topic+" to be answered", client.WindowUntil(nil).PublishAsync(sent))
 		for _, answer := range []struct {
 			how  string
 			item contracts.Envelope
@@ -150,8 +172,8 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
-	js := cluster.JetStream(t)
+	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit), WithPublishAcknowledgementClock(acknowledgementsAtTheGiveUp(t)))
+	js := clusterJetStream(t, cluster.URL())
 	testnats.AwaitSettledStream(t, js, Stream)
 
 	item := contracts.Envelope{
@@ -161,9 +183,9 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 	if !contracts.DedupeKeyNamesTheUpstreamEvent(item) {
 		t.Fatal("the envelope publishes under no MsgId")
 	}
-	testnats.FillStream(t, client.JS(), Stream, "notifications.github.fill")
+	testnats.FillStream(t, js, Stream, "notifications.github.fill")
 	// The full stream refuses the envelope and stores nothing of it; a purge then leaves room.
-	if err := <-client.WindowUntil(nil).PublishAsync(item); !errors.Is(err, ErrStreamFull) {
+	if err := testwait.Receive(t, "the send into the full stream to be answered", client.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, ErrStreamFull) {
 		t.Fatalf("a send into the full stream = %v, want ErrStreamFull", err)
 	}
 	if err := js.PurgeStream(Stream); err != nil {
@@ -179,6 +201,7 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 		return info.State.Subjects[item.Topic]
 	}
 
+	// No shared wait: a window deadline already past, the fence the row proves sends nothing.
 	passed := client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
 	err := testwait.Receive(t, "the send through a window whose deadline has passed to be answered", passed.PublishAsync(item))
 	if !errors.Is(err, ErrWindowDeadline) {
@@ -188,13 +211,14 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 		t.Fatalf("the stream holds %d copies of the envelope the passed deadline fenced, want none", n)
 	}
 
-	if err := <-client.WindowUntil(func() time.Time { return time.Now().Add(time.Hour) }).PublishAsync(item); err != nil {
+	// No shared wait: a window deadline an hour ahead, which no send of the row reaches; its acknowledgement waits to the give-up.
+	if err := testwait.Receive(t, "the send through a window whose deadline is ahead to be answered", client.WindowUntil(func() time.Time { return time.Now().Add(time.Hour) }).PublishAsync(item)); err != nil {
 		t.Fatalf("the same send through a window whose deadline is ahead = %v, want it stored", err)
 	}
 	if n := copies(); n != 1 {
 		t.Fatalf("the send through a window whose deadline is ahead left %d copies, want 1", n)
 	}
-	if err := <-client.WindowUntil(nil).PublishAsync(item); err != nil {
+	if err := testwait.Receive(t, "the envelope sent again under its id to be answered", client.WindowUntil(nil).PublishAsync(item)); err != nil {
 		t.Fatalf("the envelope sent again under its id = %v, want it answered from the stored copy", err)
 	}
 	if n := copies(); n != 1 {

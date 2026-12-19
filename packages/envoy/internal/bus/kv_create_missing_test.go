@@ -12,19 +12,28 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serverJetStream is a connection to uri and a JetStream context on it, opened with the MaxWait the
-// listener and Dispatch open theirs with.
-func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContext) {
+// serverJetStream is a connection to uri and two JetStream contexts on it: js, opened with the
+// MaxWait the listener and Dispatch open theirs with (RequestTimeout), for the rows to hand to a
+// start (CreateCopiedBucket, CreateMissingCopiedBucket), and setup, whose requests each wait the
+// span testnats.MaxWait reads once, for the rows' own creates and reads, which need answers.
+func serverJetStream(t *testing.T, uri string) (conn *nats.Conn, js, setup nats.JetStreamContext) {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
+	conn = testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
+	// No shared wait: a per-send wait; the starts this context is handed to go on past a send left
+	// unanswered.
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream on %s: %v", uri, err)
 	}
-	return conn, js
+	setup, err = conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the setup on %s: %v", uri, err)
+	}
+	return conn, js, setup
 }
 
 // A create-only open creates a missing copied bucket with the configuration CreateCopiedBucket
@@ -35,12 +44,12 @@ func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testin
 	stream := "KV_" + SessionBucket
 	streamOf := func(create func(context.Context, *nats.Conn, nats.JetStreamContext, string, int) (KeyValue, error)) (nats.StreamConfig, KeyValue) {
 		_, uri := testnats.Start(t)
-		conn, js := serverJetStream(t, uri)
-		kv, err := create(t.Context(), conn, js, SessionBucket, 1)
+		conn, js, setup := serverJetStream(t, uri)
+		kv, err := create(testwait.Context(t), conn, js, SessionBucket, 1)
 		if err != nil {
 			t.Fatalf("create %s: %v", SessionBucket, err)
 		}
-		info, err := js.StreamInfo(stream)
+		info, err := setup.StreamInfo(stream)
 		if err != nil {
 			t.Fatalf("read %s: %v", stream, err)
 		}
@@ -51,12 +60,29 @@ func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testin
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CreateMissingCopiedBucket made %+v\nCreateCopiedBucket makes %+v", got, want)
 	}
-	if _, err := kv.Put("session-1", []byte("held")); err != nil {
-		t.Fatalf("write a key through the handle: %v", err)
-	}
-	if entry, err := kv.Get("session-1"); err != nil || string(entry.Value()) != "held" {
-		t.Fatalf("read the key back through the handle: %v, %v", entry, err)
-	}
+	// The handle under test keeps its context's ten seconds per send, and the row needs each answer:
+	// a write or read nobody answered within them is made again through the same handle, under the
+	// shared wait, and any answer is judged at once. The write stores the same value each time.
+	testwait.Until(t, "an answered write of a key through the handle (the last read is its error)", func() (error, bool) {
+		_, err := kv.Put("session-1", []byte("held"))
+		if unanswered(err) {
+			return err, false
+		}
+		if err != nil {
+			t.Fatalf("write a key through the handle: %v", err)
+		}
+		return nil, true
+	})
+	testwait.Until(t, "an answered read of the key through the handle (the last read is its error)", func() (error, bool) {
+		entry, err := kv.Get("session-1")
+		if unanswered(err) {
+			return err, false
+		}
+		if err != nil || string(entry.Value()) != "held" {
+			t.Fatalf("read the key back through the handle: %v, %v", entry, err)
+		}
+		return nil, true
+	})
 }
 
 // A create-only open of a bucket its lookup finds answers ErrBucketExists, named for the lookup, and
@@ -69,36 +95,36 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 	stream := "KV_" + SessionBucket
 	cluster := testnats.StartCluster(t, 3)
 	uri := cluster.Servers[0].URL()
-	conn, js := serverJetStream(t, uri)
+	conn, js, setup := serverJetStream(t, uri)
 	config, _ := CopiedBucketConfig(SessionBucket, 1)
-	if _, err := js.CreateKeyValue(&config); err != nil {
+	if _, err := setup.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the bucket at one copy: %v", err)
 	}
-	before, err := js.StreamInfo(stream)
+	before, err := setup.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read the bucket: %v", err)
 	}
 	writes := testnats.WatchStreamWrites(t, uri, "DELETE", "PURGE")
 
-	_, err = CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 3)
+	_, err = CreateMissingCopiedBucket(testwait.Context(t), conn, js, SessionBucket, 3)
 	if !errors.Is(err, ErrBucketExists) || !strings.Contains(err.Error(), stream+" STREAM.INFO") {
 		t.Fatalf("a create-only open of a bucket its lookup finds = %v, want ErrBucketExists named for the lookup", err)
 	}
 	if got := writes.Take(t); len(got) != 0 {
 		t.Fatalf("the create-only open wrote %v", got)
 	}
-	after, err := js.StreamInfo(stream)
+	after, err := setup.StreamInfo(stream)
 	if err != nil || after.Config.Replicas != 1 || !after.Created.Equal(before.Created) || !reflect.DeepEqual(after.Config, before.Config) {
 		t.Fatalf("the bucket after the create-only open: %v, %+v; want it as it was, %+v", err, after, before)
 	}
 
-	if _, err := CreateCopiedBucket(t.Context(), conn, js, SessionBucket, 3); err != nil {
+	if _, err := CreateCopiedBucket(testwait.Context(t), conn, js, SessionBucket, 3); err != nil {
 		t.Fatalf("control: CreateCopiedBucket of the bucket at three copies: %v", err)
 	}
 	if got := writes.Take(t); len(got) != 1 || got[0] != "$JS.API.STREAM.UPDATE."+stream {
 		t.Fatalf("control: CreateCopiedBucket wrote %v, want the update that raises the copies", got)
 	}
-	if raised, err := js.StreamInfo(stream); err != nil || raised.Config.Replicas != 3 {
+	if raised, err := setup.StreamInfo(stream); err != nil || raised.Config.Replicas != 3 {
 		t.Fatalf("control: the bucket after CreateCopiedBucket: %v, %+v; want three copies", err, raised)
 	}
 }
@@ -116,12 +142,12 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	t.Parallel()
 	stream := "KV_" + SessionBucket
 	_, uri := testnats.Start(t)
-	conn, js := serverJetStream(t, uri)
+	conn, js, setup := serverJetStream(t, uri)
 	config, _ := CopiedBucketConfig(SessionBucket, 1)
 	// Another configuration: two values a key, where the session bucket keeps one. The server
 	// answers a create equal to the stream it holds as made, and this one "already in use".
 	config.History = 2
-	if _, err := js.CreateKeyValue(&config); err != nil {
+	if _, err := setup.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the bucket another client made: %v", err)
 	}
 
@@ -129,7 +155,7 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	member := &behindMember{JetStreamContext: js}
 	member.misses.Store(2)
 	start := time.Now()
-	kv, err := CreateMissingCopiedBucket(t.Context(), conn, member, SessionBucket, 1)
+	kv, err := CreateMissingCopiedBucket(testwait.Context(t), conn, member, SessionBucket, 1)
 	waited := time.Since(start)
 	if !errors.Is(err, ErrBucketExists) || !errors.Is(err, nats.ErrStreamNameAlreadyInUse) || !strings.Contains(err.Error(), stream+" create") || kv.Opened() {
 		t.Fatalf("a create-only open whose create is answered \"already in use\" = %v (handle opened: %t), want ErrBucketExists named for the create and no handle", err, kv.Opened())
@@ -147,7 +173,7 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	// The lookup, the create's read of the stream and the lookup after the create.
 	control := &behindMember{JetStreamContext: js}
 	control.misses.Store(3)
-	kv, err = CreateCopiedBucket(t.Context(), conn, control, SessionBucket, 1)
+	kv, err = CreateCopiedBucket(testwait.Context(t), conn, control, SessionBucket, 1)
 	if err != nil || kv.Bucket() != SessionBucket {
 		t.Fatalf("control: CreateCopiedBucket with the same member = %v, want the bucket opened", err)
 	}
@@ -169,8 +195,9 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
 	relay.Arm(1)
+	ctx := testwait.Context(t)
 	opened := runCall(func() (KeyValue, error) {
-		return CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
+		return CreateMissingCopiedBucket(ctx, conn, js, SessionBucket, 1)
 	})
 	awaitSent(t, relay, 1, "the create-only open's first create, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost create's wait")
@@ -178,7 +205,7 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a create-only open whose first create drew no answer = %v, want the bucket created", err)
 	}
-	if _, err := kv.ReadStreamState(context.Background()); err != nil {
+	if _, err := kv.ReadStreamState(testwait.Context(t)); err != nil {
 		t.Fatalf("read the bucket's stream through the handle: %v", err)
 	}
 	if sends := relay.Sent(); sends != 2 {
@@ -202,7 +229,7 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
 	relay.Misdirect(1, 1, openSubject("envoy_not_applied_yet"))
-	kv, err := CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
+	kv, err := CreateMissingCopiedBucket(testwait.Context(t), conn, js, SessionBucket, 1)
 	if err != nil {
 		t.Fatalf("a create-only open whose member first answered its lookup after the create \"stream not found\" = %v, want the bucket opened once the member has it", err)
 	}
@@ -212,7 +239,7 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	if sends := relay.Sent(); sends != 4 {
 		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lookup, the lookup after the create answered as a member behind, that lookup again, and the handle open", sends)
 	}
-	if _, err := kv.ReadStreamState(context.Background()); err != nil {
+	if _, err := kv.ReadStreamState(testwait.Context(t)); err != nil {
 		t.Fatalf("read the bucket's stream through the handle: %v", err)
 	}
 }

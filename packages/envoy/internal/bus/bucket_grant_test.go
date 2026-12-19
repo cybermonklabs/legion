@@ -152,6 +152,7 @@ func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
 	key := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
 	c.logBucketRefusal(key)
 	create := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
+	// No shared wait: the stand-in watch answers at once and sends no request; ctx bounds nothing.
 	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), create, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +184,7 @@ func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) 
 		t.Fatal("a consumer create refusal left unset the flag an answered watch reads")
 	}
 	watch := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
+	// No shared wait: the stand-in watch answers at once and sends no request; ctx bounds nothing.
 	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), watch, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +208,7 @@ func TestSimultaneousCopiedBucketProbesShareARefusal(t *testing.T) {
 		firstSent, releaseFirst := make(chan struct{}), make(chan struct{})
 		first, second := make(chan error, 1), make(chan error, 1)
 		go func() {
+			// No shared wait: a synctest bubble's t names no deadline, and the stand-in probe sends nothing.
 			_, err := probeCopiedBucket(t.Context(), c, key, func() (struct{}, error) {
 				close(firstSent)
 				<-releaseFirst
@@ -216,6 +219,7 @@ func TestSimultaneousCopiedBucketProbesShareARefusal(t *testing.T) {
 		}()
 		<-firstSent
 		go func() {
+			// No shared wait: a synctest bubble's t names no deadline, and the stand-in probe sends nothing.
 			_, err := probeCopiedBucket(t.Context(), c, key, func() (struct{}, error) {
 				return struct{}{}, errors.New("sent a duplicate probe")
 			})

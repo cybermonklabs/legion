@@ -23,13 +23,12 @@ const (
 
 // kvPlaceClient is a client through a proxy (jetStreamPlaceProxied) with kvPlaceBucket opened on
 // its connection, as the listener opens its buckets (EnsureKeyValue through a JetStream context of
-// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. Every request
-// of that setup is answered before it returns, so an observer a row subscribes after it
-// (jetStreamPlaceArrivals) sees only the row's own request. config, when not nil, changes the
-// bucket's configuration.
+// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. config, when
+// not nil, changes the bucket's configuration.
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
+	// No shared wait: a per-send wait; EnsureKeyValue goes on past a send left unanswered.
 	js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +41,9 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
-	if _, err := kv.Put(kvPlaceKey, []byte("value")); err != nil {
+	// The put is setup the row needs answered: it goes under the shared wait (PutWithin), not the
+	// one send the handle's ten seconds would bound.
+	if _, err := kv.PutWithin(testwait.Context(t), kvPlaceKey, []byte("value")); err != nil {
 		t.Fatalf("write the row's key: %v", err)
 	}
 	return client, proxy, kv
@@ -51,16 +52,16 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 // Each call of a bus.KeyValue, made outside BoundedOn and inside it, reaches the
 // server while the proxy freezes its replies. The cut loses the answer, and the call must answer
 // ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, while the client is
-// still disconnected. At the base each call waits out its own bound instead: the legacy handle's
-// MaxWait (jetStreamPlaceWait), or RequestTimeout for ReadStreamState. The call inside BoundedOn
-// answers the loss at the base too, through BoundedOn's own watch; under the nested watch it must
-// answer it still, unanswered.
+// still disconnected. A call that does not watch its connection waits out its own bound instead:
+// the legacy handle's MaxWait (jetStreamPlaceWait), or RequestTimeout for ReadStreamState, within
+// the row's own deadline (ownWait). Such a call made inside BoundedOn answers the loss even so,
+// through BoundedOn's own watch; under the nested watch it must answer it still, unanswered.
 //
 // tooLarge's read of the bucket's largest value is the last row: the write the stream refuses
 // for its size must reach the client, so the proxy withholds only that read's request
 // (Proxy.Withhold), and the read, whose error the refusal leaves out of its words, must give the
-// write's ErrTooLarge back within the same 100 ms, without the bucket's limit. At the base it
-// waits out RequestTimeout.
+// write's ErrTooLarge back within the same 100 ms, without the bucket's limit. A read that does
+// not watch its connection waits out RequestTimeout instead.
 func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 	stream := "KV_" + kvPlaceBucket
@@ -115,7 +116,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			client, proxy, kv := kvPlaceClient(t, nil)
 			arrived := jetStreamPlaceArrivals(t, row.subject)
-			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
+			ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 			defer cancel()
 			proxy.FreezeServerReplies()
 			answered := make(chan jetStreamPlaceAnswer, 1)
@@ -133,7 +134,9 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 		t.Cleanup(read.Release)
 		answered := make(chan jetStreamPlaceAnswer, 1)
 		go func() {
-			_, err := kv.Put(kvPlaceKey, bytes.Repeat([]byte("v"), 128))
+			// The write's refusal for its size must be answered: it goes under the shared wait
+			// (PutWithin), whose answer runs through the same tooLarge read as Put's.
+			_, err := kv.PutWithin(testwait.Context(t), kvPlaceKey, bytes.Repeat([]byte("v"), 128))
 			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
 		}()
 		awaitJetStreamPlaceSend(t, answered, read.Held(), "the read of the bucket's largest value to be withheld")
@@ -174,12 +177,12 @@ func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
 	requireJetStreamPlaceLoss(t, client, proxy, answered)
 }
 
-// A call of a place made inside another wait that watches the same connection answers as it did
-// before it took a watch of its own: BoundedOn and BoundedOnConnection read the inner call's
+// A call of a place made inside another wait that watches the same connection answers as a call
+// with no watch of its own does: BoundedOn and BoundedOnConnection read the inner call's
 // ErrRequestLostWithConnection as their own loss, so answered stays false for it and true for a
 // call the server answered, and the outer wait hands the inner loss back as it is, wrapped once,
 // naming the call's own client, sent, and with no answer of nats.go's for a drop. Each row is a
-// call of main's in that shape:
+// call of this module's in that shape:
 //   - store.Registry.roleClaimToWrite's GetLatest inside BoundedOn: the KV read (Get), and the read
 //     of the key's newest marker when it finds none;
 //   - roles.Buckets' read inside BoundedOnConnection: the bucket's open (OpenKeyValue, whose legacy
@@ -234,7 +237,7 @@ func TestBoundedOnAnswersAsBeforeUnderANestedWatch(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := ConnectOwningStream([]string{hold.URL()}, append([]ConnectOption{WithReplicas(1)}, row.options...)...)
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, append([]ConnectOption{WithReplicas(1)}, row.options...)...)...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

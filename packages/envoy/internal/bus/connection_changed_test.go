@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -29,7 +28,7 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	const outage = 2 * time.Second
 	server, url := testnats.Start(t)
 	held := clocktest.New(time.Now())
-	client, err := Connect([]string{url}, WithClock(held))
+	client, err := Connect([]string{url}, answered(t, WithClock(held))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -51,10 +50,11 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 		at  time.Time
 	}
 	published := make(chan outcome, 1)
+	ctx := testwait.Context(t)
 	started := time.Now()
 	go func() {
 		item := contracts.Envelope{EventID: "evt-reconnect-wake", Topic: "notifications.role.reconnect-wake"}
-		err := client.PublishCoreContext(context.Background(), item.Topic, item)
+		err := client.PublishCoreContext(ctx, item.Topic, item)
 		published <- outcome{err: err, at: time.Now()}
 	}()
 	testwait.Until(t, "the publish to wait for the reconnect (the last read is how many times its wait loop passed)", func() (uint64, bool) {
@@ -85,7 +85,7 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := Connect([]string{url})
+	client, err := Connect([]string{url}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -112,9 +112,10 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 	})
 	reconnected := conn.StatusChanged(nats.CONNECTED)
 	published := make(chan error, 1)
+	ctx := testwait.Context(t)
 	go func() {
 		item := contracts.Envelope{EventID: "evt-reconnect-delayed", Topic: "notifications.role.reconnect-delayed"}
-		published <- client.PublishCoreContext(context.Background(), item.Topic, item)
+		published <- client.PublishCoreContext(ctx, item.Topic, item)
 	}()
 	server.Start(t)
 

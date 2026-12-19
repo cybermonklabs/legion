@@ -12,13 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A forward counts once the stream stores it: no session subscribes to its agent subject any more
-// (INFRA-771), so StartRequestStoredTo's wait returns nil on the stream's acknowledgement, well
-// inside the window, and stores the forward once however often it is sent (its Nats-Msg-Id). On a
-// subject no stream captures and nobody subscribes it returns ErrForwardNotStored.
+// A forward counts once the stream stores it: no session subscribes to its agent subject, so
+// StartRequestStoredTo's wait returns nil on the stream's acknowledgement, well inside the window,
+// and stores the forward once however often it is sent (its Nats-Msg-Id). On a subject no stream
+// captures and nobody subscribes it returns ErrForwardNotStored.
 func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 // of retrying it for the rest of the send's window (forwardRefused).
 func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 // caller in the request's own channel, before anything is sent.
 func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "a request with no Nats-Msg-Id",
 	}
-	answered := client.WindowUntil(nil).Request(subject, item, bus.RequestOptions{Timeout: 2 * time.Second})
+	answered := client.WindowUntil(nil).Request(subject, item, bus.RequestOptions{Timeout: answeredTimeout(t)})
 	if err := testwait.Receive(t, "the unnamed request to be answered", answered); !errors.Is(err, bus.ErrNoForwardMsgID) || !errors.Is(err, bus.ErrRefused) {
 		t.Fatalf("an unnamed request answered %v, want ErrNoForwardMsgID and ErrRefused", err)
 	}
@@ -155,7 +155,7 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

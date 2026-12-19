@@ -60,6 +60,7 @@ func rowWait(t *testing.T) context.Context {
 	t.Helper()
 	deadline, bounded := t.Deadline()
 	if !bounded {
+		// No shared wait: under -timeout 0 a day stands for no deadline, which a flush refuses.
 		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 		t.Cleanup(cancel)
 		return ctx
@@ -68,6 +69,7 @@ func rowWait(t *testing.T) context.Context {
 		t.Fatalf("the test binary's deadline leaves %s, not more than rowWaitMargin (%s): raise -timeout",
 			time.Until(deadline).Round(time.Millisecond), rowWaitMargin)
 	}
+	// No shared wait: the parent of rowWait's deadline, the binary's deadline less rowWaitMargin.
 	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-rowWaitMargin))
 	t.Cleanup(cancel)
 	return ctx
@@ -335,19 +337,21 @@ func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
 
 // A pull whose caller's context has already ended sends no pull request: Pull answers that
 // context's error, and the consumer still holds its message for the next pull, as its first
-// delivery. Before, Pull sent its request whatever its context said (connForRequest reads only
-// whether the connection is up), so a relay whose run lost its session during its restart
-// (cmd/listener's sessionRelays.restart) still pulled every message the consumer held, into a pull
-// its hand-over then gave back, each as a further delivery.
+// delivery. The defect this row catches is a Pull that sends its request whatever its context
+// says (connForRequest reads only whether the connection is up): then a relay whose run lost its
+// session during its restart (cmd/listener's sessionRelays.restart) pulls up to one batch of the
+// messages the consumer holds (sessionPullBatch, 1,024), and Next can pull more, into a pull its
+// hand-over gives back, each as a further delivery.
 func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
 	const session = "ses_pull_context_ended"
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+	if _, err := consumers.Ensure(testwait.Context(t), session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	stored := publishStored(t, owner, agent, "held")
+	// No shared wait: a context ended before the pull is the row's subject.
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	if pull, err := consumers.Pull(ended, session, fixedName(t, session)); !errors.Is(err, context.Canceled) {

@@ -57,6 +57,7 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 	var back atomic.Bool
 	firstAnswer := make(chan struct{})
 	var once sync.Once
+	// No shared wait: the parent of ownWait, the stream wait's own deadline before the give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	waited := make(chan error, 1)
@@ -133,6 +134,7 @@ func TestAReadTheConnectionsLossCutOffLeavesTheReadLimitAsItWas(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			// No shared wait: the row's own read answers at once and sends nothing.
 			ctx := startReads(t.Context(), clocktest.New(time.Now()))
 			limit := readLimitOf(ctx)
 			if row.priorLost {
@@ -194,6 +196,7 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 				namedRequests: namedRequests{conn: client.Connection()},
 				err:           readError,
 			}
+			// No shared wait: the parent of the guard on the row's fake clock, which the row moves.
 			ctx, cancel := hangGuard(withWaitClock(t.Context(), fake), startHangGuard)
 			defer cancel()
 			ctx = withReadLimit(ctx)

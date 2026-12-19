@@ -19,11 +19,13 @@ import (
 )
 
 // requestClient starts a NATS server of the test's own and connects a client that owns the
-// notification stream, which captures every agent subject, under options of the test's own.
+// notification stream, which captures every agent subject, under options of the test's own. While
+// the test's give-up is still ahead, its request wait (bus.WithRequestWait) and start hang guard
+// are the time left to that give-up (bus.Answered), unless options set a wait of their own.
 func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server, string, *bus.Client) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, options...)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -64,6 +66,22 @@ func answerOf(t *testing.T, outcome <-chan error) error {
 	return testwait.Receive(t, "the answer to the window's send", outcome)
 }
 
+// answeredTimeout is the Timeout of a Request whose answer the row needs: the time left to the
+// test's give-up (testwait.GiveUpAt), read once, at the call. The Request sets its deadline that
+// span after it has pinned the window to a connection and subscribed its inbox (window.request), so
+// an acknowledgement a loaded machine delays still answers it, and a Request made later, or one
+// whose pin waits for a connection, sets a deadline past the give-up by as long. At that deadline a
+// Request nobody answered can still wait for its flush's answer before it returns (timedOut), which
+// is the connection's wait and not this one. A span of the row's own, or the bus's five seconds
+// that a zero Timeout takes (publishAcknowledgementTimeout), is a margin a loaded runner can pass.
+// Under -timeout 0, whose waits have no end, it is a day in place of none.
+func answeredTimeout(t *testing.T) time.Duration {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return time.Until(end)
+	}
+	return 24 * time.Hour
+}
+
 // A Request is answered by the stream's acknowledgement of the copy it stored, and by nothing
 // else. An empty receipt is passed over, so a Request to a subject the stream does not capture
 // runs out of time though a subscriber of that subject answered it at once.
@@ -73,7 +91,7 @@ func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 	window := client.WindowUntil(nil)
 
 	stored := contracts.LegacyAgentSubject("ses_request_stored")
-	if err := answerOf(t, window.Request(stored, forwardEnvelope("stored"), bus.RequestOptions{MsgID: bus.ForwardMsgID("stored", stored), Timeout: 2 * time.Second})); err != nil {
+	if err := answerOf(t, window.Request(stored, forwardEnvelope("stored"), bus.RequestOptions{MsgID: bus.ForwardMsgID("stored", stored), Timeout: answeredTimeout(t)})); err != nil {
 		t.Fatalf("a Request the stream acknowledged, with nobody subscribed to its subject, returned %v, want nil", err)
 	}
 
@@ -81,6 +99,7 @@ func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 	// only reply this Request gets.
 	const uncaptured = "notifications.role.request-receipt"
 	responder(t, url, uncaptured)
+	// No shared wait: the row proves this Request runs out of its own 300 ms, the receipt passed over.
 	err := answerOf(t, window.Request(uncaptured, forwardEnvelope("receipt"), bus.RequestOptions{MsgID: bus.ForwardMsgID("receipt", uncaptured), Timeout: 300 * time.Millisecond}))
 	if !errors.Is(err, bus.ErrNotAcknowledged) {
 		t.Fatalf("a Request its receiver answered with an empty receipt returned %v, want ErrNotAcknowledged: the stream stored nothing of it", err)
@@ -167,6 +186,7 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 	// request's own window while the connection stays connected: the publish is not known to have
 	// been accepted.
 	thaw := server.Freeze(t)
+	// No shared wait: the row proves the flush runs out of this Request's own 500 ms window.
 	err := answerOf(t, window.Request("notifications.role.request-unconfirmed", forwardEnvelope("unconfirmed"),
 		bus.RequestOptions{MsgID: bus.ForwardMsgID("unconfirmed", "notifications.role.request-unconfirmed"), Timeout: 500 * time.Millisecond}))
 	connected := client.Connected()
@@ -191,12 +211,12 @@ func TestRequestsUnderOneMsgIDLeaveTheStreamOneCopy(t *testing.T) {
 	other := contracts.LegacyAgentSubject("ses_request_other")
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		opts := bus.RequestOptions{MsgID: bus.ForwardMsgID(item.DedupeKey, holder), Timeout: 2 * time.Second}
+		opts := bus.RequestOptions{MsgID: bus.ForwardMsgID(item.DedupeKey, holder), Timeout: answeredTimeout(t)}
 		if err := answerOf(t, window.Request(holder, item, opts)); err != nil {
 			t.Fatalf("attempt %d returned %v, want nil", attempt, err)
 		}
 	}
-	opts := bus.RequestOptions{MsgID: bus.ForwardMsgID(item.DedupeKey, other), Timeout: 2 * time.Second}
+	opts := bus.RequestOptions{MsgID: bus.ForwardMsgID(item.DedupeKey, other), Timeout: answeredTimeout(t)}
 	if err := answerOf(t, window.Request(other, item, opts)); err != nil {
 		t.Fatalf("the Request to the second subject returned %v, want nil", err)
 	}
@@ -212,12 +232,6 @@ func TestRequestsUnderOneMsgIDLeaveTheStreamOneCopy(t *testing.T) {
 		t.Errorf("the stream holds %d copies on %s, want 1", got, other)
 	}
 }
-
-// requestLostAnswerWithin bounds the wait for the answer of a Request whose window's life ended
-// (TestARequestWhoseConnectionIsLostAnswersUnavailable). A wait on the life's end answers within
-// milliseconds of it, and one that slept through the end never answers, so the bound is wide and
-// still ends each run of the row well inside the test binary's deadline.
-const requestLostAnswerWithin = 10 * time.Second
 
 // A Request whose connection is lost before an answer answers ErrUnavailable once the loss is
 // seen, without waiting out its timeout, and a Request after it answers ErrUnavailable before
@@ -238,7 +252,7 @@ const requestLostAnswerWithin = 10 * time.Second
 // life's end (lifeEnded) sleeps on it from its first turn and answers the moment the drain ends
 // it. A wait woken by the client's event instead finds the life still current and sleeps on the
 // client's next event, which never comes while the server stays down: it gives no answer, and the
-// row fails at requestLostAnswerWithin.
+// row's wait for that answer (testwait.Receive) gives up naming it.
 func TestARequestWhoseConnectionIsLostAnswersUnavailable(t *testing.T) {
 	t.Parallel()
 	lost := make(chan struct{})
@@ -280,13 +294,9 @@ func TestARequestWhoseConnectionIsLostAnswersUnavailable(t *testing.T) {
 		}
 	})
 	endLife()
-	select {
-	case err := <-pending:
-		if !errors.Is(err, bus.ErrUnavailable) || errors.Is(err, bus.ErrNotAcknowledged) {
-			t.Fatalf("a Request whose connection was lost returned %v, want ErrUnavailable", err)
-		}
-	case <-time.After(requestLostAnswerWithin):
-		t.Fatalf("a Request whose window's life ended after the client heard of the loss gave no answer within %s, want ErrUnavailable at the life's end", requestLostAnswerWithin)
+	err := testwait.Receive(t, "the answer of a Request whose window's life ended after the client heard of the loss", pending)
+	if !errors.Is(err, bus.ErrUnavailable) || errors.Is(err, bus.ErrNotAcknowledged) {
+		t.Fatalf("a Request whose connection was lost returned %v, want ErrUnavailable", err)
 	}
 
 	select {
@@ -354,6 +364,7 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 	_, _, client := requestClient(t)
 	subject := contracts.LegacyAgentSubject("ses_request_many")
 	window := client.WindowUntil(nil)
+	timeout := answeredTimeout(t)
 
 	var wg sync.WaitGroup
 	failures := make(chan error, 2*senders)
@@ -362,7 +373,7 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			name := fmt.Sprintf("many-%d", index)
-			request := window.Request(subject, forwardEnvelope(name), bus.RequestOptions{MsgID: bus.ForwardMsgID(name, subject), Timeout: 5 * time.Second})
+			request := window.Request(subject, forwardEnvelope(name), bus.RequestOptions{MsgID: bus.ForwardMsgID(name, subject), Timeout: timeout})
 			publish := window.PublishAsync(numberedEnvelope(orderedStreamTopic, index))
 			if err := <-request; err != nil {
 				failures <- fmt.Errorf("request %s: %w", name, err)
@@ -387,11 +398,12 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	server, _, client := requestClient(t)
 	window := client.WindowUntil(nil)
 
-	if err := window.Probe(time.Second); err != nil {
+	if err := window.Probe(answeredTimeout(t)); err != nil {
 		t.Fatalf("a Probe of a live connection returned %v, want nil", err)
 	}
 
 	thaw := server.Freeze(t)
+	// No shared wait: the row proves the flush runs out of this 200 ms on a silent server.
 	err := window.Probe(200 * time.Millisecond)
 	thaw()
 	if !errors.Is(err, bus.ErrUnavailable) {
@@ -400,7 +412,7 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	if !client.Connected() {
 		t.Fatal("the client lost its connection while frozen; the Probe proves nothing about a silent server")
 	}
-	if err := window.Probe(time.Second); err != nil {
+	if err := window.Probe(answeredTimeout(t)); err != nil {
 		t.Fatalf("a Probe once the server answers again returned %v, want nil", err)
 	}
 
@@ -409,6 +421,7 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 		connected := client.Connected()
 		return connected, !connected
 	})
+	// No shared wait: a Probe of a lost connection answers ErrUnavailable, at once or once 200 ms end.
 	if err := window.Probe(200 * time.Millisecond); !errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("a Probe of a lost connection returned %v, want ErrUnavailable", err)
 	}
@@ -463,7 +476,7 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	if !errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("a send whose wait for a connection met the window's deadline answered %v, want ErrWindowDeadline and not ErrUnavailable", err)
 	}
-	err = answerOf(t, window.Request(subject, forwardEnvelope("deadline-request"), bus.RequestOptions{MsgID: bus.ForwardMsgID("deadline-request", subject), Timeout: time.Second}))
+	err = answerOf(t, window.Request(subject, forwardEnvelope("deadline-request"), bus.RequestOptions{MsgID: bus.ForwardMsgID("deadline-request", subject), Timeout: answeredTimeout(t)}))
 	if !errors.Is(err, bus.ErrWindowDeadline) {
 		t.Fatalf("a Request past the window's deadline answered %v, want ErrWindowDeadline", err)
 	}

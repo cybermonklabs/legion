@@ -27,14 +27,14 @@ import (
 func TestALifeEndsAtTheDropWhileNatsGosCallbacksAreHeld(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := Connect([]string{proxy.URL()})
+	client, err := Connect([]string{proxy.URL()}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
 	holdCallbacks(t, conn)
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 	defer cancel()
 	started := make(chan struct{})
 	answered := make(chan error, 1)
@@ -88,7 +88,7 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 	// subjects are read again only after an hour, so no background call of the client's takes the
 	// row's gate.
 	fake := clocktest.New(time.Now())
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 			o.watchRead = func(take func() connWatch) connWatch {
 				if !armed.CompareAndSwap(true, false) {
@@ -99,7 +99,7 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 				readDone()
 				return watch
 			}
-		}))
+		}))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			// stream's subjects are read again only after an hour, so no background call of the
 			// client's follows the connection or takes the row's gate.
 			fake := clocktest.New(time.Now())
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -181,13 +181,13 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 						}
 						return take()
 					}
-				}))
+				}))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
 			t.Cleanup(client.Close)
 			conn := client.Connection()
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open a JetStream context of nats.go's own on the client's connection: %v", err)
 			}
@@ -195,7 +195,7 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			if err != nil {
 				t.Fatalf("create the bucket: %v", err)
 			}
-			streams, err := jetstream.New(conn)
+			streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatalf("open a jetstream context on the client's connection: %v", err)
 			}
@@ -274,7 +274,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			var armed atomic.Bool
 			watched := make(chan struct{})
 			watchRead := sync.OnceFunc(func() { close(watched) })
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -284,7 +284,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 						watchRead()
 						return watch
 					}
-				}))
+				}))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

@@ -14,7 +14,10 @@ import (
 // process can stretch.
 type deadlinePassedContext struct{ context.Context }
 
-func (deadlinePassedContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
+func (deadlinePassedContext) Deadline() (time.Time, bool) {
+	// No shared wait: a deadline already past, the instant before its timer this fixture stands for.
+	return time.Now().Add(-time.Second), true
+}
 
 // A dial whose deadline has passed returns an error, never a nil connection with a nil error:
 // ensureConnWithContext takes a nil error to mean a connection it can use, and calling JetStream
@@ -23,6 +26,8 @@ func (deadlinePassedContext) Deadline() (time.Time, bool) { return time.Now().Ad
 // (*nats.Conn).JetStream under that test's core publish.
 func TestADialPastItsDeadlineReturnsAnError(t *testing.T) {
 	t.Parallel()
+	// No shared wait: the row's subject is a context whose deadline has passed; Background only
+	// gives it a Done that never closes and an Err that stays nil.
 	conn, err := connectWithContext(deadlinePassedContext{context.Background()}, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://127.0.0.1:1"}, nil, nil, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		t.Fatalf("connectWithContext past its deadline returned conn=%v and no error", conn)

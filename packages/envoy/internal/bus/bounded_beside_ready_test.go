@@ -51,6 +51,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		for run := range readyRuns {
+			// No shared wait: the ctx's own Done and Err end the wait; its Background bounds nothing.
 			value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog,
 				func() connWatch { return connWatch{} },
 				func() (int, error) { return 7, nil })
@@ -99,6 +100,7 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				for run := range readyRuns {
+					// No shared wait: the ctx's own Done and Err end the wait; its Background bounds nothing.
 					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog,
 						func() connWatch { return connWatch{} },
 						func() (int, error) { return 7, row.answer })
@@ -150,6 +152,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsConnectionIsLost(t *testing.T) 
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
+			// No shared wait: the ctx never ends, so only the loss or the answer ends the wait.
 			value, answered, err := boundedBeside(&neverEnds{Context: context.Background(), never: make(chan struct{})}, discardLog,
 				func() connWatch { return watch },
 				func() (int, error) { return 7, nil })

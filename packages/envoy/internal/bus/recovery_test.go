@@ -697,7 +697,8 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // While a bind's request is in flight, an in-place reconnect's restore and its run of the
 // reconnect hooks do not wait for it. A reconnect can lose that request, which JetStream then waits
 // out for 10 s, and a listener's bind attempts run every 2 s through its bind wait; a restore that
-// waited for the bind left the stores /v1 and the role lane read on the old watchers for those 10 s.
+// waited for the bind would leave the stores /v1 and the role lane read on the old watchers for
+// those 10 s.
 // The registration that bind leaves is not lost and not bound twice: the recovery the reconnect
 // starts binds it once the bind in flight has failed, and a message reaches its handler once. A
 // registration left to its bind in flight is the design working, not a failure, so nothing on the
@@ -708,12 +709,14 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // reconnect in place, its reply subscription sent again on the new link, so once the hooks have
 // run, the fact the row tests, the row answers the lookup as a server that could not serve it
 // would, and the bind returns that error at once rather than at the end of its wait; a restore
-// that waited for the bind would have run the hooks only after that. Every request of the client
-// waits to the test's give-up (bus.Answered), since the row needs the others answered and answers
-// the lost lookup itself. nats.go waits shortReconnectWait, not the bus's second, before it
-// redials in place (WithReconnectWait): the row waits for the reconnect and reads no duration. The
-// recovery's back-off runs on the client's clock (WithClock), a fake the row moves past it once it
-// is armed.
+// that waited for the bind would have run the hooks only after that. While the test's give-up is
+// still ahead, the client's request wait, which each JetStream request it runs under a context
+// with no deadline takes, is the time left to that give-up (bus.Answered), read once as the client
+// is made, since the row needs the others answered and answers the lost lookup itself. nats.go
+// redials in place after about shortReconnectWait, the base interval WithReconnectWait sets in
+// place of the bus's second, with nats.go's default jitter added: the row waits for the reconnect
+// and reads no duration. The recovery's back-off runs on the client's clock (WithClock), a fake the
+// row moves past it once it is armed.
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
@@ -1418,13 +1421,13 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 	}
 
 	logs := captureBusLogs()
-	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+	options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger)}
 	if through != nil {
 		options = append(options, through(uri)...)
 	} else {
 		options = append(options, bus.WithEnvironment(lookupOf(nil)))
 	}
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1506,11 +1509,11 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 // client stopped and dials nothing. A replacement it dialled would be held by no one, connected
 // until its server went and then, with MaxReconnect -1, reconnecting for the rest of the process,
 // logging `envoy nats reconnect attempt failed` once a minute into whatever then holds the default
-// logger: TestAStuckDeliveryStillEndsTheKVWatchers failed on the ones TestARefusedRaiseNamesTheReplicaSetting
-// and TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting left. A single server refuses
-// a create at three copies. The server lists a connection the client closed until its read loop
-// sees the close, so the test polls its connection list rather than reading it once: on main the
-// replacement stays listed for good, and the poll runs out.
+// logger, and a later test that reads that logger, such as TestAStuckDeliveryStillEndsTheKVWatchers,
+// then fails on those lines. A single server refuses a create at three copies. The server lists a
+// connection the client closed until its read loop sees the close, so the test polls its
+// connection list rather than reading it once: a replacement the recovery dialled stays listed for
+// good, and the poll runs out.
 func TestARefusedStartLeavesNoConnectionOpen(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)

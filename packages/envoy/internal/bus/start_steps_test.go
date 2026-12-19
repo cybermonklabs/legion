@@ -41,8 +41,8 @@ func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T
 	name := "ensure-fails-" + t.Name()
 	var refused atomic.Int32
 	started := time.Now()
-	client, err := ConnectOwningStream([]string{uri}, WithName(name), WithReplicas(3),
-		WithCredentialWait(time.Minute, func(error) { refused.Add(1) }, nil))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(name), WithReplicas(3),
+		WithCredentialWait(time.Minute, func(error) { refused.Add(1) }, nil))...)
 	took := time.Since(started)
 	if client != nil {
 		client.Close()
@@ -64,10 +64,10 @@ func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T
 	}
 }
 
-// A start that met no refusal of its credential ends after main's ten tries in a row, whatever its
-// bound, and where main's connect ends, a second after the tenth (connectTrying), with its last
-// try's own error, naming the step that failed, and not with words of the credential wait it never
-// needed.
+// A start that met no refusal of its credential ends after the connect's ten tries in a row
+// (connectTries), whatever its bound, and where a connect with no credential wait ends, a second
+// after the tenth (connectTrying), with its last try's own error, naming the step that failed, and
+// not with words of the credential wait it never needed.
 func TestACredentialWaitThatMetNoRefusalEndsWithItsLastTrysOwnError(t *testing.T) {
 	t.Parallel()
 	other := errors.New("nats: no servers available for connection")

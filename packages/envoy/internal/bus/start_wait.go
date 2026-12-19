@@ -356,13 +356,13 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // EnsureKeyValue's lookup, create, raise and handle open, and ensureStreamWithConfig's read and
 // create. So on a connection a client owns, a request the grant does not cover is sent once.
 //
-// Two programs starting at once each reconcile the one ENVOY_NOTIFICATIONS stream, and the start
-// that loses the answer to its own stream read is the listener that dies ten seconds after it
-// binds its port, serving nothing: cmd/listener's role-lane row
-// (TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy), whose fatal line was
-// the bare "context deadline exceeded" of the JetStream context's own ten-second wait.
-// Nor is it the in-process server's own fault: the production server leaves a JetStream request
-// unanswered too while its meta leader changes.
+// Two programs starting at once each reconcile the one ENVOY_NOTIFICATIONS stream, and a start
+// that waited out a lost answer to its own stream read would end the listener ten seconds after it
+// binds its port, serving nothing, on the bare "context deadline exceeded" of the JetStream
+// context's own ten-second wait (cmd/listener's role-lane row,
+// TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy). Nor is it the in-process
+// server's own fault: the production server leaves a JetStream request unanswered too while its
+// meta leader changes.
 //
 // A request that draws no answer never draws one later, because neither side sends it again:
 // nats.go sends each JetStream management request once and waits (nats.go@v1.55.0
@@ -390,8 +390,8 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 //     and publishes JSAdvisoryAPILimitReached to the system account
 //     (jetstream_api.go:1029-1045), which is no answer to the caller.
 //
-// So a start that sent a request once through a member in one of those states waited that send's
-// bound out, and ended the program over a send that was never going to be answered.
+// So a start that sent a request once through a member in one of those states would wait that
+// send's bound out, and end the program over a send that is never going to be answered.
 //
 // A send the connection's loss cut off is sent again once the client is connected again, waiting
 // at most RequestTimeout on the run's clock each time (awaitReconnect). A send refused while the
@@ -444,22 +444,8 @@ func unansweredUntil(sends int, last, ended error) error {
 // firstReadLimit is how long a start waits for the answer to one read of a stream's state (a
 // STREAM.INFO) before it takes that read as lost and reads again (readAgain, awaitStream). A read
 // a member answers takes milliseconds, and a read it loses never gets an answer at all, so the
-// caller's own JetStream wait, ten seconds, held the start that long after the fact it waited for
-// was already true. It is three times the slowest answer measured, the sizing docs/testing.md gives
-// a bound of this kind: on 2026-11-17, on a dev box with 288 CPUs at a one-minute load of 566 to
-// 685, 448 fresh three-member clusters of nats-server v2.15.1, 64 and then 128 at a time, each had
-// another start's three-copy create land with its first leader election held 11 s, and a start on
-// another member read the stream every 25 ms until it had had a leader for 2 s. Of 167,230 reads,
-// the slowest answered took 209 ms, and 153 drew no answer within ten seconds, in 150 of the 448
-// rounds. Three times 209 ms is 627 ms.
-//
-// The limit decides no result. Each read the server leaves unanswered doubles the next one's
-// limit, up to RequestTimeout (readLimit.lost), so a server that answers slower than the
-// measurement is waited for at the caller's own wait after a few reads, and only the start's hang
-// guard ends the wait. Each read the server answers sets the next one's limit to three times that
-// read's own time, the same sizing, and never under this one (readLimit.answered): lost reads early
-// in a run of reads do not make a lost read later in it cost more, and a server that answers every
-// read late keeps a limit above its delay, so no read of it is cut and read again.
+// caller's own JetStream wait, ten seconds, would hold the start that long after the fact it waits
+// for is already true.
 const firstReadLimit = 630 * time.Millisecond
 
 // firstReadLimitKey is the context key a test that counts a start's requests sets its first read

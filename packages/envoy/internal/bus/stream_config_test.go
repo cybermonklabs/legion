@@ -127,6 +127,7 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 		}
 	})
 
+	// No shared wait: the connect's own outer deadline of 5 s is the row's subject.
 	// The bound under test, not a wait: the connect must end at this outer deadline, given it as a
 	// real context over a dial that reaches real sockets, and not with its ten attempts run out,
 	// which the row asserts below.
@@ -195,7 +196,7 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	desiredConfig.MaxAge = 72 * time.Hour
 
 	// When
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -240,7 +241,7 @@ func TestEnsureStreamWithConfigPurgesLegacyRoleMessages(t *testing.T) {
 	oldConfig.Subjects = []string{"notifications.>"}
 	js := &streamInfoJetStream{config: oldConfig}
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -264,7 +265,7 @@ func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *tes
 		injectRoleMessageOnUpdate: true,
 	}
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 	if js.roleMessages != 0 {
@@ -359,9 +360,9 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	// The row's proof of the purge is the empty stream read above (:335), before the durable comes
 	// back: a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy
 	// message was delivered once and never acknowledged, so the server would send it again only once
-	// its ack wait (30 s by default) had passed, which the 500 ms window this row once watched after
-	// the restart could never see; and the durable's count of messages left to deliver (NumPending)
-	// is 0 whether or not the purge ran, since the message was delivered before it.
+	// its ack wait (30 s by default) had passed, which no short window after the restart can see;
+	// and the durable's count of messages left to deliver (NumPending) is 0 whether or not the purge
+	// ran, since the message was delivered before it.
 }
 
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
@@ -430,8 +431,7 @@ var streamGenerations = map[int]struct {
 		},
 	},
 	// Generation 3 adds the listener's resume lane, the subject the stream carries the floor each
-	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes),
-	// which main's #3417 added to the stream's subjects.
+	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes).
 	3: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -449,10 +449,10 @@ var streamGenerations = map[int]struct {
 		},
 	},
 	// Generation 4 adds a team's own topic and its exception lane, the one namespace an agent
-	// names itself (notifications.team.deploy-squad), which main's #2603 added to the stream's
-	// subjects: that is a change of Subjects, so under the rule above it ships as a generation
-	// of its own rather than as an edit of generation 3's row, and an older build that finds
-	// generation 4 deployed leaves those subjects alone instead of reverting them.
+	// names itself (notifications.team.deploy-squad): that is a change of Subjects, so under the
+	// rule above it ships as a generation of its own rather than as an edit of generation 3's row,
+	// and an older build that finds generation 4 deployed leaves those subjects alone instead of
+	// reverting them.
 	4: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -567,7 +567,7 @@ func TestEnsureStreamWithConfigReplacesTheLegacyRoleLaneCatchAll(t *testing.T) {
 	desiredConfig := oldConfig
 	desiredConfig.Subjects = []string{"notifications.github.>"}
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 	if !reflect.DeepEqual(js.config.Subjects, desiredConfig.Subjects) {
@@ -775,7 +775,7 @@ func TestEnsureStreamWithConfigDropsEveryRoleLaneSubject(t *testing.T) {
 			deployed := *streamCfg
 			deployed.Subjects = append(slices.Clone(streamCfg.Subjects), roleSubject)
 			js := &streamInfoJetStream{config: deployed}
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("ensure stream: %v", err)
 			}
 			if slices.Contains(js.config.Subjects, roleSubject) {
@@ -797,7 +797,7 @@ func TestEnsureStreamWithConfigNamesEverySubjectThatReplacedAnOverlappingOne(t *
 	own := *streamCfg
 	own.Subjects = []string{"notifications.agent.>", "notifications.legion.*", "notifications.legion.*.*"}
 	js := &streamInfoJetStream{config: deployed}
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), logs.logger, js, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 	records := logs.recordsWithMsg(t, "envoy nats stream subject replaced by an overlapping one")
@@ -822,7 +822,7 @@ func TestEnsureStreamWithConfigNamesTheDeployedSubjectsItKeepsWithoutCompilingTh
 	deployed.Subjects = append(slices.Clone(streamCfg.Subjects), "notifications.retired.>")
 	js := &streamInfoJetStream{config: deployed}
 	for _, start := range []string{"the stream is already reconciled", "a second start"} {
-		if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+		if _, err := ensureStreamWithConfig(answeredStart(t), logs.logger, js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 			t.Fatalf("%s: ensure stream: %v", start, err)
 		}
 	}
@@ -846,7 +846,7 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	own := *streamCfg
 	own.Subjects = []string{"notifications.legion.*"}
 	js := &streamInfoJetStream{config: deployed, updateErr: errors.New("update refused")}
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, &own, capsAnUnsetStream, atStart); err == nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), logs.logger, js, &own, capsAnUnsetStream, atStart); err == nil {
 		t.Fatal("ensure stream succeeded, want the update's error")
 	}
 	for _, message := range []string{
@@ -1085,7 +1085,7 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 		Created: time.Date(2026, 10, 27, 9, 30, 0, 123456789, time.UTC),
 	}}
 	for _, start := range []string{"the listener", "the provisioning step"} {
-		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+		if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 			t.Fatalf("%s starts: %v", start, err)
 		}
 	}

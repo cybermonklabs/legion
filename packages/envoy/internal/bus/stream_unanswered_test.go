@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // unansweredJetStream is a JetStream context that leaves a start's first stream reads and first
@@ -84,7 +85,7 @@ func TestAStreamReadTheServerLeavesUnansweredIsSentAgainAndTheStartGoesOn(t *tes
 	losing := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 
-	if _, err := ensureStreamWithConfig(countedReads(t.Context()), slog.Default(), losing, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(countedReads(answeredStart(t)), slog.Default(), losing, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose first stream read drew no answer = %v, want it to go on", err)
 	}
 
@@ -105,7 +106,7 @@ func TestACreateTheServerLeavesUnansweredIsSentAgainAndTheStartGoesOn(t *testing
 	losing := &unansweredJetStream{JetStreamContext: js, unansweredCreate: 1}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), losing, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), losing, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose first create drew no answer = %v, want it to go on", err)
 	}
 
@@ -133,7 +134,7 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 	refused := &unansweredJetStream{JetStreamContext: js, refuseCreate: refusal}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 
-	_, err := ensureStreamWithConfig(t.Context(), slog.Default(), refused, &cfg, capsAnUnsetStream, atStart)
+	_, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), refused, &cfg, capsAnUnsetStream, atStart)
 	var apiErr *nats.APIError
 	if err == nil || !errors.As(err, &apiErr) || apiErr.ErrorCode != refusal.ErrorCode {
 		t.Fatalf("a start whose create the server refused = %v, want that refusal back", err)
@@ -156,6 +157,7 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	js := streamTestJetStream(t)
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1 << 30}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
+	// No shared wait: the parent of the row's one-second window, whose end is the subject.
 	// A window, not a wait: the server never answers the read, and the start must give up when this
 	// second ends, with context.DeadlineExceeded.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -184,11 +186,12 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	config := &nats.KeyValueConfig{Bucket: "envoy_found_read_test", Storage: nats.FileStorage, Replicas: 3}
-	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
+	ctx := testwait.Context(t)
+	if _, err := answeredEnsureKeyValue(t, ctx, conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}
-	if _, err := EnsureKeyValue(t.Context(), conn, lost, config); err != nil {
+	if _, err := answeredEnsureKeyValue(t, ctx, conn, lost, config); err != nil {
 		t.Fatalf("a start whose first read of its bucket's stream drew no answer = %v, want it to go on", err)
 	}
 	if reads, _ := lost.sent(); reads < 2 {
@@ -198,22 +201,32 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 
 // The session registry's start sets the bucket's maximum age right after it opens the bucket, and
 // fails if that call fails, so the call's read of the stream is sent again when the server leaves
-// it unanswered, as every read a start makes is.
+// it unanswered, as every read a start makes is. The call runs on the connection of a client made
+// through answered (sharedServerClient), so its hang guard is that client's, the time left to the
+// test's give-up while that give-up is still ahead, and not the bus's 36 s, which a call on a
+// connection no client owns takes.
 func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
+	conn := sharedServerClient(t).Conn
+	// No shared wait: a per-send wait; SetKeyValueMaxAge goes on past a send left unanswered.
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
+	// The bucket's create and delete are setup the row needs answered, so they go through a
+	// context whose requests each wait the span testnats.MaxWait reads once, to the end of a wait
+	// on the server's own fact.
+	setup, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the setup: %v", err)
+	}
 	const bucket = "envoy_max_age_unanswered"
-	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, TTL: time.Minute}); err != nil {
+	if _, err := setup.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, TTL: time.Minute}); err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
-	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	t.Cleanup(func() { _ = setup.DeleteKeyValue(bucket) })
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}
-	age, err := SetKeyValueMaxAge(t.Context(), conn, lost, bucket, time.Hour)
+	age, err := SetKeyValueMaxAge(testwait.Context(t), conn, lost, bucket, time.Hour)
 	if err != nil || age != time.Hour {
 		t.Fatalf("set the maximum age with the first read lost = %s, %v; want 1h0m0s and no error", age, err)
 	}

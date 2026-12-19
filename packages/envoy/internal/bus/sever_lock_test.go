@@ -57,11 +57,11 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 					_ = client.ResendRefusedCore()
 					close(read)
 				}()
-				// The read holds the client's lock while it waits for nats.go's. The row polls until
-				// the lock stays taken across three polls, which no caller that holds it only briefly
-				// does, so Sever runs once the read holds it.
-				taken := 0
-				testwait.UntilPolling(t, 5*time.Millisecond, "the read holding the client's lock (the last read is across how many polls in a row it was taken)", func() (int, bool) {
+				// The read holds the client's lock while it waits for nats.go's. The row waits
+				// until the lock is taken at every look across 15 ms, which no caller that holds
+				// it only briefly does, so Sever runs once the read holds it.
+				var takenSince time.Time
+				testwait.Until(t, "the read holding the client's lock (the last read is how long every look found it taken)", func() (time.Duration, bool) {
 					select {
 					case <-read:
 						t.Fatal("control: the read under the client's lock answered while a write held nats.go's lock")
@@ -69,11 +69,14 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 					}
 					if client.mu.TryLock() {
 						client.mu.Unlock()
-						taken = 0
-						return taken, false
+						takenSince = time.Time{}
+						return 0, false
 					}
-					taken++
-					return taken, taken >= 3
+					if takenSince.IsZero() {
+						takenSince = time.Now()
+					}
+					taken := time.Since(takenSince)
+					return taken, taken >= 15*time.Millisecond
 				})
 			}
 			severed := make(chan struct{})
@@ -109,8 +112,8 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 // stream. A dialer that kept every socket until nats.go closed it kept these for the life of the
 // process, one descriptor per refused attempt.
 func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
-	// Not parallel: it runs the whole process's garbage collector in a loop (runtime.GC) until
-	// the finalizers of its dropped sockets have closed them.
+	// Not parallel: it runs the whole process's garbage collector (runtime.GC) at each look of
+	// its wait until the finalizers of its dropped sockets have closed them.
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -143,13 +146,14 @@ func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
 		peers = append(peers, conn)
 	}
 	ended := make([]bool, dropped)
-	testwait.UntilPolling(t, 50*time.Millisecond, "every dropped socket closed by the garbage collector (the last read is which peers had read the end)", func() ([]bool, bool) {
+	testwait.Until(t, "every dropped socket closed by the garbage collector (the last read is which peers had read the end)", func() ([]bool, bool) {
 		runtime.GC()
 		all := true
 		for i, peer := range peers {
 			if ended[i] {
 				continue
 			}
+			// No shared wait: one look's read span; a closed peer reads its end at once.
 			_ = peer.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
 			_, err := peer.Read(make([]byte, 1))
 			switch {

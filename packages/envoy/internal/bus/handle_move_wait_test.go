@@ -19,7 +19,7 @@ import (
 // hook moves.
 func handleMoveClient(t *testing.T) (*Client, KeyValue) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -28,7 +28,7 @@ func handleMoveClient(t *testing.T) (*Client, KeyValue) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: "envoy_handle_move", Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, &nats.KeyValueConfig{Bucket: "envoy_handle_move", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

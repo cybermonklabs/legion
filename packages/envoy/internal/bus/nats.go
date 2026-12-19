@@ -1904,9 +1904,9 @@ const flushWait = 10 * time.Second
 // flushWithinRequestWait flushes conn, waiting for the server's answer to its PING up to the
 // client's request wait (WithRequestWait), or flushWait for a client that set none, a zero-value
 // Client and a nil one. It is the wait for one answer of the NATS server, as a JetStream request's
-// is (jetStreamWait), so a test client whose requests wait to the shared give-up waits that long
-// for its flush too. what names the flush, and the subject or lane it was for, in the error of one
-// that ran out or failed.
+// is (jetStreamWait), so a test client whose request wait is the time left to the test's give-up
+// (WithRequestWait) waits that long for its flush too. what names the flush, and the subject or
+// lane it was for, in the error of one that ran out or failed.
 func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
 	wait := flushWait
 	if c != nil {
@@ -4002,9 +4002,8 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // publish is acknowledged by nothing, so its caller would otherwise meet the acknowledgement
 // wait's timeout, or a no-responders error, and never the denial. What names it is the violation
 // the connection recorded under this very subject (deniedPublish), from the time this publish put
-// the message on the wire on: a violation of another subject no longer stands in for this
-// publish's, as it did while the connection's one last error was what the denial was read off, and
-// one recorded before this send belongs to an earlier publish of the subject.
+// the message on the wire on: a violation of another subject does not stand in for this publish's,
+// and one recorded before this send belongs to an earlier publish of the subject.
 //
 // A ctx that has already ended never puts the message on the wire here, and that protection is
 // the dependency's rather than this repository's: js.Publish under nats.Context is a request, and
@@ -4519,7 +4518,7 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // leaving the wait for the stream's acknowledgement to the returned forward's Wait, so a caller
 // can publish forwards in order on one goroutine and wait for each on another. The window,
 // timeout, starts with this call. Every holder is reached this way: no session subscribes to its
-// agent subject any more, so the forward's one lasting copy is the stored one, which the holder's
+// agent subject, so the forward's one lasting copy is the stored one, which the holder's
 // session consumer delivers through the listener's relay, with acknowledgement and redelivery.
 // A positive keep time adds the two keep headers so a later takeover can copy them.
 //

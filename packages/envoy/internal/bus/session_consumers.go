@@ -1677,11 +1677,9 @@ type consumerStart struct {
 //
 // An agent subject is one session's alone and no message can be stored there before the session id
 // exists, so that start reaches back no further than the session itself and hands it what was
-// stored for it before it could register - a message published while its NATS connection was down,
-// or one that raced its first registration - which is what sjawhar/legion#2720's sweep delivered
-// before this release removed the sweep (dispatch://INFRA-771). A session whose consumer was
-// deleted and whose resume record still matches the stream starts at that floor plus one and is
-// handed nothing it had acked.
+// stored for it before it could register: a message published while its NATS connection was down,
+// or one that raced its first registration. A session whose consumer was deleted and whose resume
+// record still matches the stream starts at that floor plus one and is handed nothing it had acked.
 func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {

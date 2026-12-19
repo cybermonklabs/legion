@@ -33,8 +33,9 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 	kv := lostReplyBucket(t, client)
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
 	answered := make(chan error, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+		_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
@@ -42,7 +43,7 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 	if err := testwait.Receive(t, "an answer of the read the client's stop cut off", answered); !closedNotLost(err) {
 		t.Fatalf("the read the client's stop cut off answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
 	}
-	if _, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") }); !closedNotLost(err) {
+	if _, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") }); !closedNotLost(err) {
 		t.Fatalf("a KV read on the stopped client answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
 	}
 	if _, err := client.JS().StreamInfo(Stream); !closedNotLost(err) {
@@ -155,7 +156,7 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			answered := make(chan answer, 1)
 			// The write's own context is made here, on the test's goroutine: ownWait fails the
 			// test when the binary's deadline leaves it no span.
-			ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+			ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 			defer cancel()
 			go func() {
 				ack, err := row.send(ctx, client, row.subject)
@@ -186,7 +187,7 @@ func storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

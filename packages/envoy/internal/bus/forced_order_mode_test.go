@@ -64,6 +64,7 @@ func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, 
 	t.Helper()
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
+		// No shared wait: only a ctx with no deadline, a row's under -timeout 0, gets forcedLed.
 		ctx, cancel = context.WithTimeout(ctx, forcedLed)
 		defer cancel()
 	}

@@ -90,7 +90,7 @@ func skipOnARefusedServer(t *testing.T) {
 		return
 	}
 	_, uri := testnats.Start(t)
-	_, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	_, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err == nil || !strings.Contains(err.Error(), refusal.Error()) {
 		t.Fatalf("nats-server %s is refused by natsversion (%v), but the session consumers connected: %v", natsserver.VERSION, refusal, err)
 	}
@@ -129,7 +129,8 @@ func startForcedRigOn(t *testing.T, servers *forcedorder.Servers, ownerOptions .
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	owner, err := ConnectOwningStream(r.urls, append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)
+	// No shared wait: a per-send wait; the start goes on past a send left unanswered.
+	owner, err := ConnectOwningStream(r.urls, answered(t, sendsAgain(append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -287,6 +288,7 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 	// holds before it reads its context (SessionPull.take) and a descheduled reader can take one
 	// after the deadline passed; a message read past it is dropped, and the row then fails on the
 	// sequences it is missing rather than on a redelivery it counted.
+	// No shared wait: the read's own window (forcedWindow), which the row's judgement is made over.
 	end := time.Now().Add(forcedWindow)
 	if !pending.IsZero() {
 		cutoff := pending.Add(SessionConsumerAckWait - forcedStoredSecond)
@@ -295,6 +297,7 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 				t.Name(), natsserver.VERSION, time.Until(cutoff).Round(time.Millisecond), SessionConsumerAckWait, forcedWindow)
 		}
 	}
+	// No shared wait: the read's own window (forcedWindow) is part of what the rows prove.
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	var seqs []uint64
@@ -413,6 +416,7 @@ func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn,
 		case <-ctx.Done():
 			return fmt.Errorf("%s (nats-server %s): consumer %s was not led with the exact subscription of %s on the pull's server: %w (last read: %+v)",
 				t.Name(), natsserver.VERSION, name, subject, ctx.Err(), reading)
+		// No shared wait: the pace between two reads of a consumer's readiness, inside a wait ctx bounds.
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -428,12 +432,9 @@ func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn,
 // can pass for the loss. Its read after the restart ends once the consumer's leader reports that
 // it has delivered and had acked every message published (drained), or when forcedWindow passes.
 // Its consumer's first create and its delete go through a legacy context that takes
-// testnats.MaxWait as the control starts, and its DoubleAck through the JetStream context
-// controlConsumer opens, which takes testnats.RequestTimeout: each is the span left, when it is
-// read, to the end of a wait on the server's own fact, not a span of the control's own, which a
-// loaded runner can outlast with nothing wrong. A request made later can wait past that end by the
-// time the steps before it took, and when that passes the binary's deadline go test's own timeout
-// ends it first. Its re-creation is sent again with each send bounded by testnats' read wait
+// testnats.MaxWait as the control starts: the span left, when it is read, to the end of a wait on
+// the server's own fact, not a span of the control's own, which a loaded runner can outlast with
+// nothing wrong. Its re-creation is sent again with each send bounded by testnats' read wait
 // (testnats.AwaitReply).
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
@@ -455,6 +456,9 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		fetchEnd = end
 	}
+	// The acks of the fetched messages set the measurement up too, so each waits until the
+	// deadline of testnats.Context, the end of a wait on the server's own fact (testDeadline).
+	ackCtx := testnats.Context(t)
 	fetchAck := func(n int) {
 		// The fetch sets the control's measurement up; it is no part of what the control proves,
 		// so it waits to the shared wait's give-up rather than a span of its own.
@@ -473,7 +477,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			t.Fatalf("control: fetch %d of %s delivered %d", n, name, len(msgs))
 		}
 		for _, msg := range msgs {
-			if err := msg.DoubleAck(testwait.Context(t)); err != nil {
+			if err := msg.DoubleAck(ackCtx); err != nil {
 				t.Fatalf("control: ack: %v", err)
 			}
 		}
@@ -505,6 +509,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	}
 	consumer = r.controlConsumer(t, name)
 	var got []uint64
+	// No shared wait: the control's own window (forcedWindow), the same one the measured row reads over.
 	deadline := time.Now().Add(forcedWindow)
 	reads := testnats.NewReadLimit()
 	for time.Now().Before(deadline) {
@@ -543,9 +548,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 
 // controlConsumer is consumer name of Stream on the rig's own connection, once a pull of it there
 // can be served (pullReady). The control fails the test when it cannot, so the wait's one bound is
-// the test's own deadline (testwait.Until). Its JetStream context takes testnats.RequestTimeout, so
-// the control's DoubleAck, made with no deadline of its own, waits the span left, as the context
-// opens, to the end of a wait on the server's own fact, not nats.go's five seconds.
+// the test's own deadline (testwait.Until).
 func (r *forcedRig) controlConsumer(t *testing.T, name string) jetstream.Consumer {
 	t.Helper()
 	js, err := jetstream.New(r.conn, testnats.RequestTimeout(t))
@@ -586,6 +589,7 @@ func (r *forcedRig) controlConsumer(t *testing.T, name string) jetstream.Consume
 // the server leaves unanswered reports nothing at the end of that bound, and the read goes on
 // fetching rather than waiting out the rest of the window with its fetches stopped.
 func drained(js natsgo.JetStreamContext, name string, last uint64, clustered bool, reads *testnats.ReadLimit, deadline time.Time) bool {
+	// No shared wait: deadline is the caller's read window (forcedWindow), part of what the rows prove.
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	info, err := testnats.ReadWithin(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {

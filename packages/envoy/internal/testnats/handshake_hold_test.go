@@ -119,7 +119,7 @@ func TestHoldStalledWriteHoldsTheLockWithAWriteTheSocketsCloseEnds(t *testing.T)
 			}
 			// The control's absence: a read that waits on a lock the row holds says so by nothing,
 			// nats.go's lock has no observer the test could read, and no later action is ordered
-			// after the read; the span is main's.
+			// after the read; ten seconds is the span this absence is read over.
 			testwait.Quiet(t, "a read of the status while HoldWriteLock holds the lock after the socket closed", read, 10*time.Second,
 				"a read blocked on nats.go's connection lock changes no state the test can read, the lock has no observer, and no later action is ordered after the read")
 		})

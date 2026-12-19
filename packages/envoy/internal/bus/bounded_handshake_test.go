@@ -41,6 +41,7 @@ type heldRow struct {
 func atBound(what, want string, call func(context.Context) error) heldRow {
 	return heldRow{what: what, want: want, run: func() error {
 		began := time.Now()
+		// No shared wait: heldBound, the bound this ctx sets, is the row's subject.
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 		defer cancel()
 		err := call(ctx)
@@ -135,10 +136,11 @@ func untilPending(t *testing.T, sub *nats.Subscription, what string) {
 // reads on the caller's goroutine: then no call answers within the bound and the margin.
 func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	runs := func(t *testing.T, when string) {
 		t.Helper()
+		// No shared wait: heldBound, the bound this ctx sets, is the row's subject.
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 		defer cancel()
 		ran, answered, err := Bounded(ctx, conn, func() (bool, error) { return true, nil })
@@ -160,6 +162,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 		}
 		return err
 	}
+	// No shared wait: a ctx that had ended before the call is the row's subject.
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	answerByName(t, hold, conn, []heldRow{
@@ -211,7 +214,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 // caller's goroutine: then no call answers within the bound and the margin.
 func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	consumers := sessionConsumersOn(client, 0, nil)
 	subject := KeptRoleSubject(fmt.Sprintf("held-handshake-%d", time.Now().UnixNano()))
@@ -290,7 +293,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 // status read of each of the two reads: then no send answers within the bound and the margin.
 func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	if !client.Connected() || !client.subscriptionsHealthy() {
 		t.Fatal("control: before the hold the client reads its connection as not live")
@@ -379,12 +382,13 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	const key = "never-written"
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "held-handshake-leader-read"})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
+	// No shared wait: a ctx that had ended before the call is the row's subject.
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	named := "bus: " + ErrReconnecting.Error()
@@ -442,7 +446,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	const forwardWindow = 4 * time.Second
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.silent.%d", time.Now().UnixNano())
@@ -518,26 +522,24 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 	// watches read the same report, so an answer can come a moment before the row's reading of it.
 	dropped := testwait.Receive(t, "nats.go's report of the drop", reports.lost).at
 	ends := map[string]time.Time{"RequestCore": dropped, "requestConfirmed": dropped, "PendingForward.Wait": dropped}
-	guard := time.NewTimer(heldBound + heldMargin)
-	defer guard.Stop()
+	// Each answer is waited for under the shared wait alone (testwait.Receive), and the time it was
+	// given is then read against heldBound and heldMargin from its end: a loaded machine delays the
+	// row's receive with nothing wrong, and a wait that ended its inbox on its own goroutine answers
+	// only when the attempt ends, past the bound.
 	got := map[string]answer{}
 	for range 3 {
-		select {
-		case a := <-answers:
-			got[a.what] = a
-		case <-guard.C:
-			t.Fatalf("only %d of 3 requests answered within 1 s of their ends while nats.go's lock was held: the others waited for the lock", len(got))
+		a := testwait.Receive(t, "a request waiting for its reply to answer the drop while nats.go's lock was held", answers)
+		got[a.what] = a
+	}
+	for what, end := range ends {
+		if late := got[what].at.Sub(end); late > heldBound+heldMargin {
+			t.Errorf("%s answered %s after its end, want within %s: it waited for nats.go's lock", what, late, heldBound+heldMargin)
 		}
 	}
 	if after := hold.Attempts(); after != attempt {
 		t.Fatalf("the requests answered only after %d more handshake attempt(s) had reached the hold: they waited out the attempt held when they ended", after-attempt)
 	}
 	testnats.RequireLockHeld(t, conn)
-	for what, end := range ends {
-		if late := got[what].at.Sub(end); late > heldBound+heldMargin {
-			t.Errorf("%s answered %s after its end, want within %s", what, late, heldBound+heldMargin)
-		}
-	}
 	for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
 		if err := got[what].err; !errors.Is(err, ErrRequestLostWithConnection) {
 			t.Errorf("%s answered %v at the drop, want ErrRequestLostWithConnection", what, err)
@@ -584,7 +586,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	const raisedFloor = 3 * time.Second
 	floor := readFloor.Swap(int64(raisedFloor))
 	t.Cleanup(func() { readFloor.Store(floor) })
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.publish.%d", time.Now().UnixNano())
 	var published atomic.Int64
@@ -666,7 +668,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 // only when the attempt ends.
 func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.window.%d", time.Now().UnixNano())
@@ -736,6 +738,7 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	select {
 	case msg := <-arrived:
 		t.Fatalf("the request whose read met a held handshake reached the subscriber: %s", msg.Data)
+	// No shared wait: an absence window; the row proves the unsent request reaches no subscriber.
 	case <-time.After(500 * time.Millisecond):
 	}
 }
@@ -760,7 +763,7 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 // link: then the request answers only when the attempt ends.
 func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	subject := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_handshake_window_answer_%d", time.Now().UnixNano()))
 	item := contracts.Envelope{EventID: "evt-held-handshake-window-answer", Topic: subject}
@@ -828,7 +831,7 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // its inbox is still subscribed.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-write.duplicate.%d", time.Now().UnixNano())
@@ -860,6 +863,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 		subscribed := forward.replies.IsValid()
 		thaw()
 		t.Fatalf("Wait answered %v while a write held nats.go's lock (its inbox still subscribed: %t), want it to end its inbox first, on its own goroutine", err, subscribed)
+	// No shared wait: an absence window; the row proves Wait gives no answer while the write holds.
 	case <-time.After(300 * time.Millisecond):
 	}
 	testnats.RequireLockHeld(t, conn)

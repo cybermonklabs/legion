@@ -133,7 +133,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 				}
 				return out
 			}
-			testwait.UntilPolling(t, 20*time.Millisecond, "the client to report the handshake the server "+row.name, func() ([]string, bool) {
+			testwait.Until(t, "the client to report the handshake the server "+row.name+" (the last read is the lines it reported)", func() ([]string, bool) {
 				reported := lines()
 				return reported, len(reported) > 0
 			})
@@ -187,7 +187,7 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 			t.Fatalf("dial: %v", err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		server := <-accepted
+		server := testwait.Receive(t, "the loopback peer to accept", accepted)
 		t.Cleanup(func() { _ = server.Close() })
 		peer(server)
 		if !deadline.IsZero() {
@@ -201,6 +201,7 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 		_ = conn.(*net.TCPConn).SetLinger(0)
 		_ = conn.Close()
 	}, time.Time{})
+	// No shared wait: a deadline already past, so the read fails at once as one past its deadline.
 	timedOut := readOf(t, func(net.Conn) {}, time.Now().Add(-time.Second))
 	for _, row := range []struct {
 		name string
@@ -353,6 +354,7 @@ func realWriteErrors(t *testing.T) (reset []error, timedOut error) {
 		return fmt.Sprint(reset), len(reset) >= 2
 	})
 	stalled, _ := pair()
+	// No shared wait: a deadline already past, so the write fails at once as one past its deadline.
 	_ = stalled.SetWriteDeadline(time.Now().Add(-time.Second))
 	if _, timedOut = stalled.Write([]byte("PUB x 0\r\n\r\n")); timedOut == nil {
 		t.Fatal("a write past its deadline did not fail")

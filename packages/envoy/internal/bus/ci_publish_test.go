@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -69,6 +70,7 @@ func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	client, counted := ciCountedClient(t)
 	began := time.Now()
+	// No shared wait: a publish with no deadline is the row's subject; ciPublishBound ends it.
 	_, err := client.PublishCI(context.Background(), ciTestEnvelope)
 	took, sent := time.Since(began), counted.messages()
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
@@ -88,7 +90,7 @@ func TestACIPublishWhosePayloadIsPastTheMaxPayloadIsRefusedByItsPayloadCheck(t *
 	client, _ := ciCountedClient(t)
 	item := ciTestEnvelope
 	item.Payload = strings.Repeat("x", int(client.Connection().MaxPayload())+1)
-	_, err := client.PublishCI(context.Background(), item)
+	_, err := client.PublishCI(testwait.Context(t), item)
 	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), fmt.Sprintf("a payload of %d bytes", len(item.Payload))) {
 		t.Fatalf("a CI publish of a %d-byte payload = %v, want ErrTooLarge naming the payload's size", len(item.Payload), err)
 	}

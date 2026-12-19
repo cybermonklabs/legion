@@ -121,10 +121,10 @@ func (h *HandshakeHold) Ended() <-chan struct{} {
 // CONNECT made after the call has reached the server through the hold, and conn's connection lock
 // is taken. The wait is testwait's, so a reconnect that never reaches the hold fails the test naming
 // what it waited for. A bus client reconnects about a second after its connection drops
-// (ReconnectWait). It leaves conn's connect timeout as the client set it, as main's HoldReconnect
-// does: the attempt it holds ends at that timeout, nats.go's DefaultTimeout (2 s) or a bus client's
-// connectTimeout (5 s), and nats.go then waits between attempts with its lock free and makes the
-// next, which the hold holds too. A row reads that end with AwaitLockFree.
+// (ReconnectWait). It leaves conn's connect timeout as the client set it: the attempt it holds ends
+// at that timeout, nats.go's DefaultTimeout (2 s) or a bus client's connectTimeout (5 s), and
+// nats.go then waits between attempts with its lock free and makes the next, which the hold holds
+// too. A row reads that end with AwaitLockFree.
 func (h *HandshakeHold) HoldReconnect(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
 	before := h.Attempts()
@@ -221,14 +221,14 @@ func (h *HandshakeHold) Release() {
 // HoldWriteLock holds conn's nats.go connection lock for writing on a connection through the hold
 // that stays connected, as a write to a socket whose peer has stopped reading holds it: it freezes
 // the proxy (Freeze), so nothing either side sends reaches the other, and takes the lock itself
-// (takeConnLock), as main's HoldWriteLock does. It returns once it holds the lock, which no reading
-// of how long nats.go takes to answer decides: from then every nats.go call on conn that needs the
-// lock (a publish, a flush, a close, a read of the status) waits until the func it returns thaws
-// the proxy (Restore) and lets the lock go. The test's end calls that func too. When it cannot take
-// the lock it fails the test by name without ending its goroutine, which may be a hook's rather
-// than the test's (takeConnLock), and returns a func that only thaws the proxy. Since the lock is
-// the row's own, no reset or close of the connection's socket lets it go: a row that measures what
-// such a reset ends holds the lock with a write of nats.go's own (HoldStalledWrite).
+// (takeConnLock). It returns once it holds the lock, which no reading of how long nats.go takes to
+// answer decides: from then every nats.go call on conn that needs the lock (a publish, a flush, a
+// close, a read of the status) waits until the func it returns thaws the proxy (Restore) and lets
+// the lock go. The test's end calls that func too. When it cannot take the lock it fails the test
+// by name without ending its goroutine, which may be a hook's rather than the test's
+// (takeConnLock), and returns a func that only thaws the proxy. Since the lock is the row's own,
+// no reset or close of the connection's socket lets it go: a row that measures what such a reset
+// ends holds the lock with a write of nats.go's own (HoldStalledWrite).
 // HoldWriteLockUnfrozen differs from it in three things: it leaves the proxy moving; it takes the
 // lock through TakeWriteLock, which asks TryLock through the shared wait's helper form
 // (testwait.InHelper), where this form waits with Lock on a goroutine of its own; and when that take
@@ -758,10 +758,7 @@ func Answers(t testing.TB, what string, calls ...func() error) []error {
 	return got
 }
 
-// AnswersWithin is main's AnswersWithin, kept for callers not yet moved onto Answers. It runs each
-// call at once, each on a goroutine of its own, and returns their answers in order. It fails the
-// test, naming what, when any call has not answered within within of the start: a span on the wall
-// clock, its own timer, where Answers takes no span and waits through testwait.
+// AnswersWithin is Answers with a wall-clock span of its own, within, in place of testwait's wait.
 func AnswersWithin(t testing.TB, within time.Duration, what string, calls ...func() error) []error {
 	t.Helper()
 	answers := make([]chan error, len(calls))
@@ -782,15 +779,15 @@ func AnswersWithin(t testing.TB, within time.Duration, what string, calls ...fun
 	return got
 }
 
-// AwaitLockFree waits until nats.go lets conn's connection lock go, as main's AwaitLockFree does: a
-// read of conn's status begun now (lockLetGo) is handed the lock at its holder's Unlock, ahead of the
-// next writer, so the wait sees the lock let go however briefly nats.go leaves it free. It waits
-// until the end of a wait on a server's own fact (receive, testDeadline), as main's did. A handshake
-// held through HoldReconnect ends at the client's connect timeout; one held through
-// HoldReconnectUntilEnded ends only when the row ends it, and once Cut has dropped its connection
-// each attempt nats.go makes while the proxy is cut ends at once. Either way nats.go then reads the
-// connection as reconnecting and waits between attempts (ReconnectWait, 1 s for a bus client) with
-// its lock free.
+// AwaitLockFree waits until nats.go lets conn's connection lock go: a read of conn's status
+// (lockLetGo), once it waits on the lock, is handed it at its holder's Unlock, ahead of the next
+// writer. Its goroutine can first run after a let-go so brief that the next writer has already
+// taken the lock, and the wait then ends at that writer's Unlock. It waits until the end of a wait
+// on a server's own fact (receive, testDeadline). A handshake held through HoldReconnect ends at the
+// client's connect timeout; one held through HoldReconnectUntilEnded ends only when the row ends
+// it, and once Cut has dropped its connection each attempt nats.go makes while the proxy is cut
+// ends at once. Either way nats.go then reads the connection as reconnecting and waits between
+// attempts (ReconnectWait, 1 s for a bus client) with its lock free.
 func AwaitLockFree(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
 	receive(t, boundOf(t), "nats.go to let its connection lock go: the held attempt to end", lockLetGo(conn))

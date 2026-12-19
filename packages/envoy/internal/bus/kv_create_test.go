@@ -21,23 +21,21 @@ import (
 // stream, then createBucketStream's, which the server answers "stream name already in use" and
 // which then reads the stream and updates it, then nats.go's again, which does the same. A config
 // the server refuses ends at the create, and both answer the same error. A config nats.go refuses
-// before its create (a history past nats.KeyValueMaxHistory) sends no create from either.
+// before its create (a history past nats.KeyValueMaxHistory) sends no create from either. Each
+// create sends its requests once and the row needs each answered, so each waits the span
+// testnats.MaxWait reads once, to the end of a wait on the server's own fact. The second
+// connection is flushed once the creates have returned, so the requests the server handed it while
+// it served them are in its subscriptions before they are read (requireSameRequests).
 func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	watcher, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect the watcher: %v", err)
-	}
+	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
 	start := time.Unix(1_700_000_000, 0)
 	for index, row := range []struct {
@@ -85,6 +83,9 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			_, natsFirst := js.CreateKeyValue(row.config(bucket))
 			ours := createBucketStream(conn, js, row.config(bucket))
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
+			if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the watcher after the creates: %v", err)
+			}
 
 			if natsFirst == nil {
 				// The stream is there, so both later creates are answered "stream name already in
@@ -109,12 +110,12 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	}
 
 	t.Run("a connection that has not connected", func(t *testing.T) {
-		client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+		client, err := Connect([]string{"nats://127.0.0.1:1"}, answered(t, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())...)
 		if err != nil {
 			t.Fatalf("connect in the background: %v", err)
 		}
 		t.Cleanup(client.Close)
-		unconnected, err := client.Conn.JetStream()
+		unconnected, err := client.Conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
@@ -156,11 +157,14 @@ func sameErrorText(a, b error) bool {
 }
 
 // requireSameRequests reads every request requests receives until none arrives for a second, and
-// fails the row unless their number is one of counts and their payloads are equal.
+// fails the row unless their number is one of counts and their payloads are equal. The caller
+// flushes the subscription's connection once every send has returned, so the requests are already
+// held when the read begins, and the second is a window in which no further one may arrive.
 func requireSameRequests(t *testing.T, kind string, requests *nats.Subscription, counts ...int) {
 	t.Helper()
 	var sent [][]byte
 	for {
+		// No shared wait: an absence window; the caller's flush has every request sent held, and the second proves no further one comes.
 		message, err := requests.NextMsg(time.Second)
 		if errors.Is(err, nats.ErrTimeout) {
 			break

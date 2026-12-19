@@ -7,6 +7,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // connectedAnswerWithin is how long Connected may take while nats.go holds its connection's lock.
@@ -24,7 +26,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bustest.Answered(t, bus.WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -57,21 +59,24 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 // awaitHeldConnectionLock returns once a read of conn's state has gone unanswered for
 // connectedAnswerWithin, which is nats.go holding the connection's lock across a reconnect dial
 // that hangs (doReconnect, processConnectInit). Each read is left on its own goroutine: it
-// returns when the lock is let go.
+// returns when the lock is let go. It waits through the shared wait (testwait.Until), which asks
+// again until it gives up 30 s before the test binary's deadline, so a reconnect a loaded machine
+// is slow to begin costs the row time and not its result.
 func awaitHeldConnectionLock(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+	testwait.Until(t, "nats.go to hold the connection's lock across a hanging reconnect dial (the last read is how long the last read of the connection's state took)", func() (time.Duration, bool) {
 		done := make(chan struct{})
+		began := time.Now()
 		go func() {
 			defer close(done)
 			_ = conn.Status()
 		}()
 		select {
 		case <-done:
-			time.Sleep(10 * time.Millisecond)
+			return time.Since(began), false
+		// No shared wait: the row's criterion, a state read left unanswered this long, which is the lock held.
 		case <-time.After(connectedAnswerWithin):
-			return
+			return connectedAnswerWithin, true
 		}
-	}
-	t.Fatal("nats.go never held the connection's lock across a hanging reconnect dial")
+	})
 }

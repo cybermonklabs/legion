@@ -48,14 +48,21 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
-	if err != nil {
+	if _, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The put needs its answer, so it goes through a context whose requests each wait the span
+	// testnats.MaxWait reads once, to the end of a wait on the server's own fact
+	// (clusterJetStream), not the create's 2 s per send (createdBucketSendWait), which a loaded
+	// runner can pass.
+	created, err := clusterJetStream(t, cluster.Servers[0].URL()).KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket the start created: %v", err)
+	}
+	if _, err := created.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
-	if copies := testnats.Copies(testnats.AwaitSettledStream(t, cluster.JetStream(t), "KV_"+bucket).Cluster); copies != 3 {
+	if copies := testnats.Copies(testnats.AwaitSettledStream(t, clusterJetStream(t, cluster.URL()), "KV_"+bucket).Cluster); copies != 3 {
 		t.Fatalf("bucket stream has %d copies, want 3", copies)
 	}
 }
@@ -136,6 +143,7 @@ func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamC
 func rowRead(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream string) *nats.StreamInfo {
 	t.Helper()
 	for {
+		// No shared wait: a read the server leaves unanswered is sent again, which needs each send to end at its own wait.
 		ask, cancel := context.WithTimeout(ctx, RequestTimeout)
 		info, err := js.StreamInfo(stream, nats.Context(ask))
 		cancel()
@@ -159,9 +167,10 @@ func rowRead(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream
 // copies (copiesBehind), and a start's check of a stream it finds (leaderless).
 func TestAWaitForTheLeaderEndsOnlyOnceTheLeaderTakesWrites(t *testing.T) {
 	t.Parallel()
+	ctx := testwait.Context(t)
 	for _, step := range []streamStep{afterCreate, afterRaise, afterOpen} {
 		reads := &scriptedReads{script: []string{"unserved", "unserved"}}
-		if err := awaitStreamLeader(t.Context(), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_unserved_test"); err != nil {
+		if err := awaitStreamLeader(ctx, slog.New(slog.DiscardHandler), reads, step, "KV_envoy_unserved_test"); err != nil {
 			t.Fatalf("after %s: the wait = %v, want nil once the leader serves", step, err)
 		}
 		if got := reads.reads.Load(); got != 3 {
@@ -204,18 +213,21 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_found_raised_test"
 	wait := rowWait(t)
-	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := answeredEnsureKeyValue(t, wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	raiseAsAnotherProgram(t, wait, js, bucket)
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := answeredEnsureKeyValue(t, wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("a start that finds the raised bucket: %v", err)
 	}
 	if !hasLeader(t, wait, js, "KV_"+bucket) {
 		t.Fatal("the start answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The first put is the row's subject, under the row's wait (PutWithin), not the handle's ten
+	// seconds: it is sent again only on a "no response from stream" answer, never on silence, so a
+	// put the leaderless stream leaves unanswered still fails the row.
+	if _, err := kv.PutWithin(wait, "key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -230,18 +242,21 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_found_raised_one_copy_test"
 	wait := rowWait(t)
-	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := answeredEnsureKeyValue(t, wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	raiseAsAnotherProgram(t, wait, js, bucket)
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	kv, err := answeredEnsureKeyValue(t, wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("a start at one copy that finds the raised bucket: %v", err)
 	}
 	if !hasLeader(t, wait, js, "KV_"+bucket) {
 		t.Fatal("the start at one copy answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The first put is the row's subject, under the row's wait (PutWithin), not the handle's ten
+	// seconds: it is sent again only on a "no response from stream" answer, never on silence, so a
+	// put the leaderless stream leaves unanswered still fails the row.
+	if _, err := kv.PutWithin(wait, "key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -267,8 +282,10 @@ func (js *missingOnceJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 // its create may have been answered before its stream's first election ended. The other start's
 // create is abandoned the moment a listener on its subject sees it go out, so it lands with its
 // answer lost; the cut is made on the create itself, so the account read nats.go makes before it
-// is answered first. That read waits nats.go's own 5 s, which a loaded machine can outlast, ending
-// the try with no create sent, so a try that ends before its create is seen is made again.
+// is answered first. That read takes the other start's default timeout, the span
+// testnats.RequestTimeout reads once, to the end of a wait on the server's own fact, since the
+// create's context names no deadline; and a member can answer it with an error, ending the try
+// with no create sent, so a try that ends before its create is seen is made again.
 //
 // A create that has gone out has not landed. The meta leader hands each JetStream API request to
 // one of a pool of GOMAXPROCS workers (nats-server v2.15.1 server/jetstream_api.go:1029 and
@@ -299,6 +316,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	var abandon context.CancelFunc
 	var abandoned chan error
 	send := func() {
+		// No shared wait: the row abandons this create by its cancel; RequestTimeout(t) bounds it.
 		createCtx, cancel := context.WithCancel(t.Context())
 		abandon, abandoned = cancel, make(chan error, 1)
 		go func(ended chan<- error) {
@@ -341,7 +359,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		}
 		return listed, slices.Contains(listed, "KV_"+bucket)
 	})
-	kv, err := EnsureKeyValue(wait, conn, &missingOnceJetStream{JetStreamContext: js}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	kv, err := answeredEnsureKeyValue(t, wait, conn, &missingOnceJetStream{JetStreamContext: js}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("a start at one copy whose create met another start's: %v", err)
 	}
@@ -352,7 +370,10 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	if info.Cluster == nil || info.Cluster.Leader == "" {
 		t.Fatal("the start at one copy answered while the other start's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The first put is the row's subject, under the row's wait (PutWithin), not the handle's ten
+	// seconds: it is sent again only on a "no response from stream" answer, never on silence, so a
+	// put the leaderless stream leaves unanswered still fails the row.
+	if _, err := kv.PutWithin(wait, "key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -433,6 +454,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	wait := rowWait(t)
 	conn := clusterConn(t, cluster)
+	// No shared wait: a per-send wait; the start goes on past a send left unanswered.
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -447,7 +469,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	early := &earlyAnswerJetStream{JetStreamContext: js, wait: wait, creates: creates}
-	if _, err := ensureStreamWithConfig(wait, slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
 	}
 	if !hasLeader(t, wait, js, Stream) {
@@ -556,7 +578,9 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	// No shared wait: a per-send wait; the start and the poll below go on past a send left
+	// unanswered.
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)
 	}
@@ -568,7 +592,7 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	})
 	cluster.Servers[1].Stop(t)
 	cluster.Servers[2].Stop(t)
-	testwait.UntilPolling(t, 100*time.Millisecond, "the remaining member to answer the stream's read with no leader, which this row needs", func() (string, bool) {
+	testwait.Until(t, "the remaining member to answer the stream's read with no leader, which this row needs", func() (string, bool) {
 		info, err := client.JS().StreamInfo(Stream)
 		none := err == nil && leaderless(info)
 		return fmt.Sprintf("read error %v, no leader %t", err, none), none

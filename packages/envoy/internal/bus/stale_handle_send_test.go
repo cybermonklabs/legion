@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A stored write whose send would go out on the JetStream context of a connection the client
@@ -50,16 +51,16 @@ func TestAStoredWriteOnAReplacedConnectionsContextIsMadeOnTheReplacement(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var stage atomic.Pointer[func(resend bool)]
-			client, err := ConnectOwningStream([]string{testnats.URL(t)}, withBeforeStoredSend(func(resend bool) {
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, withBeforeStoredSend(func(resend bool) {
 				if run := stage.Load(); run != nil {
 					(*run)(resend)
 				}
-			}))
+			}))...)
 			if err != nil {
 				t.Fatalf("connect the client: %v", err)
 			}
 			t.Cleanup(client.Close)
-			ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+			ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 			defer cancel()
 
 			closed := client.Connection()

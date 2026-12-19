@@ -21,14 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// jetStreamWait bounds each JetStream request of a context Cluster.JetStream opens, main's bound:
+// jetStreamWait bounds each JetStream request of a context Cluster.JetStream opens:
 // internal/bus's TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage counts a
 // publish that draws no answer across the stream's raise as failed once this wait ends, and with
-// the test binary's deadline in its place that publish waits out the whole run.
-// A2's callers still use this bound; A2 deletes it with its last caller. A create of a stream of
-// more than one copy on a cluster is answered from the stream's first leader, once its members
-// have elected one (processStreamLeaderChange), and on a loaded machine that election can come
-// after jetStreamWait, or the answer never come (sendCreate). Such a create goes through
+// the test binary's deadline in its place that publish waits out the whole run. A create of a
+// stream of more than one copy on a cluster is answered from the stream's first leader, once its
+// members have elected one (processStreamLeaderChange), and on a loaded machine that election can
+// come after jetStreamWait, or the answer never come (sendCreate). Such a create goes through
 // Cluster.CreateStream.
 const jetStreamWait = 10 * time.Second
 
@@ -686,9 +685,8 @@ func AwaitStreamCopies(t testing.TB, js natsgo.JetStreamContext, stream string, 
 		describeStream)
 }
 
-// AwaitStreamCopiesWithin is AwaitStreamCopies under main's name and signature, from when it took
-// a bound of its own; within is no longer read, and the wait is AwaitStreamCopies's.
-// A2's callers still use this; A2 deletes it with its last caller.
+// AwaitStreamCopiesWithin is AwaitStreamCopies for a caller that passes a bound: within is not
+// read, and the wait is AwaitStreamCopies's. It goes with its last caller.
 func AwaitStreamCopiesWithin(t testing.TB, js natsgo.JetStreamContext, stream string, n int, _ time.Duration) *natsgo.StreamInfo {
 	t.Helper()
 	return AwaitStreamCopies(t, js, stream, n)

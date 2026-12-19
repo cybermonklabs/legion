@@ -15,7 +15,7 @@ import (
 func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	lane, _, err := ConnectRoleLane([]string{uri}, "example-machine", func(*nats.Msg) {})
+	lane, _, err := ConnectRoleLane([]string{uri}, "example-machine", func(*nats.Msg) {}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the role lane: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 		t.Fatalf("the role lane bound again has pending limits %d messages, %d bytes (%v); want %d and %d", messages, bytes, err, RoleLanePendingMsgs, RoleLanePendingBytes)
 	}
 
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

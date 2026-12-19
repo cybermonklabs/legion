@@ -54,7 +54,7 @@ func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
 	kv := NewKeyValue(legacy, watch, counted.Streams())
 	kv.noStreamWait = noStreamRowWait
 	serve := keyUnserved(t, js, config)
-	caller, giveUp := context.WithCancel(context.Background())
+	caller, giveUp := context.WithCancel(testwait.Context(t))
 	defer giveUp()
 	before := legacy.conn.Stats().OutMsgs
 	type bounded struct {
@@ -156,7 +156,7 @@ func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testi
 	if _, err := kv.Legacy().Put(unreadable, []byte("an earlier build's record")); err != nil {
 		t.Fatalf("store the %d-byte key an earlier build could: %v", len(unreadable), err)
 	}
-	if _, err := kv.ReadFromLeader(t.Context(), unreadable); !errors.Is(err, ErrRefused) {
+	if _, err := kv.ReadFromLeader(testwait.Context(t), unreadable); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a leader read of the %d-byte key = %v, want ErrRefused: DeleteAtRead would not delete it after a refused read", len(unreadable), err)
 	}
 

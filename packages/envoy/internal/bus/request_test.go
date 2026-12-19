@@ -15,6 +15,7 @@ import (
 func TestALostConnectionEndsOnlyTheRequestsItCutOff(t *testing.T) {
 	t.Parallel()
 	client, hold := heldClient(t)
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s before its give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	answered, err := RequestOnConnection(ctx, client, func(ctx context.Context) (string, error) { return "answer", nil })

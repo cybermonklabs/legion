@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A session registration's compare-and-set write (session.SessionRegistry.PutWithin, the write
@@ -16,18 +17,18 @@ import (
 // 500 ms after the reconnect, rather than waiting out the registration's budget for an answer
 // nothing will send. The relay drops the write's JetStream publish to the session's key, so nothing
 // stores it, and then cuts the link: nats.go fails no request its connection drops, so without the
-// connection watch the write waited out its whole context and the registration answered 503 after
-// it.
+// connection watch the write would wait out its whole context and the registration would answer
+// 503 after it.
 func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	// Not parallel: the write must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_write_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := bus.Connect([]string{relay.URL()}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(testwait.Context(t), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -40,7 +41,7 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	})
 
 	// The registration made again on the connection that came back is stored.
-	if _, err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, entry); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }
@@ -57,18 +58,19 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 	// Not parallel: the leader read must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := bus.Connect([]string{relay.URL()}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	ctx := testwait.Context(t)
+	sessions, err := session.OpenSessionRegistry(ctx, bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	if _, err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(ctx, sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	sessions.StopWatch()
@@ -86,7 +88,7 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 	})
 
 	// The registration made again on the connection that came back is stored.
-	if _, err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(ctx, sessionID, entry); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }
@@ -102,18 +104,19 @@ func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *test
 	// Not parallel: the refresh must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_refresh_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := bus.Connect([]string{relay.URL()}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	ctx := testwait.Context(t)
+	sessions, err := session.OpenSessionRegistry(ctx, bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	if _, err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(ctx, sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 
@@ -123,7 +126,7 @@ func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *test
 	})
 
 	// The refresh made again on the connection that came back reads the record.
-	if got, err := sessions.RefreshFromLeader(context.Background(), sessionID); err != nil || got.Title != sessionID {
+	if got, err := sessions.RefreshFromLeader(ctx, sessionID); err != nil || got.Title != sessionID {
 		t.Fatalf("the refresh again after the reconnect = %+v, %v; want %s's record", got, err, sessionID)
 	}
 }

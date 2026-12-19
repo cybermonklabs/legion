@@ -51,19 +51,28 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
+	// No shared wait: a per-send wait; updateStream goes on past an update left unanswered.
 	js, err := JetStreamOn(conn, nats.MaxWait(jetStreamPlaceWait))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The row's create of its stream and its last read are single sends it needs answered, so they
+	// go through a context of their own whose requests each wait the span testnats.MaxWait reads
+	// once, to the end of a wait on the server's own fact; the hold withholds only the update, so
+	// both still reach the server.
+	setup, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	const name = "UPDATE_LOSS"
-	info, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{"update.loss.>"}, Storage: nats.MemoryStorage})
+	info, err := setup.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{"update.loss.>"}, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the row's stream: %v", err)
 	}
@@ -74,6 +83,7 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 		return update, true
 	}
 	reads := &readsWhileDown{JetStreamContext: js, conn: conn}
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s inside the shared give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 
@@ -98,7 +108,7 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	if down := reads.down.Load(); down != 0 {
 		t.Fatalf("%d reads of the stream were made while the connection was down, want none: the step reads the update back only once the connection is back", down)
 	}
-	stored, err := js.StreamInfo(name)
+	stored, err := setup.StreamInfo(name)
 	if err != nil {
 		t.Fatalf("read the row's stream: %v", err)
 	}

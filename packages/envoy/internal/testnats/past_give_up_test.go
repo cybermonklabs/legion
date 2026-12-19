@@ -40,8 +40,7 @@ var pastGiveUpDone = regexp.MustCompile(`published and flushed \S+ past the shar
 // Left on the connection, that deadline would end the read of every connection a test made through
 // Connect at its wait's end, 30 s before the test binary's deadline or halfway to it: nats.go
 // closes a connection with no reconnect on that read's i/o timeout, and every later publish and
-// flush on it fails. Main's TestAConnectionAWaitMadeKeepsWorkingPastTheWaitsEnd held the same of
-// main's wait.
+// flush on it fails.
 //
 // The row runs as its own child. The child connects through Connect on the wall clock, under that
 // wait's own end, and reads two values the connection keeps (deadlineConn): the deadline its dial

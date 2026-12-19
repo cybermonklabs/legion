@@ -162,6 +162,7 @@ func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 	client, _ := grantedClient(t)
 	started := time.Now()
+	// No shared wait: the 2 s timeout is the row's subject; a denial answers before it, read below.
 	answered := client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: 2 * time.Second})
 	if err := testwait.Receive(t, "the denied Request to be answered", answered); !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrNotAcknowledged) {
 		t.Fatalf("denied Request answered %v, want ErrPublishDenied", err)
@@ -179,6 +180,7 @@ func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 	client, _ := grantedClient(t)
 	// The bound under test, not a wait: a denial answers at once, and a probe that waits for an
 	// answer instead runs out these 2 s, which the row reads below.
+	// No shared wait: t.Context() only parents the row's own 2 s bound, which is its subject.
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	started := time.Now()

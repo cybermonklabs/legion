@@ -72,9 +72,8 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 	proxy := testsocks5.StartClosed(t, hostOf(t, uri))
 	urls := []string{withHost(t, uri, unresolvable)}
 	dialClock := clocktest.New(time.Now())
-	options := bus.Answered(t, bus.WithName(t.Name()), bus.WithEnvironment(proxied(proxy.Addr)), bus.WithDialClock(dialClock))
 	connect := func() (*bus.Client, error) {
-		return bus.Connect(urls, options...)
+		return bus.Connect(urls, bus.Answered(t, bus.WithName(t.Name()), bus.WithEnvironment(proxied(proxy.Addr)), bus.WithDialClock(dialClock))...)
 	}
 
 	failed, err := bus.CallOnDialClock(t, dialClock, "connect through the closed proxy", connect)

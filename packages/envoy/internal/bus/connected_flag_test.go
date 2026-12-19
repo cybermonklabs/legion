@@ -7,6 +7,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The connected flag follows the installed connection's last event, whatever the order of that
@@ -97,12 +98,9 @@ func downConnection(t *testing.T) *nats.Conn {
 	}
 	t.Cleanup(nc.Close)
 	server.Stop(t)
-	deadline := time.Now().Add(10 * time.Second)
-	for nc.IsConnected() {
-		if time.Now().After(deadline) {
-			t.Fatal("the connection still reads connected 10s after its server stopped")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the connection to stop reading connected once its server stopped (the last read is what it reported)", func() (bool, bool) {
+		connected := nc.IsConnected()
+		return connected, !connected
+	})
 	return nc
 }

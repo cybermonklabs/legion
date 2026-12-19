@@ -20,15 +20,18 @@ import (
 )
 
 // withinBucket opens a memory-backed KV bucket named bucket on uri with config adjustments in
-// cfg, and removes it when the test ends.
+// cfg, and removes it when the test ends. Its client, on opts, takes answered: while the test's
+// give-up is still ahead, its request wait (WithRequestWait) and start hang guard are the time
+// left to that give-up. Each request of the legacy JetStream context the bucket is opened on waits
+// the span testnats.MaxWait reads once, to the end of a wait on the server's own fact.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
-	client, err := Connect([]string{uri}, opts...)
+	client, err := Connect([]string{uri}, answered(t, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -36,7 +39,7 @@ func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfi
 	if cfg != nil {
 		cfg(spec)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, spec)
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, spec)
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
@@ -263,6 +266,7 @@ func TestKeyValueWithinRespectsContextCancellationAndTimeout(t *testing.T) {
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	kv := withinBucket(t, proxy.URL(), bucket, nil)
 
+	// No shared wait: a ctx cancelled before the calls is the row's subject.
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	for name, call := range map[string]func() error{
@@ -352,7 +356,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	uri := testnats.URL(t)
 	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect watcher: %v", err)
 	}
@@ -424,8 +428,11 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	if err != nil {
 		t.Fatalf("open the observer's bucket: %v", err)
 	}
-	caller, cancel := context.WithTimeout(rowWait(t), RequestTimeout+20*time.Second)
-	defer cancel()
+	// The caller's deadline is the row's give-up (rowWait), past the hold below: a span of the row's
+	// own would also have to cover the wait for the store, which a loaded machine delays with nothing
+	// wrong, and a caller that ended during the hold would fail the row on a timeout of no one's
+	// making. The put still answers past the resend limit, which the hold proves.
+	caller := rowWait(t)
 	proxy.FreezeServerReplies()
 	defer proxy.Restore()
 	done := make(chan error, 1)
@@ -437,6 +444,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 		entry, err := raw.Get("delayed")
 		return err, err == nil && string(entry.Value()) == "stored"
 	})
+	// No shared wait: the hold past the resend limit (RequestTimeout) is the row's subject.
 	hold := time.NewTimer(RequestTimeout + time.Second)
 	defer hold.Stop()
 	select {
@@ -462,10 +470,12 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 	base := withinBucket(t, testnats.URL(t), "kv_within_retry_limit", nil)
 	for _, withDeadline := range []bool{true, false} {
 		t.Run(fmt.Sprintf("caller deadline %t", withDeadline), func(t *testing.T) {
+			// No shared wait: a caller with no deadline, or with an hour of its own, is the subject.
 			caller, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if withDeadline {
 				var end context.CancelFunc
+				// No shared wait: an hour, a caller's deadline far past the resend limit, is the subject.
 				caller, end = context.WithTimeout(caller, time.Hour)
 				defer end()
 			}

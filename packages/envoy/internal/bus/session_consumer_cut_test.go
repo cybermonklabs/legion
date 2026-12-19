@@ -21,7 +21,8 @@ const cutReconnectWait = 10 * time.Millisecond
 // cutClients connects the two clients of a cut to the server at uri, each redialling at
 // cutReconnectWait: the stream's owner, on a stream of one replica, and then the session
 // consumers, which write their lines to logger (nil for the client's own). Both are built through
-// answered, so their JetStream requests wait to the test's give-up and not the bus's ten seconds.
+// answered, so while the test's give-up is still ahead each one's request wait is the time left to
+// that give-up and not the bus's ten seconds.
 // The test's cleanup closes both.
 // Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
 // comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
@@ -86,6 +87,7 @@ func connectedAgain(conn *natsgo.Conn, least uint64) (string, bool) {
 	if status != natsgo.CONNECTED || reconnects < least {
 		return reading, false
 	}
+	// No shared wait: a flush that fails reads as not yet connected, and the poll asks again.
 	if err := conn.Flush(); err != nil {
 		return fmt.Sprintf("%s, flush: %v", reading, err), false
 	}

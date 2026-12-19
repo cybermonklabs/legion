@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -17,13 +18,13 @@ import (
 func TestATakeoverRecordResendCannotUndoAFinishedPass(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	sweeper, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	sweeper, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(sweeper.Close)
 	proxy := testnats.StartProxy(t, uri)
-	claimant, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+	claimant, err := bus.ConnectOwningStream([]string{proxy.URL()}, bustest.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatal(err)
 	}

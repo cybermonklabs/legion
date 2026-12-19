@@ -131,6 +131,7 @@ func (p *relayProxy) relay(client net.Conn) {
 			return
 		}
 		select {
+		// No shared wait: the slow dial this fixture stages, a span its row sets; it bounds no wait.
 		case <-time.After(delay):
 		case <-p.done:
 			_ = client.Close()

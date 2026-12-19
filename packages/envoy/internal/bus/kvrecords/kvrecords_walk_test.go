@@ -92,7 +92,7 @@ func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInf
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = getSub.Unsubscribe() })
-	require.NoError(t, nc.Flush())
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 }
 
 // holdWalkClock has every walk until t ends time its passes after the first on a fake clock that
@@ -156,7 +156,7 @@ func TestAWalkWhoseLastSeqFellFails(t *testing.T) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	dir := filepath.Join(t.TempDir(), "copy")
-	manifest, err := Write(t.Context(), nc, bucket, dir, key)
+	manifest, err := Write(testwait.Context(t), nc, bucket, dir, key)
 	require.Error(t, err, "the walk wrote a copy of %d records at last_seq %d across a fall", manifest.Records, manifest.LastSeq)
 	require.ErrorContains(t, err, "last_seq fell from 3 to 1")
 	_, statErr := os.Stat(dir)
@@ -180,7 +180,7 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 		server, _ := testnats.Start(t)
 		nc := testnats.Connect(t, server.URL())
 		t.Cleanup(nc.Close)
-		js, err := nc.JetStream()
+		js, err := nc.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		created := func() time.Time {
 			_, err := js.AddStream(&nats.StreamConfig{Name: "KV_made_again", Subjects: []string{"$KV.made_again.>"}})
@@ -209,7 +209,7 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	dir := filepath.Join(t.TempDir(), "copy")
-	manifest, err := Write(t.Context(), nc, bucket, dir, key)
+	manifest, err := Write(testwait.Context(t), nc, bucket, dir, key)
 	require.Error(t, err, "the walk wrote a copy of %d records at last_seq %d across a stream made again", manifest.Records, manifest.LastSeq)
 	require.ErrorContains(t, err, "KV_"+bucket)
 	require.ErrorContains(t, err, "was made again")

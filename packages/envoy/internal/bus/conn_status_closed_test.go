@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A request on a withLossAtOnce client made once nats.go has closed its connection is never sent:
@@ -16,8 +18,7 @@ import (
 func TestARequestMadeAfterNatsGoClosedTheConnectionIsNeverSent(t *testing.T) {
 	t.Parallel()
 	client, proxy := proxiedClient(t, withLossAtOnce())
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := RequestOnConnection(ctx, client, func(context.Context) (struct{}, error) { return struct{}{}, nil }); err != nil {
 		t.Fatalf("the request that begins the life answered %v", err)
 	}

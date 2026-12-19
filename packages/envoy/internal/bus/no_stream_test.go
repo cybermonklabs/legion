@@ -92,6 +92,7 @@ func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
 func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	// No shared wait: the subject is a context already ended; the scripted write reaches no server.
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := sentAgainWhileNoStream(ended, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, context.Canceled) || write.sends != 1 {
@@ -103,7 +104,10 @@ func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
 // context is between its deadline and its timer, which fires late under load.
 type pastDeadline struct{ context.Context }
 
-func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+func (pastDeadline) Deadline() (time.Time, bool) {
+	// No shared wait: a deadline already past, the instant before its timer this fixture stands for.
+	return time.Now().Add(-time.Millisecond), true
+}
 
 // The loop sends nothing again within noStreamMargin of its context's deadline, read from the
 // deadline rather than from the context's end: here a context past its deadline that has not
@@ -111,6 +115,7 @@ func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.M
 func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	// No shared wait: the subject is a passed deadline; the scripted write reaches no server.
 	ctx := pastDeadline{context.Background()}
 	if ctx.Err() != nil {
 		t.Fatalf("the past-deadline context has ended (%v), so this row holds nothing", ctx.Err())
@@ -131,8 +136,10 @@ type nearDeadline struct {
 
 func (c *nearDeadline) Deadline() (time.Time, bool) {
 	if c.reads.Add(1) <= c.far {
+		// No shared wait: a deadline an hour ahead, what the first far reads answer.
 		return time.Now().Add(time.Hour), true
 	}
+	// No shared wait: a deadline 99 ms away, within noStreamMargin, the row's subject.
 	return time.Now().Add(99 * time.Millisecond), true
 }
 
@@ -141,6 +148,7 @@ func (c *nearDeadline) Deadline() (time.Time, bool) {
 func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	// No shared wait: the subject is a deadline 99 ms away; the scripted write reaches no server.
 	ctx := &nearDeadline{Context: context.Background()}
 	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
 		t.Fatalf("a write no stream took 99 ms before its deadline = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
@@ -153,6 +161,7 @@ func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing
 func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	// No shared wait: the subject is a deadline the pause brings near; no server is reached.
 	ctx := &nearDeadline{Context: context.Background(), far: 1}
 	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
 		t.Fatalf("a write no stream took whose pause brought its deadline within 99 ms = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
@@ -201,13 +210,17 @@ func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, e
 }
 
 // countedBucket is a bucket on the test's own server, its handle built over a counting legacy
-// handle (countedLegacy) with noStreamRowWait, and the account's JetStream context.
+// handle (countedLegacy) with noStreamRowWait, and the account's JetStream context. The handle's
+// jetstream side bounds a request whose context has no deadline by the span
+// testnats.RequestTimeout reads once, to the end of a wait on the server's own fact, not by
+// nats.go's five seconds, which a loaded runner can pass.
 func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits to
-	// the shared wait's give-up; the bound a row asserts is the one its own call carries.
+	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits the
+	// span testnats.MaxWait reads once, to the end of a wait on the server's own fact; the bound a
+	// row asserts is the one its own call carries.
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -217,7 +230,7 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
-	streams, err := jetstream.New(conn)
+	streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the jetstream context: %v", err)
 	}
@@ -419,7 +432,7 @@ func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_caller_test")
 	serve := keyUnserved(t, js, config)
-	caller, giveUp := context.WithCancel(context.Background())
+	caller, giveUp := context.WithCancel(testwait.Context(t))
 	defer giveUp()
 	before := legacy.conn.Stats().OutMsgs
 	gaveUp := make(chan error, 1)
@@ -452,7 +465,7 @@ func TestAPutWhoseCallerHasLessThanTheMarginLeftSendsNothing(t *testing.T) {
 	t.Parallel()
 	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_margin_test")
 	before := legacy.conn.Stats().OutMsgs
-	_, err := kv.PutWithin(&nearDeadline{Context: context.Background()}, "key", []byte("value"))
+	_, err := kv.PutWithin(&nearDeadline{Context: testwait.Context(t)}, "key", []byte("value"))
 	sent := legacy.conn.Stats().OutMsgs - before
 	if !errors.Is(err, context.DeadlineExceeded) || sent != 0 || legacy.sends.Load() != 0 {
 		t.Fatalf("a put whose caller's deadline is 99 ms away = %v after %d messages (%d through the legacy handle), want context.DeadlineExceeded and none", err, sent, legacy.sends.Load())
@@ -539,10 +552,11 @@ func (p *countedPublisher) messages() []uint64 {
 // countedClient is a client owning the notification stream on the test's own server, whose stored
 // path sends through the counting publisher it returns. Its keeper and its own read of the
 // deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
-// makes to the stream.
+// makes to the stream. While the test's give-up is still ahead, its request wait (WithRequestWait)
+// and start hang guard are the time left to that give-up (answered).
 func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -727,9 +741,11 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 	replaced := c.client.Conn != c.first
 	c.client.mu.Unlock()
 	if !replaced {
+		// No shared wait: a deadline an hour ahead, while the client still has its first connection.
 		return time.Now().Add(time.Hour), true
 	}
 	c.near.Add(1)
+	// No shared wait: a deadline 99 ms away, within noStreamMargin, the row's subject.
 	return time.Now().Add(99 * time.Millisecond), true
 }
 
@@ -742,7 +758,7 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 // an hour away, sends again and stores the message.
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -756,7 +772,7 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	publisher := &closingPublisher{JetStreamContext: client.js, client: client}
 	client.js = publisher
 	client.mu.Unlock()
-	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
+	ctx := &afterReconnectDeadline{Context: testwait.Context(t), client: client, first: first}
 	msg := &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`), Header: nats.Header{nats.MsgIdHdr: []string{"reconnect-near-deadline"}}}
 	ack, err := client.sendStored(ctx, msg, false, nats.Context(ctx))
 	client.mu.Lock()
@@ -833,7 +849,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	}
 
 	logs := captureLogs()
-	client, err := Connect([]string{server.URL()}, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))
+	client, err := Connect([]string{server.URL()}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect granted client: %v", err)
 	}
@@ -888,13 +904,13 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 	}
 
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{server.URL()},
+	client, err := ConnectOwningStream([]string{server.URL()}, answered(t,
 		WithEnvironment(testnats.SeedOnly(seed)),
 		WithLogger(logs.logger),
 		WithReplicas(1),
 		WithKeepInterval(time.Hour),
 		WithStreamSubjectsRefresh(time.Hour),
-	)
+	)...)
 	if err != nil {
 		t.Fatalf("connect granted client owning stream: %v", err)
 	}

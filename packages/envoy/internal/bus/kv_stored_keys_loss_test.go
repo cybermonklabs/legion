@@ -22,9 +22,10 @@ import (
 // (requestConfirmed), the other through a handle no client owns, on a connection of its own that
 // reconnects (RequestConfirmedOnConn).
 //
-// At the base, subjectsPageAt's nats.go request (RequestWithContext) waits through the drop, since
-// nats.go fails no request that waits for its reply when its connection drops, and each row waits
-// out its own bound, jetStreamPlaceWait, and fails at the loss's assertion.
+// A page whose nats.go request (RequestWithContext) does not watch its connection waits through
+// the drop, since nats.go fails no request that waits for its reply when its connection drops, and
+// each row then waits out the page's deadline, the row's own (ownWait), and fails at the loss's
+// assertion.
 func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	subject := jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket)
@@ -49,7 +50,7 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
 			t.Cleanup(conn.Close)
-			streams, err := jetstream.New(conn)
+			streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatalf("open the jetstream context: %v", err)
 			}
@@ -64,7 +65,7 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 			kv, conn, proxy := row.handle(t)
 			arrived := jetStreamPlaceArrivals(t, subject)
 			report := watchDropReport(t, conn)
-			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
+			ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 			defer cancel()
 			proxy.FreezeServerReplies()
 			answered := make(chan jetStreamPlaceAnswer, 1)

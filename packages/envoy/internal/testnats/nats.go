@@ -515,9 +515,8 @@ func (s *Server) detach() *natsserver.Server {
 // clients to move, and wait for its end there (testwait.Receive on a channel it closes after). It
 // returns only once the lame duck itself has returned, which shuts JetStream down, writing every
 // stream's state to the store, before it shuts the server down, so the cleanup start registers
-// never removes that store under it. It returns nil: the error result is main's, from when a lame
-// duck had a bound of its own.
-// A2's callers still use this error result; A2 deletes it with its last caller.
+// never removes that store under it. It returns nil: the error result is kept for callers that
+// read one, and goes with its last such caller.
 func (s *Server) LameDuck() error {
 	srv := s.detach()
 	if srv == nil {

@@ -29,7 +29,8 @@ func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T)
 	for i := range 2 {
 		member, url := cluster.Name(i), cluster.Servers[i].URL()
 		go func() {
-			client, err := ConnectOwningStream([]string{url}, WithReplicas(3))
+			// No shared wait: a per-send wait; the start goes on past a send left unanswered.
+			client, err := ConnectOwningStream([]string{url}, answered(t, sendsAgain(WithReplicas(3))...)...)
 			starts <- start{member, client, err}
 		}()
 	}

@@ -29,7 +29,7 @@ func TestARequestOnConnectionAnswersCancellationWhileNatsLockIsHeld(t *testing.T
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	answers := make(chan error, 1)
 	go func() {

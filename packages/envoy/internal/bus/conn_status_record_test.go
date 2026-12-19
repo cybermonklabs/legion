@@ -42,7 +42,7 @@ func TestARequestUnderALockWhileAWriteHoldsTheConnectionLockIsSent(t *testing.T)
 		}
 	}))
 	release := hold.HoldWriteLockUnfrozen(t, client.Connection())
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 	defer cancel()
 	var sends atomic.Int64
 	answered := make(chan error, 1)
@@ -94,7 +94,7 @@ func TestAClientFollowsTheStatusOfEachConnectionItInstalls(t *testing.T) {
 		t.Helper()
 		release := hold.HoldWriteLockUnfrozen(t, client.Connection())
 		defer release()
-		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+		ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 		defer cancel()
 		if err := client.connForRequest(WithLockHeld(ctx)); err != nil {
 			t.Fatalf("a request under a lock on %s, while a write held its lock, answered %v (unsent: %t), want it admitted", which, err, RequestUnsent(err))
@@ -112,7 +112,7 @@ func TestAClientFollowsTheStatusOfEachConnectionItInstalls(t *testing.T) {
 		installed := make(chan *nats.Conn, 4)
 		client.afterInstall = func(nc *nats.Conn) { installed <- nc }
 		closed.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+		ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 		defer cancel()
 		if err := client.ensureConnWithContext(ctx); err != nil {
 			t.Fatalf("control: replace the closed connection: %v", err)
@@ -165,7 +165,7 @@ func TestAStatusRecordThatMayNotBeTheConnectionsStatusIsNotTakenForIt(t *testing
 		}
 		release := hold.HoldWriteLockUnfrozen(t, client.Connection())
 		defer release()
-		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+		ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 		defer cancel()
 		err := client.connForRequest(WithLockHeld(ctx))
 		if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) {

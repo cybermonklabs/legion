@@ -34,7 +34,7 @@ func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testin
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	proxy := newFlapProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, WithName(t.Name()))
+	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, answered(t, WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -96,6 +96,7 @@ func (p *flapProxy) cutAndArm(refuse time.Duration) {
 		_ = u.Close()
 		delete(p.open, c)
 	}
+	// No shared wait: the first outage this proxy stages, refuse long; it bounds no wait of the row's.
 	p.refuseUntil = time.Now().Add(refuse)
 	p.armed = true
 }
@@ -143,6 +144,7 @@ func (p *flapProxy) forward(c, u net.Conn) {
 			drop := p.armed && (bytes.Contains(chunk, []byte("PUB $JS.API.STREAM.")) || bytes.Contains(chunk, []byte("HPUB $JS.API.STREAM.")))
 			if drop {
 				p.armed = false
+				// No shared wait: the second outage this proxy stages; it bounds no wait of the row's.
 				p.refuseUntil = time.Now().Add(3 * time.Second)
 			}
 			p.mu.Unlock()

@@ -20,9 +20,9 @@ import (
 func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
 	t.Parallel()
 	var watches atomic.Int64
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1),
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1),
 		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
-		clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = func() { watches.Add(1) } }))
+		clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = func() { watches.Add(1) } }))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +134,8 @@ const jetStreamPlaceWait = 10 * time.Second
 
 // Every row reaches the server while the proxy freezes its replies. The cut
 // loses the answer, and the wrapper must report that loss within 100 ms of nats.go's drop report.
+// Each request carries the row's own deadline (ownWait), which ends 5 s before the row's wait for
+// its answer gives up: the request's deadline follows the test's give-up, not a span of its own.
 func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 	for _, row := range []struct {
@@ -156,14 +158,14 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 		for _, refusals := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/refusals=%t", row.name, refusals), func(t *testing.T) {
 				client, proxy, arrived := jetStreamPlaceClient(t, row.subject)
-				js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
+				js, err := JetStreamOn(client.Connection(), nats.MaxWait(ownWait(t)))
 				if err != nil {
 					t.Fatal(err)
 				}
 				if refusals {
 					js = client.readsOwnRefusals(client.Connection(), js)
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
+				ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 				defer cancel()
 				proxy.FreezeServerReplies()
 				answered := make(chan jetStreamPlaceAnswer, 1)
@@ -179,16 +181,18 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 }
 
 // The rows cover both a publish's pending flush and an already published forward's
-// reply wait. At the base, the former can answer the flush's own error at the cut; the latter
-// waits out its window. Neither base answer is ErrRequestLostWithConnection.
+// reply wait. A forward whose waits do not follow its connection's loss can answer the flush's own
+// error at the cut in the former, and waits out its window in the latter: neither answer is
+// ErrRequestLostWithConnection. Each forward's window is the row's own deadline (ownWait), 5 s
+// before the row's wait for its answer gives up.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
 		proxy := testnats.StartProxy(t, hold.URL())
-		client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+		client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
+			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,8 +206,9 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		held := hold.HoldFlush(subject)
 		proxy.FreezeServerReplies()
 		answered := make(chan jetStreamPlaceAnswer, 1)
+		window := ownWait(t)
 		go func() {
-			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait, Keep{})
+			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", window, Keep{})
 			if forward != nil {
 				// Every returned forward must be waited for, but its wait cannot stand in for
 				// the publish's answer in this row.
@@ -220,7 +225,7 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		subject := contracts.LegacyAgentSubject("ses_forward_wait")
 		client, proxy, hold := forwardClient(t)
 		held := hold.Hold(subject)
-		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", jetStreamPlaceWait, Keep{})
+		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", ownWait(t), Keep{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,12 +254,14 @@ func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Prox
 }
 
 // jetStreamPlaceProxied is a client owning the stream through a proxy of its own to the test's
-// server, the proxy restored as the test ends.
+// server, the proxy restored as the test ends. While the test's give-up is still ahead, its request
+// wait (WithRequestWait) and start hang guard are the time left to that give-up (answered); each
+// request a row cuts carries a bound of the row's own.
 func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatal(err)
 	}

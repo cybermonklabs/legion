@@ -105,19 +105,19 @@ func TestReduceFilterSubjects(t *testing.T) {
 	}
 }
 
-// INFRA-1555. A registration reduces its topics to its consumer's filters (SessionConsumerFilters)
-// inside its own 3.5 s budget, and its role claim renewal runs on what that leaves. At the largest
-// registration production had seen, the reduction spent that budget: it went back to the first
-// pair after every subject it dropped, so the renewal's claim read ran out of time on every
-// heartbeat and the holder's claim was never renewed. The reduction now goes on from a drop
-// (reduceFilterPairs), so between merges it weighs no pair twice. A merge does start the scan
-// again, by design: the merged subject is new and must be weighed against every other.
+// A registration reduces its topics to its consumer's filters (SessionConsumerFilters) inside its
+// own 3.5 s budget, and its role claim renewal runs on what that leaves. A reduction that went back
+// to the first pair after every subject it dropped would spend that budget on the largest
+// registrations, so the renewal's claim read would run out of time on every heartbeat and the
+// holder's claim would never be renewed. The reduction goes on from a drop (reduceFilterPairs), so
+// between merges it weighs no pair twice. A merge does start the scan again, by design: the merged
+// subject is new and must be weighed against every other.
 //
 // This case holds that by the pairs the reduction weighs, which are the same on every machine, and
 // not by a clock. cmd/listener's TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair
 // counts the allocations of a registration's reductions. Those see a split of both subjects of
-// every pair weighed, the other half of INFRA-1555, and not a scan started again on tokens already
-// split, which allocates nothing: this count sees that scan.
+// every pair weighed, and not a scan started again on tokens already split, which allocates
+// nothing: this count sees that scan.
 //
 // The bound, n(n-1)/2 for n subjects, is the pairs there are, and it holds only within one pass, a
 // scan of the pairs that ends in no merge. So the case runs one pass of the reduction
@@ -241,8 +241,9 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 }
 
 // sessionConsumersOnStream connects a client that owns the stream, on a JetStream account of the
-// test's own, and SessionConsumers beside it. Both are built through answered, so their JetStream
-// requests wait to the test's give-up and not the bus's ten seconds.
+// test's own, and SessionConsumers beside it. Both are built through answered, so while the test's
+// give-up is still ahead each one's request wait is the time left to that give-up and not the
+// bus's ten seconds.
 // Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
 // comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
 // waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
@@ -402,6 +403,7 @@ type nextAnswer struct {
 // other answer fails the test.
 func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-chan nextAnswer)) (SessionMessage, bool) {
 	t.Helper()
+	// No shared wait: the parent of the cancel that alone must end the Next.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := make(chan nextAnswer, 1)
@@ -1359,7 +1361,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1367,7 +1369,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	held := clocktest.New(time.Now())
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
-		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 		if err != nil {
 			t.Fatalf("connect session consumers: %v", err)
 		}
@@ -2009,12 +2011,12 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -2042,6 +2044,7 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 	answered := make(chan answer, 1)
 	started := time.Now()
 	go func() {
+		// No shared wait: the row gives Release no caller deadline; that case is its subject.
 		returned, err := pull.Release(t.Context())
 		answered <- answer{returned, err}
 	}()
@@ -2177,8 +2180,10 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 // holds the pull's receive at its queue's mutex (mu) before it publishes the messages, so none
 // reaches the queue: receive is held inside the first, and nats.go holds the second behind it,
 // counting both pending (Subscription.Pending counts a message until its handler returns), and its
-// drain cannot end while the row holds receive. The first Detach's context has no deadline, so its
-// flush runs under Detach's own bound (sessionPullFlushBound). The pull's flush observer
+// drain cannot end while the row holds receive. The first Detach's context carries the shared
+// wait's deadline (rowWait), but its flush still ends by the drain's start plus
+// sessionPullFlushBound (10 s), Detach's own bound whatever its caller's deadline, which no caller
+// can lengthen; the row needs that flush answered within it. The pull's flush observer
 // (SetFlushObserver) records how each flush ended and ends that context at every end, so the first
 // Detach ends whatever its flush did. That flush must have been answered, and the Detach must then
 // return its caller's cause while receive is still held: one that answered nil there did not wait
@@ -2190,7 +2195,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	first, cancelFirst := context.WithCancelCause(context.Background())
+	first, cancelFirst := context.WithCancelCause(rowWait(t))
 	t.Cleanup(func() { cancelFirst(nil) })
 	flushes := &detachFlushes{}
 	flushed := make(chan SessionPullFlushEnd, 1)
@@ -2228,7 +2233,7 @@ func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *tes
 	detached := make(chan error, 1)
 	go func() { detached <- pull.Detach(first) }()
 	if end := testwait.Receive(t, "the first Detach's flush to end", flushed); end != SessionPullFlushAnswered {
-		t.Fatalf("flush confirmation did not answer: the first Detach's flush, under a context with no deadline, ended %s", end)
+		t.Fatalf("flush confirmation did not answer: the first Detach's flush, bounded by sessionPullFlushBound from the drain's start, ended %s", end)
 	}
 	err := testwait.Receive(t, "the first Detach to return once the flush observer ended its context", detached)
 	if err == nil {
@@ -2352,6 +2357,7 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	// its deadline, so a call that waited out a request timeout for an answer the refused request
 	// never gets would still be waiting when the shared wait gives up, which fails the row naming
 	// the call.
+	// No shared wait: the day is the row's own bound, set past the shared give-up on purpose.
 	day, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	defer cancel()
 	testwait.Returns(t, "Ensure without the create grant to return the server's refusal", func() {
@@ -2984,6 +2990,7 @@ func TestEachCheckOfAConsumerListReadRefusesAReadOnItsOwn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var asked []int
+			// No shared wait: a scripted page reader; the context reaches no server.
 			listed, change, err := readConsumerList(t.Context(), func(_ context.Context, offset int) (consumerListPage, error) {
 				asked = append(asked, offset)
 				p, ok := tc.pages[offset]
@@ -3818,8 +3825,8 @@ func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	agent := contracts.LegacyAgentSubject(session)
 	// Floor 7 is no sequence this fixture's start could be by accident: a trusted record would
 	// start the consumer at 8, while the agent-subject start is the second sequence the stream
-	// holds. With a floor of 1 the two were the same number, so the case passed whether the
-	// record was ignored or trusted (dispatch://INFRA-771, the tester's reading of this round).
+	// holds. With a floor of 1 the two would be the same number, and the case would pass whether
+	// the record was ignored or trusted.
 	record, err := json.Marshal(SessionResumeRecord{Floor: 7, StreamID: "a stream this is not"})
 	if err != nil {
 		t.Fatalf("marshal the resume record: %v", err)
@@ -4221,7 +4228,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			var sendsUntilCut atomic.Int32
 			// The restart rows' pulls run on a held clock (WithPullClock), so no stall judged on the
 			// machine's clock ends them.
-			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
+			options := []ConnectOption{WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
 				if sendsUntilCut.Add(-1) != 0 {
 					return
 				}
@@ -4233,11 +4240,11 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 					up := consumers.client.Connected()
 					return up, !up
 				})
-			}))
+			})}
 			if row.fresh {
 				options = append(options, WithConsumerNames(consumernames.ModeFresh))
 			}
-			consumers, err = ConnectSessionConsumers([]string{hold.URL()}, 0, nil, options...)
+			consumers, err = ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, options...)...)
 			if err != nil {
 				t.Fatal(err)
 			}

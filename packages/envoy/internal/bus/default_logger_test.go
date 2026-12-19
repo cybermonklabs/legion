@@ -50,6 +50,7 @@ func TestTheDefaultFollowingHandlerDropsARecordTheCurrentDefaultDoesNotTake(t *t
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	record := slog.NewRecord(time.Now(), slog.LevelInfo, "envoy nats connected", 0)
+	// No shared wait: Handle takes the context for slog's own use and waits on nothing.
 	if err := followsDefault.Handler().Handle(context.Background(), record); err != nil {
 		t.Fatalf("handle an INFO record: %v", err)
 	}
@@ -57,6 +58,7 @@ func TestTheDefaultFollowingHandlerDropsARecordTheCurrentDefaultDoesNotTake(t *t
 		t.Fatalf("a WARN-level default was handed an INFO record: %q", got)
 	}
 	warn := slog.NewRecord(time.Now(), slog.LevelWarn, "envoy nats disconnected", 0)
+	// No shared wait: Handle takes the context for slog's own use and waits on nothing.
 	if err := followsDefault.Handler().Handle(context.Background(), warn); err != nil {
 		t.Fatalf("handle a WARN record: %v", err)
 	}

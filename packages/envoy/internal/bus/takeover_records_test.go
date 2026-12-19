@@ -12,23 +12,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Every sweep pass read the newest message of every takeover record subject, finished or not, and a
-// finished record, which no pass runs again, cost one stored-message read a pass for as long as the
-// stream held it. A client reads a finished record once now, and again only once the count of its
-// subject's messages moves: a message stored on that subject after it is read, and so is every
-// unfinished record, every time. A pass cannot write over a finished record
+// A sweep pass that read the newest message of every takeover record subject, finished or not,
+// would cost one stored-message read a pass for each finished record, which no pass runs again,
+// for as long as the stream held it. A client reads a finished record once, and again only once
+// the count of its subject's messages moves: a message stored on that subject after it is read,
+// and so is every unfinished record, every time. A pass cannot write over a finished record
 // (ErrTakeoverRecordFinished), so the row stores that later message with a plain publish. The
 // reads are read off the wire from a second connection, up to a mark the client publishes after
 // each read of the records.
 func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

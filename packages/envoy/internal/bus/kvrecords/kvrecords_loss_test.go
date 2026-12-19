@@ -28,9 +28,9 @@ import (
 // from a status listener registered before the cut, while the connection is still down, and
 // writes nothing. The time from the cut is logged for diagnosis alone.
 //
-// At the base, request's nats.go request (RequestWithContext) waits through the drop, since
-// nats.go fails no request that waits for its reply when its connection drops, and the copy waits
-// out its own bound, requestTimeout, and fails at the loss's assertion.
+// A copy whose nats.go request (RequestWithContext) does not watch its connection waits through
+// the drop, since nats.go fails no request that waits for its reply when its connection drops, and
+// then waits out its own bound, requestTimeout, and fails at the loss's assertion.
 func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	adminSeed, adminKey := testnats.User(t)
 	operatorSeed, operatorKey := testnats.User(t)
@@ -41,7 +41,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
 	require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		}
 	})
 	require.NoError(t, err)
-	require.NoError(t, admin.Flush())
+	require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
 	dropped := make(chan time.Time, 1)
 	reports := operator.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	t.Cleanup(func() { operator.RemoveStatusListener(reports) })
@@ -86,15 +86,16 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		at  time.Time
 	}
 	answered := make(chan answer, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		_, err := kvrecords.Write(t.Context(), operator, bucket, dir, key)
+		_, err := kvrecords.Write(ctx, operator, bucket, dir, key)
 		answered <- answer{err, time.Now()}
 	}()
 	select {
 	case <-arrived:
 	case got := <-answered:
 		t.Fatalf("the copy answered %v before its info request reached the server", got.err)
-	case <-testwait.Context(t).Done():
+	case <-ctx.Done():
 		t.Fatal("gave up waiting for the copy's info request to reach the server while its reply is frozen")
 	}
 	cut := time.Now()

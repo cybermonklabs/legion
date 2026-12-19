@@ -41,12 +41,13 @@ var natsgoClosedAnswer = nats.ErrConnectionClosed
 func TestARequestAForcedReconnectCutOffIsLostOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	gate := newLifeEndHold()
-	client, err := Connect([]string{testnats.URL(t)}, withLifeEndGate(gate.gate))
+	client, err := Connect([]string{testnats.URL(t)}, answered(t, withLifeEndGate(gate.gate))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	t.Cleanup(gate.release)
+	// No shared wait: the parent of ownWait, the request's own deadline before the shared give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	_, finish := client.bindRequest(ctx)
@@ -70,11 +71,12 @@ func TestARequestAForcedReconnectCutOffIsLostOnceTheConnectionIsBack(t *testing.
 // The control is this row with every close answer read as lost: it fails.
 func TestACloseAnswerInTheRequestsOwnRunStaysNatsGos(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// No shared wait: the parent of ownWait, the request's own deadline before the shared give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	_, finish := client.bindRequest(ctx)

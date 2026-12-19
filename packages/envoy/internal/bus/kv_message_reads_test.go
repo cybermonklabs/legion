@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -26,22 +27,22 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	const key = "ses_live"
 	stream := "KV_" + bucket
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri}, WithStreamMessageReads())
+	client, err := Connect([]string{uri}, answered(t, WithStreamMessageReads())...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
@@ -95,11 +96,11 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 		t.Fatalf("the client that reads with stream message gets sent no stream message get of %s", stream)
 	}
 
-	other, err := watcher.Conn.JetStream()
+	other, err := watcher.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	plain, err := OpenKeyValue(t.Context(), watcher.Conn, other, bucket)
+	plain, err := OpenKeyValue(testwait.Context(t), watcher.Conn, other, bucket)
 	if err != nil {
 		t.Fatalf("open %s on the second connection: %v", bucket, err)
 	}
@@ -124,7 +125,7 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	uri := testnats.URL(t)
 	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
@@ -137,37 +138,38 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
-	if _, err := kv.PutWithin(t.Context(), key, []byte("live")); err != nil {
+	ctx := testwait.Context(t)
+	if _, err := kv.PutWithin(ctx, key, []byte("live")); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
-	if err := kv.DeleteWithin(t.Context(), key); err != nil {
+	if err := kv.DeleteWithin(ctx, key); err != nil {
 		t.Fatalf("delete %s: %v", key, err)
 	}
-	if _, err := kv.CreateWithin(t.Context(), key, []byte("again")); err != nil {
+	if _, err := kv.CreateWithin(ctx, key, []byte("again")); err != nil {
 		t.Fatalf("a bound Create(%s) over its delete marker: %v", key, err)
 	}
 	if entry, err := kv.Get(key); err != nil || string(entry.Value()) != "again" {
 		t.Fatalf("Get(%s) after the bound Create = %v, %v; want %q", key, entry, err, "again")
 	}
-	if _, err := kv.CreateWithin(t.Context(), key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
+	if _, err := kv.CreateWithin(ctx, key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("a bound Create(%s) over a live value answered %v, want nats.ErrKeyExists", key, err)
 	}
 	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
 		t.Fatalf("the bound Create of the client that reads with stream message gets sent the direct get %s", sent.Subject)
 	}
 
-	other, err := watcher.Conn.JetStream()
+	other, err := watcher.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	plain, err := OpenKeyValue(t.Context(), watcher.Conn, other, bucket)
+	plain, err := OpenKeyValue(ctx, watcher.Conn, other, bucket)
 	if err != nil {
 		t.Fatalf("open %s on the second connection: %v", bucket, err)
 	}
 	if err := plain.Delete(key); err != nil {
 		t.Fatalf("the plain client's delete of %s: %v", key, err)
 	}
-	if _, err := plain.CreateWithin(t.Context(), key, []byte("plain")); err != nil {
+	if _, err := plain.CreateWithin(ctx, key, []byte("plain")); err != nil {
 		t.Fatalf("the plain client's bound Create(%s) over its delete marker: %v", key, err)
 	}
 	if requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
@@ -181,7 +183,10 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 // (fail), or is held until the context it was given ends, or the row ends (released); or, with
 // after set, is read from the leader as the handle would read it and then runs after. A read given
 // no context fails at once too (except when passed through), and the row reads which context each
-// read was given (given). Every other call is the handle's own.
+// read was given (given), whether that context had already ended when the read began (ended), and
+// when it began (began), read after ended, so a read that found its context ended began no earlier
+// than the moment it found that.
+// Every other call is the handle's own.
 type markerGets struct {
 	streamMessageReads
 	// leader is the handle as it was before the row took its reads over, whose own read from the
@@ -192,15 +197,20 @@ type markerGets struct {
 	released chan struct{}
 	mu       sync.Mutex
 	// gets counts the reads from the leader; given is the context the last one was given, nil for
-	// none.
+	// none, ended says whether given had already ended when that read began, and began is when it
+	// began.
 	gets  int
 	given context.Context
+	ended bool
+	began time.Time
 }
 
 func (g *markerGets) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	g.mu.Lock()
 	g.gets++
 	g.given = ctx
+	g.ended = ctx != nil && ctx.Err() != nil
+	g.began = time.Now()
 	g.mu.Unlock()
 	if g.after != nil {
 		entry, err := g.leader.NewestFromLeader(ctx, key)
@@ -223,6 +233,14 @@ func (g *markerGets) read() (int, context.Context) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.gets, g.given
+}
+
+// lastRead says whether the context the last read from the leader was given had already ended
+// when that read began, so the read held nothing, and when that read began.
+func (g *markerGets) lastRead() (ended bool, began time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ended, g.began
 }
 
 // markerGetsOn replaces the legacy handle of kv, a handle on a client with stream message reads,
@@ -256,29 +274,74 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 // (createFromLeader) is sent with a context that ends no later than the caller's deadline, so a
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
 // with no context would run on its own 10 s.
+//
+// The caller's 1 s deadline also bounds the first write, the one the live value refuses, whose send
+// ends noStreamMargin before that deadline (writtenWithin). An attempt whose marker read began at or
+// after the caller's deadline less noStreamMargin cannot be judged on whether that read's context
+// had ended: its first write may have run into that end, and the read's context may rightly have
+// ended. Which attempts those are is read from the caller's own deadline and the moment the read
+// began, never from the context the Create handed the read. Such an attempt is still judged on
+// everything else: the context the Create handed its read must end no later than the caller's
+// deadline, and its answer must be the live value's refusal or the end of the first write's window
+// (context.DeadlineExceeded); any other context or answer fails the row. Only then is it made
+// again, under the shared wait (testwait.Until), each attempt with a deadline of its own. A read
+// begun earlier is judged in full, and one handed a context already ended while the caller's
+// window was still open fails the row.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
-	// Not parallel: the marker read must start before the caller's 1 s deadline less
-	// noStreamMargin.
+	// Not parallel: an attempt counts only when its marker read starts before the caller's 1 s
+	// deadline less noStreamMargin.
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)
-	// The caller's 1 s deadline is the end of the held marker read this row is about: the read is
-	// held until its context ends, noStreamMargin before this deadline, and the Create answers then.
-	caller, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err := kv.CreateWithin(caller, key, []byte("again"))
-	n, given := gets.read()
+	var (
+		given     context.Context
+		n         int
+		err       error
+		readEnded bool
+		readBegan time.Time
+		callerEnd time.Time
+		open      time.Time
+	)
+	// requireReadContext fails the row when the marker read was sent with no context, or with one
+	// that ends after the caller's deadline.
+	requireReadContext := func(attempt string) {
+		t.Helper()
+		if given == nil {
+			t.Fatalf("%s: the bound Create's marker read was sent with no context, so it runs on its own RequestTimeout past the caller's deadline", attempt)
+		}
+		if readEnd, ok := given.Deadline(); !ok || readEnd.After(callerEnd) {
+			t.Fatalf("%s: the marker read's context ends at %v (has deadline %t), after the caller's %v", attempt, readEnd, ok, callerEnd)
+		}
+	}
+	refused := func(err error) bool { return errors.Is(err, nats.ErrKeyExists) && IsCASConflict(err) }
+	testwait.Until(t, "an attempt whose marker read began before its caller's 1 s deadline less noStreamMargin (the last read is that attempt's marker reads, how far before that moment the last began, and its answer)", func() (string, bool) {
+		before, _ := gets.read()
+		// No shared wait: the caller's 1 s deadline ends the held marker read, the row's subject.
+		attempt, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, err = kv.CreateWithin(attempt, key, []byte("again"))
+		after, last := gets.read()
+		given, n = last, after-before
+		readEnded, readBegan = gets.lastRead()
+		callerEnd, _ = attempt.Deadline()
+		open = callerEnd.Add(-noStreamMargin)
+		late := n == 1 && !readBegan.Before(open)
+		if late {
+			requireReadContext("an attempt whose marker read began late")
+			if !refused(err) && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("an attempt whose marker read began %s after the caller's deadline less noStreamMargin answered %v, want the live value's refusal (nats.ErrKeyExists) or the end of its first write's window (context.DeadlineExceeded)", readBegan.Sub(open), err)
+			}
+		}
+		return fmt.Sprintf("%d marker reads, the last begun %s before the caller's deadline less noStreamMargin, answer %v", n, open.Sub(readBegan), err), !late
+	})
 	if n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)
 	}
-	if given == nil {
-		t.Fatal("the bound Create's marker read was sent with no context, so it runs on its own RequestTimeout past the caller's deadline")
+	if readEnded {
+		t.Fatalf("the bound Create's marker read began over a context already ended, %s before the caller's deadline less noStreamMargin: the read was cut while its caller still waited", open.Sub(readBegan))
 	}
-	callerEnd, _ := caller.Deadline()
-	if readEnd, ok := given.Deadline(); !ok || readEnd.After(callerEnd) {
-		t.Fatalf("the marker read's context ends at %v (has deadline %t), after the caller's %v", readEnd, ok, callerEnd)
-	}
-	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
+	requireReadContext("the judged attempt")
+	if !refused(err) {
 		t.Fatalf("a bound Create over a live value whose marker read was held = %v, want nats.ErrKeyExists", err)
 	}
 }
@@ -294,6 +357,7 @@ func TestABoundCreatesMarkerReadEndsWhenTheCallerCancels(t *testing.T) {
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_cancel", key)
 	gets := markerGetsOn(t, &kv, false)
+	// No shared wait: the caller's own deadline, an hour out, so only the cancel ends the read.
 	caller, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 	answered := make(chan error, 1)
@@ -328,7 +392,8 @@ func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_fails", key)
 	gets := markerGetsOn(t, &kv, true)
-	revision, err := kv.CreateWithin(t.Context(), key, []byte("again"))
+	ctx := testwait.Context(t)
+	revision, err := kv.CreateWithin(ctx, key, []byte("again"))
 	if n, _ := gets.read(); n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)
 	}
@@ -337,7 +402,7 @@ func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
 	}
 	// The handle's reads from the leader go through the failing reads, so the key is read back
 	// through its jetstream handle.
-	entry, err := kv.WatchHandle().Get(t.Context(), key)
+	entry, err := kv.WatchHandle().Get(ctx, key)
 	if err != nil || string(entry.Value()) != "live" {
 		t.Fatalf("read %s after the refused Create = %v, %v; want the live value", key, entry, err)
 	}
@@ -356,7 +421,7 @@ func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T)
 	if err := kv.Delete(key); err != nil {
 		t.Fatalf("delete %s: %v", key, err)
 	}
-	caller, cancel := context.WithCancel(context.Background())
+	caller, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	gets := markerGetsOn(t, &kv, false)
 	gets.after = cancel
@@ -367,7 +432,7 @@ func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("a bound Create over a delete marker whose caller cancelled after the marker read = revision %d, %v; want context.Canceled", revision, err)
 	}
-	entry, err := kv.WatchHandle().Get(t.Context(), key)
+	entry, err := kv.WatchHandle().Get(testwait.Context(t), key)
 	if !errors.Is(err, jetstream.ErrKeyNotFound) && !errors.Is(err, jetstream.ErrKeyDeleted) {
 		t.Fatalf("read %s after the cancelled Create = %v, %v; want it still deleted: a write went out after the caller cancelled", key, entry, err)
 	}
@@ -380,13 +445,14 @@ func TestABoundCreateByACancelledCallerWritesNothing(t *testing.T) {
 	t.Parallel()
 	const key = "ses_fresh"
 	kv := liveBucket(t, "kv_create_cancelled_caller", "ses_other")
+	// No shared wait: the caller is cancelled before its call, so it bounds no request.
 	caller, cancel := context.WithCancel(context.Background())
 	cancel()
 	revision, err := kv.CreateWithin(caller, key, []byte("fresh"))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("a bound Create by a caller that had cancelled = revision %d, %v; want context.Canceled", revision, err)
 	}
-	entry, err := kv.WatchHandle().Get(t.Context(), key)
+	entry, err := kv.WatchHandle().Get(testwait.Context(t), key)
 	if !errors.Is(err, jetstream.ErrKeyNotFound) {
 		t.Fatalf("read %s after a cancelled caller's Create = %v, %v; want it absent: the first write went out after the caller cancelled", key, entry, err)
 	}

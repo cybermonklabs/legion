@@ -61,7 +61,8 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 
 	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{})}
 	ensured := make(chan error, 1)
-	go func() { ensured <- client.ensureStreamOn(context.Background(), conn) }()
+	across := testwait.Context(t)
+	go func() { ensured <- client.ensureStreamOn(across, conn) }()
 	time.Sleep(300 * time.Millisecond)
 	server.Start(t)
 	if err := testwait.Receive(t, "the ensure hook across a reconnect to return", ensured); err == nil || !strings.Contains(err.Error(), "not connected") {
@@ -76,7 +77,7 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 		t.Fatalf("the refused ensure hook wrote the stream's consumer cap to %d, want it untouched at -1", info.Config.MaxConsumers)
 	}
 
-	if err := client.ensureStreamOn(context.Background(), conn); err != nil {
+	if err := client.ensureStreamOn(testwait.Context(t), conn); err != nil {
 		t.Fatalf("the ensure hook once the connection is back: %v", err)
 	}
 	if info, err = js.StreamInfo(Stream); err != nil {
@@ -112,7 +113,7 @@ func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 		}
 		return natsversion.ConnectedVersion(ctx, conn)
 	}
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), withConnectedVersion(read))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()), withConnectedVersion(read))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

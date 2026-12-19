@@ -37,8 +37,7 @@ var silentWebSocketEnd = regexp.MustCompile(`gave up waiting for a connection to
 // the end of Connect's wait (testDeadline), naming the connection it waited for, before go test's
 // timeout panics. nats.go runs a wss:// URL's TLS handshake before it sets its connect's own
 // deadline, so only the deadline the dial sets (endDial) bounds that handshake: without it the
-// handshake, and the wait asking for the connection, hold to the panic. Main's
-// TestAConnectToASilentWebSocketServerEndsWithTheWait held the same of main's wait.
+// handshake, and the wait asking for the connection, hold to the panic.
 func TestAConnectToASilentWebSocketServerFailsByNameAtTheWaitsEnd(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(silentWebSocketChildEnv) != "" {

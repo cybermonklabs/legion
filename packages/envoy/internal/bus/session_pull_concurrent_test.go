@@ -43,7 +43,7 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 	owner, consumers := sessionConsumersOnStream(t)
 	const session = "ses_concurrent_detach"
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+	if _, err := consumers.Ensure(testwait.Context(t), session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	stored := publishStored(t, owner, agent, "held for the next pull")
@@ -152,7 +152,7 @@ func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testin
 	_, consumers := sessionConsumersOnStream(t)
 	const session = "ses_concurrent_detach_outcome"
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+	if _, err := consumers.Ensure(testwait.Context(t), session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	pull := pullSession(t, consumers, session)
