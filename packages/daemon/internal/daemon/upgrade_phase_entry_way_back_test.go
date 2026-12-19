@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,46 @@ import (
 // rollback past the phase entry runs before the phase entry's own: a rollback runs the ways back
 // of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
+
+// rolledBackMigrations are the migrations whose ways back upgradeRecoveryReadsAnswer runs, each
+// named by the end of its file's name and listed oldest first. Each way back deletes its own
+// version row, so these are the migrations the recovery leaves unrecorded and the roll-forward
+// applies a second time (upgradeRollForwardSweepsTheLostTask).
+var rolledBackMigrations = []string{
+	"_phase_entry.up.sql", "_phase_reviewed_head.up.sql", "_claim_session_agent.up.sql", "_task_held.up.sql",
+	"_step_runs.up.sql", "_plan_run_generation_bounds.up.sql", "_claim_suspension_removed.up.sql",
+}
+
+// unrecordedMigrations is the name of every embedded migration schema_version holds no row of,
+// oldest first: the migrations the next Migrate applies.
+func unrecordedMigrations(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("list the embedded migrations: %v", err)
+	}
+	rows, err := pool.Query(context.Background(), "select version from schema_version")
+	if err != nil {
+		t.Fatalf("read the versions schema_version records: %v", err)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the versions schema_version records: %v", err)
+	}
+	var unrecorded []string
+	for _, migration := range all {
+		if !slices.Contains(versions, int64(migration.Version)) {
+			unrecorded = append(unrecorded, migration.Name)
+		}
+	}
+	return unrecorded
+}
+
+// namesRolledBack is whether names, oldest first, are the rolled-back migrations
+// (rolledBackMigrations) and no others.
+func namesRolledBack(names []string) bool {
+	return slices.EqualFunc(names, rolledBackMigrations, strings.HasSuffix)
+}
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,
@@ -262,22 +303,18 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	var armed, recorded int
+	var armed int
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
 		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
 	}
 	if armed != 0 {
 		t.Fatalf("schema_version holds %d rows of the phase entry migration after the recovery, want none: its row is what store.apply reads to decide the migration is taken, and the roll-forward has to run it again", armed)
 	}
-	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
-		t.Fatalf("count the versions recorded after the recovery: %v", err)
-	}
-	// Each of claim_suspension_removed, plan_run_generation_bounds, step_runs, task_held,
-	// claim_session_agent, reviewed_head and phase_entry deletes its own version, so the
-	// roll-forward must apply all seven again.
-	if recorded != len(allMigrations)-7 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the seven ways back each delete one version",
-			recorded, len(allMigrations)-7)
+	// Each way back deletes its own version row and no other, so the migrations left unrecorded
+	// are exactly those whose ways back ran, and the roll-forward applies them all again.
+	if unrecorded := unrecordedMigrations(t, pool); !namesRolledBack(unrecorded) {
+		t.Fatalf("schema_version holds no row of %v after the recovery, want exactly the migrations whose ways back ran, %v: each way back deletes its own version row",
+			unrecorded, rolledBackMigrations)
 	}
 }
 
@@ -365,9 +402,11 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 6 {
-		t.Fatalf("the roll-forward applied %d migrations, want the six rolled-back migrations run a second time: each way back deletes its version row",
-			applied)
+	// The recovery left exactly the rolled-back migrations unrecorded (upgradeRecoveryReadsAnswer),
+	// so the roll-forward applies those and leaves no migration unrecorded.
+	if unrecorded := unrecordedMigrations(t, pool); applied != len(rolledBackMigrations) || len(unrecorded) != 0 {
+		t.Fatalf("the roll-forward applied %d migrations and left %v unrecorded, want the %d rolled back, %v, run a second time and none left: each way back deletes its version row",
+			applied, unrecorded, len(rolledBackMigrations), rolledBackMigrations)
 	}
 	var entry int64
 	var entryTask string
