@@ -27,7 +27,6 @@ import {
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
-import { followTranscript } from "../src/codex/codex-transcript"
 import { settled } from "./channel-session-harness"
 
 /** The inbox module's own functions, taken before any test spies on them, so a spy calls these
@@ -255,31 +254,6 @@ describe("createCodexDelivery", () => {
     await delivery.deliver({ content: "hello" })
     expect(queued).toEqual(["hello"])
     delivery.stop()
-  })
-
-  // The server reads the session's transcript through its follower before it classifies a line
-  // (`synchronize` in codex-server.ts). The farm's hourly archiver moves a rollout an hour
-  // untouched away from its path while Codex still appends to the file it opened.
-  test("an idle session whose transcript left its path takes a line through codex queue", async () => {
-    const transcript = join(root, `transcript-${count++}.jsonl`)
-    writeFileSync(transcript, "")
-    const follower = followTranscript(transcript, () => undefined)
-    const { delivery, queued } = harness(inbox(), false, 10, async () => {
-      await follower.read()
-      return () => true
-    })
-    try {
-      await delivery.deliver({ content: "before the move" })
-      rmSync(transcript)
-      await settledBeforeDeadline(
-        "the write after the transcript left its path",
-        delivery.deliver({ content: "after the move" }),
-      )
-      expect(queued).toEqual(["before the move", "after the move"])
-    } finally {
-      follower.stop()
-      await delivery.stop()
-    }
   })
 
   // A copy of the rollout put back at its path, made before Codex wrote the start of its next

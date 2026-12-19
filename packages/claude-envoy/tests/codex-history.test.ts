@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { open, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises"
+import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -260,6 +260,8 @@ describe("a Codex rollout whose older rows are past the replay", () => {
   let live: Map<string, unknown>
   let replay: AgentStreamReplay
   let pages: AgentStreamHistoryPage[]
+  /** The same pages asked again once the rollout had left its path. */
+  let movedPages: AgentStreamHistoryPage[]
   let restartedReplay: AgentStreamReplay
   let restartedPages: AgentStreamHistoryPage[]
   let oldCursorAnswers: string[]
@@ -277,6 +279,9 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       live = shownByKey(watching.frames())
       replay = await watching.ask<AgentStreamReplay>(replayRequest)
       pages = await watching.pages(replay.earlier)
+      await rename(path, `${path}.moved`)
+      movedPages = await watching.pages(replay.earlier)
+      await rename(`${path}.moved`, path)
       warnings = [...watching.warnings]
     } finally {
       await watching.stop()
@@ -313,6 +318,11 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     expect(all.map(keyOf)).toEqual([...live.keys()])
     expect(all.map(shown)).toEqual([...live.values()])
     expect(warnings).toEqual([])
+  })
+
+  test("pages the same older rows from the file the follower holds once the rollout left its path", () => {
+    expect(older(movedPages).map(keyOf)).toEqual(older(pages).map(keyOf))
+    expect(older(movedPages).map(shown)).toEqual(older(pages).map(shown))
   })
 
   test("brings each kind of the committed rollout only in a page", () => {
@@ -409,38 +419,6 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
     const all = [...older(pages), ...rows(replay.frames)]
     expect(all.map(keyOf)).toEqual([...live.keys()])
     expect(all.map(shown)).toEqual([...live.values()])
-    expect(host.warnings).toEqual([])
-  } finally {
-    await host.stop()
-  }
-})
-
-// The farm's hourly archiver moves a rollout an hour untouched away from its path while its
-// session runs, and the follower reads on through the file it opened. The rows before the replay
-// are past what the live view's ring holds, so a page reads them from the rollout.
-test("pages the older rows of a rollout that left its path from the file the follower holds", async () => {
-  const directory = directories()
-  const path = join(directory, "rollout.jsonl")
-  const inbox = join(directory, "inbox")
-  await writeFile(
-    path,
-    rollout([
-      ...kinds,
-      ...LARGE.map((name, index) => large(name, index)),
-      ...padding(450, LARGE.length),
-    ]),
-  )
-  await keepDeliveries(inbox)
-  const host = viewer()
-  try {
-    await host.watch()
-    await host.follow(path, inbox)
-    const live = shownByKey(host.frames())
-    const replay = await host.ask<AgentStreamReplay>(replayRequest)
-    await rm(path)
-    const pages = await host.pages(replay.earlier)
-    const all = [...older(pages), ...rows(replay.frames)]
-    expect(all.map(keyOf)).toEqual([...live.keys()])
     expect(host.warnings).toEqual([])
   } finally {
     await host.stop()
@@ -604,7 +582,11 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
 })
 
 /** Changes the rollout at `path` under the live view that read it. */
-const changes: readonly (readonly [string, (path: string) => Promise<void>, string])[] = [
+const changes: readonly (readonly [
+  string,
+  (path: string, followerRead: () => Promise<void>) => Promise<void>,
+  string,
+])[] = [
   [
     "written over",
     async (path) => {
@@ -622,9 +604,12 @@ const changes: readonly (readonly [string, (path: string) => Promise<void>, stri
   ],
   [
     "replaced",
-    async (path) => {
-      await writeFile(`${path}.next`, `${await readFile(path, "utf8")}${reply("after", 999)}\n`)
+    // A byte-identical copy renamed onto the path: the follower moves to it and finds nothing new
+    // in it, so the page's own check of the file it reads is what refuses.
+    async (path, followerRead) => {
+      await writeFile(`${path}.next`, await readFile(path))
       await rename(`${path}.next`, path)
+      await followerRead()
     },
     "the rollout was replaced",
   ],
@@ -649,10 +634,7 @@ test.each(changes)(
       await host.watch()
       const replay = await host.ask<AgentStreamReplay>(replayRequest)
       if (typeof replay.earlier !== "string") throw new Error("the replay named no cursor")
-      await change(path)
-      // A page reads through the file the follower reads, the one the index names, so a
-      // replacement is the follower's to see first.
-      await host.read()
+      await change(path, host.read)
       host.send(historyRequest(replay.earlier), "_INBOX.changed")
       const refusal = await until("the page's refusal", () =>
         host.warnings.find((warning) => warning.includes("was refused")),

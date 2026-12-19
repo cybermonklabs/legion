@@ -987,15 +987,17 @@ export interface TranscriptLineAt {
  * at the byte of its newline and decoded alone, so `at` gives its place in the file in bytes
  * whatever characters the lines before it hold. A file that does not exist yet is waited for. A
  * file that leaves its path is read on through the handle last opened there: Codex appends to the
- * rollout it opened, and an archiver can move the rollout away while the session runs (a farm
- * archives each rollout an hour untouched), which leaves its new lines only in that file. Another
- * file that takes the path's place is read on from after its first line that holds exactly the
- * last line handed to `onLine`, and from its first line where none does: Codex 0.172.0's rollout
- * recorder reopens the path to append after a write fails, which makes a file of new lines alone
- * where the rollout left, while a copy put back there holds the lines already handed over. Codex
- * numbers each line it writes (`ordinal`), so the last line is in such a file once at most. A file
- * shorter than what was read is read again from its first line. Change notifications wake it
- * early; a poll covers a filesystem that sends none.
+ * rollout it opened, which can be moved away while the session runs. When another file takes the
+ * path's place, the file held is first read to its end, and the new file is then read on from
+ * after its first line that holds exactly the last line handed to `onLine`, or from its first line
+ * where none does: Codex 0.172.0's rollout recorder reopens the path to append after a write
+ * fails, which makes a file of new lines alone there. So a copy put back at the path is read on
+ * after the lines already handed over only when it holds the last of them; one taken before that
+ * line was written is read whole again. Codex numbers each line of a paginated rollout, the
+ * default for a new session (`ordinal`), and dates every line to the millisecond in any rollout,
+ * so the last line is not expected twice in one file. A file shorter than what was read is read
+ * again from its first line. Change notifications wake it early; a poll covers a filesystem that
+ * sends none.
  */
 export function followTranscript(
   path: string,
@@ -1014,13 +1016,18 @@ export function followTranscript(
   let stopped = false
   let reading = false
   let again = false
-  /** The file last opened at `path`, kept until another is opened there or the follower stops. */
+  /** The file last opened at `path`, held until another is opened there or the follower stops. */
   let opened: HeldFile | undefined
   /** The last line handed to `onLine`, which a file that takes the path's place is searched for. */
   let lastLine: Uint8Array | undefined
   const release = (): void => {
     letGo(opened)
     opened = undefined
+  }
+  const restart = (at: number): void => {
+    offset = at
+    lineStart = at
+    partial = []
   }
   let watcher: FSWatcher | undefined
   let requested = 0
@@ -1034,6 +1041,39 @@ export function followTranscript(
   }
   const decoder = new TextDecoder()
 
+  /** Hands `onLine` each whole line of `handle` after `offset`, through the size `file` gives. */
+  const handOver = async (handle: FileHandle, file: Stats): Promise<void> => {
+    const { size } = file
+    if (size < offset) restart(0)
+    while (offset < size && !stopped) {
+      const buffer = new Uint8Array(Math.min(size - offset, 1 << 20))
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
+      if (bytesRead === 0) break
+      const chunk = buffer.subarray(0, bytesRead)
+      const chunkStart = offset
+      offset += bytesRead
+      let from = 0
+      for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
+        const piece = chunk.subarray(from, end)
+        const body = partial.length === 0 ? piece : Buffer.concat([...partial, piece])
+        const start = lineStart
+        partial = []
+        lineStart = chunkStart + end + 1
+        from = end + 1
+        const line = decoder.decode(body)
+        if (line.trim() !== "" && !stopped) {
+          lastLine = body
+          onLine(line, { body, file, start })
+        }
+      }
+      if (from < chunk.length) partial.push(chunk.subarray(from))
+    }
+    // A view of a read's buffer keeps all of it, up to 1 MiB, for as long as it is the last line.
+    if (lastLine !== undefined && lastLine.byteLength * 2 < lastLine.buffer.byteLength) {
+      lastLine = lastLine.slice()
+    }
+  }
+
   const read = async (): Promise<void> => {
     if (stopped) return
     if (reading) {
@@ -1045,63 +1085,37 @@ export function followTranscript(
       do {
         again = false
         // A request made after this pass starts needs another pass: this one's size snapshot
-        // may already be stale, even while its lines or the close of the file it replaces are
-        // still being awaited.
+        // may already be stale, even while its lines are still being awaited.
         const through = requested
-        let fresh: FileHandle | undefined
-        try {
-          fresh = await open(path, "r")
-        } catch {
-          // Nothing at `path` now: read on through the file last opened there, if any.
-        }
+        const fresh = await open(path, "r").catch(() => undefined)
         let file: Stats | undefined
         if (fresh !== undefined) {
-          file = await fresh.stat()
-          if (opened !== undefined && opened.dev === file.dev && opened.ino === file.ino) {
-            await fresh.close()
-          } else {
-            const replaced = opened !== undefined
-            letGo(opened)
-            opened = { handle: fresh, dev: file.dev, ino: file.ino, using: 0, released: false }
-            if (replaced) {
-              offset = lastLine === undefined ? 0 : await afterLine(fresh, file.size, lastLine)
-              lineStart = offset
-              partial = []
+          let moved: { readonly at: number; readonly file: Stats } | undefined
+          try {
+            const found = await fresh.stat()
+            if (opened !== undefined && opened.dev === found.dev && opened.ino === found.ino) {
+              file = found
+            } else {
+              if (opened !== undefined) await handOver(opened.handle, await opened.handle.stat())
+              const at =
+                opened === undefined || lastLine === undefined
+                  ? 0
+                  : await afterLine(fresh, found.size, lastLine)
+              moved = { at, file: found }
             }
+          } finally {
+            if (moved === undefined) await fresh.close().catch(() => undefined)
+          }
+          if (moved !== undefined) {
+            letGo(opened)
+            opened = { handle: fresh, dev: moved.file.dev, ino: moved.file.ino, holds: 1 }
+            restart(moved.at)
+            file = moved.file
           }
         }
         if (opened === undefined) return
         const { handle } = opened
-        file ??= await handle.stat()
-        const { size } = file
-        if (size < offset) {
-          offset = 0
-          partial = []
-          lineStart = 0
-        }
-        while (offset < size && !stopped) {
-          const buffer = new Uint8Array(Math.min(size - offset, 1 << 20))
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
-          if (bytesRead === 0) break
-          const chunk = buffer.subarray(0, bytesRead)
-          const chunkStart = offset
-          offset += bytesRead
-          let from = 0
-          for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
-            const piece = chunk.subarray(from, end)
-            const body = partial.length === 0 ? piece : Buffer.concat([...partial, piece])
-            const start = lineStart
-            partial = []
-            lineStart = chunkStart + end + 1
-            from = end + 1
-            const line = decoder.decode(body)
-            if (line.trim() !== "" && !stopped) {
-              lastLine = body
-              onLine(line, { body, file, start })
-            }
-          }
-          if (from < chunk.length) partial.push(chunk.subarray(from))
-        }
+        await handOver(handle, file ?? (await handle.stat()))
         finishRead(through)
         if (watcher === undefined && !stopped) {
           try {
@@ -1143,12 +1157,11 @@ export function followTranscript(
     withFile: async (use) => {
       const held = opened
       if (held === undefined) return undefined
-      held.using += 1
+      held.holds += 1
       try {
         return await use(held.handle)
       } finally {
-        held.using -= 1
-        if (held.released && held.using === 0) void held.handle.close().catch(() => undefined)
+        letGo(held)
       }
     },
     stop: () => {
@@ -1161,20 +1174,19 @@ export function followTranscript(
   }
 }
 
-/** A file a transcript follower opened, closed once the follower lets it go and no `withFile`
- *  call still uses it. */
+/** A file a transcript follower opened: one hold while the follower reads it and one for each
+ *  `withFile` call that uses it, closed when the last hold is let go. */
 interface HeldFile {
   readonly handle: FileHandle
   readonly dev: number
   readonly ino: number
-  using: number
-  released: boolean
+  holds: number
 }
 
 function letGo(held: HeldFile | undefined): void {
   if (held === undefined) return
-  held.released = true
-  if (held.using === 0) void held.handle.close().catch(() => undefined)
+  held.holds -= 1
+  if (held.holds === 0) void held.handle.close().catch(() => undefined)
 }
 
 /** The byte after the newline of the first line in the first `size` bytes of `handle` that holds

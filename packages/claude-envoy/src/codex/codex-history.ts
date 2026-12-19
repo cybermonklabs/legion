@@ -297,8 +297,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     use: (materialize: (entry: CodexHistoryEntry) => Promise<CodexRowMessage>) => Promise<T>,
     dispatchMessageIds: WeakMap<CodexRowMessage, string>,
   ): Promise<T | undefined> {
-    let refusal: string | undefined
-    let result: T | undefined
     try {
       const read = await this.#withFile(async (file) => {
         const { dev, ino, size } = await file.stat()
@@ -312,17 +310,16 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
         }
         return { value: await use(this.#rows(file, dispatchMessageIds)) }
       })
-      if (read === undefined) refusal = "the live view holds no file of the rollout"
-      else result = read.value
+      if (read !== undefined) return read.value
+      this.#refuse("the live view holds no file of the rollout")
     } catch (error) {
       if (error instanceof RolloutChanged) this.#changed ??= error.message
-      refusal =
+      this.#refuse(
         error instanceof RolloutChanged
           ? error.message
-          : `the rollout could not be read: ${messageFor(error)}`
+          : `the rollout could not be read: ${messageFor(error)}`,
+      )
     }
-    if (refusal === undefined) return result
-    this.#refuse(refusal)
     return undefined
   }
 

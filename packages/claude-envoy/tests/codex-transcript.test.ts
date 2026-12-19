@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import {
   appendFileSync,
   closeSync,
@@ -9,6 +9,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs"
+import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -1029,11 +1030,8 @@ describe("followTranscript", () => {
     }
   })
 
-  // Codex appends to the rollout it opened, and the farm's hourly archiver moves a rollout an hour
-  // untouched away from its path while its session runs (`rsync --remove-source-files`: a copy,
-  // then an unlink).
   test("keeps reading a transcript moved away from its path while its writer still appends to it", async () => {
-    const path = join(directory, "archived.jsonl")
+    const path = join(directory, "moved.jsonl")
     writeFileSync(path, "first\n")
     const writer = openSync(path, "a")
     const lines: string[] = []
@@ -1096,6 +1094,66 @@ describe("followTranscript", () => {
       await follower.read()
       expect(lines).toEqual(["first", "second", ...fresh])
     } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // Codex writes its last lines to the file it holds before it opens a new one at the path.
+  test("reads what its file got before another file took its path, then the new file", async () => {
+    const path = join(directory, "drained.jsonl")
+    writeFileSync(path, "one\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "two\n")
+      writeFileSync(path, "three\n")
+      await follower.read()
+      expect(lines).toEqual(["one", "two", "three"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  test("looks for the last line again in another file at its path after a read of it failed", async () => {
+    const path = join(directory, "failed-switch.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const warnings: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), {
+      pollMs: 20,
+      warn: (text) => warnings.push(text),
+    })
+    const probe = await open(path, "r")
+    const handles = Object.getPrototypeOf(probe) as FileHandle
+    await probe.close()
+    const read = handles.read
+    let failNext = false
+    const reads = spyOn(handles, "read").mockImplementation(function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      if (!failNext) return Reflect.apply(read, this, args)
+      failNext = false
+      return Promise.reject(new Error("the read failed"))
+    } as never)
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      failNext = true
+      writeFileSync(path, "second\nthird\nfourth\n")
+      await settled("a read after the failed one", follower.read())
+      expect(warnings.some((warning) => warning.includes("the read failed"))).toBe(true)
+      expect(lines).toEqual(["first", "second", "third", "fourth"])
+    } finally {
+      reads.mockRestore()
       follower.stop()
       closeSync(writer)
     }
