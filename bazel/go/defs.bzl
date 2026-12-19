@@ -60,7 +60,8 @@ there and passes on to the inner; data and target_compatible_with go on both. Th
 args too, inert as only its public test runs it, so a reader of a go_test's args
 (.github/scripts/go_name_lists.py) still finds each part's list of tests; with shared_inner it
 keeps none, and a go_test_part with shared runs the same inner, compiled and linked once, with args
-of its own (the wrapper's args name the inner, which that reader reads).
+of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST when it runs tools,
+and that reader reads either).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
@@ -592,7 +593,10 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     (bazel/test-inventory.sh), and the part's args differ. The part takes of's data, env,
     env_inherit, size, timeout, tags and target_compatible_with unless it gives its own, its data in
     addition to of's inner's, and of's services and job_services unless it names its own, as
-    go_test_part's other parts do."""
+    go_test_part's other parts do. Its check and tools are its own, as every part's: _public_tests
+    runs the inner through wrapper.sh --check where it names a check, and under with_tools_test,
+    with-tools.sh putting each tool first on PATH and setting its variables before the run, where it
+    names tools (with services, as the service owner's runner)."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
     if build.get("args"):

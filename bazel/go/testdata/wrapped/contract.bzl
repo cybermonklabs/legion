@@ -312,6 +312,8 @@ def wrapper_contract_tests():
         "^TestTools$$",
     ], "a wrapper without a deadline gained a Go timeout or reordered args")
     docker_contract()
+    shared_contract()
+    inherited_tool_contract()
 
 # The image the requires-docker fixtures start, and a loader they do not name.
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
@@ -386,3 +388,81 @@ def docker_contract():
     ]:
         reason = docker_refusal(tags, images, services, env)
         _require(refused in reason if refused else reason == "", "%s: docker_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
+
+def shared_contract():
+    """go_test_part's shared: a part runs its base's one inner Go binary under a wrapper of its own,
+    bounded by its own deadline, and takes the tools and the check it names as every other part does.
+    with-tools.sh puts each tool first on PATH and sets its variables before the binary runs; with
+    services, with-tools.sh is the service owner's runner. With a check, wrapper.sh runs the binary
+    and then the check over its log, inside the deadline. Each base names no tools and no check, so
+    a tool or a check reaches the run only through its part."""
+    for base, part, services, test in [
+        ("shared_pipeline_test", "shared_part_tools_test", [], "TestTools"),
+        ("shared_service_pipeline_test", "shared_service_part_tools_test", ["postgres"], "TestServicesTools"),
+    ]:
+        go_test(
+            name = base,
+            srcs = ["pipeline_test.go"],
+            args = ["-test.run", "^TestNoTools$$"],
+            env = {"WRAPPER_USER_ENV": "kept"},
+            services = services,
+            deadline = 65,
+            shared_inner = True,
+        )
+        go_test_part(
+            name = part,
+            of = base,
+            args = ["-test.run", "^%s$$" % test],
+            tools = ["go"],
+            shared = True,
+        )
+        data = [str(label) for label in native.existing_rule(part)["data"]]
+        _require([label for label in data if label.endswith("//bazel/tools:with-tools.sh")], "%s runs %s without with-tools.sh, so the tools it names reach no run; its data: %r" % (part, test, data))
+        _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
+        _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
+        _require("deadline:65" in native.existing_rule(part)["tags"], "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, native.existing_rule(part)["tags"]))
+    go_test_part(
+        name = "shared_part_check_test",
+        of = "shared_pipeline_test",
+        args = ["-test.run", "^TestTools$$"],
+        tools = ["go"],
+        check = ":check",
+        shared = True,
+    )
+    checked = native.existing_rule("shared_part_check_test")
+    _require(not native.existing_rule("shared_part_check_test_inner"), "shared_part_check_test compiles a binary of its own")
+    _require(str(checked["srcs"][0]).endswith("//bazel/sh:deadline.sh") and checked["args"][0] == "65", "shared_part_check_test lost its own deadline, got %r" % (checked["args"],))
+    _require(checked["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath //bazel/go:wrapper.sh)", "shared_part_check_test runs its binary without wrapper.sh, so its check never runs")
+    _require(list(checked["args"][-6:]) == [
+        "--check",
+        "$(rootpath :check)",
+        "$(rootpath :shared_pipeline_test_inner)",
+        "-test.paniconexit0",
+        "-test.run",
+        "^TestTools$$",
+    ], "shared_part_check_test does not run its check after shared_pipeline_test_inner with its own args, got %r" % (checked["args"],))
+
+def inherited_tool_contract():
+    """A part that names a tool whose variable its base inherits (daemon_test inherits
+    LEGION_TEST_OMP) gets the tool's runfile in that variable, not the client's value: Bazel gives an
+    inherited variable the client's value over env, and with-tools.sh resolves each tool variable as
+    a runfile. A shared part and a part of its own both run under with_tools_test."""
+    go_test(
+        name = "inherited_tool_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        env_inherit = ["LEGION_GO_PROXY"],
+        deadline = 65,
+        shared_inner = True,
+    )
+    for part, shared in [("inherited_tool_part_test", False), ("inherited_tool_shared_part_test", True)]:
+        go_test_part(
+            name = part,
+            of = "inherited_tool_base_test",
+            args = ["-test.run", "^TestTools$$"],
+            tools = ["go"],
+            shared = shared,
+        )
+        inherited = native.existing_rule(part)["env_inherit"]
+        _require("LEGION_GO_PROXY" not in inherited, "%s inherits LEGION_GO_PROXY, the variable of the go tool it names, so a client that sets it overrides the runfile with-tools.sh resolves; its env_inherit: %r" % (part, inherited))
