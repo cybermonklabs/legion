@@ -426,9 +426,8 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // store.LatestEventID qualifies currval and pg_get_serial_sequence with pg_catalog. The
 // expression reads the same event row without drawing another id under both plan-cache modes
 // (store.TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing), so no row moves in or out
-// of what a pass owes and the marking rule stays 1. The digest moved from the 6eecafce one above to
-// the one below, e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c: the statements
-// of the digest before with the qualified store.LatestEventID, and nothing else.
+// of what a pass owes, the marking rule stays 1, and the digest below is of the statements with
+// the qualified text.
 var markingStatementDigests = map[int]string{
 	1: "e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c",
 }

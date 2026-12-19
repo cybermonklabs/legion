@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The event horizon, which live event streams and `GET /api/v1/references/since` wait for, no
+  The event horizon, which live event streams and `GET /api/v1/references?since=` wait for, no
   longer waits on a maintenance lock, such as VACUUM's, or on a prepared transaction that writes no
   event. It waits only on transactions that hold a write lock on the `events` table of Dispatch's
   own database; a prepared transaction that wrote an event, and a write lock whose transaction has

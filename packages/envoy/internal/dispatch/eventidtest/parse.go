@@ -550,7 +550,11 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 			if err != nil {
 				return err
 			}
-			if at := strings.Index(w.statement, body); at >= 0 {
+			at, found, err := dollarQuotedBody(w.statement, body)
+			if err != nil {
+				return err
+			}
+			if found {
 				err = w.readPLpgSQL(w.statement[:at]+rewritten+w.statement[at+len(body):], body)
 			} else {
 				err = w.readPLpgSQL(w.statement, body)
@@ -574,7 +578,46 @@ func (w *sqlWalker) readPLpgSQLBody(body string) error {
 	if err != nil {
 		return err
 	}
-	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$"+rewritten+"$event_id_guard$", body)
+	// A dollar-quoted string ends at the first copy of its tag, so the tag is one the text it
+	// quotes, the closing tag's own dollar sign included, holds nowhere but at its end.
+	tag := "$event_id_guard$"
+	for strings.Index(rewritten+tag, tag) != len(rewritten) {
+		tag = tag[:len(tag)-1] + "_$"
+	}
+	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as "+tag+rewritten+tag, body)
+}
+
+// dollarQuotedBody answers where body stands in statement as the whole content of a
+// dollar-quoted string that libpg_query's scanner reads, so that the rewritten body replaces the
+// routine's own body and nothing else; a body quoted any other way is not found, and the routine
+// is parsed as written.
+func dollarQuotedBody(statement, body string) (int, bool, error) {
+	scan, err := scanWithRecovery(statement)
+	if err != nil {
+		if isFatalParserError(err) {
+			return 0, false, err
+		}
+		return 0, false, nil
+	}
+	for _, token := range scan.GetTokens() {
+		start, end := int(token.GetStart()), int(token.GetEnd())
+		if token.GetToken() != pganalyze.Token_SCONST || start < 0 || start > end || end > len(statement) {
+			continue
+		}
+		text := statement[start:end]
+		if !strings.HasPrefix(text, "$") {
+			continue
+		}
+		second := strings.IndexByte(text[1:], '$')
+		if second < 0 {
+			continue
+		}
+		tag := text[:second+2]
+		if len(text) >= 2*len(tag) && strings.HasSuffix(text, tag) && text[len(tag):len(text)-len(tag)] == body {
+			return start + len(tag), true, nil
+		}
+	}
+	return 0, false, nil
 }
 
 // rowtypeDeclarationsAsRecord declares each variable of a relation's row type that has no default,
@@ -898,6 +941,12 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage) error {
 	return w.readNestedSQLOrFlag(constant, "unreadable execute")
 }
 
+// readPLExpression reads a PL/pgSQL expression. An assignment's text (parseMode 3 to 5, PostgreSQL's
+// RAW_PARSE_PLPGSQL_ASSIGN1 to 3) holds its target, the operator and the value. The operator is the
+// first COLON_EQUALS token libpg_query's scanner reads, never a ':=' in a comment or a string, and
+// the target is read as well as the value, since a subscript of the target runs too. An assignment
+// written with '=' holds no COLON_EQUALS token, and its whole text reads as one expression that
+// holds both sides.
 func (w *sqlWalker) readPLExpression(raw json.RawMessage) error {
 	fields, ok := objectFields(raw)
 	if !ok {
@@ -905,10 +954,47 @@ func (w *sqlWalker) readPLExpression(raw json.RawMessage) error {
 	}
 	query := rawString(fields["query"])
 	if rawInt(fields["parseMode"]) >= 3 {
-		if _, right, found := strings.Cut(query, ":="); found {
-			query = right
+		target, value, found, err := splitAssignment(query)
+		if err != nil {
+			if isFatalParserError(err) {
+				return err
+			}
+			w.add(DynamicSQL, "unreadable PL/pgSQL expression")
+			return nil
+		}
+		if found {
+			if err := w.readExpressionText(target); err != nil {
+				return err
+			}
+			query = value
 		}
 	}
+	return w.readExpressionText(query)
+}
+
+// splitAssignment answers the text before and after the first COLON_EQUALS token of an
+// assignment, and whether it holds one.
+func splitAssignment(query string) (target, value string, found bool, err error) {
+	scan, err := scanWithRecovery(query)
+	if err != nil {
+		return "", "", false, err
+	}
+	for _, token := range scan.GetTokens() {
+		if token.GetToken() != pganalyze.Token_COLON_EQUALS {
+			continue
+		}
+		start, end := int(token.GetStart()), int(token.GetEnd())
+		if start < 0 || start > end || end > len(query) {
+			return "", "", false, fmt.Errorf("the scanner placed ':=' at %d-%d in a text of %d bytes", start, end, len(query))
+		}
+		return query[:start], query[end:], true, nil
+	}
+	return "", "", false, nil
+}
+
+// readExpressionText reads the text of one PL/pgSQL expression, or of an assignment's target, as
+// SQL, and as the select list PL/pgSQL makes of it where it is no statement of its own.
+func (w *sqlWalker) readExpressionText(query string) error {
 	err := w.readNestedSQL(query)
 	if _, syntaxError := err.(*pgparser.Error); syntaxError {
 		return w.readNestedSQLOrFlag("/* event-id guard */ select "+query, "unreadable PL/pgSQL expression")
