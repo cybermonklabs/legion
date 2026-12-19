@@ -1,7 +1,9 @@
 /* The sheet's colour roles, its focus ring and its face, as the owner has not yet approved them
    (Ask A). Only the consumer page imports this file; after Ask A its content moves into theme.css,
    which Dispatch imports, and the file goes. Dark values follow the reader's colour scheme, as
-   Dispatch's own tokens do. */
+   Dispatch's own tokens do. The package's controls are drawn with the classes under ui/. */
+@source "./ui";
+
 @theme {
   --color-bg: #ffffff;
   --color-surface: #fafaf9;

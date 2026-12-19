@@ -1,0 +1,60 @@
+import { expect, mock, test } from "bun:test";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { Button } from "./Button";
+
+test("a button is a native button of type button that runs its press", () => {
+  const press = mock(() => {});
+  render(<Button onClick={press}>Accept</Button>);
+  const button = screen.getByRole("button", { name: "Accept" });
+  expect(button.getAttribute("type")).toBe("button");
+  fireEvent.click(button);
+  expect(press).toHaveBeenCalledTimes(1);
+});
+
+test("a refused button keeps its label and Tab stop, says why, and a press does nothing", () => {
+  const press = mock(() => {});
+  render(
+    <form onSubmit={press}>
+      <Button
+        aria-describedby="hint"
+        onClick={press}
+        refused="Checks have not passed"
+        type="submit"
+      >
+        Merge
+      </Button>
+      <p id="hint">Merges into main</p>
+    </form>
+  );
+  const button = screen.getByRole("button", { name: "Merge" });
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.hasAttribute("disabled")).toBe(false);
+  expect(button.tabIndex).toBe(0);
+  const [hint, reason] = (button.getAttribute("aria-describedby") ?? "").split(" ");
+  expect(hint).toBe("hint");
+  expect(document.getElementById(reason ?? "")?.textContent).toBe("Checks have not passed");
+  fireEvent.click(button);
+  expect(press).not.toHaveBeenCalled();
+});
+
+test("a pending button keeps its label, is busy, and a press does nothing", () => {
+  const press = mock(() => {});
+  render(
+    <Button onClick={press} pending>
+      Save
+    </Button>
+  );
+  const button = screen.getByRole("button", { name: "Save" });
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(button);
+  expect(press).not.toHaveBeenCalled();
+});
+
+test("a button draws its icon before its label, hidden from assistive technology", () => {
+  render(<Button icon="order">Order</Button>);
+  const button = screen.getByRole("button", { name: "Order" });
+  const icon = button.firstElementChild;
+  expect(icon?.getAttribute("data-icon")).toBe("order");
+  expect(icon?.getAttribute("aria-hidden")).toBe("true");
+});

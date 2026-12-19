@@ -6,10 +6,16 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 # row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]),
     data = glob(
         ["**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
     ),
 )
 
@@ -90,6 +96,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
             "src/proposed-theme.css",
         ],
