@@ -484,8 +484,9 @@ if [ "$control" != rollback-without-rebuild ]; then
     note "the rollback dropped the graph that stood and rebuilt embeddings_cosine concurrently before the earlier build starts"
   fi
   # The runbook's step 3: the earlier build starts only once the graph reads valid, ready and live,
-  # with its migration's definition.
-  graph_state=$(scalar -c "select coalesce((select format('valid %s, ready %s, live %s, %s', i.indisvalid, i.indisready, i.indislive, pg_get_indexdef(i.indexrelid))
+  # with its migration's definition. Each flag is cast to text, which spells it true or false
+  # (format's %s of a boolean gives t or f).
+  graph_state=$(scalar -c "select coalesce((select format('valid %s, ready %s, live %s, %s', i.indisvalid::text, i.indisready::text, i.indislive::text, pg_get_indexdef(i.indexrelid))
     from pg_index i where i.indexrelid = to_regclass('public.embeddings_cosine')), 'absent')")
   want_state="valid true, ready true, live true, CREATE INDEX embeddings_cosine ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)"
   [ "$graph_state" = "$want_state" ] ||
