@@ -375,6 +375,8 @@ test("a tab whose sessionStorage refuses writes does not reload for an asset tha
   await failBuildScriptOnEveryLoad(page);
   try {
     await page.goto("/");
+    // No reload may come: an unbounded recovery reloads within a second of each failed load, so
+    // 8 s would show several reloads, where the bounded one shows none.
     await sleep(8_000);
     expect(counts.documents, "the page loaded once and reloaded never").toBe(1);
     await expect(page.getByText("Signed in as alice")).toBeVisible();
@@ -394,6 +396,8 @@ test("a tab whose assets keep failing reloads three times and then stops", async
   try {
     await page.goto("/");
     await expect.poll(() => counts.documents, { timeout: 30_000 }).toBe(4);
+    // No fourth reload may come: the recovery reloads within a second of a failed load, so 3 s
+    // after the third reload's failure would show a fourth one.
     await sleep(3_000);
     expect(counts.documents, "no fourth reload").toBe(4);
     expect(await tabReloads(page)).toHaveLength(3);

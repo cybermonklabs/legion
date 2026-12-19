@@ -656,6 +656,9 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
       link.href = `/assets/replaced-${Date.now()}.js`;
       document.head.append(link);
     });
+    // While the save is held the page must not reload. A reload that skips the save follows the
+    // failed preload within milliseconds, and the held save keeps it back for up to 5 s, so a
+    // second with no load shows the page waiting for the save, not a reload still on its way.
     await sleep(1_000);
     expect(loads, "the page waits for the held save before it reloads").toBe(0);
     await page.evaluate(() => {
