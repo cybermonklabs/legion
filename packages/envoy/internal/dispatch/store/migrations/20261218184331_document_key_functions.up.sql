@@ -116,9 +116,8 @@ create function public.dispatch_share_session_key(document_project text, documen
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  if document_project is null and document_session is not null then
-    perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(document_session));
-  end if;
+  -- CONTROL: the shared session-key lock not taken.
+  null;
 end $$;
 revoke execute on function public.dispatch_share_session_key(text, text) from public;
 grant execute on function public.dispatch_share_session_key(text, text) to dispatch_app;
