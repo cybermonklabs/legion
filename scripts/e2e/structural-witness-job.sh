@@ -38,15 +38,19 @@
 # shared_preload_libraries without it, which the appended line would override. It writes appended
 # or present to postgres-preload, which the Job's verdict.json records.
 #
-# The head side runs the README's head commands on the commit's own build. The base side builds the
-# merge base's server and dashboard with packages/envoy/scripts/build-dispatch-build.sh --commit
-# <base> from the commit's checkout, and runs the commit's harness against them with
-# DISPATCH_E2E_WITNESS_MERGE_BASE=1, DISPATCH_E2E_SERVER_BIN and DISPATCH_E2E_SERVER_WEB_DIST, as the
-# README's merge-base commands do, so each row asserts what main does. Each Job also lists every row
-# of its file with Playwright's `--list`, so the run shows that its shards together ran each one. A
-# head-side Job that skips a row fails the run. On the base side the deliberate-delete report rows
-# (`witness c-report:`) skip themselves, since the merge base has no reporter to measure: a base-side
-# Job fails the run when it skips any other row, or runs one of the report rows its listing holds.
+# The head side runs the README's head commands on the commit's own build: a step of its own
+# (head-build) builds the commit's server as e2e/run-server.sh would at the harness's start, `go
+# build ./cmd/dispatch` in packages/envoy, and the harness takes it as DISPATCH_E2E_SERVER_BIN, so
+# that build and its Go module downloads run under a step's time budget and not inside the
+# harness's wait for the server's port. The base side builds the merge base's server and dashboard
+# with packages/envoy/scripts/build-dispatch-build.sh --commit <base> from the commit's checkout, and
+# runs the commit's harness against them with DISPATCH_E2E_WITNESS_MERGE_BASE=1,
+# DISPATCH_E2E_SERVER_BIN and DISPATCH_E2E_SERVER_WEB_DIST, as the README's merge-base commands do,
+# so each row asserts what main does. Each Job also lists every row of its file with Playwright's
+# `--list`, so the run shows that its shards together ran each one. A head-side Job that skips a row
+# fails the run. On the base side the deliberate-delete report rows (`witness c-report:`) skip
+# themselves, since the merge base has no reporter to measure: a base-side Job fails the run when it
+# skips any other row, or runs one of the report rows its listing holds.
 # After both sides of a process count have run, this driver runs `bun
 # packages/dispatch/e2e/witness/compare-controls.ts <head records> <merge-base records>` from its
 # own checkout over the records the Jobs uploaded.
@@ -213,19 +217,23 @@
 #   1  the Jobs ran and a row, a control or a comparison failed, a control skipped, a row skipped
 #      that its Job may not skip or a report row ran on the base side, or a Job's record names
 #      another commit or script than this driver's, or a file of its checkout that it ran differs
-#      from its blob at the commit.
+#      from its blob at the commit. A controls or rows report that ran no test and holds an error
+#      is never one: it says the harness did not start, which is a 2 or, where it ran out of its
+#      wait, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
 #      --commit, this file, compare-controls.ts or scripts/e2e/lib/dispatch-driver.sh not
 #      committed there or changed, a manifest the namespace refused, a Job that started no pod, a
 #      Job that stopped before its controls or its rows other than at its deadline or its time
-#      budget, a Job whose listing of its rows failed, a Job that could not keep its witness
-#      records, a base-side Job that listed no rows, a shard that ran other than its share of the
-#      rows, a check run's Job whose record names a cache object it used neither content-checked
-#      nor at its pin, missing results, or shards that together did not run every row or a
-#      comparison without every shard's records, for a cause other than a Job that reached no
-#      verdict. Nothing is proved either way.
-#   3  a Job reached no verdict inside its deadline: its controls or its rows had not finished by
-#      then, or one of its steps reached its time budget. The rows such Jobs did not run, and a
+#      budget, a Job whose controls or rows wrote no report, or a report that ran no test and holds
+#      an error other than a wait that ran out, a Job whose listing of its rows failed, a Job that
+#      could not keep its witness records, a base-side Job that listed no rows, a shard that ran
+#      other than its share of the rows, a check run's Job whose record names a cache object it
+#      used neither content-checked nor at its pin, missing results, or shards that together did
+#      not run every row or a comparison without every shard's records, for a cause other than a
+#      Job that reached no verdict. Nothing is proved either way.
+#   3  a Job reached no verdict: its controls or its rows had not finished by its deadline, one of
+#      its steps reached its time budget, or the harness of its controls or rows did not start
+#      within its own wait, so their report ran no test. The rows such Jobs did not run, and a
 #      comparison their records are missing from, count here too where every other shard ran
 #      exactly its share. Nothing is proved either way.
 #
@@ -337,7 +345,8 @@ The values of --image, --namespace, --kubeconfig, --results, --node-selector, --
 labels and annotations are the deployment's own; this public repository carries none of them.
 
 exit statuses: 0 every row, control and comparison passed; 1 the Jobs ran and one failed; 2 the
-harness could not run and nothing is proved; 3 a Job reached no verdict inside its deadline.
+harness could not run and nothing is proved; 3 a Job reached no verdict before its deadline, a
+step's time budget or its harness's wait to start ran out.
 USAGE
 }
 
@@ -692,6 +701,7 @@ OUT=$W/out
 SRC=$W/src
 BASE_SRC=$W/base-src
 BASE_BUILD=$W/base-build
+HEAD_BUILD=$W/head-build
 mkdir -p "$OUT"
 # Every home, cache and temporary file on the Job's own volume, and no database URL or process
 # selection the image sets: the drivers' one isolation, whose text the driver writes ahead of this
@@ -860,6 +870,12 @@ BUILDER=packages/envoy/scripts/build-dispatch-build.sh
 structural_witness_base_build() {
   (cd "$SRC" && "$BUILDER" --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
     cp "$BASE_BUILD/COMMIT" "$OUT/base-build-commit"
+}
+# The commit's own server, built as e2e/run-server.sh builds it when the harness starts (`go build
+# ./cmd/dispatch` from packages/envoy), so that the build and the Go modules it downloads take a step
+# with a time budget, not the harness's wait for the server's port.
+structural_witness_head_build() {
+  mkdir -p "$HEAD_BUILD" && (cd "$SRC/packages/envoy" && go build -o "$HEAD_BUILD/envoy-dispatch" ./cmd/dispatch)
 }
 # structural_witness_hash_files <path>...: script-hashes, a line for each file of the checkout,
 # from the repository root: its path, its blob at HEAD and the `git hash-object` of the file.
@@ -1242,6 +1258,8 @@ if [ "$SWJ_SIDE" = base ]; then
   fi
   structural_witness_step base-build structural_witness_base_build || exit 2
   structural_witness_cache_save_step base-bun structural_witness_cache_save_bun "$BASE_SRC"
+else
+  structural_witness_step head-build structural_witness_head_build || exit 2
 fi
 structural_witness_cache_step browsers structural_witness_cache_browsers
 structural_witness_step browsers bunx playwright install chromium || exit 2
@@ -1261,7 +1279,7 @@ if [ "$SWJ_SIDE" = base ]; then
   side_env+=(DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch"
     DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$SWJ_BASE")
 else
-  side_env+=(DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$SWJ_COMMIT")
+  side_env+=(DISPATCH_E2E_SERVER_BIN="$HEAD_BUILD/envoy-dispatch" DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$SWJ_COMMIT")
 fi
 side_env+=(DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$SWJ_COMMIT")
 grep_args=()
@@ -1715,6 +1733,31 @@ structural_witness_status_of() { if [ -f "$1/statuses" ]; then awk -v key="$2" '
 structural_witness_read_file() { if [ -f "$1" ]; then tr -d '\n' < "$1"; fi; }
 structural_witness_ran_of() { jq -r 'if . == null then 0 else .expected + .unexpected + .skipped + .flaky end' <<< "$1"; }
 structural_witness_clean_of() { jq -r 'if . != null and .unexpected == 0 and .flaky == 0 and (.errors | length) == 0 then 1 else 0 end' <<< "$1"; }
+# structural_witness_unstarted_of <report>: why a Playwright report holds an error but ran no test
+# (expected, unexpected, skipped and flaky all 0): "late" where an error is the harness's refusal
+# for a start that did not finish inside its wait (startCheck's "did not <...> within <n> s",
+# packages/dispatch/e2e/local-instance-support.ts), "cannot" for any other error; nothing where a
+# test ran or the report holds no error. Such a report says the harness never started, so no test
+# of its step passed or failed.
+unstarted_filter='if . != null and .expected + .unexpected + .skipped + .flaky == 0 and (.errors | length) > 0 then
+    if any(.errors[]; test("^(Error: )?The Dispatch e2e harness cannot start: [^\n]* did not [^\n]* within [0-9.]+ s"))
+    then "late" else "cannot" end
+  else "" end'
+structural_witness_unstarted_of() { jq -r "$unstarted_filter" <<< "$1"; }
+# structural_witness_judge_unstarted <step> <report>: in structural_witness_judge_part, the verdict
+# of a step whose report ran no test and holds an error: no verdict where the harness ran out of
+# its wait to start, else could not run.
+structural_witness_judge_unstarted() {
+  local error
+  error=$(jq -r '.errors[0] | split("\n")[0] | .[0:300]' <<< "$2")
+  if [ "$(structural_witness_unstarted_of "$2")" = late ]; then
+    late=1
+    reasons+=("no verdict: the $1 ran no test, since the harness did not start within its wait ($error)")
+  else
+    cannot=1
+    reasons+=("the $1 ran no test, since the harness could not start ($error)")
+  fi
+}
 
 any_fail=0
 any_cannot=0
@@ -1808,15 +1851,15 @@ structural_witness_judge_part() {
           *) cannot=1; reasons+=("the Job stopped before its controls${stopped:+, at $stopped}") ;;
         esac
       fi
+    elif [ "$controls_report" = null ]; then
+      cannot=1
+      reasons+=("the controls wrote no Playwright report (controls=$controls)")
+    elif [ -n "$(structural_witness_unstarted_of "$controls_report")" ]; then
+      structural_witness_judge_unstarted controls "$controls_report"
     elif [ "$controls" != 0 ] || [ "$(structural_witness_clean_of "$controls_report")" != 1 ] ||
       [ "$(jq -r '.skipped' <<< "$controls_report")" != 0 ]; then
-      if [ "$controls" != 0 ] || [ "$controls_report" != null ]; then
-        fail=1
-        reasons+=("a control failed or skipped (controls=$controls), so the Job collected no witness")
-      else
-        cannot=1
-        reasons+=("the controls passed but wrote no report")
-      fi
+      fail=1
+      reasons+=("a control failed or skipped (controls=$controls), so the Job collected no witness")
     elif [ "$controls_records" = timeout ]; then
       late=1
       reasons+=("$budget_reason")
@@ -1836,6 +1879,8 @@ structural_witness_judge_part() {
     elif [ "$collect_report" = null ]; then
       cannot=1
       reasons+=("the rows wrote no Playwright report (collect=$collect)")
+    elif [ -n "$(structural_witness_unstarted_of "$collect_report")" ]; then
+      structural_witness_judge_unstarted rows "$collect_report"
     else
       ran=$(structural_witness_ran_of "$collect_report")
       ran_part[$part]=$ran
@@ -1996,8 +2041,8 @@ for side in head base; do
     # Every shard listed the same rows, every shard's report is read, each shard whose rows finished
     # ran its share, the file lists at least one row, and the shards' rows add up to the rows it
     # lists. A skipped row is in that sum: each Job's verdict judges its skips. Where the only
-    # shards short of a listing or of collected records reached no verdict inside their deadline,
-    # the rows are unproved for want of time, not for a fault.
+    # shards short of a listing or of collected records reached no verdict, the rows are unproved
+    # for want of time, not for a fault.
     exhaustive=false
     reason=""
     if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
@@ -2006,7 +2051,7 @@ for side in head base; do
     elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
       { [ "$listed" = null ] || [ "$listed" -gt 0 ]; }; then
       any_late=1
-      reason="a shard reached no verdict inside its deadline"
+      reason="a shard reached no verdict"
     else
       any_cannot=1
       if [ "$other_short" -eq 1 ]; then reason="a shard left no listing or no collected records"
@@ -2053,7 +2098,7 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
       reason="a shard of either side left no collected records"
     elif [ "$missing_late" -eq 1 ]; then
       any_late=1
-      reason="a shard of either side reached no verdict inside its deadline"
+      reason="a shard of either side reached no verdict"
     fi
     if [ -n "$reason" ]; then
       echo "  $processes process(es): not run, since $reason"
