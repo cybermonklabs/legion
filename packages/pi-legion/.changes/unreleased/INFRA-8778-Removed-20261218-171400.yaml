@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The skill-scenario rig drops forward-only's `lane-queue` world, since the repository's pull requests no longer take `lane:` labels: its `W10` case ids, its control label `ctl-lane` with `controls/forward-lane.txt` and its drop texts, and the case evidence `laneOutputs` and `permittedLanes`.
+  `scored-job.sh` refuses `ctl-lane` and `--world lane-queue`, and the rig refuses a case whose evidence names `laneOutputs` or `permittedLanes`.
+time: 2026-12-18T17:14:00Z
+custom:
+  Issue: INFRA-8778
