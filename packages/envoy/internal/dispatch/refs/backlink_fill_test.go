@@ -339,58 +339,188 @@ func TestHotWriteDuringFill(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-// TestHeldIssuesAreNotCountedUntilReleased holds the issue hold a test process starts with
-// (DISPATCH_TEST_BACKLINK_HOLD_ISSUES): with ACME-3 held before the worker starts and a write that
-// marks it, the fill and the mark loop count every issue but ACME-3, which has no stored count and
-// keeps its mark, and the fill does not end; once the hold is released ACME-3 is counted, its
-// stored count Q(NULL), and the fill then ends.
+// TestHeldIssuesAreNotCountedUntilReleased holds the issue hold (HoldBacklinkIssues) over the fill's
+// seed, each case on a database of its own:
+//
+//   - held-from-start: with ACME-3 held before the worker starts, as a test process starts with
+//     DISPATCH_TEST_BACKLINK_HOLD_ISSUES, and a write that marks it, the fill and the mark loop
+//     count every issue but ACME-3, which has no stored count and keeps its mark, and the fill does
+//     not end; once the hold is released ACME-3 is counted, its stored count Q(NULL), and the fill
+//     then ends;
+//   - held-while-running: once the fill has ended and the worker settled, ACME-3 is held, and then
+//     ACME-7, a key that names no issue yet, by a second hold beside the first, as POST
+//     /api/v1/_test/backlink-hold holds keys; a write that cites ACME-3 and ACME-2, makes ACME-7
+//     and cites it is taken and counted but for the two held issues: ACME-2's stored count reaches
+//     Q(NULL) while ACME-3's stays the count before the write and ACME-7 has none, each keeping its
+//     marks; once every key is freed both are counted, Q(NULL);
+//   - release-one-key: with ACME-3 and ACME-5 held and a write that cites both, freeing ACME-3
+//     alone, as DELETE /api/v1/_test/backlink-hold with a body frees it, counts ACME-3 and keeps
+//     ACME-5 held, its stored count the one before the write and its marks kept; ACME-3 is then
+//     held no more, and freeing every key counts ACME-5.
+//
+// Not parallel, nor its cases: the hold is a package variable every worker of the test process
+// reads.
 func TestHeldIssuesAreNotCountedUntilReleased(t *testing.T) {
-	// Not parallel: it holds issues through HoldBacklinkIssues, a package variable every worker of the test process reads.
-	database := newFillSeed(t)
-	HoldBacklinkIssues([]string{"ACME-3"})
-	t.Cleanup(func() { ReleaseBacklinkIssues() })
-	worker := newBacklinkWorker(t, database, "definition")
-	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
-		execFixture(t, tx, "cite ACME-3", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')`,
-			createReferenceComment(t, tx, "ACME-1"))
+	t.Run("held-from-start", func(t *testing.T) {
+		database := newFillSeed(t)
+		HoldBacklinkIssues([]string{"ACME-3"})
+		t.Cleanup(func() { ReleaseBacklinkIssues() })
+		worker := newBacklinkWorker(t, database, "definition")
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			execFixture(t, tx, "cite ACME-3", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')`,
+				createReferenceComment(t, tx, "ACME-1"))
+		})
+		testwait.Eventually(t, "every issue but the held one to hold a stored count", func() bool {
+			if _, err := worker.Pass(context.Background()); err != nil {
+				t.Fatalf("a pass of the mark loop: %v", err)
+			}
+			fillRound(t, worker)
+			for _, key := range slices.Sorted(maps.Keys(fillLinks)) {
+				if _, stored := storedBacklinkParts(t, database.Pool, key, worker.Definition)[""]; !stored && key != "ACME-3" {
+					return false
+				}
+			}
+			return true
+		})
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); len(parts) != 0 {
+			t.Errorf("the held ACME-3 has the stored parts %v, want none", parts)
+		}
+		var owed int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*) from issue_backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-3'
+		`, worker.Definition).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		if owed == 0 {
+			t.Error("the held ACME-3 kept no mark of the write that cited it")
+		}
+		if _, ended := fillTimes(t, database, worker.Definition); !ended.IsZero() {
+			t.Errorf("the fill ended at %s with the held ACME-3 holding no stored count", ended)
+		}
+
+		if !ReleaseBacklinkIssues() {
+			t.Fatal("the release found no issue held")
+		}
+		settleBacklinks(t, database, worker)
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); parts[""] != baseBacklinkCount(t, database.Pool, "ACME-3", nil) {
+			t.Errorf("once released ACME-3 stores %v, want its first part Q(NULL)", parts)
+		}
+		if round := fillRound(t, worker); !round.ended {
+			t.Error("once ACME-3 was counted the fill's round did not end the fill")
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
-	testwait.Eventually(t, "every issue but the held one to hold a stored count", func() bool {
+
+	t.Run("held-while-running", func(t *testing.T) {
+		database, worker := filledFillSeed(t)
+		t.Cleanup(func() { ReleaseBacklinkIssues() })
+		before := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition)[""]
+		HoldBacklinkIssues([]string{"ACME-3"})
+		HoldBacklinkIssues([]string{"ACME-7"})
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			for _, key := range []string{"ACME-3", "ACME-2"} {
+				execFixture(t, tx, "cite "+key, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', $2, 'mentions')`,
+					createReferenceComment(t, tx, "ACME-1"), key)
+			}
+			createFillIssue(t, tx, "ACME-7")
+			execFixture(t, tx, "cite ACME-7", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-7', 'mentions')`,
+				createReferenceComment(t, tx, "ACME-6"))
+		})
+		requireBacklinkQChanged(t, database, "ACME-3", nil, before)
+		passWhileHeld(t, database, worker, "ACME-3", "ACME-7")
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-1", "ACME-2", "ACME-4", "ACME-5", "ACME-6")
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); parts[""] != before {
+			t.Errorf("the held ACME-3 stores %v, want its first part the %d it held before the write: the second hold freed the first", parts, before)
+		}
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-7", worker.Definition); len(parts) != 0 {
+			t.Errorf("ACME-7, held before it was made, has the stored parts %v, want none", parts)
+		}
+
+		if !ReleaseBacklinkIssues() {
+			t.Fatal("the release found no issue held")
+		}
+		settleBacklinks(t, database, worker)
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+
+	t.Run("release-one-key", func(t *testing.T) {
+		database, worker := filledFillSeed(t)
+		t.Cleanup(func() { ReleaseBacklinkIssues() })
+		before := map[string]int{}
+		for _, key := range []string{"ACME-3", "ACME-5"} {
+			before[key] = storedBacklinkParts(t, database.Pool, key, worker.Definition)[""]
+		}
+		HoldBacklinkIssues([]string{"ACME-3", "ACME-5"})
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			for _, key := range []string{"ACME-3", "ACME-5"} {
+				execFixture(t, tx, "cite "+key, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', $2, 'mentions')`,
+					createReferenceComment(t, tx, "ACME-1"), key)
+			}
+		})
+		for _, key := range []string{"ACME-3", "ACME-5"} {
+			requireBacklinkQChanged(t, database, key, nil, before[key])
+		}
+		passWhileHeld(t, database, worker, "ACME-3", "ACME-5")
+
+		if !ReleaseBacklinkIssues("ACME-3") {
+			t.Fatal("freeing ACME-3 found it held no more")
+		}
+		passWhileHeld(t, database, worker, "ACME-5")
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-3")
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-5", worker.Definition); parts[""] != before["ACME-5"] {
+			t.Errorf("ACME-5, still held, stores %v, want its first part the %d it held before the write: freeing ACME-3 freed it too", parts, before["ACME-5"])
+		}
+		if ReleaseBacklinkIssues("ACME-3") {
+			t.Error("freeing ACME-3 a second time found it held")
+		}
+
+		if !ReleaseBacklinkIssues() {
+			t.Fatal("the release found no issue held")
+		}
+		settleBacklinks(t, database, worker)
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+}
+
+// filledFillSeed is the fill's seed (newFillSeed) with a worker whose fill has ended and which has
+// settled: every issue's stored count Q.
+func filledFillSeed(t *testing.T) (*store.Store, *BacklinkWorker) {
+	t.Helper()
+	database := newFillSeed(t)
+	worker := newBacklinkWorker(t, database, "definition")
+	fillToTheEnd(t, worker)
+	settleBacklinks(t, database, worker)
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	return database, worker
+}
+
+// passWhileHeld passes worker's mark loop until it has taken every raw mark and every issue mark
+// it owes is of one of held, the issues the hold keeps it from counting, each of which must keep
+// one: a held issue is skipped and keeps its marks, and no other waits on it.
+func passWhileHeld(t *testing.T, database *store.Store, worker *BacklinkWorker, held ...string) {
+	t.Helper()
+	slices.Sort(held)
+	testwait.Eventually(t, fmt.Sprintf("the mark loop to count every issue but the held %v", held), func() bool {
 		if _, err := worker.Pass(context.Background()); err != nil {
 			t.Fatalf("a pass of the mark loop: %v", err)
 		}
-		fillRound(t, worker)
-		for _, key := range slices.Sorted(maps.Keys(fillLinks)) {
-			if _, stored := storedBacklinkParts(t, database.Pool, key, worker.Definition)[""]; !stored && key != "ACME-3" {
-				return false
-			}
-		}
-		return true
+		untaken, _ := backlinkOwed(t, database.Pool, worker.Definition)
+		return untaken == 0 && slices.Equal(issuesMarked(t, database, worker.Definition), held)
 	})
-	if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); len(parts) != 0 {
-		t.Errorf("the held ACME-3 has the stored parts %v, want none", parts)
-	}
-	var owed int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from issue_backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-3'
-	`, worker.Definition).Scan(&owed); err != nil {
-		t.Fatal(err)
-	}
-	if owed == 0 {
-		t.Error("the held ACME-3 kept no mark of the write that cited it")
-	}
-	if _, ended := fillTimes(t, database, worker.Definition); !ended.IsZero() {
-		t.Errorf("the fill ended at %s with the held ACME-3 holding no stored count", ended)
-	}
+}
 
-	if !ReleaseBacklinkIssues() {
-		t.Fatal("the release found no issue held")
+// issuesMarked is every issue definition holds an issue mark of, in key order.
+func issuesMarked(t *testing.T, database *store.Store, definition string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select distinct issue_key from issue_backlink_issue_marks where definition_id = $1 order by issue_key
+	`, definition)
+	if err != nil {
+		t.Fatalf("read the issues definition %s holds a mark of: %v", definition, err)
 	}
-	settleBacklinks(t, database, worker)
-	if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); parts[""] != baseBacklinkCount(t, database.Pool, "ACME-3", nil) {
-		t.Errorf("once released ACME-3 stores %v, want its first part Q(NULL)", parts)
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the issues definition %s holds a mark of: %v", definition, err)
 	}
-	if round := fillRound(t, worker); !round.ended {
-		t.Error("once ACME-3 was counted the fill's round did not end the fill")
-	}
-	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	return marked
 }

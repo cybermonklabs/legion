@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -933,27 +934,67 @@ func waitBacklinkCountHold(ctx context.Context, hold *BacklinkCountHold) error {
 	}
 }
 
-// The issue hold is the fill's and the mark loop's test hook a process serves from its start
-// (DISPATCH_TEST_BACKLINK_HOLD_ISSUES, under the test hooks) until DELETE
-// /api/v1/_test/backlink-hold: a set of issue keys that no count pass of the process counts, the
-// fill's and the mark loop's alike, their marks kept, so a browser case can open the page of an
-// issue the fill has not reached. A process with no hold set reads one atomic pointer per count.
+// The issue hold is the fill's, the mark loop's and the sweep's test hook, served under the test
+// hooks: a set of issue keys that no count pass of the process counts, the fill's and the mark
+// loop's alike, their marks kept, and that its sweep leaves, so a browser case can open the page
+// of an issue the fill has not reached and a check can hold one issue's count while every other
+// issue's goes on. The process's start fills it (DISPATCH_TEST_BACKLINK_HOLD_ISSUES), POST
+// /api/v1/_test/backlink-hold adds keys to it while the process runs, a key that names no issue
+// yet among them, and DELETE of that path frees the keys it names, or every key. A held issue is
+// skipped and never waited on. A process with no hold set reads one atomic pointer per count.
 var backlinkHeldIssues atomic.Pointer[map[string]bool]
 
-// HoldBacklinkIssues holds keys from being counted by this process, until ReleaseBacklinkIssues.
-// Only the process's start, under the test hooks, calls it.
+// backlinkHoldChange orders the changes of the issue hold: each stores a copy of the set it read,
+// so two calls at once must not each copy the set the other is replacing. A count reads the set
+// with no lock.
+var backlinkHoldChange sync.Mutex
+
+// HoldBacklinkIssues adds keys to this process's issue hold, beside the keys it holds already, until
+// ReleaseBacklinkIssues frees them. A key may name no issue yet.
 func HoldBacklinkIssues(keys []string) {
-	held := make(map[string]bool, len(keys))
+	backlinkHoldChange.Lock()
+	defer backlinkHoldChange.Unlock()
+	held := map[string]bool{}
+	if before := backlinkHeldIssues.Load(); before != nil {
+		maps.Copy(held, *before)
+	}
 	for _, key := range keys {
 		held[key] = true
 	}
-	backlinkHeldIssues.Store(&held)
+	storeBacklinkHold(held)
 }
 
-// ReleaseBacklinkIssues lets this process count every issue again; the fill and the mark loop
-// count the issues the hold kept at their next pass. It reports whether issues were held.
-func ReleaseBacklinkIssues() bool {
-	return backlinkHeldIssues.Swap(nil) != nil
+// ReleaseBacklinkIssues frees keys from this process's issue hold, or every key where it names
+// none; the fill and the mark loop count the issues freed at their next pass. It reports whether
+// the hold held any key it freed.
+func ReleaseBacklinkIssues(keys ...string) bool {
+	backlinkHoldChange.Lock()
+	defer backlinkHoldChange.Unlock()
+	before := backlinkHeldIssues.Load()
+	if before == nil {
+		return false
+	}
+	if len(keys) == 0 {
+		backlinkHeldIssues.Store(nil)
+		return true
+	}
+	held := maps.Clone(*before)
+	freed := false
+	for _, key := range keys {
+		freed = freed || held[key]
+		delete(held, key)
+	}
+	storeBacklinkHold(held)
+	return freed
+}
+
+// storeBacklinkHold makes held the issue hold, and an empty one no hold at all.
+func storeBacklinkHold(held map[string]bool) {
+	if len(held) == 0 {
+		backlinkHeldIssues.Store(nil)
+		return
+	}
+	backlinkHeldIssues.Store(&held)
 }
 
 // backlinkIssueHeld says the issue hold holds issue.

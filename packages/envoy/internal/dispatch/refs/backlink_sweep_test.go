@@ -208,7 +208,8 @@ func readBacklinkSweepRecord(t *testing.T, q store.Queryer, definition string) b
 }
 
 // requireTheSweepEndedLine holds the nth `sweep ended` line logs holds to swept: its start, its
-// end and its length, the end less the start, to the nanosecond.
+// end and its length, the end less the start, to the nanosecond, and the issues it compared, the
+// parts of them it compared and the issues it marked.
 func requireTheSweepEndedLine(t *testing.T, logs *logtest.Buffer, n int, swept backlinkSwept, definition string) {
 	t.Helper()
 	lines := backlinkSweepLines(t, logs, "dispatch: backlink count sweep ended")
@@ -223,6 +224,10 @@ func requireTheSweepEndedLine(t *testing.T, logs *logtest.Buffer, n int, swept b
 		time.Duration(length) != swept.ended.Sub(swept.started) || line["definition"] != definition {
 		t.Errorf("`sweep ended` line %d is %v, want definition %s, started_at %s, ended_at %s and length %s",
 			n+1, line, definition, swept.started, swept.ended, swept.ended.Sub(swept.started))
+	}
+	if line["issues"] != float64(swept.compared) || line["parts"] != float64(swept.parts) || line["marked"] != float64(swept.marked) {
+		t.Errorf("`sweep ended` line %d is %v, want issues %d, parts %d and marked %d",
+			n+1, line, swept.compared, swept.parts, swept.marked)
 	}
 	if started := backlinkSweepLines(t, logs, "dispatch: backlink count sweep started"); len(started) <= n {
 		t.Errorf("the sweeps logged %d `sweep started` lines, want one beside each `sweep ended` line", len(started))
@@ -266,8 +271,13 @@ func TestTheSweepRecordsItsLength(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first sweep: %v", err)
 	}
-	if first.compared != 5 || first.marked != 0 {
-		t.Errorf("the first sweep compared %d issues and marked %d, want the seed's 5 compared and none marked", first.compared, first.marked)
+	var stored int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_backlink_counts where definition_id = $1`, definition.ID).Scan(&stored); err != nil {
+		t.Fatalf("count the parts the definition stores: %v", err)
+	}
+	if first.compared != 5 || first.parts != stored || first.marked != 0 {
+		t.Errorf("the first sweep compared %d issues and %d parts of them and marked %d, want the seed's 5 compared, the %d parts their settled counts store, and none marked",
+			first.compared, first.parts, first.marked, stored)
 	}
 	record := readBacklinkSweepRecord(t, database.Pool, definition.ID)
 	if !first.started.After(interrupted.firstStarted) || !first.ended.After(first.started) ||

@@ -388,6 +388,8 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued":         {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 	"GET /api/v1/_test/backlink-subscribe-hold": {target: "/api/v1/_test/backlink-subscribe-hold?issue=$issue", fromMemory: testHookRead},
+	"GET /api/v1/_test/backlink-owed": {target: "/api/v1/_test/backlink-owed?issue=$issue",
+		statement: statementOf(`\bissue_backlink_owes_issue\(`)},
 	"GET /api/v1/github/_test/authority": {
 		target:    "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets",
 		statement: statementOf(`\bfrom\s+github_repository_generations\s+where\s+repository\b`),

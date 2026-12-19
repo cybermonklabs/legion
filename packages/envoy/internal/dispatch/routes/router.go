@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -220,6 +221,9 @@ type AppContextOptions struct {
 	// BacklinkCounts is the process's definition of the issue's backlink count kept in the
 	// background, which cmd/dispatch builds and registers. See api.DepsInput.
 	BacklinkCounts *refs.BacklinkIdentity
+	// BacklinkSweepLeases is the lease pool of that count's daily sweep, which cmd/dispatch
+	// reserves for refs.RunBacklinkSweep. See api.DepsInput.
+	BacklinkSweepLeases duty.Leases
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
@@ -383,6 +387,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		BacklinkCounts:           opts.BacklinkCounts,
+		BacklinkSweepLeases:      opts.BacklinkSweepLeases,
 		MergeWindowRepos:         opts.MergeWindowRepos,
 		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
 		ConflictWorker:           opts.ConflictWorker,
