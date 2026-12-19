@@ -207,7 +207,8 @@ func (c *Cache) KeepRecorded(login string, read Read) {
 }
 
 // Token is the answer kept for the personal token whose SHA-256 is hash, and false when no entry
-// stands. The answer's Scopes are shared with the entry: a caller must not write to them.
+// stands. The answer's Scopes and Projects are shared with the entry: a caller must not write to
+// them.
 func (c *Cache) Token(hash [sha256.Size]byte) (KeptToken, bool) {
 	if c == nil {
 		return KeptToken{}, false
@@ -233,7 +234,7 @@ func (c *Cache) KeepToken(hash [sha256.Size]byte, token KeptToken, read Read, st
 // once for every caller that misses on the token while it runs (join), or the entry a read that
 // ended just before it kept. lookUp keeps its own answer from the Read it is handed (KeepToken);
 // its found is false for a token no table holds, of which it keeps nothing. The answer is every
-// joined caller's, and its Scopes are the entry's: a caller must not write to them.
+// joined caller's, and its Scopes and Projects are the entry's: a caller must not write to them.
 func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
 	lookUp func(context.Context, [sha256.Size]byte, Read) (KeptToken, bool, error),
 ) (KeptToken, bool, error) {
