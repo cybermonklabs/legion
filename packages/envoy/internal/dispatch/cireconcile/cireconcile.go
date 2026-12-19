@@ -268,6 +268,7 @@ type Reconciler struct {
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
+	// one whose read a rate limit on its installation or one of its windows stopped (headHeld),
 	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
 	// beside the older listener, one it stamped, which its round reads again in turn (waits.go).
 	// markedAt is the newest time a
