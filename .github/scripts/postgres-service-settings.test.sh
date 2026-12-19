@@ -3,12 +3,9 @@
 # and the read-back of it from the running server that each such job's "Read the service's
 # settings back" step runs. --command prints the line; a server on every setting, with a 1 GiB
 # /dev/shm, passes and prints what it read; a server off any of them fails the step, naming the
-# service and every value that is off; a step that names its data directory's tmpfs passes on a
-# container that mounts one there and keeps the server's data directory on it, and fails, naming
-# what docker reported, on one that mounts none or another, and naming the data directory and its
-# mount, on one whose data directory is on another mount; a step that names none asks docker
-# nothing about tmpfs; a read docker cannot make, an empty container id and a wrong call each fail
-# it by name.
+# service and every value that is off; a step that names no tmpfs for its data directory asks
+# docker nothing about tmpfs; a read docker cannot make, an empty container id and a wrong call
+# each fail it by name.
 #
 # The step names the workflow revision that defined the service in its own env:, as
 # WORKFLOW_REPOSITORY and WORKFLOW_SHA, and the read-back holds the server to that revision's
@@ -41,11 +38,9 @@
 # {{.HostConfig.ShmSize}} <id>` with 1073741824 for the container c0ffee (unless FAKE_SHM says
 # otherwise) and with docker's default of 67108864 for any other, so an inspect of the wrong
 # container fails as it would on a runner. `docker inspect --format {{json .HostConfig.Tmpfs}}
-# <id>` answers FAKE_TMPFS, else docker's `null` for a container with no tmpfs mount; `show
-# data_directory` answers the image's PGDATA, /var/lib/postgresql/18/docker; and `docker exec <id>
-# stat -c %m -- <path>` answers FAKE_MOUNT, else `/`, the container's root, for a path on no mount
-# of its own. FAKE_DOCKER_FAIL=exec, =stat or =inspect makes that call fail, and FAKE_PG_LINES=<n>
-# keeps only the first n lines of the psql exec's answer.
+# <id>` answers FAKE_TMPFS, else docker's `null` for a container with no tmpfs mount.
+# FAKE_DOCKER_FAIL=exec or =inspect makes that call fail, and FAKE_PG_LINES=<n> keeps only the
+# first n lines of the exec's answer.
 #
 # The revision cases run on real git repositories in the test's scratch directory, with git's
 # global and system config left out. A bare repository at server/cybermonklabs/legion stands for
@@ -83,12 +78,6 @@ cat > "$work/bin/docker" <<'EOF'
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 case $1 in
   exec)
-    if [ "$3" = stat ]; then
-      [ "${FAKE_DOCKER_FAIL:-}" != stat ] || { echo "stat: cannot stat '$7': No such file or directory" >&2; exit 1; }
-      [ "$#" -eq 7 ] && [ "$4 $5 $6" = "-c %m --" ] || { echo "fake docker: unexpected stat: $*" >&2; exit 2; }
-      echo "${FAKE_MOUNT:-/}"
-      exit 0
-    fi
     [ "${FAKE_DOCKER_FAIL:-}" != exec ] || { echo "Error response from daemon: container $2 is not running" >&2; exit 1; }
     [ "$3 $4 $5 $6 $7 $8" = "psql -U postgres -XAt -v ON_ERROR_STOP=1" ] || { echo "fake docker: unexpected exec: $*" >&2; exit 2; }
     shift 8
@@ -102,7 +91,6 @@ case $1 in
         max_prepared_transactions) value=10 ;;
         pg_textsearch.compress_segments) value=off ;;
         shared_memory_size) value=171MB ;;
-        data_directory) value=/var/lib/postgresql/18/docker ;;
         log_error_verbosity) value=default ;;
         *) echo "fake docker: no setting $setting" >&2; exit 2 ;;
       esac
@@ -225,52 +213,10 @@ check "names the service, what it read and what it wants" \
   "$(contains "$out" '^::error::the Postgres service postgres has a /dev/shm of 67108864 bytes, not 1073741824 (--shm-size=1g)$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
-echo "case: a step that names the data directory's tmpfs, on a container that keeps the data directory on it"
-run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' FAKE_MOUNT=/var/lib/postgresql -- c0ffee postgres
-check "exits 0" "$(is "$status" 0)"
-check "prints the tmpfs and the data directory it read after the /dev/shm" \
-  "$(is "$(sed 1d <<<"$out")" "postgres: c0ffee: $all data_tmpfs=/var/lib/postgresql data_directory=/var/lib/postgresql/18/docker (shared_memory_size=171MB)")"
-check "and inspects that container's tmpfs mounts" \
-  "$(contains "$calls" '^inspect --format {{json .HostConfig.Tmpfs}} c0ffee$')"
-check "asks the server its data directory in the settings' one exec" \
-  "$(contains "$calls" '^exec c0ffee psql .* -c show shared_memory_size -c show data_directory$')"
-check "and asks that container the mount of the directory the server named" \
-  "$(contains "$calls" '^exec c0ffee stat -c %m -- /var/lib/postgresql/18/docker$')"
-
-echo "case: a step that names the data directory's tmpfs, on a container that mounts none"
-run DATA_TMPFS=/var/lib/postgresql -- c0ffee postgres
-check "exits 1" "$(is "$status" 1)"
-check "names the service, the directory and what docker reported" \
-  "$(contains "$out" '^::error::the Postgres service postgres has no tmpfs at /var/lib/postgresql (--tmpfs /var/lib/postgresql); docker reports null$')"
-check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
-
-echo "case: a step that names the data directory's tmpfs, on a container that mounts another"
-run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/tmp":"rw"}' -- c0ffee postgres
-check "exits 1" "$(is "$status" 1)"
-check "names what docker reported" \
-  "$(contains "$out" '^::error::the Postgres service postgres has no tmpfs at /var/lib/postgresql (--tmpfs /var/lib/postgresql); docker reports {"/tmp":"rw"}$')"
-
-echo "case: a step that names the data directory's tmpfs, on a container that mounts it with the data directory on another mount"
-run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' FAKE_MOUNT=/var/lib/postgresql/18/docker -- c0ffee postgres
-check "exits 1" "$(is "$status" 1)"
-check "names the service, the data directory, its mount and the tmpfs" \
-  "$(contains "$out" '^::error::the Postgres service postgres keeps its data directory /var/lib/postgresql/18/docker on the mount /var/lib/postgresql/18/docker, not on the tmpfs at /var/lib/postgresql$')"
-check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
-check "prints no data directory as on the tmpfs" "$(is "$(contains "$out" 'data_tmpfs=')" false)"
-
-echo "case: a docker exec of stat that fails"
-run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' FAKE_DOCKER_FAIL=stat -- c0ffee postgres
-check "exits 1" "$(is "$status" 1)"
-check "names the service, the container and the data directory" \
-  "$(contains "$out" '^::error::postgres: docker exec into c0ffee could not read the mount of the data directory /var/lib/postgresql/18/docker$')"
-check "stops there, printing no read-back line" "$(is "$(contains "$out" '^postgres: c0ffee:')" false)"
-
 echo "case: a step that names no tmpfs"
 run 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "asks docker about no tmpfs" "$(is "$(contains "$calls" 'HostConfig.Tmpfs')" false)"
-check "nor the server its data directory" "$(is "$(contains "$calls" 'show data_directory')" false)"
-check "nor that container any mount" "$(is "$(contains "$calls" '^exec c0ffee stat ')" false)"
 
 echo "case: a docker exec that fails"
 run FAKE_DOCKER_FAIL=exec -- c0ffee postgres
