@@ -73,7 +73,7 @@ func TestASearchByMeaningGetsNoTransactionTimeoutUnderALoginDefault(t *testing.T
 			answered <- recorder
 		}()
 		awaitLockWaiters(t, raw, 1)
-		time.Sleep(hold)
+		testwait.Span(t, hold, "the embeddings table is held this long, past the login's 1 s transaction_timeout, the stimulus the search's own timeout is measured against; nothing of the search shows the hold has lasted it")
 		release()
 		return testwait.Receive(t, "the search by meaning to answer", answered)
 	}

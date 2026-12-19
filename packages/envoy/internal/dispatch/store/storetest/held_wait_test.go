@@ -145,12 +145,10 @@ func TestAnotherBackendsWriteUnderTheKeyIsNoProofOfTheCall(t *testing.T) {
 			if err := tx.Commit(held); err != nil {
 				return err
 			}
-			for {
-				if stranger, _ := witness.stranger(pid); stranger != 0 {
-					return nil
-				}
-				time.Sleep(LockTransactionInterval)
-			}
+			return testwait.InHelper(t.Name(), "the witness to see the stranger's write under the key", func() bool {
+				stranger, _ := witness.stranger(pid)
+				return stranger != 0
+			})
 		}()
 	}()
 	if answer, early := WaitForQueuedBehind(t, holder, pid, answered); early {

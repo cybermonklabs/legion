@@ -447,6 +447,9 @@ func TestAWriteCutAfterItWasSentIsNotRunAgain(t *testing.T) {
 	}
 }
 
+// poolPingIdleWhy is the reason a test waits for a pooled connection to sit idle.
+const poolPingIdleWhy = "pgxpool pings a connection it hands out only once it has been idle past a second (its default ShouldPing), which only the clock measures"
+
 // A pooled connection whose backend was terminated is replaced at the next acquire after it has
 // been idle past a second: the ping before the hand-out fails, and the acquire answers a
 // connection to another backend within the ping's bound, on which a statement runs.
@@ -462,7 +465,7 @@ func TestAPooledConnectionWhoseBackendWasTerminatedIsReplacedAtTheNextAcquire(t 
 	terminated := conn.Conn().PgConn().PID()
 	conn.Release()
 	terminateBackend(t, admin, terminated)
-	time.Sleep(1100 * time.Millisecond)
+	testwait.Span(t, 1100*time.Millisecond, poolPingIdleWhy)
 	start := time.Now()
 	conn, err = store.Pool.Acquire(ctx)
 	elapsed := time.Since(start)
@@ -490,7 +493,7 @@ func TestAnAcquireGivesUpOnASilentConnectionAtThePingBound(t *testing.T) {
 	silent := conn.Conn().PgConn().PID()
 	conn.Release()
 	relay.freeze()
-	time.Sleep(1100 * time.Millisecond)
+	testwait.Span(t, 1100*time.Millisecond, poolPingIdleWhy)
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	start := time.Now()
@@ -588,8 +591,9 @@ func TestOpenRefusesAConnectionStringThatSetsThePingBound(t *testing.T) {
 // 400 ms, so the third run again fails 40 ms before the bound and the fourth wait, 800 ms, would
 // pass it.
 func TestWorkAFailoverCutsAtEveryRunIsGivenUpWithinItsBound(t *testing.T) {
-	// Not parallel: it replaces the package variable failoverRetryWaits, and each run's 40 ms, which the test sleeps, must not outgrow the reserve the pool measured of the runs before it, which a loaded host's late wake could.
+	// Not parallel: it replaces the package variable failoverRetryWaits, and each run's 40 ms, which the test waits out, must not outgrow the reserve the pool measured of the runs before it, which a loaded host's late wake could.
 	const run = 40 * time.Millisecond
+	const failoverRunWhy = "the span stands for a run's 40 ms of work, which the pool measures to keep its reserve, and only the clock measures it"
 	scheduled := failoverRetryWaits
 	t.Cleanup(func() { failoverRetryWaits = scheduled })
 	failoverRetryWaits = retry.Backoff{Base: scheduled.Base, Cap: scheduled.Cap}
@@ -599,9 +603,9 @@ func TestWorkAFailoverCutsAtEveryRunIsGivenUpWithinItsBound(t *testing.T) {
 	bound, _ := ctx.Deadline()
 	work := rerun{ctx: ctx, logger: slog.New(slog.NewJSONHandler(logs, nil)), work: workQueryRow, access: accessReads}
 	cut := fmt.Errorf("receive: %w", io.ErrUnexpectedEOF)
-	time.Sleep(run)
+	testwait.Span(t, run, failoverRunWhy)
 	for work.again(cut) {
-		time.Sleep(run)
+		testwait.Span(t, run, failoverRunWhy)
 	}
 	if past := time.Since(bound); past >= 0 {
 		t.Errorf("the pool gave up the work %v past its bound", past)

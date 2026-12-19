@@ -226,7 +226,7 @@ func TestAMeaningVectorIndexBuildOpenPast5sLogsNoLongTransactionAndEndsValid(t *
 		return pid, true
 	})
 	const held = 6 * time.Second
-	time.Sleep(held - buildStatementAge(t, store, pid))
+	testwait.Span(t, held-buildStatementAge(t, store, pid), "the test's snapshot keeps the build waiting until its statement has run this long, past the transaction log's bound, the stimulus the log is read against; nothing of the build shows the wait has lasted it")
 	if age := buildStatementAge(t, store, pid); age <= longtx.After {
 		t.Fatalf("the build's statement has run %v when the test ends its snapshot; want past %v", age, longtx.After)
 	}
