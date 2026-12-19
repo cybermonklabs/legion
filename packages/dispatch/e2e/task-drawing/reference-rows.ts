@@ -30,6 +30,7 @@ import {
 } from "./rows";
 import {
   expectBoxAndBlock,
+  expectCommentsShown,
   formOf,
   markerAbsence,
   RowEvidence,
@@ -71,6 +72,7 @@ export async function askRow(
       const drawn = await read(head, ask);
       const referred = await read(reference, ask);
       if (!isForm(ask.fixture)) {
+        expectCommentsShown(drawn.text, ask.fixture, `${name} on the head`);
         expect(
           drawn.text,
           `${name}: the negative shape draws as the reference, which takes nothing out of it`

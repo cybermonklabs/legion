@@ -67,6 +67,8 @@ import { askRow, type SearchCases, searchRow } from "./task-drawing/reference-ro
 import {
   askFixtures,
   type Carried,
+  commentsShown,
+  exactComments,
   expectConsumed,
   isForm,
   ORIGIN_QUERY,
@@ -82,6 +84,7 @@ import {
 } from "./task-drawing/rows";
 import {
   attachRowEvidence,
+  expectCommentsShown,
   formOf,
   markerAbsence,
   RowEvidence,
@@ -425,6 +428,7 @@ test("task drawing/inline-fragment against the reference: the hover card draws t
         expect(markerAbsence(drawn, formOf(target.fixture)), `${name} on the head`).toEqual([]);
         expect(drawn, `${name}: the head draws what it draws of the reference`).toBe(referred);
       } else {
+        expectCommentsShown(drawn, target.fixture, `${name} on the head`);
         expect(
           drawn,
           `${name}: the negative shape draws as the reference, which takes nothing out of it`
@@ -468,11 +472,17 @@ test("task drawing/headline against the reference: the picker's ask row projects
         );
       const drawn = await label(head);
       const hit = await searchHit(answers, "ask", id);
+      const eligible = originCase(name).eligible;
       expect(
         hit.snippet_tree_task_comments ?? [],
         `${name}: the response's eligible ordinals`
-      ).toEqual(originCase(name).eligible);
-      carried.push({ label: name, tree: hit.snippet_tree as DocumentJSON });
+      ).toEqual(eligible);
+      const tree = hit.snippet_tree as DocumentJSON;
+      carried.push({ label: name, tree });
+      expect(
+        commentsShown(drawn),
+        `${name}: the projected words leave out exactly the eligible comments`
+      ).toBe(exactComments(tree) - eligible.length);
       const referred = await label(await builds.reference.newPage());
       if (name !== "ask-question") {
         expect(
