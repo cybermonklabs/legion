@@ -54,6 +54,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
 
+- No restart, and no clean-up of a retired predecessor, deletes a session consumer while the server reports a pull request waiting on it, except a fixed-mode consumer past the stream's end, which only the holder of that consumer's repair claim deletes, and the fresh mode's past-end replace, which deletes only the predecessor's name.
+  A step that gives messages back after a lost pull fences the consumer when a request waits, and RESETs it when messages await an ack, which gives back a delivery the consumer selected before the pause (`internal/bus`, `SessionConsumers.Fence`).
+
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
 

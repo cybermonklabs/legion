@@ -262,7 +262,8 @@ type sessionDelivery struct {
 	registrationCallBudget time.Duration
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
-	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
+	// resets the consumer when a message awaits an ack and deletes it and creates it again only past
+	// the stream's end, and the one delete
 	// a reaped session's record, a deregistration, the sweep or the retry of a failed delete by
 	// name asks for, which reads the bucket
 	// under the lock, removes the consumer only where it holds no record of the session, and
@@ -282,10 +283,11 @@ type sessionDelivery struct {
 	// which is read before the lock is taken (registerSession, api.go): a pass whose plan predates
 	// another registration's write stores a row that is not the plan it filtered on, and that pass
 	// plans and filters again, so the filter of the pass that answers is the row it wrote. A create
-	// landing between that delete and create would start the consumer at that registration's own
-	// position - its resume point, or else what the stream holds for the session - rather than at
-	// the floor the restart read. Under the lock a restart that read the floor and failed after its
-	// delete or create leaves that floor pending, and the next call that finds the consumer missing,
+	// landing between a past-end repair's delete and create would start the consumer at that
+	// registration's own position - its resume point, or else what the stream holds for the session
+	// - rather than at the floor the restart read. Under the lock a repair that read the floor and
+	// failed after its delete or create leaves that floor pending, and the next call that finds
+	// the consumer missing,
 	// a registration's create or the relay's retry, creates it there
 	// (bus.SessionConsumers.RestartAtFloor), so in this process no restart loses the session's
 	// position. A registration's hold runs on past its consumer call, until the session's entry
@@ -393,12 +395,13 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// (bus.SessionConsumers.SetNarrowed): a topic of the row the filter now leaves out, which an
 	// earlier build's filter carried or a later registration turned into the fifth kind. Those
 	// messages were counted for the session at their publish, so the loss is named here, at every
-	// change that makes it (leftOutByNarrowing), a restart's once its delete landed and before its
-	// create, and in the fresh naming mode once its fresh replacement is published: the dropped
+	// change that makes it (leftOutByNarrowing), a restart's update once its RESET landed, a
+	// past-end repair's once its delete landed and before its create, and in the fresh naming mode
+	// a past-end repair's once its fresh replacement is published: the dropped
 	// subjects (topics), the messages on each (pending_by_topic), and their sum
 	// (pending_passed_over). Each count is read on its subject just before the change, an
 	// observation that a message stored on the subject or delivered from it between the read and
-	// the change makes differ from the real loss by one. A restart whose delete went unanswered
+	// the change makes differ from the real loss by one. A repair whose delete went unanswered
 	// and whose read back of the consumer failed too reports the loss with delete_confirmed false:
 	// the delete may or may not have made it. A create where no consumer stands counts nothing,
 	// since nothing records the filter of the one it replaces (SetNarrowed states the bound).

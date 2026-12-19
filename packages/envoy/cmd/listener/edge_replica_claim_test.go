@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,7 +50,7 @@ func edgeProcessCall(t *testing.T, caller *ciphertokentest.Caller, edge *listene
 // project is refused and moves nothing.
 func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := shortPullListenerBinary(t)
 	uri := testnats.URL(t)
 	shared := startListenerProcess(t, binary, uri, "replica-claim-shared")
 	shared.waitHealthy(t)
@@ -140,7 +139,9 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 	rig := newEdgeRigServing(t, []string{"PRIV"})
 	const sessionID, role = "ses_claim_resume", "legion-priv-priv-31-tester"
 	const held = "edge relay holds the session's messages in its consumer until the session registers or claims a role through this listener"
-	const stopped = "session relay stopped"
+	// The whole hand-over line is written only once the run's detach has taken its pull's
+	// subscription away, so no delivery can still reach that pull after it.
+	stopped, _ := relayHandOverLines(relayCancelBindingLost)
 	token := rig.personToken(sessionID, "PRIV")
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the session's registration")
@@ -159,7 +160,7 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 
 	rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 	rig.relays.setOwned(false)
-	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })
+	testwait.Eventually(t, "the session's relay to stop, giving back what it held", func() bool { return count("INFO", stopped) > 0 })
 	rig.relays.setOwned(true)
 	testwait.Eventually(t, "the session's relay to end for want of an admission", func() bool { return count("INFO", held) > 0 })
 
