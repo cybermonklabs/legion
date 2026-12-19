@@ -9,7 +9,7 @@ import {
   type UnloadRow,
 } from "@legion/proof-editor/unload-fallback";
 
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, settle } from "../../__tests__/fake-clock";
 import { type HeldSession, heldSession } from "../../__tests__/held-session";
 import { reloadAfterSave } from "./save-before-reload";
 
@@ -38,7 +38,9 @@ test("reloadAfterSave reloads only once the save of every open document has sett
     const reloading = reloadAfterSave();
     expect({ first: first.asked(), second: second.asked() }).toEqual({ first: 1, second: 1 });
     first.answer({ unsaved: [] });
-    await Promise.resolve();
+    // Every promise step a reload behind one answered save would take, so a reload that waited
+    // for any one save rather than every save has run by the check.
+    await settle();
     expect(reload, "one document's save is still out").not.toHaveBeenCalled();
 
     // A refused row stays shown as not saved; the reload goes ahead.
@@ -74,7 +76,9 @@ test("reloadAfterSave reloads at the bound when the store never answers, and the
   try {
     const reloading = reloadAfterSave();
     jest.advanceTimersByTime(4_999);
-    await Promise.resolve();
+    // Every promise step a reload behind a bound that has passed would take, so a shorter bound has
+    // reloaded by the check.
+    await settle();
     expect(reload, "the reload waits while the bound runs").not.toHaveBeenCalled();
 
     jest.advanceTimersByTime(1);
