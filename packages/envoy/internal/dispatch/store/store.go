@@ -46,6 +46,11 @@ type Store struct {
 	// returns, so this is the one place the session that applied the statement can be asked
 	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
+	// beforeBaseline runs once a run's preparation read the version table empty and planned a
+	// baseline, before the runner takes the migration key to read the table again and run it
+	// (executeBaselineWith), and its error fails the run. Only a test sets it, to hold a boot there
+	// while another records a version. Nil, as Open leaves it, runs nothing.
+	beforeBaseline func(ctx context.Context) error
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
@@ -358,6 +363,23 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 	return s.migrate(ctx, set)
 }
 
+// MigrateSetWithAppliedTexts is MigrateSet with the applied-text checksums the source runner
+// records, by version. The baseline proof supplies them from that runner's pinned build, rather
+// than applying this build's earlier-text policy to historical files. Each checksum must be the
+// retained file's own or one it names in a replaces line; a refused map touches no database.
+func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
+	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
+		migrations, err := pgmigrate.LoadBuilt(set, "migrations")
+		if err != nil {
+			return nil, err
+		}
+		if err := pgmigrate.RecordEarlierTexts(migrations, pgmigrate.EarlierTexts{Versions: applied}); err != nil {
+			return nil, err
+		}
+		return migrations, nil
+	}, math.MaxInt)
+}
+
 // Migrations is the embedded directory Migrate applies, its files under migrations/, for a test
 // that builds such a set from it (MigrateSet).
 func Migrations() fs.FS {
@@ -407,16 +429,18 @@ func MigrationText(version int) (string, error) {
 	return string(text), nil
 }
 
-// MigrationCount is how many forward migrations the embedded set holds, read as Migrate reads them
-// (pgmigrate.LoadBuilt): the count a cold migration of an empty database applies. The command that
-// times that migration (cmd/coldmigration) prints it beside the time from here rather than from a
-// second copy of the set.
+// MigrationCount is how many migrations a cold migration of an empty database applies: the length
+// of the run pgmigrate.PlanRun plans for an empty version table over the whole embedded set, read
+// as Migrate reads it (embeddedMigrations), which counts the newest baseline as one and each file
+// it does not cover, or every file where the set holds no baseline. The command that times that
+// migration (cmd/coldmigration) prints it beside the time from here rather than from a second copy
+// of the set.
 func MigrationCount() (int, error) {
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	migrations, err := embeddedMigrations()
 	if err != nil {
 		return 0, fmt.Errorf("migrations refused: %w", err)
 	}
-	return len(migrations), nil
+	return pgmigrate.PlanRun(migrations, nil, math.MaxInt).Len(), nil
 }
 
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
@@ -495,6 +519,14 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 // migrateSet applies the set load answers through version, or the whole set where version is
 // math.MaxInt. It refuses a store without a pool before it calls load, whatever the set, and a set
 // load refuses before it touches the database.
+//
+// What it applies is pgmigrate.PlanRun's plan over the versions the preparation read as recorded.
+// Where that plan starts from a baseline, the preparation's read is only a candidate: another boot
+// can record a version once the preparation's transaction has ended, so executeBaselineWith reads
+// the table again under the migration key before it runs the baseline, and runs it only where the
+// table is still empty. Then the runner prepares and plans again, whatever that answered: a table
+// that records a version, the baseline's records or another boot's, plans no baseline, and every
+// step after it goes as the steps of a database that ran any migration go.
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
@@ -511,25 +543,62 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if err != nil {
 		return err
 	}
-	for _, migration := range migrations {
-		if migration.Version > version {
-			break
+	plan := pgmigrate.PlanRun(migrations, recorded, version)
+	for plan.Baseline != nil {
+		if s.beforeBaseline != nil {
+			if err := s.beforeBaseline(ctx); err != nil {
+				return err
+			}
 		}
-		// The prepare read these as recorded under the key, in the transaction that judged every
-		// row of the table against this whole set, so this runner applies them no second time and
-		// would otherwise only recheck each one (applyMigrationOnce and
-		// applyNonTransactionalMigration, pgmigrate.RecheckRecorded). Each migration it did not
-		// read as recorded still goes through applyMigrationWith, which judges the table again
-		// under the key before it applies anything, so a version another runner recorded in between
-		// is still found there.
-		if recorded[migration.Version] {
-			continue
+		if err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline); err != nil {
+			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
+		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
+			return err
+		}
+		plan = pgmigrate.PlanRun(migrations, recorded, version)
+	}
+	// The prepare read every version the plan leaves out as recorded under the key, in the
+	// transaction that judged every row of the table against this whole set, so this runner applies
+	// them no second time and would otherwise only recheck each one (applyMigrationOnce and
+	// applyNonTransactionalMigration, pgmigrate.RecheckRecorded). Each step still goes through
+	// applyMigrationWith, which judges the table again under the key before it applies anything, so
+	// a version another runner recorded in between is still found there.
+	for _, migration := range plan.Steps {
 		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
 	return nil
+}
+
+// executeBaselineWith runs baseline, the plan's for a version table the preparation read empty,
+// in one transaction under the migration key (inMigrationLockTx), tried again on a lock timeout as
+// a migration is (applyMigrationWith): it pins the transaction, reads whether schema_migrations
+// records any version, and, where it records none, runs the baseline's statements
+// (pgmigrate.Locking.ExecBaseline) and records every file it covers, each older baseline and itself
+// (pgmigrate.RecordBaseline), so its statements and every record commit or roll back together. A
+// table that records a version, which another boot wrote after this one's preparation, writes
+// nothing here: the caller plans again. The read under the key decides, never the preparation's.
+func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) error {
+	return locking.RetryLockTimeouts(ctx, baseline.Name, func(ctx context.Context) error {
+		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if err := locking.Pin(ctx, tx); err != nil {
+				return fmt.Errorf("pin the runner's settings: %w", err)
+			}
+			var recordsAny bool
+			if err := tx.QueryRow(ctx, "select exists (select from schema_migrations)", pgx.QueryExecModeExec).Scan(&recordsAny); err != nil {
+				return fmt.Errorf("check that schema_migrations records no version: %w", err)
+			}
+			if recordsAny {
+				return nil
+			}
+			if err := locking.ExecBaseline(ctx, tx, baseline, s.Pool.Config().BeforeConnect); err != nil {
+				return executeError{err}
+			}
+			return pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline)
+		})
+	})
 }
 
 // migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
@@ -916,6 +985,20 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		fixes = recorded
 		if applied {
 			return nil
+		}
+		// A baseline here is a step of a table that records a version: its statements never run
+		// (pgmigrate.PlanRun), and it is recorded once every file it covers is. Each of those is
+		// below it and was a step before it in this run, or recorded before the run, so a missing
+		// one is a row deleted while the run went, which leaves the baseline unrecorded.
+		if migration.Baseline != nil {
+			missing, err := pgmigrate.UnrecordedCovers(ctx, tx, versionTable, migration)
+			if err != nil {
+				return err
+			}
+			if len(missing) > 0 {
+				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next boot applies them and records it", migration.Name, versionTable, missing)
+			}
+			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
