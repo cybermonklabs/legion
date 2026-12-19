@@ -279,6 +279,50 @@ test("a deep link to an old unanchored comment scrolls its Conversation turn int
   }
 });
 
+// The turn list is a column flexbox that the Conversation gives a definite height, which its cards'
+// own heights can overrun by a fraction of a pixel. A card that may shrink is then one the browser
+// measures for its smallest height at every layout that changes it: for the open thread, with a
+// reply being typed in its box, a layout of the whole thread at each keystroke. So, read in the
+// browser under the built stylesheet, no card of the list may shrink.
+test("no card of the Conversation's turn list may shrink, the open thread with its reply box among them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Cards that keep their height" });
+  const root = await createComment(issue.key, { body: "Root of the open thread" }, agent);
+  await createComment(issue.key, { body: "A reply in the open thread", reply_to: root.id }, bob);
+  await createComment(issue.key, { body: "A comment of its own" }, agent);
+  await createMessage(issue.key, { body: "A message of its own" }, agent);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/comments/${root.id}`);
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    const open = turns.locator('li[aria-current="true"]');
+    await expect(open).toContainText("A reply in the open thread");
+    await expect(open.getByRole("textbox", { name: "Reply" })).toBeVisible();
+    const read = await turns.evaluate((list) => ({
+      cards: [...list.children].map((card) => ({
+        open: card.getAttribute("aria-current") === "true",
+        shrink: getComputedStyle(card).flexShrink,
+        turn: card.getAttribute("data-turn") ?? card.tagName,
+      })),
+      layout: [getComputedStyle(list).display, getComputedStyle(list).flexDirection],
+    }));
+    expect(read.layout).toEqual(["flex", "column"]);
+    expect(read.cards.filter((card) => card.open)).toHaveLength(1);
+    expectNoneOf(read.cards, {
+      amongAtLeast: 3,
+      are: (card) => card.shrink !== "0",
+      matched: "cards the list may shrink",
+      measured: "cards of the turn list, by their computed flex-shrink",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn", async ({
   browser,
 }) => {
