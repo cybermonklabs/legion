@@ -98,7 +98,6 @@ go_binary(
 go_binary(
     name = "cipherd_twobuild",
     embed = [":cipherd_lib"],
-    gotags = ["twobuild"],
     visibility = [
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
