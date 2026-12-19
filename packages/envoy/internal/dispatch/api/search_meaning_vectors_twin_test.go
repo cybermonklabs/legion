@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -49,6 +51,47 @@ func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader mod
 	arguments := append(presentMeaningArguments(t, ctx, database, parameters, queryVector(), w.embedder.Identity()), reach.arguments()...)
 	return readStatementAnswer(t, ctx, database, statement, arguments,
 		append(searchScanSettings(searchMeaningScan, searchStatementBound), forcedWalkSettings...))
+}
+
+// twinPlan answers the executed plan of the vector forms of a search of every project as twinRead
+// runs it - reader's viewer, walked walked, the comments of no project read, under the meaning
+// scan's and the forced walk's settings - with rewrite applied to the statement where it is not nil.
+func twinPlan(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, walked []string, rewrite func(string) string) string {
+	t.Helper()
+	ctx := context.Background()
+	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: reader}
+	statement := parameters.kinds.statements().vectors.meaningEvery
+	if rewrite != nil {
+		statement = rewrite(statement)
+	}
+	reach := meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked}, noProject: true}
+	arguments := append(presentMeaningArguments(t, ctx, database, parameters, queryVector(), w.embedder.Identity()), reach.arguments()...)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range append(searchScanSettings(searchMeaningScan, searchStatementBound), forcedWalkSettings...) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := tx.Query(ctx, "explain (analyze, costs off, timing off) "+statement, arguments...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(plan, "\n")
 }
 
 // twinCopies is every live copy of the partitions of projects, by kind, id and vector, in order.
@@ -236,6 +279,25 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			}
 			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and a.project_key is null", 1)
 		}
+		// The read of the comments of no project is exact: it walks no graph of every project's
+		// vectors (embeddings_cosine; the issue, ask and message arms walk their own kinds' graphs,
+		// embeddings_cosine_<kind>). Its control orders the read by the bare distance, which the
+		// planner serves with embeddings_cosine under the walk's settings, an approximate walk that
+		// left out planted windows and made this control's outcome turn on the walk.
+		const shared = "using embeddings_cosine on embeddings"
+		if plan := twinPlan(t, w.database, w, reader, walked, nil); strings.Contains(plan, shared) {
+			t.Errorf("the no-project read walks embeddings_cosine, the graph of every project's vectors:\n%s", plan)
+		}
+		exactOrder := "order by (e.embedding <=> $9::vector) + 0\n   " + searchWindowLimit
+		bare := func(statement string) string {
+			if count := strings.Count(statement, exactOrder); count != 1 {
+				t.Fatalf("control: the statement holds the no-project read's exact order %d times, want 1", count)
+			}
+			return strings.Replace(statement, exactOrder, "order by e.embedding <=> $9::vector\n   "+searchWindowLimit, 1)
+		}
+		if plan := twinPlan(t, w.database, w, reader, walked, bare); !strings.Contains(plan, shared) {
+			t.Errorf("control: ordered by the bare distance the no-project read walks no embeddings_cosine, so the plan check reads nothing:\n%s", plan)
+		}
 		late := twinRead(t, w.database, w, reader, "", walked, true, drop)
 		var reachable int
 		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from embeddings e
@@ -254,7 +316,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		}
 		late.items = slices.DeleteFunc(late.items, func(item string) bool { return item == "comment/"+hidden })
 		if slices.Contains(late.items, "comment/"+w.comment) {
-			t.Errorf("control: with the reader's tests after the limit the reader still read the readable comment %s among %v; the hidden windows did not take the read's places; rows:\n%s", w.comment, late.items, strings.Join(late.rows, "\n"))
+			t.Errorf("control: with the reader's tests after the limit the reader still read the readable comment %s among %v; the hidden windows did not take the read's places", w.comment, late.items)
 		}
 	})
 }

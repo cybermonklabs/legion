@@ -137,7 +137,11 @@ type meaningVectorArmKind struct {
 // meaningVectorNoProjectRead is a kind's exact read of its windows of no project, from embeddings
 // e, whose label (project_key) is null: reads joins the window's owner from e, and where holds
 // every test the owner must pass, its owner rule for a row of no project among them, so that a row
-// the reader may not read takes no place in the read's limit.
+// the reader may not read takes no place in the read's limit. The read orders by the distance plus
+// 0, an expression no index serves: ordered by the bare distance, the planner served it with
+// embeddings_cosine, the HNSW graph of every project's vectors, an approximate walk that returned
+// 997 of 1,001 windows on TestAHiddenRowChangesNoReadersMeaningResults's fixture and that rows of
+// other projects could steer.
 type meaningVectorNoProjectRead struct {
 	reads string
 	where func(credential string) string
@@ -264,7 +268,7 @@ func searchMeaningVectorArm(k meaningVectorArmKind, window searchWindow, seen in
      and e.embedding is not null and e.model = $11
      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
      and ` + k.none.where(credential) + k.filters(window) + `
-   order by distance
+   order by (e.embedding <=> $9::vector) + 0
    ` + searchWindowLimit + `
 ),
 `
