@@ -24,9 +24,11 @@
  *   none of these. Under `--rule loopback-exempt` (`strict`, the default, counts every one), a
  *   session cookie in a Playwright trace's record of the Job's own server's traffic counts only
  *   where its signed value names a login of the forbidden file: a network entry whose request's
- *   host is exactly 127.0.0.1, ::1 or localhost, a call to such a URL or adding cookies only for
- *   such a domain, and that call's later records. That cookie is the session of the server the Job
- *   started, no production credential; any other record, a console message included, counts.
+ *   host is exactly 127.0.0.1, ::1 or localhost, and every record of a call that names at least
+ *   one host, each such a host: its absolute URL, each URL its log says it requested (every hop of
+ *   a redirect), its result's URL and its added cookies' domains. That cookie is the session of
+ *   the server the Job started, no production credential; any other record, a console message
+ *   included, counts.
  * - `token`: a token in its issuer's form: a Google access or refresh token, a GitHub token, a JWT
  *   (an OIDC ID token or an IAP assertion), a Dispatch personal token, or an OAuth
  *   `access_token`, `refresh_token` or `id_token` field holding a value.
@@ -116,34 +118,55 @@ const loopbackUrl = (url: unknown) =>
 const field = (value: unknown, key: string): unknown =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 
-/** Whether a trace record is the Job's own server's traffic: a network entry whose request names a
- *  loopback host, a call whose `url` names one or whose cookies are all set for one, or a later
- *  record (its log, its result) of such a call. Every other record, a console message among them,
- *  is not, whatever it holds. */
-function serverTraffic(record: unknown, calls: Map<string, boolean>): boolean {
+/** A call's log line of a request it sent, one for each hop of a redirect: `→ GET <url>`. */
+const REQUEST_LOG = /^\u2192 [A-Z]+ (\S+)$/u;
+
+/** The hosts one trace record names for its call: a `before`'s `params.url` where it is absolute (a
+ *  relative one names no host until the call resolves it), each URL its log says it requested, its
+ *  `after`'s `result.response.url`, and the domain of each cookie it adds (or its `url`'s host, or
+ *  none). */
+function callHosts(record: unknown): string[] {
+  const hostOf = (url: unknown) => (typeof url === "string" ? URL.parse(url)?.hostname : undefined);
+  const params = field(record, "params");
+  const cookies = field(params, "cookies");
+  const message = field(record, "message");
+  const named = [
+    hostOf(field(params, "url")),
+    hostOf(typeof message === "string" ? REQUEST_LOG.exec(message)?.[1] : undefined),
+    hostOf(field(field(field(record, "result"), "response"), "url")),
+  ].filter((host) => host !== undefined);
+  if (Array.isArray(cookies))
+    for (const cookie of cookies) {
+      const domain = field(cookie, "domain");
+      named.push(typeof domain === "string" ? domain : (hostOf(field(cookie, "url")) ?? ""));
+    }
+  return named;
+}
+
+/** The calls of a trace entry that are the Job's own server's traffic: those whose records name at
+ *  least one host (`callHosts`), each a loopback host. */
+function ownCalls(records: readonly unknown[]): ReadonlySet<string> {
+  const hosts = new Map<string, string[]>();
+  for (const record of records) {
+    const callId = field(record, "callId");
+    if (typeof callId === "string")
+      hosts.set(callId, [...(hosts.get(callId) ?? []), ...callHosts(record)]);
+  }
+  return new Set(
+    [...hosts]
+      .filter(([, named]) => named.length > 0 && named.every((host) => LOOPBACK_HOSTS.has(host)))
+      .map(([callId]) => callId)
+  );
+}
+
+/** Whether a trace record is the Job's own server's traffic: a network entry whose request's host
+ *  is a loopback host, or any record (its call, its log, its result) of one of `own` calls. Every
+ *  other record, a console message among them, is not, whatever it holds. */
+function serverTraffic(record: unknown, own: ReadonlySet<string>): boolean {
   if (field(record, "type") === "resource-snapshot")
     return loopbackUrl(field(field(field(record, "snapshot"), "request"), "url"));
   const callId = field(record, "callId");
-  if (typeof callId !== "string") return false;
-  const params = field(record, "params");
-  const url = field(params, "url");
-  const cookies = field(params, "cookies");
-  if (field(record, "type") === "before" && (url !== undefined || Array.isArray(cookies))) {
-    const own =
-      url !== undefined
-        ? loopbackUrl(url)
-        : Array.isArray(cookies) &&
-          cookies.length > 0 &&
-          cookies.every((cookie) => {
-            const domain = field(cookie, "domain");
-            return typeof domain === "string"
-              ? LOOPBACK_HOSTS.has(domain)
-              : loopbackUrl(field(cookie, "url"));
-          });
-    calls.set(callId, own);
-    return own;
-  }
-  return calls.get(callId) === true;
+  return typeof callId === "string" && own.has(callId);
 }
 
 /** Whether a session cookie's matched text holds a signed value naming one of `logins`. */
@@ -169,17 +192,24 @@ function countTraceRecords(
   text: string,
   logins: ReadonlySet<string>
 ): void {
-  const calls = new Map<string, boolean>();
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
-    let record: unknown;
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  const records = lines.map((line) => {
     try {
-      record = JSON.parse(line);
+      // The counts read each line's bytes as Latin-1; its record is read as the UTF-8 it is.
+      return {
+        line,
+        record: JSON.parse(Buffer.from(line, "latin1").toString("utf8")) as unknown,
+        parsed: true,
+      };
     } catch {
-      countMatches(found, scanners, line);
-      continue;
+      return { line, record: undefined, parsed: false };
     }
-    if (!serverTraffic(record, calls)) {
+  });
+  // A call names the URLs it resolved only in its later records, after the request that set or
+  // sent a cookie, so every record is read before any is judged.
+  const own = ownCalls(records.map(({ record }) => record));
+  for (const { line, record, parsed } of records) {
+    if (!parsed || !serverTraffic(record, own)) {
       countMatches(found, scanners, line);
       continue;
     }
