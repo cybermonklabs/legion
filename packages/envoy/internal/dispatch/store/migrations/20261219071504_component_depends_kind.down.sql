@@ -17,6 +17,7 @@
 -- a null kind.
 drop view graph_edges;
 
+-- kept for one release: asks-arms
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all
