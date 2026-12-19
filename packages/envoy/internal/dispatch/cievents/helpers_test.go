@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,8 +75,13 @@ func recorded(t *testing.T, action string, run testRun, edit func(body, checkRun
 	suite["head_sha"] = run.sha
 	suite["app"] = app
 	repository := body["repository"].(map[string]any)
+	owner, name, _ := strings.Cut(run.repo, "/")
 	repository["id"] = testRepoID
 	repository["full_name"] = run.repo
+	repository["name"] = name
+	if login, ok := repository["owner"].(map[string]any); ok {
+		login["login"] = owner
+	}
 	if edit != nil {
 		edit(body, checkRun)
 	}
