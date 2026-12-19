@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # An image stage that runs a Bun build copies the repository into itself a piece at a time, so a
 # build that starts to import a file outside the pieces it copies fails only when the image is
-# built - and the worker image is built only in a merge group whose change reaches its inputs, on
-# a dispatch and after the merge, and the release image after the merge. The worker image's plugin
-# stage once stopped building that way, when the contracts imported the dashboard's pages file
-# from packages/envoy, which that stage never copied. So every file such a build reads must be put
-# in place by a COPY of its own stage, above the RUN that runs it.
+# built - and the listener image is built only where a change reaches its image target's data,
+# and the release image after the merge. So every file such a build reads must be put in place by
+# a COPY of its own stage, above the RUN that runs it.
 #
 # What a build reads is derived, never listed: for each row of image_build_entries.py's STAGES,
 # this check runs each build the row names - `bun build <entry> --metafile=<scratch>/meta.json`,
@@ -34,11 +32,10 @@
 #      context - that no row's step names, so a new build stage is read the day it is written,
 #   5. no row at all, since that checks nothing.
 #
-# What it does not read: a file a build reads by path at run time rather than imports (the
-# skills pi-plugin-prepack.sh stages, which `COPY skills skills` puts in place; a JSON schema a
-# generator opens), save where the build script reports it itself (claude-envoy's
-# buildLegionPlugin); a file another stage writes, which counts as not copied; and how a build
-# resolves what node_modules holds.
+# What it does not read: a file a build reads by path at run time rather than imports (a JSON
+# schema a generator opens), save where the build script reports it itself (a `reported` build of
+# image_build_entries.py); a file another stage writes, which counts as not copied; and how a
+# build resolves what node_modules holds.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-image-build-inputs.sh
 # CI runs it as //.github/scripts:check_image_build_inputs, and its tests as

@@ -232,8 +232,8 @@ filegroup(
 
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
 # the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
-# pack writes into its manifest (daemon-contract.sh); the image builds that copy them too
-# (//packages/daemon:worker_image, //packages/envoy:smoke_image).
+# pack writes into its manifest (daemon-contract.sh); the listener image's build copies
+# third-party-notices.ts too (//packages/envoy:smoke_image).
 exports_files(
     [
         "bundled-dependencies.ts",
@@ -243,7 +243,6 @@ exports_files(
     ],
     visibility = [
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -253,13 +252,10 @@ exports_files(
     ],
 )
 
-# The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
-# LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness; and for
-# the harness of the worker image's status commands, which run it.
+# The merge-order script, for the harness of the worker image's status commands, which run it.
 exports_files(
     ["daemon-contract-order.sh"],
     visibility = [
-        "//packages/daemon:__pkg__",
         "//packages/daemon/image/status:__pkg__",
     ],
 )
@@ -484,9 +480,10 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The scripts the image targets' builds copy (//packages/daemon:worker_image,
-# //packages/envoy:merge_window_image, //packages/envoy:smoke_image), and the notices script the
-# notices check runs (//.github/scripts:go_release_notices).
+# The scripts the image targets' builds copy (//packages/envoy:merge_window_image,
+# //packages/envoy:smoke_image), the worker image's notices (//packages/daemon/image) and the Go
+# notices rule (//bazel/image), and the notices script the notices check runs
+# (//.github/scripts:go_release_notices).
 # keep
 exports_files(
     [
@@ -496,7 +493,6 @@ exports_files(
     visibility = [
         "//.github/scripts:__pkg__",
         "//bazel/image:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/image:__pkg__",
         "//packages/envoy:__pkg__",
     ],

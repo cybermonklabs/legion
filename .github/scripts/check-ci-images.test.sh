@@ -135,9 +135,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/.github/pgvector-textsearch" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
-    "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
@@ -214,10 +213,6 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
 YAML
-  cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
-FROM $REGISTRY@$NATS
-RUN echo the tar builder packages
-YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
@@ -232,10 +227,6 @@ YAML
   cat > "$root/packages/envoy/infra/host/heldportwrapper/Dockerfile" <<'YAML'
 ARG BASE
 FROM ${BASE} AS base
-YAML
-  cat > "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
-FROM $REGISTRY@$BUN_SLIM AS plugin
-RUN bun install
 YAML
   printf 'go 1.25.0\n\nuse .\n' > "$root/go.work"
   local go_file

@@ -504,10 +504,6 @@
       "uncached_seconds": 0.2,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:worker_image_contract_order_test": {
-      "uncached_seconds": 0.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:worker_image_keep_tag_test": {
       "uncached_seconds": 0.6,
       "uncached_runs": ["49384048764"]
@@ -1160,15 +1156,6 @@
       "uncached_seconds": 8.4,
       "uncached_runs": ["49384048764"],
       "cores": 2.11
-    },
-    "//packages/daemon:worker_image": {
-      "uncached_seconds": 842.2,
-      "uncached_runs": ["49384059347"],
-      "cores": 0.01
-    },
-    "//packages/daemon:worker_image_test": {
-      "uncached_seconds": 0.3,
-      "uncached_runs": ["49384048764"]
     },
     "//packages/dispatch:build": {
       "uncached_seconds": 63.8,

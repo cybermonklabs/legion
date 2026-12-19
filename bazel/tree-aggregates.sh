@@ -90,9 +90,10 @@ GO_TREES=(
   packages/envoy
 )
 
-# The directories an image build copies whole whose packages hold files the root .dockerignore
-# drops from its context (Go test files, testdata), each a Bazel package: the worker image's target
-# (//packages/daemon:worker_image) holds each one's context_tree.
+# The directories whose packages hold files the root .dockerignore drops from an image build's
+# context (Go test files, testdata), each a Bazel package: an image target whose build copies one
+# whole holds its context_tree, and .github/scripts/check-image-trigger-paths.sh reads this list
+# for the remedy it names.
 CONTEXT_TREES=(
   packages/daemon
   packages/envoy
