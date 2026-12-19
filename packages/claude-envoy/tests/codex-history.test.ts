@@ -22,6 +22,7 @@ import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followRollout } from "../src/codex/codex-history"
 import {
   type CodexInboxItem,
+  codexInboxDirectory,
   inboxContext,
   putInbox,
   recordQueued,
@@ -212,11 +213,19 @@ function viewer() {
     frames,
     send,
     ask,
-    /** Follows the rollout at `path` from its first line, after the one it followed, as the
+    /** Follows the rollout at `path` of the session `sessionId`, whose inbox is under the plugin
+     *  state directory `stateDirectory`, from its first line, after the one it followed, as the
      *  server does at a `/new`, and waits until it has read all of it. */
-    async follow(path: string, inboxDirectory: string): Promise<void> {
+    async follow(path: string, stateDirectory: string, sessionId = SESSION): Promise<void> {
       follower?.stop()
-      const following = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
+      const following = followRollout({
+        path,
+        pollMs: 20,
+        sessionId,
+        stateDirectory,
+        stream,
+        warn,
+      })
       follower = following
       await following.read()
     },
@@ -271,13 +280,13 @@ describe("a Codex rollout whose older rows are past the replay", () => {
 
   beforeAll(async () => {
     const path = join(directory, "rollout.jsonl")
-    const inbox = join(directory, "inbox")
+    const inbox = codexInboxDirectory(directory, SESSION)
     await writeFile(path, rollout(lines))
     await keepDeliveries(inbox)
     const watching = viewer()
     try {
       await watching.watch()
-      await watching.follow(path, inbox)
+      await watching.follow(path, directory)
       live = shownByKey(watching.frames())
       replay = await watching.ask<AgentStreamReplay>(replayRequest)
       pages = await watching.pages(replay.earlier)
@@ -288,7 +297,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     // A host started again reads the same rollout and the same inbox, and a viewer opens after.
     const restarted = viewer()
     try {
-      await restarted.follow(path, inbox)
+      await restarted.follow(path, directory)
       await restarted.watch()
       restartedReplay = await restarted.ask<AgentStreamReplay>(replayRequest)
       // The cursor the host before signed: its refusal settles within microtasks, long before
@@ -403,13 +412,13 @@ describe("a Codex rollout whose older rows are past the replay", () => {
 test("brings in one page the rows a replay's byte budget leaves out, from the rows its ring holds", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
-  const inbox = join(directory, "inbox")
+  const inbox = codexInboxDirectory(directory, SESSION)
   await writeFile(path, rollout([...kinds, ...LARGE.map((name, index) => large(name, index))]))
   await keepDeliveries(inbox)
   const host = viewer()
   try {
     await host.watch()
-    await host.follow(path, inbox)
+    await host.follow(path, directory)
     const live = shownByKey(host.frames())
     expect(live.size).toBeLessThan(AGENT_STREAM_LIMITS.historyMessages)
     const replay = await host.ask<AgentStreamReplay>(replayRequest)
@@ -436,7 +445,7 @@ test("follows the subagent's own rollout beside the session's, and answers its r
     directory,
     "rollout-2026-11-13T23-59-00-01a1d759-d095-7453-9f17-07e18e58c9be.jsonl",
   )
-  const inbox = join(directory, "inbox")
+  const inbox = codexInboxDirectory(directory, SESSION)
   await writeFile(path, rollout(kinds))
   await writeFile(
     join(directory, `rollout-2026-11-13T23-59-22-${CHILD_THREAD}.jsonl`),
@@ -446,7 +455,7 @@ test("follows the subagent's own rollout beside the session's, and answers its r
   const host = viewer()
   try {
     await host.watch()
-    await host.follow(path, inbox)
+    await host.follow(path, directory)
     const subagent = await until("the subagent's own rollout read to its end", () => {
       const last = host.frames().findLast((frame) => frame.kind === "subagents")
       const entry = last?.kind === "subagents" ? last.subagents[0] : undefined
@@ -498,7 +507,7 @@ test.each([
   async (_label, source) => {
     const directory = directories()
     const path = join(directory, "rollout.jsonl")
-    const inbox = join(directory, "inbox")
+    const inbox = codexInboxDirectory(directory, SESSION)
     const block =
       " \n<realtime_delegation>\n  <input>Answer it.</input>\n  <transcript_delta>user: What changed — ✓?</transcript_delta>\n</realtime_delegation>\n "
     const queuedAt = 1_794_614_400_000
@@ -552,7 +561,7 @@ test.each([
       const host = viewer()
       try {
         if (watchFirst) await host.watch()
-        await host.follow(path, inbox)
+        await host.follow(path, directory)
         if (!watchFirst) await host.watch()
         const replay = await host.ask<AgentStreamReplay>(replayRequest)
         const paged = older(await host.pages(replay.earlier))
@@ -609,7 +618,7 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
   const directory = directories()
   const before = join(directory, "before.jsonl")
   const after = join(directory, "after.jsonl")
-  const inbox = join(directory, "inbox")
+  const inbox = codexInboxDirectory(directory, SESSION)
   await writeFile(before, rollout([...kinds, ...padding(210)]))
   await writeFile(
     after,
@@ -618,14 +627,14 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
   await keepDeliveries(inbox)
   const host = viewer()
   try {
-    await host.follow(before, inbox)
+    await host.follow(before, directory)
     await host.watch()
     const old = await host.ask<AgentStreamReplay>(replayRequest)
     if (typeof old.earlier !== "string") throw new Error("the replay named no cursor")
     // A page of the old session asked as the session moves, which the move overtakes.
     host.send(historyRequest(old.earlier), "_INBOX.late")
     host.stream.rebind(MOVED)
-    await host.follow(after, join(directory, "moved-inbox"))
+    await host.follow(after, directory, MOVED)
     await host.watch(MOVED)
     const replay = await host.ask<AgentStreamReplay>(replayRequest, MOVED)
     // The old session's cursor, signed for a rollout the moved session no longer reads: its
@@ -681,12 +690,12 @@ test.each(changes)(
   async (_label, change, reason) => {
     const directory = directories()
     const path = join(directory, "rollout.jsonl")
-    const inbox = join(directory, "inbox")
+    const inbox = codexInboxDirectory(directory, SESSION)
     await writeFile(path, rollout([...kinds, ...padding(210)]))
     await keepDeliveries(inbox)
     const host = viewer()
     try {
-      await host.follow(path, inbox)
+      await host.follow(path, directory)
       await host.watch()
       const replay = await host.ask<AgentStreamReplay>(replayRequest)
       if (typeof replay.earlier !== "string") throw new Error("the replay named no cursor")

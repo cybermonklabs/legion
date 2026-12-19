@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
-import { basename, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 import { comparableLines } from "@legion/contracts/dispatch-text-rules"
 import { writeAtomicStateFile } from "../session-state"
 import {
@@ -19,7 +19,7 @@ import { codexSpillDirectory, readSpilledFile, type SpilledEndingAt } from "./co
  * `additionalContext` reaches the model in its very next request. So a message that arrives while
  * a turn runs is written here as one file, and two parties may take it: the `PostToolUse` hook,
  * which puts it into the turn at the next tool call, and the MCP server, which queues it
- * (`queueMessage`, `./codex-spill`) when the turn ends with it still here. Each takes a message by
+ * (`queueMessage`, `./codex-cli`) when the turn ends with it still here. Each takes a message by
  * renaming its file into a directory of its own, so exactly one of them delivers it: `rename`
  * within one directory tree is atomic, and the second rename of the same file fails.
  *
@@ -348,17 +348,17 @@ export type CodexHookContext = readonly CodexInboxItem[] | "start"
  * Dispatch item's line, a hook context's header, and none of the evidence kept here.
  */
 export interface CodexDeliveries {
-  /** The hook context `text`, which starts at byte `start` of the rollout where the reader knows
-   *  it, where this plugin's hooks wrote it, else undefined. */
-  context(text: string, start?: number): CodexHookContext | undefined
+  /** The hook context `text`, which starts at byte `start` of the rollout, where this plugin's
+   *  hooks wrote it, else undefined. */
+  context(text: string, start: number): CodexHookContext | undefined
   /** Whose message the user message `text`, with the client id `clientId`, which starts at byte
-   *  `start` of the rollout where the reader knows it, is, and the take its row records, where
-   *  this plugin queued it; `QUEUED_UNDER_REUSED_ID` where this plugin's record under that client
-   *  id was kept for other words; else undefined. */
+   *  `start` of the rollout, is, and the take its row records, where this plugin queued it;
+   *  `QUEUED_UNDER_REUSED_ID` where this plugin's record under that client id was kept for other
+   *  words or named an earlier row; else undefined. */
   queued(
     text: string,
     clientId: string | undefined,
-    start?: number,
+    start: number,
   ): CodexQueuedDelivery | typeof QUEUED_UNDER_REUSED_ID | undefined
   /** Whether this plugin followed the session at the Unix millisecond `at`. */
   followed(at: number): boolean
@@ -369,8 +369,8 @@ export interface CodexDeliveries {
 }
 
 /** What `CodexDeliveries.queued` answers for a line whose client id this plugin's record names
- *  with other words: a client chose the same id for its own line, which Codex keeps as it is
- *  given, so no record names the line. */
+ *  with other words, or that comes after the row the record named: a client chose the same id for
+ *  its own line, which Codex keeps as it is given, so no record names the line. */
 export const QUEUED_UNDER_REUSED_ID = "reused-client-id"
 
 /** The deliveries of a session this plugin handed nothing. */
@@ -435,7 +435,8 @@ async function recordContext(
  * the record is there before Codex can write the line into the rollout, where the line carries
  * that id. The record holds the digest of `text`, which names the line only where its words are
  * those, and the item's take, which the session records where the rollout holds the line
- * (`inboxDeliveries`), live and at each later read of the rollout.
+ * (`inboxDeliveries`), live and at each later read of the rollout. It names the first such line
+ * alone: a client that reads the id from the rollout can queue the same words under it again.
  */
 export function recordQueued(
   directory: string,
@@ -515,7 +516,7 @@ function inboxItems(value: unknown): CodexInboxItem[] | undefined {
  * When the version-7 UUID `id` was made, in Unix milliseconds (its first 48 bits, RFC 9562
  * section 5.7), or undefined for any other id. A line queued with `thread/queue/add` carries the
  * client id its sender gave it as the UserMessage's `client_id`: this plugin's own (`queueMessage`,
- * `./codex-spill`) or the one `codex queue` makes with `Uuid::now_v7()`
+ * `./codex-cli`) or the one `codex queue` makes with `Uuid::now_v7()`
  * (tui/src/session_queue_commands.rs:57 at rust-v0.171.0). A message a person types at Codex's
  * terminal carries a version-4 one, and Codex's own input, such as a realtime delegation, none.
  */
@@ -526,42 +527,40 @@ export function uuidV7Time(id: string): number | undefined {
 }
 
 /**
- * What the inbox at `directory` handed its session (`CodexDeliveries`), read from its records at
- * each ask, so a record kept after a first ask is found at the next one and a restart reads what
- * the live process read.
+ * What the inbox of the session `sessionId` under the plugin's state directory `stateDirectory`
+ * handed its session (`CodexDeliveries`), read from its records at each ask, so a record kept
+ * after a first ask is found at the next one and a restart reads what the live process read. The
+ * reader of a rollout asks of each row in the rollout's order, with the byte it starts at, and a
+ * row asked of again, as a page of earlier turns asks, gets the answer it got the first time.
  *
  * - A line this plugin queued is named by its record under the very client id the line carries,
- *   with no window of time, where the record's digest is that of the line's words: a line under
- *   that id with other words is a client's that reused the id (`QUEUED_UNDER_REUSED_ID`).
+ *   with no window of time, where the record's digest is that of the line's words, and only the
+ *   first such line: a later line under that id, or one with other words, is a client's that
+ *   reused the id (`QUEUED_UNDER_REUSED_ID`).
  * - Else a line the plugin of an earlier release queued with a take is named by that release's
  *   record (`readQueuedTakes`), by its own rule: each user row, in the rollout's order, takes the
  *   first record, by place, that no row took yet, that was kept with the rollout no longer than
- *   the row's first byte and whose argument has the row's comparable lines. So the reader of a
- *   rollout asks of each user row in order, with the byte it starts at, and a row asked of again
- *   gets the answer it got the first time. That release kept the take of a person's Send and of a
- *   card carrying a Dispatch message, not which of the two it queued, so the row is the person's
- *   message, tagged with it.
+ *   the row's first byte and whose argument has the row's comparable lines. That release kept the
+ *   take of a person's Send and of a card carrying a Dispatch message, not which of the two it
+ *   queued, so the row is the person's message, tagged with it.
  * - A hook context is named by a record of its text that this plugin's hook bound to it: each
  *   record names the first context of its words that starts at or after the byte the rollout
- *   ended at when the hook wrote it, so the reader of a rollout asks of each context in order,
- *   with the byte it starts at, a context asked of again gets the answer it got the first time,
- *   and a context of the same words that another plugin wrote before the record keeps none. A
- *   reader that knows no byte reads the first record of the text. Else, where it opens as
- *   `inboxContext` writes, a context is named by the run of `taken/` files, in their order, whose
- *   context `inboxContext` would write is that text, as an earlier release's hook left them.
+ *   ended at when the hook wrote it, so a context of the same words that another plugin wrote
+ *   before the record keeps none. Else, where it opens as `inboxContext` writes, a context is
+ *   named by the run of `taken/` files, in their order, whose context `inboxContext` would write
+ *   is that text, as an earlier release's hook left them.
  * - The session was followed at a time where a record of following covers it: one with an end
  *   until that end, one with none while its process runs, which only `running` tells.
  * - A text ends with a spilled file's line where that file is one `fitArgument` wrote under the
- *   plugin's state directory and still holds the text (`readSpilledFile`, `./codex-spill`).
+ *   state directory and still holds the text (`readSpilledFile`, `./codex-spill`).
  */
 export function inboxDeliveries(
-  directory: string,
+  stateDirectory: string,
+  sessionId: string,
   running: (pid: number, started: string) => boolean = () => false,
 ): CodexDeliveries {
-  const queuedTakes = queuedTakesDirectory(
-    dirname(dirname(directory)),
-    decodeURIComponent(basename(directory)),
-  )
+  const directory = codexInboxDirectory(stateDirectory, sessionId)
+  const queuedTakes = queuedTakesDirectory(stateDirectory, sessionId)
   let earlier: { key: string; record: QueuedTake }[] | undefined
   let lastRow = -1
   const named = new Map<number, TakenMessage>()
@@ -609,7 +608,7 @@ export function inboxDeliveries(
   }
   const claimed = new Set<string>()
   const answered = new Map<string, CodexHookContext | undefined>()
-  const recorded = (text: string, start: number | undefined): CodexHookContext | undefined => {
+  const recorded = (text: string, start: number): CodexHookContext | undefined => {
     const folder = join(directory, "contexts", digestOf(text))
     let names: string[]
     try {
@@ -622,9 +621,9 @@ export function inboxDeliveries(
       .filter(({ from }) => Number.isSafeInteger(from) && from >= 0)
       .sort((left, right) => left.from - right.from)
     for (const { from, name } of records) {
-      if (start !== undefined && from > start) break
+      if (from > start) break
       const file = join(folder, name)
-      if (start !== undefined && claimed.has(file)) continue
+      if (claimed.has(file)) continue
       const kept = record(readRecord(file))
       const items = inboxItems(kept?.["items"])
       const named =
@@ -634,31 +633,34 @@ export function inboxDeliveries(
             ? items
             : undefined
       if (named === undefined) continue
-      if (start !== undefined) claimed.add(file)
+      claimed.add(file)
       return named
     }
     return undefined
   }
+  /** The byte of the row each `sent/` record named, by the client id it is kept under. */
+  const sentRows = new Map<string, number>()
   return {
     context(text, start) {
-      const key = start === undefined ? undefined : `${start}:${digestOf(text)}`
-      if (key !== undefined && answered.has(key)) return answered.get(key)
+      const key = `${start}:${digestOf(text)}`
+      if (answered.has(key)) return answered.get(key)
       const named =
         recorded(text, start) ??
         (text.startsWith(INBOX_CONTEXT_HEADER) ? takenRun(text) : undefined)
-      if (key !== undefined) answered.set(key, named)
+      answered.set(key, named)
       return named
     },
     queued(text, clientId, start) {
-      const made = clientId === undefined ? undefined : uuidV7Time(clientId)
       // Asked of every user row, so the earlier release's rule sees each row it saw.
-      const take = start === undefined ? undefined : earlierRelease(text, start)
-      if (made === undefined) return undefined
+      const take = earlierRelease(text, start)
+      if (clientId === undefined || uuidV7Time(clientId) === undefined) return undefined
       const fields = record(readRecord(join(directory, "sent", `${clientId}.json`)))
       if (fields === undefined) {
         return take === undefined ? undefined : { dispatchMessageId: take.messageId, take }
       }
       if (fields["digest"] !== digestOf(text)) return QUEUED_UNDER_REUSED_ID
+      if ((sentRows.get(clientId) ?? start) !== start) return QUEUED_UNDER_REUSED_ID
+      sentRows.set(clientId, start)
       const eventId = fields["eventId"]
       const dispatchMessageId = fields["dispatchMessageId"]
       const cardDispatchMessageId = fields["cardDispatchMessageId"]
@@ -688,6 +690,6 @@ export function inboxDeliveries(
         return typeof pid === "number" && typeof started === "string" && running(pid, started)
       })
     },
-    spilled: (text) => readSpilledFile(text, codexSpillDirectory(dirname(dirname(directory)))),
+    spilled: (text) => readSpilledFile(text, codexSpillDirectory(stateDirectory)),
   }
 }

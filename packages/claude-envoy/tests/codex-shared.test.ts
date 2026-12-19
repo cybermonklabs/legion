@@ -902,11 +902,15 @@ describe("under Codex's shared app server", () => {
     appendFileSync(transcript, userRow("first-row", firstRun.text, firstRun.clientId))
     await takenWhen(first, "the first card's take at its own row")
 
-    const read = transcriptReader(inboxDeliveries(codexInboxDirectory(state, A)))
+    const read = transcriptReader(inboxDeliveries(state, A))
+    let start = 0
     const rows = readFileSync(transcript, "utf8")
       .split("\n")
-      .filter((line) => line !== "")
-      .flatMap((line) => read(line))
+      .flatMap((line) => {
+        const events = line === "" ? [] : read(line, start)
+        start += Buffer.byteLength(line) + 1
+        return events
+      })
       .map((event) =>
         event.kind === "user" ? [event.id, event.dispatchMessageId, event.text] : [event.kind],
       )

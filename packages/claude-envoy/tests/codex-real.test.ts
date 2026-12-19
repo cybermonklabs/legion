@@ -654,11 +654,17 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     }
 
     /** The rows of the rollout at `transcript`, each named as the plugin names it: from what the
-     *  inbox of `session` kept of each line it delivered (`inboxDeliveries`). A reader with no such
-     *  record names no sender for a line the plugin queued, whose client id is a version-7 one. */
+     *  inbox of `session` kept of each line it delivered (`inboxDeliveries`), each line read with
+     *  the byte it starts at. A reader with no such record names no sender for a line the plugin
+     *  queued, whose client id is a version-7 one. */
     async function rolloutRows(transcript: string, session: string) {
-      const read = transcriptReader(inboxDeliveries(codexInboxDirectory(pluginData, session)))
-      return (await readFile(transcript, "utf8")).split("\n").flatMap((line) => read(line))
+      const read = transcriptReader(inboxDeliveries(pluginData, session))
+      let start = 0
+      return (await readFile(transcript, "utf8")).split("\n").flatMap((line) => {
+        const events = read(line, start)
+        start += Buffer.byteLength(line) + 1
+        return events
+      })
     }
 
     function tool(command: string, id: string): Record<string, unknown>[] {

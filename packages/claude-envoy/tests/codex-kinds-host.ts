@@ -59,8 +59,11 @@ interface CodexKindsStreamOptions {
 
 type StartStream = (options: CodexKindsStreamOptions) => CodexKindsStream
 
-/** A reader of one session's rollout, handed what that session's inbox kept. */
-type Reader = (deliveries: CodexDeliveries) => (raw: string) => readonly CodexKindsEvent[]
+/** A reader of one session's rollout, handed what that session's inbox kept: it reads a line with
+ *  the byte of the rollout the line starts at, where the caller knows it. */
+type Reader = (
+  deliveries: CodexDeliveries,
+) => (raw: string, start?: number) => readonly CodexKindsEvent[]
 
 /** Which checkout's host this is. */
 interface CodexKindsProducer {

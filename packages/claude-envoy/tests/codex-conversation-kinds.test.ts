@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -737,9 +738,9 @@ async function viewer(now = 1_794_614_360_000) {
   return { nats, stream, frames, watch }
 }
 
-/** The rows a watched viewer shows for the rollout lines `input`, each stamped with one time,
- *  read with what the session's inbox kept of its deliveries (`deliveries`), by a host that began
- *  to follow the session at `now`. */
+/** The rows a watched viewer shows for the rollout lines `input`, each stamped with one time and
+ *  read with the byte of that rollout it starts at, with what the session's inbox kept of its
+ *  deliveries (`deliveries`), by a host that began to follow the session at `now`. */
 async function rowsFor(
   input: readonly object[],
   deliveries: CodexDeliveries = NO_DELIVERIES,
@@ -749,9 +750,12 @@ async function rowsFor(
   try {
     await host.watch()
     const read = transcriptReader(deliveries)
-    for (const line of input)
-      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })))
-        host.stream.event(event)
+    let start = 0
+    for (const line of input) {
+      const raw = JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })
+      for (const event of read(raw, start)) host.stream.event(event)
+      start += Buffer.byteLength(raw) + 1
+    }
     return rowFrames(host.frames())
   } finally {
     host.stream.stop()
@@ -759,8 +763,9 @@ async function rowsFor(
   }
 }
 
-/** A session's inbox for one test, and what it keeps of the deliveries made into it. */
-const inboxes = temporaryDirectories("codex-kinds-inbox")
+/** A plugin state directory of one test's own: the inbox of `SESSION` under it keeps what is
+ *  kept of the deliveries made into the session. */
+const states = temporaryDirectories("codex-kinds-inbox")
 
 /** The rollout a test's hook is handed for the session of the inbox `directory`
  *  (`transcript_path`): none is written, so a record binds to its first byte. */
@@ -801,7 +806,8 @@ function queuedMessage(directory: string, id: string, words: string, item: Codex
  *  the hook context of `inbox-wrapper` and the two lines the plugin queued while the session was
  *  idle, each kept under the client id its line carries, as the plugin keeps it when it delivers
  *  them. */
-const kindsInbox = temporaryDirectory("codex-kinds-rollout-inbox")
+const kindsState = temporaryDirectory("codex-kinds-rollout-inbox")
+const kindsInbox = codexInboxDirectory(kindsState, SESSION)
 beforeAll(async () => {
   const start = rollout.find((line) => line.payload.id === "session-start")?.payload.content[0]
   if ((await startContext(kindsInbox, start?.text ?? "", rolloutOf(kindsInbox))) !== start?.text)
@@ -917,8 +923,8 @@ beforeAll(async () => {
     perLine = lines.map((): RowFrame[] => [])
     // The live process and the one after a restart read the rollout each with a reader of its
     // own, and share only what the session's inbox kept.
-    const read = transcriptReader(inboxDeliveries(kindsInbox))
-    const reread = transcriptReader(inboxDeliveries(kindsInbox))
+    const read = transcriptReader(inboxDeliveries(kindsState, SESSION))
+    const reread = transcriptReader(inboxDeliveries(kindsState, SESSION))
     const childRead = transcriptReader(NO_DELIVERIES)
     const childReread = transcriptReader(NO_DELIVERIES)
     const childAt = childLines.map((raw) => Date.parse(JSON.parse(raw).timestamp))
@@ -934,11 +940,13 @@ beforeAll(async () => {
         }
       }
     }
+    let start = 0
     for (const [index, raw] of lines.entries()) {
       feedChild(Date.parse(rollout[index].timestamp))
       const before = host.nats.published.length
-      for (const event of read(raw)) host.stream.event(event)
-      for (const event of reread(raw)) restart.stream.event(event)
+      for (const event of read(raw, start)) host.stream.event(event)
+      for (const event of reread(raw, start)) restart.stream.event(event)
+      start += Buffer.byteLength(raw) + 1
       for (const frame of rowFrames(host.frames(before))) {
         const line = frame.kind === "message" ? (lineOfRow.get(frame.message.id) ?? index) : index
         perLine[line]?.push(frame)
@@ -1800,21 +1808,23 @@ test("shows each item of one user context message that bundles AGENTS.md and the
 // context's row is the Send's: a person who types the same words at the terminal later gets their
 // own untagged row.
 test("tags a hook Send's own row and not a later identical terminal message", async () => {
-  const inbox = inboxes()
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
   const wrapper = await hookContext(inbox, [{ content: "repeat", dispatchMessageId: "hook-send" }])
   const frames = await rowsFor(
     [
       developerContext("wrapper", "hooks.additional_context", wrapper),
       userMessage("terminal-repeat", "repeat", TYPED_CLIENT_ID),
     ],
-    inboxDeliveries(inbox),
+    inboxDeliveries(state, SESSION),
   )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
 })
 
 test("keeps hiding every local path the session has had once a newer turn changes them, without changing cards or terminal words", async () => {
-  const inbox = inboxes()
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
   const card = "envoy:\n  message: From /home/second"
   const frames = await rowsFor(
     [
@@ -1844,7 +1854,7 @@ test("keeps hiding every local path the session has had once a newer turn change
       queuedMessage(inbox, "card", card, { content: card, eventId: "card-event" }),
       userMessage("person", "From /home/second"),
     ],
-    inboxDeliveries(inbox),
+    inboxDeliveries(state, SESSION),
   )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   const developer = `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`
@@ -2499,10 +2509,11 @@ test.each(cardEndings)(
   async (_label, words, ending) => {
     expect(words.startsWith("envoy:\n")).toBe(true)
     expect(words.endsWith(ending)).toBe(true)
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const frames = await rowsFor(
       [queuedMessage(inbox, "whole-card", words, { content: words, eventId: "edit-event" })],
-      inboxDeliveries(inbox),
+      inboxDeliveries(state, SESSION),
     )
     expect(shownRows(frames)).toEqual([
       {
@@ -2535,15 +2546,18 @@ test.each(typedCards)(
   "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
   async (_label, clientId, inboxOf) => {
     const words = editCard(DIFF, false)
-    const session = inboxes()
-    const other = inboxes()
-    recordQueued(inboxOf === "this" ? session : other, queueClientId(QUEUED_AT + 40), words, {
-      content: words,
-    })
-    recordFollowing(session, "this process", QUEUED_AT)
+    const session = states()
+    const other = states()
+    recordQueued(
+      codexInboxDirectory(inboxOf === "this" ? session : other, SESSION),
+      queueClientId(QUEUED_AT + 40),
+      words,
+      { content: words },
+    )
+    recordFollowing(codexInboxDirectory(session, SESSION), "this process", QUEUED_AT)
     const frames = await rowsFor(
       [userMessage("typed-card", words, clientId)],
-      inboxDeliveries(session, () => true),
+      inboxDeliveries(session, SESSION, () => true),
     )
     expect(shownRows(frames)).toEqual([
       { id: "typed-card", parts: [{ type: "text", text: words }] },
@@ -2557,7 +2571,7 @@ test("shows a whole Envoy card block queued while no record of following covers 
   const words = editCard(DIFF, false)
   const frames = await rowsFor(
     [userMessage("queued-card", words, queueClientId(QUEUED_AT + 30_001))],
-    inboxDeliveries(inboxes()),
+    inboxDeliveries(states(), SESSION),
   )
   expect(shownRows(frames)).toEqual([
     {
@@ -2574,11 +2588,11 @@ test("shows a whole Envoy card block queued while no record of following covers 
 })
 
 /** The message rows, by Dispatch tag, id and parts, of the hook context `context`, read with what
- *  the session's inbox `reading` kept. */
-async function contextRows(context: string, reading: string) {
+ *  the session's inbox kept (`deliveries`). */
+async function contextRows(context: string, deliveries: CodexDeliveries) {
   const frames = await rowsFor(
     [developerContext("wrapper", "hooks.additional_context", context)],
-    inboxDeliveries(reading),
+    deliveries,
   )
   return frames.flatMap((frame) =>
     frame.kind === "message"
@@ -2593,14 +2607,17 @@ async function contextRows(context: string, reading: string) {
   )
 }
 
-/** The message rows of one hook context that took `items` out of the inbox `delivering`, read
- *  with what the session's inbox `reading` kept. */
+/** The message rows of one hook context that took `items` out of the inbox of `SESSION` under the
+ *  plugin state directory `delivering`, read with what that session's inbox under `reading` kept. */
 async function hookRows(
   items: readonly CodexInboxItem[],
-  delivering: string = inboxes(),
+  delivering: string = states(),
   reading: string = delivering,
 ) {
-  return contextRows(await hookContext(delivering, items), reading)
+  return contextRows(
+    await hookContext(codexInboxDirectory(delivering, SESSION), items),
+    inboxDeliveries(reading, SESSION),
+  )
 }
 
 // The inbox keeps each message the hook delivered whole, so a person's message holds every word
@@ -2696,11 +2713,16 @@ const BOTH_ROWS = [
 ]
 
 test(`shows one hook context of main's plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by the taken files main's own code at ${MAIN_COMMIT} wrote`, async () => {
-  const inbox = inboxes()
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
+  mkdirSync(inbox, { recursive: true })
   cpSync(join(MAIN_CONTEXT, "taken"), join(inbox, "taken"), { recursive: true })
-  expect(await contextRows(readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8"), inbox)).toEqual(
-    BOTH_ROWS,
-  )
+  expect(
+    await contextRows(
+      readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8"),
+      inboxDeliveries(state, SESSION),
+    ),
+  ).toEqual(BOTH_ROWS)
 })
 
 /** An agent's `envoy_send` to the session, as this checkout's plugin puts it in the inbox. */
@@ -2730,8 +2752,12 @@ const AGENT_CARD: CodexInboxItem = {
  * run as Codex runs it, took into one context; and the inbox, which keeps the hook's record of the
  * context and the files it took.
  */
-async function headContext(): Promise<{ readonly context: string; readonly inbox: string }> {
-  const pluginData = inboxes()
+async function headContext(): Promise<{
+  readonly context: string
+  readonly inbox: string
+  readonly deliveries: CodexDeliveries
+}> {
+  const pluginData = states()
   const inbox = codexInboxDirectory(pluginData, BOTH_SESSION)
   const delivery = createCodexDelivery({
     sessionId: () => BOTH_SESSION,
@@ -2781,7 +2807,11 @@ async function headContext(): Promise<{ readonly context: string; readonly inbox
     ])
     if (exited !== 0 || errors !== "") throw new Error(`the hook failed: ${errors}`)
     await Promise.all(writes)
-    return { context: JSON.parse(printed).hookSpecificOutput.additionalContext, inbox }
+    return {
+      context: JSON.parse(printed).hookSpecificOutput.additionalContext,
+      deliveries: inboxDeliveries(pluginData, BOTH_SESSION),
+      inbox,
+    }
   } finally {
     await delivery.stop()
   }
@@ -2790,21 +2820,21 @@ async function headContext(): Promise<{ readonly context: string; readonly inbox
 // The hook's record alone names the messages: with no taken file to name them, a record that does
 // not would leave the context under the label.
 test("shows one hook context of this plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by the hook's record alone", async () => {
-  const { context, inbox } = await headContext()
+  const { context, deliveries, inbox } = await headContext()
   rmSync(join(inbox, "taken"), { recursive: true })
-  expect(await contextRows(context, inbox)).toEqual(BOTH_ROWS)
+  expect(await contextRows(context, deliveries)).toEqual(BOTH_ROWS)
 })
 
 // With no record, the context's words cannot tell what the plugin delivered from words a hook, a
 // person or another session wrote that read the same.
 test("shows one hook context that carried an agent's card and a person's Dispatch message whole, under the label of no recorded sender, once every record of it is removed", async () => {
-  const { context, inbox } = await headContext()
+  const { context, deliveries, inbox } = await headContext()
   rmSync(join(inbox, "taken"), { recursive: true })
   rmSync(join(inbox, "contexts"), { recursive: true })
   const main = readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8")
   for (const [words, reading] of [
-    [context, inbox],
-    [main, inboxes()],
+    [context, deliveries],
+    [main, inboxDeliveries(states(), SESSION)],
   ] as const) {
     expect(await contextRows(words, reading)).toEqual([
       {
@@ -2825,7 +2855,8 @@ test("shows one hook context that carried an agent's card and a person's Dispatc
 // A SessionStart context past Codex's cap leaves its rest waiting as lines, which a later hook takes
 // with whatever else waits: the last of them and an agent's card can share one context.
 test("shows one hook context that carried the last rest line of a SessionStart context and an agent's card as the rest under the plugin's hook and the card under its sender", async () => {
-  const inbox = inboxes()
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
   const rollout = rolloutOf(inbox)
   const text = Array.from({ length: 4_000 }, (_, index) => `- ask ${index}`).join("\n")
   expect(Buffer.byteLength(text)).toBeGreaterThan(HOOK_CONTEXT_MAX_BYTES)
@@ -2845,7 +2876,7 @@ test("shows one hook context that carried the last rest line of a SessionStart c
   expect(text.endsWith(rest.content)).toBe(true)
   expect(card).toEqual(AGENT_CARD)
   rmSync(join(inbox, "taken"), { recursive: true })
-  expect(await contextRows(inboxContext(taken), inbox)).toEqual([
+  expect(await contextRows(inboxContext(taken), inboxDeliveries(state, SESSION))).toEqual([
     {
       dispatchMessageId: undefined,
       id: "e:wrapper:0",
@@ -2883,7 +2914,7 @@ test("shows an Envoy message the hook delivered that reads as no card under Envo
 // label that names no sender.
 test("shows a hook context this session's inbox kept no record of as one row under the label, with no tag", async () => {
   const items = [{ content: "Mine.", dispatchMessageId: "other-session-send" }]
-  expect(await hookRows(items, inboxes(), inboxes())).toEqual([
+  expect(await hookRows(items, states(), states())).toEqual([
     {
       dispatchMessageId: undefined,
       id: "e:wrapper",
@@ -2921,10 +2952,11 @@ test.each(cutCards)(
     const card = `${opening}${words}`
     const queued = fitArgument(card, join(spill, "long-messages"))
     const start = queued.slice(0, queued.lastIndexOf("\n\n"))
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const frames = await rowsFor(
       [queuedMessage(inbox, "cut-card", queued, { content: card, eventId: "cut-event" })],
-      inboxDeliveries(inbox),
+      inboxDeliveries(state, SESSION),
     )
     expect(JSON.stringify(frames)).not.toContain(spill)
     expect(shownRows(frames)).toEqual([
@@ -2949,7 +2981,7 @@ test("shows a person's message of a cut card's start and its last line as their 
   const pasted = fitArgument(card, join(spill, "pasted-cut"))
   const frames = await rowsFor(
     [userMessage("pasted-cut", pasted, TYPED_CLIENT_ID)],
-    inboxDeliveries(inboxes()),
+    inboxDeliveries(states(), SESSION),
   )
   expect(shownRows(frames)).toEqual([{ id: "pasted-cut", parts: [{ type: "text", text: pasted }] }])
 })
@@ -2974,10 +3006,11 @@ test.each(longMessages)(
     const directory = join(spill, name)
     const queued = fitArgument(words, directory)
     const [file] = readdirSync(directory)
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const frames = await rowsFor(
       [queuedMessage(inbox, name, queued, { content: words, dispatchMessageId: `send-${name}` })],
-      inboxDeliveries(inbox),
+      inboxDeliveries(state, SESSION),
     )
     expect(JSON.stringify(frames)).not.toContain(spill)
     expect(
@@ -4349,7 +4382,8 @@ test("draws a subagent call whose record says it was interrupted as incomplete",
 // A program in the session can queue its own line under a client id the plugin gave a line of
 // its own: Codex keeps the id as it is given.
 test("shows a line under a client id the plugin's record keeps for other words under the label, untagged", async () => {
-  const inbox = inboxes()
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
   const clientId = queueClientId(QUEUED_AT + 40)
   recordQueued(inbox, clientId, "The plugin's words", {
     content: "The plugin's words",
@@ -4358,7 +4392,7 @@ test("shows a line under a client id the plugin's record keeps for other words u
   recordFollowing(inbox, "this process", QUEUED_AT)
   const frames = await rowsFor(
     [userMessage("reused", "Other words", clientId)],
-    inboxDeliveries(inbox, () => true),
+    inboxDeliveries(state, SESSION, () => true),
   )
   expect(
     frames.map((frame) => frame.kind === "message" && frame.message.dispatchMessageId),
@@ -4381,13 +4415,12 @@ test("shows a line under a client id the plugin's record keeps for other words u
 // (`fitArgument`), which no record of this plugin's names: the path is hidden once the file is
 // found to hold the text, never from the line's words alone.
 test("hides the file a queued line no record names says holds its text only where the plugin's spilled file holds it", async () => {
-  const state = inboxes()
-  const inbox = codexInboxDirectory(state, SESSION)
+  const state = states()
   const words = `Please read:\n${"The deploy failed at step four.\n".repeat(4_000)}`
   const queued = fitArgument(words, codexSpillDirectory(state))
   const start = queued.slice(0, queued.lastIndexOf("\n\n"))
   const line = userMessage("spilled", queued, queueClientId(QUEUED_AT + 30_001))
-  const hidden = await rowsFor([line], inboxDeliveries(inbox))
+  const hidden = await rowsFor([line], inboxDeliveries(state, SESSION))
   expect(JSON.stringify(hidden)).not.toContain(state)
   expect(shownRows(hidden)[0]?.parts[1]).toEqual({
     text: `${start}${spilledEnding(Buffer.byteLength(words), "[local path]")}`,
@@ -4396,6 +4429,6 @@ test("hides the file a queued line no record names says holds its text only wher
   for (const name of readdirSync(codexSpillDirectory(state))) {
     writeFileSync(join(codexSpillDirectory(state), name), "Other text.")
   }
-  const shown = await rowsFor([line], inboxDeliveries(inbox))
+  const shown = await rowsFor([line], inboxDeliveries(state, SESSION))
   expect(shownRows(shown)[0]?.parts[1]).toEqual({ text: queued, type: "text" })
 })

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
+import { inboxDeliveries } from "../src/codex/codex-inbox"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -73,9 +73,8 @@ test("under Codex, records the skill's context in the session's inbox as the plu
     expect(result.exitCode).toBe(0)
     const context: string = JSON.parse(result.stdout).hookSpecificOutput.additionalContext
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
-    const inbox = codexInboxDirectory(pluginData, "s-1")
-    expect(inboxDeliveries(inbox).context(context, 0)).toBeUndefined()
-    expect(inboxDeliveries(inbox).context(context, 100)).toBe("start")
+    expect(inboxDeliveries(pluginData, "s-1").context(context, 0)).toBeUndefined()
+    expect(inboxDeliveries(pluginData, "s-1").context(context, 100)).toBe("start")
   } finally {
     await rm(home, { recursive: true, force: true })
   }

@@ -432,8 +432,10 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
 export interface RolloutFollowing {
   /** The session's rollout, its `transcript_path`. */
   readonly path: string
-  /** The session's own inbox, which names each row this plugin delivered (`inboxDeliveries`). */
-  readonly inboxDirectory: string
+  /** The plugin's state directory and the session's id, which name the session's own inbox: it
+   *  names each row this plugin delivered (`inboxDeliveries`). */
+  readonly stateDirectory: string
+  readonly sessionId: string
   /** The live view the rollout is drawn into, which answers "Load earlier turns" from it. */
   readonly stream: CodexAgentStream | undefined
   /** Takes each event, in rollout order, before the live view does. */
@@ -479,7 +481,8 @@ function childRollout(path: string, thread: string): string | undefined {
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
   const deliveries = inboxDeliveries(
-    options.inboxDirectory,
+    options.stateDirectory,
+    options.sessionId,
     (pid, started) => processStarted(pid) === started,
   )
   const read = transcriptReader(deliveries)

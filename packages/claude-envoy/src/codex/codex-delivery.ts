@@ -82,11 +82,41 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   /** Sweeps and delivery reads take turns here; a new card cannot land inside an older sweep. */
   let sweeping: Promise<void> = Promise.resolve()
 
+  /** Puts each of `lines`, which a sweep took from `directory` and did not queue, back among the
+   *  waiting lines in its place, for the next take. A line that cannot go back and that a write
+   *  waits on has that write refused, so its frame is sent again. */
+  const putBack = async (
+    directory: string,
+    lines: readonly { readonly name: string }[],
+    failure: Error,
+  ): Promise<void> => {
+    let back = 0
+    for (const { name } of lines) {
+      try {
+        await returnToWaiting(directory, name)
+        back += 1
+      } catch (error) {
+        options.warn(
+          `a waiting message was not queued, nor put back to wait: ${failure.message}; ${messageFor(error)}`,
+        )
+        const waiter = waiting.get(name)
+        if (waiter === undefined) continue
+        waiting.delete(name)
+        waiter.reject(new Error(`the message could not wait again: ${messageFor(error)}`))
+      }
+    }
+    if (back > 0) {
+      options.warn(
+        `a waiting message could not be queued, and ${back} wait again: ${failure.message}`,
+      )
+    }
+  }
   const sweepOnce = async (): Promise<void> => {
     const directories = new Set([options.inboxDirectory(options.sessionId())])
     for (const waiter of waiting.values()) directories.add(waiter.directory)
     for (const directory of directories) {
-      for (const { name, item } of await takeInbox(directory, "server")) {
+      const lines = await takeInbox(directory, "server")
+      for (const [index, { name, item }] of lines.entries()) {
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
@@ -94,22 +124,12 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
-          if (waiter !== undefined) {
-            waiter.reject(failure)
-            continue
-          }
-          // No write waits on this line, so no frame brings it again, as with the rest of a
-          // SessionStart context: it waits again for the next hook or sweep.
-          try {
-            await returnToWaiting(directory, name)
-            options.warn(
-              `a waiting message could not be queued, and waits again: ${failure.message}`,
-            )
-          } catch (putBack) {
-            options.warn(
-              `a waiting message could not be queued, nor put back to wait: ${failure.message}; ${messageFor(putBack)}`,
-            )
-          }
+          waiter?.reject(failure)
+          // A later line queued now would reach the session before this one, so every later line
+          // waits again, and this one with them where no write waits on it: no frame brings it
+          // again, as with the rest of a SessionStart context.
+          await putBack(directory, lines.slice(waiter === undefined ? index : index + 1), failure)
+          break
         }
       }
     }

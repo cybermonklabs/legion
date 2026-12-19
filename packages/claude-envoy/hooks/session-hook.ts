@@ -188,12 +188,16 @@ const OpenAsksInput = z.object({
   cwd: z.string().optional(),
   session_title: z.string().optional(),
 })
+/** A start hook's input. Codex hands `transcript_path` null for a session that keeps no rollout,
+ *  as its SessionStart hook reads it (`codex-hook.ts`). `session_id` stands first, so a ZodError
+ *  of the answers hook lists its issues in the order it always did. */
 const DispatchFirstInput = z.object({
+  session_id: z.string().optional(),
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
   cwd: z.string().optional(),
+  transcript_path: z.string().nullable().optional(),
 })
-// session_id first, as the schema always had it, so a ZodError lists its issues in the same order.
-const AnswersInput = z.object({ session_id: z.string().min(1), ...DispatchFirstInput.shape })
+const AnswersInput = DispatchFirstInput.extend({ session_id: z.string().min(1) })
 
 /** When the answers hook prints, in ms after its process started: the per-request deadline, with
  *  bun's start-up and Dispatch's resolution inside it, so the session waits no longer on it than a
@@ -471,14 +475,13 @@ async function dispatchFirst(raw: unknown): Promise<void> {
     throw new Error("CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook")
   }
   const context = readDispatchFirstContext(dispatchFirstSkillFile(join(pluginRoot, "skills")))
-  const fields: Record<string, unknown> = typeof raw === "object" && raw !== null ? { ...raw } : {}
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: input.hook_event_name,
         additionalContext: await hostContext(
-          fields["session_id"],
-          fields["transcript_path"],
+          input.session_id,
+          input.transcript_path ?? undefined,
           context,
         ),
       },
@@ -492,15 +495,15 @@ async function dispatchFirst(raw: unknown): Promise<void> {
  * cap, the rest reaching the session as a later line (`startContext`), so the session's live view
  * names it; under Claude Code, and where the record cannot be kept, it is `text`.
  */
-async function hostContext(sessionId: unknown, rollout: unknown, text: string): Promise<string> {
+async function hostContext(
+  sessionId: string | undefined,
+  rollout: string | undefined,
+  text: string,
+): Promise<string> {
   const pluginData = pluginDataDirectory(process.env, "codex")
-  if (HOST !== "codex" || pluginData === undefined || typeof sessionId !== "string") return text
+  if (HOST !== "codex" || pluginData === undefined || sessionId === undefined) return text
   try {
-    return await startContext(
-      codexInboxDirectory(pluginData, sessionId),
-      text,
-      typeof rollout === "string" ? rollout : undefined,
-    )
+    return await startContext(codexInboxDirectory(pluginData, sessionId), text, rollout)
   } catch (error) {
     warnOnStderr(`this session's start context was not recorded — ${messageFor(error)}`)
     return text
@@ -807,12 +810,7 @@ async function answers(text: string): Promise<never> {
   const startedAt = Date.now() - performance.now()
   let printed: number | null = null
   try {
-    const raw: unknown = JSON.parse(text)
-    const input = AnswersInput.parse(raw)
-    const rollout =
-      typeof raw === "object" && raw !== null && "transcript_path" in raw
-        ? raw.transcript_path
-        : undefined
+    const input = AnswersInput.parse(JSON.parse(text))
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
       input.cwd ?? process.cwd(),
@@ -831,7 +829,11 @@ async function answers(text: string): Promise<never> {
         JSON.stringify({
           hookSpecificOutput: {
             hookEventName: input.hook_event_name,
-            additionalContext: await hostContext(input.session_id, rollout, message),
+            additionalContext: await hostContext(
+              input.session_id,
+              input.transcript_path ?? undefined,
+              message,
+            ),
           },
         }),
       )

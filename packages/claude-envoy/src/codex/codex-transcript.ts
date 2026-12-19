@@ -887,7 +887,7 @@ function contextEvents(
       }
       // The hook's context goes in under its own kind, and under none on an older rollout.
       const delivered =
-        kind === "hooks.additional_context" || kind === undefined
+        start !== undefined && (kind === "hooks.additional_context" || kind === undefined)
           ? deliveries.context(words, start)
           : undefined
       if (delivered === "start") {
@@ -928,9 +928,9 @@ function contextEvents(
 /**
  * A reader of one session's rollout, which names each row this plugin delivered from what that
  * session's own inbox kept (`deliveries`, `inboxDeliveries`). It reads each line alone, with the
- * byte of the rollout it starts at where the caller knows it, which the records an earlier release
- * kept need (`CodexDeliveries.queued`), so a reader of the same deliveries reads the same rows from
- * a line live, after a restart and for a history page.
+ * byte of the rollout it starts at, to which each record of a delivery is bound
+ * (`CodexDeliveries`), so a reader of the same deliveries reads the same rows from a line live,
+ * after a restart and for a history page. A line read with no byte names no delivery.
  *
  * A subagent forked from its parent's history keeps a copy of that history after its own
  * `session_meta`, which names the first ordinal of its own (`subagent_history_start_ordinal`,
@@ -1066,15 +1066,16 @@ function lineEvents(
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
-        const queued = deliveries.queued(words, clientId, start)
+        const queued = start === undefined ? undefined : deliveries.queued(words, clientId, start)
         if (queued !== undefined && queued !== QUEUED_UNDER_REUSED_ID) {
           return [queuedEvent(queued, words, item["content"], itemId, at, deliveries)]
         }
         // A queued line carries a version-7 client id, which no delivery of this plugin's names
-        // here: one whose id this plugin's record names with other words a client reused; else,
-        // written while the plugin followed the session, which queues only lines it records, a
-        // person ran `codex queue`; written at any other time, its sender is unknown. The file
-        // a line names as holding the whole of its text is hidden only where it is the plugin's.
+        // here: one whose id this plugin's record names with other words, or names for an earlier
+        // line, a client reused; else, written while the plugin followed the session, which
+        // queues only lines it records, a person ran `codex queue`; written at any other time, its
+        // sender is unknown. The file a line names as holding the whole of its text is hidden only
+        // where it is the plugin's.
         const made = clientId === undefined ? undefined : uuidV7Time(clientId)
         if (
           queued === QUEUED_UNDER_REUSED_ID ||

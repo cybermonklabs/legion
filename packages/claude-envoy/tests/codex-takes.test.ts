@@ -92,9 +92,10 @@ function follow(
   takes: CodexTakes,
 ): TranscriptFollower {
   return followRollout({
-    inboxDirectory: codexInboxDirectory(directory, thread),
     onEvent: (event) => takes.observe(event),
     path,
+    sessionId: thread,
+    stateDirectory: directory,
     stream: undefined,
     warn: (warning) => {
       throw new Error(warning)

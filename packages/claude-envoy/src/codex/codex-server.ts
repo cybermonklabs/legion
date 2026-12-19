@@ -1524,13 +1524,12 @@ function startCodexThreadRuntime(
       endFollowing = () => undefined
       following = sessionId
       if (path === null) return
-      const inbox = codexInboxDirectory(stateDirectory, sessionId)
       // Kept with the session's delivery records: a line queued while this server follows the
       // session and named by none of them is a person's hand-run `codex queue`.
       const started = processStarted(process.pid)
       try {
         if (started === undefined) throw new Error("this process's start cannot be read")
-        const end = recordFollowing(inbox, started)
+        const end = recordFollowing(codexInboxDirectory(stateDirectory, sessionId), started)
         endFollowing = () => {
           try {
             end()
@@ -1544,7 +1543,6 @@ function startCodexThreadRuntime(
         warn(`following Codex session ${sessionId} was not recorded: ${messageFor(error)}`)
       }
       follower = followRollout({
-        inboxDirectory: inbox,
         onEvent: (event) => {
           takes.observe(event)
           if (event.kind === "turn-started") codexDelivery.turnStarted()
@@ -1553,6 +1551,8 @@ function startCodexThreadRuntime(
           }
         },
         path,
+        sessionId,
+        stateDirectory,
         stream,
         warn,
       })
