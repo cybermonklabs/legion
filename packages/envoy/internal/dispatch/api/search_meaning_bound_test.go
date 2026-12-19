@@ -2118,12 +2118,25 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newHedgeWorld(t, 100*time.Millisecond)
-			w.served.keepLosingKeywordRead = row.keep
 			meaning, keyword := hedgeStatements()
+			logged := captureLog(t)
+			// The first search can outrun the hedge and so start a keyword read. That read runs to
+			// its end, which the trace shows, before the holds below are set: a cancelled read can
+			// end before any statement of it is traced, and a keyword statement of it started after
+			// the holds would be the one they hold and read in place of the hedge's of the search
+			// under test.
+			w.served.keepLosingKeywordRead = true
+			healthyMark := len(w.trace.recorded())
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 			requireSearchAnswered(t, healthy, "", w.issue)
+			if searchFallbackOn(t, logged, 0) == searchFallbackKeywordCancelled {
+				testwait.Until(t, "the keyword read the first search's hedge started to end", func() ([]statementTraceEvent, bool) {
+					events := w.trace.recorded()[healthyMark:]
+					return events, statementTraceAt(events, keyword, true) >= 0
+				})
+			}
+			w.served.keepLosingKeywordRead = row.keep
 			endSearchStatementsAt(t, w.served, time.Hour)
-			logged := captureLog(t)
 
 			answerHeld := w.trace.holdRollbackAfter(t, meaning)
 			startHeld := w.trace.holdStart(t, keyword)
