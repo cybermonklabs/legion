@@ -17,8 +17,10 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Comment, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { composerNameOf } from "../conversation/composer-names";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { answersPage } from "./done-fixture";
@@ -36,6 +38,7 @@ import {
 } from "./inbox-page-fixture";
 import { buildInboxPath } from "./inbox-route";
 import { layDismissedRows } from "./inbox-window-fixture";
+import { threadSendKey } from "./ThreadBody";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, so the file
 // loads the engine before its first row.
@@ -524,6 +527,129 @@ test("below the column's width, the bar's Dismiss of the open thread whose box h
     restoreWidth();
     dismisses.mockRestore();
     reads.restore();
+  }
+});
+
+// The reader's search hides a thread whose box holds words: the column keeps it for the words, but
+// it is still in the Inbox, so its Dismiss stays and the page says nothing left (`subjectLeft`).
+test("beside the list, a thread the reader's search hides while its box holds words stays in the column with its Dismiss, and the page says nothing left", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = threadAboveAsk();
+  const { unmount } = renderInbox();
+  try {
+    const box = await reads.open(user);
+    await user.click(box);
+    await user.keyboard("Raise it");
+    act(() => box.blur());
+    const pane = screen.getByTestId("inbox-pane");
+
+    await user.click(screen.getByRole("searchbox", { name: "Search asks" }));
+    await user.keyboard("format");
+    await waitFor(() => expect(rowIds()).toEqual([NEXT]));
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(within(pane).getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
+    expect(within(pane).getByRole("button", { name: /^Dismiss/ })).toBeTruthy();
+    expect(screen.queryByText(LEFT_LINE)).toBeNull();
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+// A reply Dispatch refused stays in its box as a held send (`held-sends.ts`), not as an unsent
+// draft, and the focus is off the box on the Send the reader pressed: the held send alone keeps
+// the thread.
+test("beside the list, a thread whose reply Dispatch refused keeps its column, the refused words and the refusal when it leaves the Inbox with the focus out of its box", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = threadAboveAsk();
+  reads.createComment.mockRejectedValue(new ApiError(400, { error: "Dispatch refused this." }));
+  const { queryClient, unmount } = renderInbox();
+  try {
+    const box = await reads.open(user);
+    await user.click(box);
+    await user.keyboard("Raise it");
+    const pane = screen.getByTestId("inbox-pane");
+    await user.click(within(pane).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(reads.createComment).toHaveBeenCalledTimes(1));
+    await within(pane).findByRole("alert");
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+    expect(unsentDraftsOf(queryClient).read(composerNameOf(threadSendKey("comment-1")))).toBe(
+      undefined
+    );
+
+    await reads.leave(queryClient);
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(within(pane).getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
+    expect(within(pane).getByRole("alert")).toBeTruthy();
+    expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+// An open ask's thread draws the ask's card with its answer box (`AskThreadBody`): an answer
+// typed there and not sent keeps the thread as a reply does (`answerDraft`).
+test("beside the list, an open ask's thread whose answer box holds words keeps the column, the box and the words when it leaves the Inbox with the focus out of the box", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const next = inboxIssue(NEXT, "CORE-2", "Which format?");
+  const open = inboxIssue("ask-open", "CORE-3", "Which approach?");
+  let threadRows: MyReplyRow[] = [
+    replyRow("ask-open", {
+      issue: { key: "CORE-3", title: "CORE-3 title" },
+      kind: "ask",
+      ref: "/issues/CORE-3/asks/ask-open",
+      subject: "Which approach?",
+      unread: false,
+      unread_count: 0,
+    }),
+  ];
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([next]),
+    mockAskReads([next, open]),
+    mockIssueReads(),
+    spyOn(api, "listMyReplies").mockImplementation(
+      async (): Promise<MyRepliesResponse> => ({
+        as_of: "2026-10-12T02:00:00Z",
+        limit: 0,
+        offset: 0,
+        rows: [...threadRows],
+        total: threadRows.length,
+      })
+    ),
+  ];
+  const { queryClient, unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toContain("reply:ask-open"));
+    await user.click(shortRow("reply:ask-open"));
+    const pane = screen.getByTestId("inbox-pane");
+    const answer = await within(pane).findByLabelText("Your answer");
+    await user.click(answer);
+    await user.keyboard("The second one");
+    act(() => answer.blur());
+
+    threadRows = [];
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("The second one");
+    expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+  } finally {
+    unmount();
+    width();
+    for (const mock of mocks) mock.mockRestore();
   }
 });
 
