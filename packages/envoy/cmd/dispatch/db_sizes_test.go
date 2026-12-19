@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -17,8 +19,9 @@ import (
 
 // TestTheServerServesTheSizeOfEachTableAndIndex starts a server on a migrated database and reads
 // its size series: one gauge for each table and each index of the schema, by its name, read at the
-// start and again at each interval, partitions under their partitioned table, and a request answered
-// while a read waits on a lock.
+// start and again at each interval, partitions under their partitioned table, a request answered
+// while a read waits on a lock, and a table an ACCESS EXCLUSIVE lock holds skipped with no wait,
+// its last size still served.
 func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -77,17 +80,21 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 		}
 	}
 
-	// A read waits on the ACCESS SHARE lock of each relation it sizes, so a lock held on
-	// sizes_probe holds it; a request answered while the read still waits did not wait for it.
-	hold, err := database.Pool.Begin(ctx)
-	if err != nil {
+	// A read's ACCESS SHARE on sizes_probe queues behind an ACCESS EXCLUSIVE asked for and not yet
+	// granted, which waits behind a reader's ACCESS SHARE: the read skips only a lock granted, so
+	// it waits, until its lock timeout. A request answered while a read still waits did not wait
+	// for it. The two holders are connections of their own, so the test's reads keep its pool.
+	reader := lockHolder(t, ctx, database)
+	if _, err := reader.Exec(ctx, `lock table sizes_probe in access share mode`); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = hold.Rollback(context.Background()) }()
-	if _, err := hold.Exec(ctx, `lock table sizes_probe in access exclusive mode`); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "a size read waiting on the lock held on sizes_probe", func() (string, bool) {
+	exclusive := lockHolder(t, ctx, database)
+	granted := make(chan error, 1)
+	go func() {
+		_, err := exclusive.Exec(ctx, `lock table sizes_probe in access exclusive mode`)
+		granted <- err
+	}()
+	testwait.Until(t, "a size read waiting on the lock asked for on sizes_probe", func() (string, bool) {
 		waiting, err := sizeReadsWaiting(ctx, database)
 		return fmt.Sprintf("%d size reads waiting on a lock (%v)", waiting, err), err == nil && waiting > 0
 	})
@@ -95,7 +102,28 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 	if waiting, err := sizeReadsWaiting(ctx, database); err != nil || waiting == 0 {
 		t.Errorf("after the request answered, %d size reads waited on the lock (%v): the request was not answered while a read was held", waiting, err)
 	}
-	if err := hold.Rollback(ctx); err != nil {
+
+	// With the ACCESS EXCLUSIVE granted, each read skips sizes_probe, waits for no lock, says so,
+	// and still serves the size its last read served.
+	if err := reader.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-granted; err != nil {
+		t.Fatalf("lock sizes_probe in access exclusive mode: %v", err)
+	}
+	const skippedLine = "dispatch: the size read skipped what an ACCESS EXCLUSIVE lock held"
+	skips := len(process.logLines(skippedLine))
+	testwait.Until(t, "two size reads that skip sizes_probe", func() (int, bool) {
+		lines := process.logLines(skippedLine)
+		return len(lines), len(lines) >= skips+2 && strings.Contains(lines[len(lines)-1], "table sizes_probe")
+	})
+	if waiting, err := sizeReadsWaiting(ctx, database); err != nil || waiting > 0 {
+		t.Errorf("with the ACCESS EXCLUSIVE lock granted, %d size reads wait on a lock (%v), want none", waiting, err)
+	}
+	if got := scrapeSizes(t, process).tables["sizes_probe"]; got != tableBytes {
+		t.Errorf("with sizes_probe skipped, %s{table=\"sizes_probe\"} = %d, want its last read's %d", store.DBTableBytesMetric, got, tableBytes)
+	}
+	if err := exclusive.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -207,14 +235,34 @@ func scrapeSizes(t *testing.T, process *dispatchProcess) servedSizes {
 	return sizes
 }
 
-// sizeReadsWaiting counts the size reads that wait on a lock in the test's database.
+// sizeReadsWaiting counts the size reads that wait on a lock in the test's database, by the
+// opening of their statement: pg_stat_activity keeps only its first track_activity_query_size
+// bytes (1,024 by default), which end before the size functions.
 func sizeReadsWaiting(ctx context.Context, database *store.Store) (int, error) {
 	var waiting int
 	err := database.Pool.QueryRow(ctx, `
 		select count(*) from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock' and query like '%pg_total_relation_size%'
+		where datname = current_database() and wait_event_type = 'Lock'
+			and ltrim(regexp_replace(query, '\s+', ' ', 'g')) like 'with locked as ( select relation from pg_locks %'
 			and pid <> pg_backend_pid()`).Scan(&waiting)
 	return waiting, err
+}
+
+// lockHolder opens a transaction on a connection of its own to database, outside its pool, for
+// a lock held across a stage; the test's end rolls it back and closes the connection.
+func lockHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open a connection to hold a lock: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds a lock: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
 }
 
 func execSQL(t *testing.T, ctx context.Context, database *store.Store, sql string) {
