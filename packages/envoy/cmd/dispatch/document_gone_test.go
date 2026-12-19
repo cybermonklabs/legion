@@ -8,9 +8,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -206,8 +203,8 @@ func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) h
 // taken. The old members answer from the store: the same two decision nodes in displaymodel.Decision's
 // shape, each `ref` naming a node of `entries`, the linked section's link and the kept decision's
 // Keep, a null `document` and an empty `decisions_artifact_id`. The three checks still admit
-// `decisions`, and no route stored it. A go/parser scan of the api package finds no
-// issueDecisionsDocument, and finds keepDecision.
+// `decisions`, and no route stored it. The code-rule analyzer decisionsdoc holds that the api
+// package declares no issueDecisionsDocument and declares keepDecision.
 func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -533,16 +530,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d rows hold decisions after this head's routes ran (%v), want none: no route stores it", stored, err)
 	}
-
-	// The document reader is gone from the api package, and Keep stands.
-	declared := apiFunctions(t)
-	if declared["issueDecisionsDocument"] {
-		t.Fatal("the api package declares issueDecisionsDocument, the reader of the decisions document")
-	}
-	if !declared["keepDecision"] {
-		t.Fatal("the api package declares no keepDecision")
-	}
-	t.Logf("the scan of internal/dispatch/api finds no issueDecisionsDocument and finds keepDecision")
 }
 
 // waitNoLiveProcess waits until no process of the database reads live.
@@ -560,25 +547,4 @@ func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
 			t.Fatalf("%d processes still read live", live)
 		}
 	}
-}
-
-// apiFunctions is the name of each function and method the api package declares outside its tests.
-func apiFunctions(t *testing.T) map[string]bool {
-	t.Helper()
-	packages, err := parser.ParseDir(token.NewFileSet(), filepath.Join("..", "..", "internal", "dispatch", "api"),
-		func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
-	if err != nil {
-		t.Fatalf("parse the api package: %v", err)
-	}
-	declared := map[string]bool{}
-	for _, pkg := range packages {
-		for _, file := range pkg.Files {
-			for _, decl := range file.Decls {
-				if function, ok := decl.(*ast.FuncDecl); ok {
-					declared[function.Name.Name] = true
-				}
-			}
-		}
-	}
-	return declared
 }
