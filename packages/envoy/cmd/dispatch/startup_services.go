@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -35,6 +36,7 @@ func (startup *startupState) prepareServices() {
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+		// Boot pass with retries.
 		go signIn.Run(ctx)
 	}
 
@@ -43,6 +45,7 @@ func (startup *startupState) prepareServices() {
 		slog.Error("dispatch: load signing key", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass (unleased).
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
@@ -52,7 +55,11 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+	// The process's one identity cache: the request identity (and the document service, which
+	// shares it) keeps each sign-in's answer there, and the API each personal token's, for at most
+	// identity.IdentityCacheTTL, and every writer that ends a credential drops its entry there.
+	identityCache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -81,6 +88,7 @@ func (startup *startupState) prepareServices() {
 	startup.signingKey = signingKey
 	startup.sessions = sessions
 	startup.requestIdentity = requestIdentity
+	startup.identityCache = identityCache
 	startup.broker = broker
 	startup.documentService = documentService
 	startup.specForm = specForm
@@ -90,7 +98,7 @@ func (startup *startupState) configureRuntime() {
 	boot, ctx := startup.boot, startup.ctx
 	signingKey, webDistDir := startup.signingKey, startup.webDistDir
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
-	requestIdentity, signIn := startup.requestIdentity, startup.signIn
+	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
 	specForm, broker := startup.specForm, startup.broker
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
@@ -152,6 +160,7 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
+	// Per-process worker.
 	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
@@ -167,6 +176,7 @@ func (startup *startupState) configureRuntime() {
 		People:         people,
 		Sessions:       sessions,
 		Identity:       requestIdentity,
+		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
 		ServerURL:      serverURL,
@@ -192,7 +202,7 @@ func (startup *startupState) configureRuntime() {
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
-	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// Set only when configured: a nil *oidc.VerifierSet in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
@@ -385,6 +395,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
+	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
 	built.HorizonStallAfter = boot.HorizonStallAfter
@@ -394,5 +405,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }

@@ -470,10 +470,12 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		throttle.reset()
 		// ConnectedUrl is the server's URL.String(), userinfo and all, and a server nats.go
 		// discovered inherits the configured URL's (nats.go v1.55.0 ConnectedUrl), so the line names
-		// the server by its position alone (natsconn.ServerPosition). It is read before the event
-		// is reported, since ConnectedUrl is empty once the connection is not connected: the line
-		// names the server this reconnect reached even when the connection drops again before the
-		// line is written.
+		// the server by its position alone (natsconn.ServerPosition). It is read first, before the
+		// event is reported, since ConnectedUrl is empty once the connection is not connected: a drop
+		// while the event is reported leaves the line naming the server this reconnect reached.
+		// nats.go runs this callback after the reconnect, on its callback goroutine, so a connection
+		// that dropped before then reads empty here and the line says the server is unknown, and one
+		// that dropped and reconnected before then names the server it reached the second time.
 		server := natsconn.ServerPosition(urls, nc.ConnectedUrl())
 		if callbacks.reconnected != nil {
 			callbacks.reconnected(nc)

@@ -17,7 +17,9 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
  * Coalesce plain runs so a long list does not create thousands of nodes for a short preview.
  * The tree `drawnTree` answers hides only the comments its scope names before any fragment is
  * serialized apart from its item. The line is built detached, so `beforeAttach` sees it before it
- * reaches the page. */
+ * reaches the page. The engine is a plain parameter, not destructured: the browser suite's probe
+ * (`e2e/task-drawing/paint-probes.ts`) reads this function's parameters as plain names in the
+ * built code. */
 export const paintInlineMarkdown: PaintMarkdown = (
   element,
   parsed,
@@ -47,7 +49,7 @@ export const paintInlineMarkdown: PaintMarkdown = (
       return false;
     }
     putThePlainWordsIn();
-    const content = serializer.serializeFragment(node.content);
+    const content = engine.serializer.serializeFragment(node.content);
     if (isCode) {
       const code = document.createElement("code");
       const language = node.attrs.language;

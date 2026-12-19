@@ -37,14 +37,16 @@ import (
 // heartbeat holds the socket to the rule it opened by. A person taken off the private project's
 // access list, and a person whose project is made private, lose their open sockets at the first
 // heartbeat after, closed as a socket whose sign-in no longer resolves is closed: with no close
-// frame. The owner's socket stays open through that heartbeat and the ones after it. The heartbeats
-// are on the server's clock, a fake the test moves one heartbeat at a time (driveHeartbeats).
+// frame. The owner's socket stays open through that heartbeat and the ones after it. The socket's
+// checks read the project once each roomReadInterval (paceRoomReads), so the row sets its checks
+// that far apart, each of which reads it; they are on the server's clock, a fake the test moves
+// one check at a time (driveHeartbeats).
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
-	const heartbeat = 250 * time.Millisecond
+	const heartbeat = roomReadInterval
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat})
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: heartbeat})
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -60,7 +62,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
+	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 2, heartbeat, 3)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -123,6 +125,55 @@ func documentSocketAnswer(t *testing.T, url string, header http.Header) (status 
 	_ = json.Unmarshal(body, &refusal)
 	return response.StatusCode, fmt.Sprintf("%s=%q Content-Type=%q %q", docs.ProcessHeader,
 		response.Header.Get(docs.ProcessHeader), response.Header.Get("Content-Type"), body), refusal.Code
+}
+
+// TestADocumentSocketReadsItsProjectOncePerRoomReadInterval: an open document socket's checks,
+// once a second at production's CredentialCheck, resolve its person at each check and read the
+// project only once each roomReadInterval (paceRoomReads). The listed person is taken off the
+// private project's list right after the upgrade: the socket stays open through the checks before
+// roomReadInterval has passed, where a read of the project would have closed it, and closes at the
+// check that reaches it, with no close frame. The checks are on the server's clock, a fake the row
+// moves a check at a time (driveHeartbeats). A check seen armed proves only the checks two or more
+// before it returned, so the row proves the socket open through every check but the last one
+// before roomReadInterval: a pace one check short of it can close the socket after the row looks,
+// and the row does not catch it.
+func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check})
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	room := rig.private.document
+	peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+room+"?schema_version="+version,
+		http.Header{"X-Dispatch-User": {listedPerson}}, room, crdt.New())
+	if _, err := peer.AwaitAuthentication(t, version); err != nil {
+		t.Fatalf("authenticate the listed person's socket: %v", err)
+	}
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
+		return err
+	})
+	between := int(roomReadInterval/check) - 1
+	reaching := driveHeartbeats(t, fake, opened.Add(check), between, check, 1)
+	select {
+	case <-peer.Ended:
+		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a check read the project before its interval", between-1, roomReadInterval)
+	default:
+	}
+	fake.Set(reaching)
+	select {
+	case <-peer.Ended:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the socket stayed open past its check at %s after the upgrade, though its person no longer reads the project", roomReadInterval)
+	}
+	dropped, err := peer.DroppedWithoutCloseFrame()
+	if code := peer.CloseFrame(); code != 0 || !dropped {
+		t.Errorf("the socket closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", code, err)
+	}
 }
 
 // TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject: the document socket of the private

@@ -190,8 +190,13 @@ type documentSocket interface {
 // to the service, which refuses it before it reads anything. A request that reaches this with no
 // credential judged, which the mounted chain never sends, is refused as a credential the socket
 // does not admit, so the service opens no socket the check did not judge.
+//
+// The layers outside this have decided the credential by the time it runs, so it observes the
+// upgrade's time on authentication first (authTime), before it reads the room's project or the
+// service serves the socket: the upgraded request runs for the socket's whole life (timeAuth).
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		authTimeOf(r.Context()).observe()
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
 		if !judged {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)

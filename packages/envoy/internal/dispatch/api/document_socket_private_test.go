@@ -3,12 +3,12 @@ package api
 // document_socket_private_test.go holds the rows of c-ds-private: a document socket a
 // broker-issued token opens reads its room as the API reads the room's document for the same
 // token - under the token's caller as optionalActor decides it, with the token's credential and
-// its list (access.Resolve) - at its upgrade (seenDocumentSocket) and at every heartbeat
-// (documentSocketStillResolves), and never as the browser of the token's person. Each row builds a
-// private-document rig of its own (newPrivateDocumentRig, private_project_documents_test.go),
-// whose broker-token check asks a stub secrets broker, and opens its sockets through a server of
-// its own around the rig's handler. The rows of a sign-in's socket on the same rig are
-// private_project_document_socket_test.go's.
+// its list (access.Resolve) - at its upgrade (seenDocumentSocket) and at each check that reads
+// the room (documentSocketStillResolves, once each roomReadInterval), and never as the browser of
+// the token's person. Each row builds a private-document rig of its own (newPrivateDocumentRig,
+// private_project_documents_test.go), whose broker-token check asks a stub secrets broker, and
+// opens its sockets through a server of its own around the rig's handler. The rows of a sign-in's
+// socket on the same rig are private_project_document_socket_test.go's.
 
 import (
 	"context"
@@ -167,9 +167,12 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // The token listing the project and the sign-in still read it, and their sockets stay open through
 // that heartbeat and the next. GET /api/v1/artifacts/{id} of the document then answers the token
 // listing no project 404 and the one listing the project 200: the heartbeat holds each token to
-// the API's reading of it. The heartbeats are on the server's clock, a fake the row moves one
-// heartbeat at a time (driveHeartbeats), as
-// TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a sign-in's.
+// the API's reading of it. The socket's checks read the project once each roomReadInterval
+// (paceRoomReads), so the row sets its checks that far apart, each of which reads it; they are on
+// the server's clock, a fake the row moves one check at a time (driveHeartbeats), as
+// TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a sign-in's. The row
+// changes the project only once every check it moved through has returned (checkedThrough), so no
+// check still running reads the change a check early.
 //
 // Controls: a heartbeat that asks a token only whether the broker still holds it live
 // (brokerTokenHeartbeat alone, as the live socket's callerStillResolves asks), or that reads a
@@ -180,10 +183,10 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // reads a sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
-	const heartbeat = 250 * time.Millisecond
+	const heartbeat = roomReadInterval
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat})
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: heartbeat})
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	document := rig.public.document
@@ -207,8 +210,9 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		{"the socket of the sign-in", openRigRoom(t, server, document, http.Header{"X-Dispatch-User": {brokerTestPerson}}, brokerTestPerson)},
 	}
 	// Each socket arming the heartbeat after the ones moved through has had the check of the
-	// heartbeat two before it return with the socket open (driveHeartbeats).
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 3, heartbeat, 4)
+	// heartbeat two before it return with the socket open (driveHeartbeats), and every check of
+	// the three has returned (checkedThrough).
+	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 3, heartbeat, 4)
 	awaitArmedCountAt(t, fake, "the four sockets' heartbeat", next, 4)
 	for _, open := range slices.Concat(closing, staying) {
 		requireRoomOpen(t, open.what+", while the public project is public", open.peer)
@@ -264,7 +268,9 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // project as seen where the person sees it (accessrule.PersonSeesProjectSQL in VisibleProjectsSQL) and the
 // credential's list covers it (access.CredentialCovers; access.Credential.Sees is the rule in Go),
 // so a token that lists a private project stops reading it once its person no longer may, and the
-// socket's heartbeat (documentSocketStillResolves, roomReadBy) holds it to that.
+// socket's check (documentSocketStillResolves, roomReadBy) holds it to that, reading the project
+// once each roomReadInterval (paceRoomReads), which is how far apart the row sets its checks. The
+// row changes the list only once every check it moved through has returned (checkedThrough).
 //
 // Controls: a heartbeat that reads a token's room by its list alone (CredentialCovers, its
 // person's sight unread), or that asks a token only whether the broker still holds it live
@@ -277,10 +283,10 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // list changed closes the owner's, and the row fails requiring it open.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
-	const heartbeat = 250 * time.Millisecond
+	const heartbeat = roomReadInterval
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat})
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: heartbeat})
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	document := rig.private.document
@@ -296,8 +302,9 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	byListed := openRigRoom(t, server, document, presentingAt(t, rig.caller, document, listed), "the listed person's token")
 	byOwner := openRigRoom(t, server, document, presentingAt(t, rig.caller, document, owner), "the owner's token")
 	// Both sockets arming the heartbeat after the four moved through have had the checks of the
-	// first three return with the socket open (driveHeartbeats).
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 4, heartbeat, 2)
+	// first three return with the socket open (driveHeartbeats), and every check of the four has
+	// returned (checkedThrough).
+	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 4, heartbeat, 2)
 	awaitArmedCountAt(t, fake, "both sockets' heartbeat", next, 2)
 	requireRoomOpen(t, "the listed person's token's socket, while the list names its person", byListed)
 	requireRoomOpen(t, "the owner's token's socket, while the list names the listed person", byOwner)

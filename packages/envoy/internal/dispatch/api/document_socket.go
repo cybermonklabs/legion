@@ -33,6 +33,8 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the access-log line, which names the caller the layers inside it decided;
 //   - the process name (nameDocumentSocketProcess), set before any layer inside it answers, so
 //     every answer the api package writes for the socket names the process that wrote it;
+//   - the upgrade's time on authentication (timeAuth), outside every layer that resolves the
+//     caller, and observed once they have decided it (seenDocumentSocket);
 //   - the broker token's decision (decideBrokerToken), made once for the request, since its
 //     proof is single use;
 //   - the store's transaction tracking (trackTransactions);
@@ -41,11 +43,15 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //     reaches a read;
 //   - the token's caller (decideDocumentSocketCaller), which hands the document service the
 //     session a broker-issued token names;
-//   - the heartbeat (whileCallerResolves), which asks on each StreamHeartbeat whether the
-//     credential that admitted the socket still resolves and still reads the project of the
-//     socket's room (documentSocketStillResolves). It sits inside the credential rule and the
-//     caller's decision, so the request it copies carries the caller they decided
-//     (documentSocketReaderKey);
+//   - the pace of the checks' reads of the room's project (paceRoomReads);
+//   - the check (whileCallerResolves), which asks every CredentialCheck whether the credential
+//     that admitted the socket still resolves and, once each roomReadInterval, whether it still
+//     reads the project of the socket's room (documentSocketStillResolves). It sits inside the
+//     credential rule and the caller's decision, so the request it copies carries the caller
+//     they decided (documentSocketReaderKey), and inside the broker token's decision, so its
+//     first check starts once the upgrade's verification has returned and never joins the
+//     introspection the upgrade waits on: unlike the live socket, it needs no record of the
+//     verifier's kept answer for that (brokerSocketKept), and carries none;
 //   - the project check (seenDocumentSocket), which hands the socket to the document service
 //     only where the credential reads the room's project.
 //
@@ -57,10 +63,10 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.decideBrokerToken(
+	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.timeAuth(s.decideBrokerToken(
 		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
-			s.decideDocumentSocketCaller(s.whileCallerResolves(s.documentSocketStillResolves,
-				s.seenDocumentSocket(socket)))))))), s.clock(), s.deps.Logger)
+			s.decideDocumentSocketCaller(s.paceRoomReads(s.whileCallerResolves(s.documentSocketStillResolves,
+				s.seenDocumentSocket(socket)))))))))), s.clock(), s.deps.Logger)
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides
@@ -72,17 +78,18 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, rea
 	return context.WithValue(docs.WithSocketCaller(ctx, caller), documentSocketReaderKey{}, reader)
 }
 
-// documentSocketStillResolves is the document socket's heartbeat (whileCallerResolves). It asks
-// again of the credential that admitted the socket, and of nothing the request carries beside it:
+// documentSocketStillResolves is the document socket's check (whileCallerResolves). It asks again
+// of the credential that admitted the socket, and of nothing the request carries beside it:
 //
-//   - A broker-issued token (ciphertoken.Presented) is asked what the live socket's heartbeat asks
-//     of one (brokerTokenHeartbeat), the one check both sockets call, so a check added to it holds
-//     here too. Then the token's caller as the upgrade decided it (documentSocketReaderKey, which
-//     decideDocumentSocketCaller put on the request the heartbeat copies) is asked whether it
-//     still reads the project of the socket's room (roomReadBy), the rule the socket was opened
-//     by (seenDocumentSocket): a room it no longer reads closes the socket as a sign-in's socket
-//     is closed then, with no close frame. A token request that reaches the heartbeat with no
-//     decided caller, which the mounted chain never sends, closes the same way.
+//   - A broker-issued token (ciphertoken.Presented) is asked what the live socket's check asks of
+//     one (brokerTokenHeartbeat), the one check both sockets call, so a check added to it holds
+//     here too. Then, once each roomReadInterval (roomReadDue), the token's caller as the upgrade
+//     decided it (documentSocketReaderKey, which decideDocumentSocketCaller put on the request the
+//     check copies) is asked whether it still reads the project of the socket's room
+//     (roomReadBy), the rule the socket was opened by (seenDocumentSocket): a room it no longer
+//     reads closes the socket as a sign-in's socket is closed then, with no close frame. A token
+//     request that reaches the check with no decided caller, which the mounted chain never sends,
+//     closes the same way.
 //   - Any other request was admitted by its sign-in (refuseDocumentSocketCredential), which is
 //     asked again, with whether the person it names still reads the room's project
 //     (signInStillReadsRoom). A bearer sent beside the cookie is never read, so it never keeps the
@@ -93,6 +100,9 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 	}
 	if err := s.brokerTokenHeartbeat(r); err != nil {
 		return err
+	}
+	if !s.roomReadDue(r) {
+		return nil
 	}
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
 	if !judged || !s.roomReadBy(r, reader) {
@@ -146,6 +156,10 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // service's own conditions let the socket write, and whose sight is that person's browser's
 // (model.BrowserActor), which the project check reads the room's project by (seenDocumentSocket).
 // A token's caller is handed on by decideDocumentSocketCaller.
+//
+// The read of the sign-in is the upgrade's time on authentication (authTime), labelled as the
+// browser credential the sign-in reads, whatever the Authorization header holds, since the sign-in
+// is all this reads; a token's decision is decideBrokerToken's to time, and the gate times its own.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
@@ -158,7 +172,11 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 			return
 		}
 		_, bearer := auth.BearerToken(r)
+		timed := authTimeOf(r.Context())
+		timed.start()
+		timed.name(credentialSignIn, s.deps.Identity, r)
 		login, err := s.signInLogin(r)
+		timed.stop()
 		if err != nil {
 			if bearer {
 				writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
@@ -187,8 +205,8 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // The project check reads the room's project under the token's caller as optionalActor decided
 // it, with the token's credential and its list, for every token, one that names no person
 // included, and never under the browser of the token's person: the recorded actor carries no
-// credential, so it cannot stand in for it. The same caller is the one the heartbeat inside this
-// asks again whether the socket still reads its room (documentSocketStillResolves).
+// credential, so it cannot stand in for it. The same caller is the one the check inside this asks
+// again whether the socket still reads its room (documentSocketStillResolves).
 //
 // It decides no write. The document service admits a connection writable only for a person's
 // caller (docs.SocketCaller), so a token's connection is read-only for its whole life, its token

@@ -10,9 +10,11 @@ _SAME_TEST_SCRIPT = same_test_script(
 
 # What both lanes read, the same for both: the whole package (the test file a lane does not run
 # stays in its copy) and, outside it, what daemon-client.test.ts walks (the sources of the packages
-# that read the daemon's answers) and what skills-partition.test.ts reads (it stages the skills
-# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists).
+# that read the daemon's answers), what skills-partition.test.ts reads (it stages the skills
+# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists)
+# and the lock community-packages.test.ts reads.
 _LANE_DATA = glob(["**"]) + [
+    "//:bun.lock",
     "//:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
@@ -29,40 +31,45 @@ _LANE_DATA = glob(["**"]) + [
 ]
 
 # Job test-arm64: the test script's first command (`bun run test:main`: every test file but
-# src/jj-attribution.test.ts).
+# src/jj-attribution.test.ts). Its fixtures run jj: the declared tool, first on PATH.
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 73.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
     ),
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
-    git_index = True,
+    git_index = "objects",
     script = "test:main",
+    tools = ["jj"],
 )
 
 # Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
-# alone, at --timeout 520000, which the package's `"//"` note sizes). It runs the host's jj (on
-# PATH), refusing on GitHub Actions without one. Its Bazel timeout is above that guard, so a hung
-# row ends at the guard the note sizes.
+# alone, at --timeout 520000, which the package's `"//"` note sizes). It runs jj, the declared
+# tool, first on PATH. That guard and the target's timeout, short as it ran up to 24.2 s in CI's
+# passing runs of 2026-12-13 to 18, both bound a hung row; the shorter ends it.
 bun_test(
     name = "bun_test_jj_attribution",
-    timeout = "long",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["src/jj-attribution.test.ts"],
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    tools = ["jj"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 75.8 s
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
     ],
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/pi-shared reads: its modules, the manifest and
@@ -96,10 +103,11 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The notice packages/daemon/internal/daemon/idle_release_decline_test.go compares with the wake

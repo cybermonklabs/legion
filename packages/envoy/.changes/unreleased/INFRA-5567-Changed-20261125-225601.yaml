@@ -26,9 +26,10 @@ body: |-
   token: with the token's own list, never as the browser of the token's person. A room the token
   does not see, such as a document of a private project its list does not name, is refused `404`
   as a room no document has, even when the token's person is on that project. The socket's
-  heartbeat asks that again, so a token socket whose project becomes private outside the token's
-  list, or whose person leaves a private project the token lists, closes at its next heartbeat
-  with no close frame, as a sign-in's socket closes when its person no longer sees the project.
+  checks ask that again every 15 seconds, so a token socket whose project becomes private outside
+  the token's list, or whose person leaves a private project the token lists, closes at the next
+  such check with no close frame, as a sign-in's socket closes when its person no longer sees the
+  project.
 
   The socket still reads no bearer. It looks up no personal token, verifies no Kubernetes
   service-account token and compares no shared token. A request whose sign-in does not resolve,
@@ -39,12 +40,13 @@ body: |-
   `X-Dispatch-Process`, and so do the `400` answers to a room id or a query parameter that
   Dispatch cannot store.
 
-  The heartbeats of both sockets, `GET /ws/live` and `GET /ws/doc/{room}`, ask one check of a
-  broker token: the broker's introspection answer alone (`api.brokerTokenStillLive`). That check
-  no longer spends the source address's introspection bucket, so a stranger who empties the
-  bucket of an address that many clients share closes no socket opened from it. A token that the
-  broker revoked, or that expired, still closes its socket once the answer Dispatch reuses runs
-  out.
+  The checks of both sockets, `GET /ws/live` and `GET /ws/doc/{room}`, ask one check of a broker
+  token: the broker's introspection answer alone (`api.brokerTokenStillLive`). That check spends
+  nothing of the source address's introspection bucket, so a stranger who empties the bucket of an
+  address that many clients share closes no socket opened from it. A token that the broker
+  revoked, or that expired, closes its socket as on the live socket: at the first check after the
+  answer Dispatch reuses runs out, or, when the broker does not answer that check in time, with
+  the close on which the page opens the socket again.
 
   A `409 EDIT_LOST_TO_CONCURRENT_CHANGE`'s `participants` can now name a broker token's session
   connected to the document.

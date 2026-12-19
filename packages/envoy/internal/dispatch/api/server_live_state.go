@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -28,6 +29,11 @@ type serverLiveState struct {
 	// heartbeat, so a test that sets it on the server register returns, before that server takes
 	// a request, reaches both mounts; a package variable would reach the parallel tests beside it.
 	brokerTokenHeartbeat func(*http.Request) error
+	// heartbeatChecks counts the checks of a socket's caller that its heartbeats have finished
+	// (whileCallerResolves), whichever way each went. Only a test reads it: a socket arms its next
+	// heartbeat before it checks its caller, so an armed heartbeat does not show that the check of
+	// the one before has returned.
+	heartbeatChecks atomic.Int64
 	// testHooks carries every test hook to every process serving the database
 	// (test_hooks_fanout.go); nil without Deps.TestHooksEnabled, and on a server with no Store,
 	// which shares nothing with another process and runs a hook on itself.
