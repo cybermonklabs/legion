@@ -35,7 +35,6 @@ var pendingLanes = []string{bus.NotificationTopicPrefix + "envoy.github_rate.>"}
 // lacks (pendingLanes).
 var NotificationsFilters = withPendingLanes(bus.ClickHouseFilters())
 
-// withPendingLanes is subjects and each pending lane (pendingLanes) none of them holds.
 func withPendingLanes(subjects []string) []string {
 	for _, lane := range pendingLanes {
 		if !slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(subject, lane) }) {

@@ -12,9 +12,7 @@ import (
 )
 
 // githubRateSubjectPrefix begins the subject of a program's GitHub API use message on the
-// notification stream, notifications.envoy.github_rate.<scope>.<id>, as INFRA-3663's examples file
-// gives it (ci-lane-examples-json, version 10). No producer of it is on this tree, so the
-// github-rate route builds each message from the intake plan's rules (githubRateMessage).
+// notification stream: notifications.envoy.github_rate.<scope>.<id>.
 const githubRateSubjectPrefix = "notifications.envoy.github_rate."
 
 // githubRateIdentity is what the github-rate route reads of a payload to name its message.
