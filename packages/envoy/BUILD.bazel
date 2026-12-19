@@ -2958,8 +2958,8 @@ go_vet(
     scope = ["..."],
     variants = {
         "darwin_arm64": [
-            "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
-            "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,farm,memory,modellive,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+            "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,gcplive,memory,modellive,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
+            "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,memory,modellive,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
         ],
     },
 )
