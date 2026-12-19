@@ -5226,6 +5226,7 @@ theorem reviewOnMain_rejoins :
     by decide +kernel, by decide +kernel, by decide +kernel⟩
   exact EngineWrite.reviewHandler _ _ _ (by decide +kernel)
     (by unfold RoundFresh; dsimp only; intro _ _ _ himpl; exact absurd himpl (by decide +kernel))
+    (fun hw => absurd hw (by decide +kernel))
 
 
 /-! ## Every write, every act list, every fact and every run -/
@@ -6375,38 +6376,38 @@ but the end of every task (`EngineWrite.endTasks`), which gives the ended state 
 (`reviewOnMain_rejoins`, `ownMergeOnMain_rejoins`); a version keeps an attester's fail (`replan_failHeld`). -/
 inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → EngineWrite s s' Q R → Prop
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
-  | joinAnswer {s i head inputs blocked h1 h2} :
-      HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1 h2)
-  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9} :
-      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9)
+  | joinAnswer {s i head inputs blocked h1 h2 h3} :
+      HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1 h2 h3)
+  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
+      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
   | runEnd {s r h1 h2} : HeadsNarrowed (EngineWrite.runEnd s r h1 h2)
   | gitHub {s s' h0 h1} : HeadsNarrowed (EngineWrite.gitHub s s' h0 h1)
   | snapshot {s ra h1} : HeadsNarrowed (EngineWrite.snapshot s ra h1)
   | ancestry {s tasks h1} : HeadsNarrowed (EngineWrite.ancestry s tasks h1)
-  | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13} :
-      HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13)
+  | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15} :
+      HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15)
   | wanted {s} : HeadsNarrowed (EngineWrite.wanted s)
-  | reviewHandler {s t0 v h1 h2} : HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2)
-  | roundSettle {s t0 task before said answered h1 h2} :
-      HeadsNarrowed (EngineWrite.roundSettle s t0 task before said answered h1 h2)
+  | reviewHandler {s t0 v h1 h2 h3} : HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2 h3)
+  | roundSettle {s t0 task before said answered h1 h2 h3} :
+      HeadsNarrowed (EngineWrite.roundSettle s t0 task before said answered h1 h2 h3)
   | moved {s m h1} : HeadsNarrowed (EngineWrite.moved s m h1)
   | closeHeldWrite {s held} : HeadsNarrowed (EngineWrite.closeHeldWrite s held)
   | tell {s m h1 h2} : HeadsNarrowed (EngineWrite.tell s m h1 h2)
   | waitAttest {s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
       HeadsNarrowed (EngineWrite.waitAttest s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
-  | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7 h8} :
-      HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8)
+  | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9} :
+      HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | joinAgain {s i h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.joinAgain s i h1 h2 h3 h4 h5)
   | readyJoin {s i h1} : HeadsNarrowed (EngineWrite.readyJoin s i h1)
-  | runStarted {s tasks h1 h2 h3 h4} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4)
+  | runStarted {s tasks h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4 h5)
   | signedOff {s i c h1 h2 h3 h4} : HeadsNarrowed (EngineWrite.signedOff s i c h1 h2 h3 h4)
   | signOffTaken {s i h1 h2} : HeadsNarrowed (EngineWrite.signOffTaken s i h1 h2)
   | retroOpens {s g b rs h1 h2} : HeadsNarrowed (EngineWrite.retroOpens s g b rs h1 h2)
   | rowWrite {s rows h1} : HeadsNarrowed (EngineWrite.rowWrite s rows h1)
-  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6} :
-      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6)
-  | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8} :
-      HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8)
+  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7} :
+      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7)
+  | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :
+      HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.readmitCarried s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | treeClear {s s' h1 h2 h3 h4 h5 h6 h7 h8} : HeadsNarrowed (EngineWrite.treeClear s s' h1 h2 h3 h4 h5 h6 h7 h8)
@@ -6414,8 +6415,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | tree {s tr o} : HeadsNarrowed (EngineWrite.tree s tr o)
   | treeWaits {s b} : HeadsNarrowed (EngineWrite.treeWaits s b)
   | childrenWaitEnd {s h1} : HeadsNarrowed (EngineWrite.childrenWaitEnd s h1)
-  | defaultPlanAtClose {s st t0 old line h1 h2 h3} :
-      HeadsNarrowed (EngineWrite.defaultPlanAtClose s st t0 old line h1 h2 h3)
+  | defaultPlanAtClose {s st t0 old line h1 h2 h3 h4} :
+      HeadsNarrowed (EngineWrite.defaultPlanAtClose s st t0 old line h1 h2 h3 h4)
   | joinUnqueue {s i h1 h2 h3} : HeadsNarrowed (EngineWrite.joinUnqueue s i h1 h2 h3)
 
 /-- **Every engine write keeps `HeadsKept`**, narrowed as `HeadsNarrowed` reads it, from a state whose tasks have
@@ -6505,9 +6506,7 @@ theorem write_startsKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       · exact fun hu => absurd (hp.symm.trans hu.1) (by decide)
     have hwt : t.wait = "" := by rcases hform with ⟨-, hw⟩ | ⟨-, hw, -⟩ | ⟨-, hw, -⟩ <;> exact hw
     exact startsKept_set hN hS (moveWrite_core s i t merger).1 (by rw [ht]; rfl) (fun hu => absurd hu hts)
-      (fun _ hU n hn => by
-        obtain ⟨u, hu, hid, hd⟩ := hneeds hU hts n hn
-        exact ⟨u, hu, hid, started_of_needDone hd⟩)
+      (fun _ hU n hn => by rw [hneeds hU hts] at hn; exact absurd hn List.not_mem_nil)
       (fun hw => by rw [hwt] at hw; exact absurd hw (by decide))
   | wanted => exact startsKept_of_tasks rfl hS
   | @reviewHandler _ _ hl _ => exact (write_reviewHandler hN h hS hl).2
@@ -7433,7 +7432,7 @@ theorem write_ended {s s' : State} {Q R : List (String × Int64)} (hw : EngineWr
   | retroOpens => exact fin (ended_same h rfl rfl)
   | rowWrite => exact fin (ended_same h rfl rfl)
   | replan tasks rows planRoles _ hvo => exact absurd (versionOverEnded_of_ended h) hvo
-  | newRun s' st «at» line rs _ htasks _ _ _ _ _ heq =>
+  | newRun s' st «at» line rs _ htasks _ _ _ _ _ _ heq =>
     refine ⟨Or.inl (writeB_newRun hr (congrArg State.attests heq)), fun t ht _ n hn => ?_, fun v hv hw => ?_⟩
     · rw [htasks, List.mem_singleton] at ht
       subst ht

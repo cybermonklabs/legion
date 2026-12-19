@@ -242,7 +242,7 @@ def started : State := startWrite tcAfter mergerOpen mergerRun []
 
 theorem start_write : EngineWrite tcAfter started [] [("m", 1)] :=
   EngineWrite.startRun tcAfter mergerOpen mergerRun [] rfl (by decide +kernel) rfl rfl rfl rfl rfl
-    (fun _ => by decide +kernel) (Or.inl (by decide +kernel))
+    (fun _ => by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel)
 
 def newActs : List Act := [.write tcAfter, .write started]
 
