@@ -50,12 +50,13 @@ import { fileURLToPath } from "node:url";
 export interface Cleanup {
   /** A process group, which gets SIGKILL: a server and everything it started in turn. */
   readonly group?: number;
-  /** A process the reaper waits for, sending it nothing, before it runs `commands`: a start that
-   *  was still under way, such as `pg_ctl -w start`, whose server `commands` must find started. */
+  /** A process the reaper waits for before it runs `commands`, sending it nothing unless it still
+   *  runs at the wait's bound: a start that was still under way, such as `pg_ctl -w start`, whose
+   *  server `commands` must find started. */
   readonly awaits?: number;
   /** The start time of the process `group` or `awaits` names (`startTimeOf`). The reaper sends a
-   *  group nothing unless its leader still runs with this start time, and waits for an awaited
-   *  process only while it does. */
+   *  group nothing unless its leader still runs with this start time, and waits for or signals an
+   *  awaited process only while it does. */
   readonly start?: string;
   /** A file the awaited start makes and `commands` need: a cluster's `postmaster.pid`, without
    *  which `pg_ctl stop` finds no server to stop. Once the awaited start has ended, the reaper

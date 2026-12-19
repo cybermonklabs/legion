@@ -21,8 +21,10 @@ const named = "e2e/reaper.ts";
 /** How long `reap` waits for every awaited process: a hang guard, so the reaper always ends. A
  *  `pg_ctl -w start` of e2e/harness-postgres.ts runs to its own end after its starter's death
  *  (`startLogged`), and its `-t` of a year (`pgCtlStartWait`) gives it no end of its own before
- *  its server takes connections or its postmaster dies; one still under way at this bound has
- *  its commands run all the same, after the wait for the file it `needs`. */
+ *  its server takes connections or its postmaster dies. One still under way at this bound gets
+ *  SIGINT before the commands run, since they remove the directory it works in: the signal a
+ *  start's own abort sends it, which a waiting `pg_ctl` passes on to the postmaster it started
+ *  before it ends (pg_ctl.c, `trap_sigint_during_startup`). */
 const awaitBoundMs = 120_000;
 /** How long one command may run: a `pg_ctl -w stop` waits up to its PGCTLTIMEOUT, 60 s by
  *  default, and this outlasts that. */
@@ -83,7 +85,8 @@ function stillTheOne(machine: Collaborators, pid: number, start: string | undefi
  *  2. waits for every awaited process to end - a `pg_ctl -w start` or a `docker run` that was
  *     still under way - so the commands after it find the server it started, rather than racing
  *     it to a data directory or a container name. A number another process holds now is ended.
- *     Then it waits for every file such an entry `needs`: a `pg_ctl` killed just after it forked
+ *     One that still runs at `awaitBoundMs` gets SIGINT, under the same start-time check. Then
+ *     it waits for every file such an entry `needs`: a `pg_ctl` killed just after it forked
  *     the postmaster ends before the postmaster has written `postmaster.pid`, which its stop
  *     reads;
  *  3. runs the commands of each entry, the entries last-added first, as a stack unwinds: a
@@ -131,7 +134,15 @@ export async function reap(
     await machine.pause();
   }
   for (const { key, pid } of runs()) {
-    notes.push(`${key}: process ${pid} still runs after ${awaitBoundMs / 1000} s`);
+    try {
+      machine.kill(pid, "SIGINT");
+      notes.push(`${key}: process ${pid} still ran after ${awaitBoundMs / 1000} s; sent SIGINT`);
+    } catch (error) {
+      // ESRCH: it ended between the read and the signal.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+        notes.push(`${key}: process ${pid} still ran; SIGINT failed: ${(error as Error).message}`);
+      }
+    }
   }
 
   const needed = entries.flatMap(([key, { awaits, needs }]) =>
