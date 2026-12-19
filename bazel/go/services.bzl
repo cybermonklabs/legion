@@ -199,8 +199,9 @@ def service_test_tags(tags, job_services):
     are its own while it still builds or runs host programs from the checkout (a chain that builds
     a binary with the host's go, or runs the host's Claude Code under the runner's HOME), or drives
     the host's Docker, whose socket the sandbox blocks (the daemon's real-server grant rows, which
-    start nats-server containers through testnats' image helper): once a checkout read is a
-    declared input, the test drops no-sandbox and runs in the sandbox."""
+    start nats-server containers through testnats' image helper): once its checkout reads are
+    declared inputs, and the grant rows start their servers without the host's Docker, the test
+    drops no-sandbox and runs in the sandbox."""
     kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
     if "no-sandbox" in tags:
         kept = kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]

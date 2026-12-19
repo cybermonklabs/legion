@@ -597,8 +597,10 @@ go_test_part(
 # owner keeps: bazel/go/services.bzl's service_test_tags). Both rows open a database on a Postgres
 # server of the part's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
 # (testdb.RequireUnderBazel). It reads no server a job runs: not daemon_test's job Postgres
-# (job_services), nor the job's NATS. env_inherit drops daemon_test's LEGION_TEST_OMP, which
-# neither row runs.
+# (job_services, which needs a service of the target's own: bazel/go/services.bzl's
+# job_services_error), nor the job's NATS; a server of its own also lets a run without the job's
+# LEGION_TEST_PG_DSN run both rows. env_inherit drops daemon_test's LEGION_TEST_OMP, which neither
+# row runs.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",

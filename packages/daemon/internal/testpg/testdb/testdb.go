@@ -61,9 +61,9 @@ const SkipMessage = "LEGION_TEST_PG_DSN is unset. Use an isolated database, neve
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 
 // RequireUnderBazel fails t where it runs as a Bazel test (TEST_SRCDIR, which Bazel sets for every
-// test it runs) and LEGION_TEST_PG_DSN is unset; anywhere else it does nothing, and Template and
-// PlainDatabase skip without the variable as before. A test calls it first when its Bazel target
-// gives it a Postgres server: one with services = ["postgres"] starts one, which sets the
+// test it runs) and LEGION_TEST_PG_DSN is unset; anywhere else it does nothing, and Template.Clone
+// and PlainDatabase skip without the variable as before. A test may call it first when its Bazel
+// target gives it a Postgres server: one with services = ["postgres"] starts one, which sets the
 // variable, so a run without it is a target that lost its server, and the skip would report the
 // target passed with the test not run.
 func RequireUnderBazel(t testing.TB) {
