@@ -15,7 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -270,6 +272,34 @@ func TestACutOfTheObservedConnectionsDialerLeavesTheCensussConnection(t *testing
 	}
 }
 
+// A test can end every other backend of its database (pg_terminate_backend), the census's own
+// among them, as the relay tests of the API do: the server answers the census's next sample there
+// with FATAL and closes the connection. The sampler then samples again on a new connection, so the
+// test's statements stay observed.
+func TestTheCensusSamplesAgainOnANewConnectionOnceTheServerEndedItsOwn(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	ctx := t.Context()
+	observed := connectBeside(t, database)
+	sampler := newSampler(t)
+	if _, _, err := sampler.Sample(ctx, observed); err != nil {
+		t.Fatalf("sample: %v", err)
+	}
+	var ended int
+	// The materialized CTE picks the census's backends before any terminate runs: in one WHERE the
+	// planner may call pg_terminate_backend ahead of the other conditions, on every backend. Under a
+	// census run the process's census can hold a connection here too, which the same retry reopens.
+	if err := observed.QueryRow(ctx, `with census as materialized (
+			select pid from pg_stat_activity where datname = current_database() and application_name = $1)
+		select count(*) from census where pg_terminate_backend(pid, 10000)`,
+		txsample.ApplicationName).Scan(&ended); err != nil || ended < 1 {
+		t.Fatalf("end the census's own backend: ended %d (%v), want at least the sampler's", ended, err)
+	}
+	if _, _, err := sampler.Sample(ctx, observed); err != nil {
+		t.Errorf("sample once the server ended the census's connection: %v, want a sample on a new connection", err)
+	}
+}
+
 // Under census, a batch's items run one at a time in the transaction its pipeline would run them
 // in, and the census charges each item the locks that item took: in a pipeline the server can run
 // item i+1 while the client reads item i, so a sample from outside it could charge one item's locks
@@ -464,10 +494,15 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 	})
 }
 
-// A read sent alone on the pool that cannot run in the census's transaction, such as EXPLAIN, runs
-// as sent through Query and QueryRow alike, and the census is told it observed nothing of it,
-// cause bare. A select, which the census's transaction holds, is observed and reported as nothing.
-func TestABareReadTheCensusCannotHoldIsReportedBare(t *testing.T) {
+// The census is told why it observed nothing of each statement the pool's own paths record and
+// cannot observe. A read sent alone that cannot run in the census's transaction, such as EXPLAIN,
+// runs as sent through Query and QueryRow alike: cause bare. So does each item of a bare batch
+// holding an item that is neither a read nor runs in a transaction, which goes out as a pipeline.
+// A statement whose census transaction cannot begin, a read at a cut that fails, a cut batch's
+// failed statement and the one after it, which it kept from running, and a store transaction's
+// Query that fails: cause failed. A select, which the census's transaction holds, is observed and
+// reported as nothing.
+func TestTheCensusIsToldWhyItObservedNothingOfAStatementOfThePool(t *testing.T) {
 	// Not parallel: it installs a census of its own as the process's (classCensus), which every
 	// pool reads; the package's parallel tests start only after the tests that are not.
 	ctx := t.Context()
@@ -515,7 +550,61 @@ func TestABareReadTheCensusCannotHoldIsReportedBare(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, "select 3").Scan(new(int)); err != nil {
 		t.Fatalf("select through QueryRow: %v", err)
 	}
-	if want := (map[string]txrecord.Unobserved{"explain select 1": txrecord.UnobservedBare, "explain select 2": txrecord.UnobservedBare}); !maps.Equal(log.unobserved, want) {
+	pipelined := fmt.Sprintf("create table census_pipelined_%d (id integer)", rand.Int64N(1<<40))
+	var batch pgx.Batch
+	batch.Queue(pipelined)
+	batch.Queue("select 4 as pipelined")
+	if err := database.Pool.SendBatch(ctx, &batch).Close(); err != nil {
+		t.Fatalf("the batch sent as a pipeline: %v", err)
+	}
+	single := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	held, err := single.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("hold the single connection: %v", err)
+	}
+	waiting, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	if err := single.Pool.QueryRow(waiting, "select 5 as begin_timed_out").Scan(new(int)); err == nil {
+		t.Errorf("a select whose pool holds no free connection answered, want its begin's timeout")
+	}
+	cancel()
+	held.Release()
+	atCut := asof.WithCut(ctx, asof.CutAt(time.Now()))
+	if rows, err := database.Pool.Query(atCut, "select 6 from census_no_such_table"); err == nil {
+		rows.Close()
+		t.Errorf("a read at a cut of a table that does not exist answered, want its refusal")
+	}
+	if err := database.Pool.QueryRow(atCut, "update census_no_such_table set id = 10").Scan(); err == nil {
+		t.Errorf("a write at a cut answered, want its bind's refusal")
+	}
+	var cutBatch pgx.Batch
+	cutBatch.Queue("select 7 from census_no_such_table")
+	cutBatch.Queue("select 8 as kept_at_cut")
+	results := database.Pool.SendBatch(atCut, &cutBatch)
+	if rows, err := results.Query(); err == nil {
+		rows.Close()
+		t.Errorf("a batch at a cut whose first read fails read it with no error")
+	}
+	if err := results.Close(); err == nil {
+		t.Errorf("a batch at a cut whose first read fails closed with no error")
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if rows, err := tx.Query(ctx, "select 9 from census_no_such_table"); err == nil {
+		rows.Close()
+		t.Errorf("a read in a transaction of a table that does not exist answered, want its refusal")
+	}
+	_ = tx.Rollback(ctx)
+	if want := (map[string]txrecord.Unobserved{
+		"explain select 1": txrecord.UnobservedBare, "explain select 2": txrecord.UnobservedBare,
+		pipelined: txrecord.UnobservedBare, "select 4 as pipelined": txrecord.UnobservedBare,
+		"select 5 as begin_timed_out":             txrecord.UnobservedFailed,
+		"select 6 from census_no_such_table":      txrecord.UnobservedFailed,
+		"update census_no_such_table set id = 10": txrecord.UnobservedFailed,
+		"select 7 from census_no_such_table":      txrecord.UnobservedFailed, "select 8 as kept_at_cut": txrecord.UnobservedFailed,
+		"select 9 from census_no_such_table": txrecord.UnobservedFailed,
+	}); !maps.Equal(log.unobserved, want) {
 		t.Errorf("the census was told it observed nothing of %v, want %v", log.unobserved, want)
 	}
 	if !slices.ContainsFunc(log.records, func(record censusRecord) bool { return record.sql == "select 3" && record.observation != nil }) {

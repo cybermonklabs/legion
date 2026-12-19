@@ -182,6 +182,7 @@ func (p *Pool) observeBare(ctx context.Context, sql string) (pgx.Tx, *statementO
 	}
 	tx, err := p.pool.BeginTx(ctx, censusTransaction)
 	if err != nil {
+		recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
 		return nil, nil, err
 	}
 	obs := startObservation(ctx, tx, RanStatement{SQL: sql})

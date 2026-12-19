@@ -35,6 +35,7 @@ func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, bat
 	if !contained {
 		for _, item := range batch.QueuedQueries {
 			if !runsAlikeInATransaction(item.SQL) && ClassOf(item.SQL) != Read {
+				unobservedBatch(census, batch, txrecord.UnobservedBare)
 				return p.pool.SendBatch(ctx, batch)
 			}
 		}
@@ -42,9 +43,17 @@ func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, bat
 	}
 	tx, err := p.pool.BeginTx(ctx, options)
 	if err != nil {
+		unobservedBatch(census, batch, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
 	}
 	return sampleBatch(ctx, census, batch, tx, contained, func(err error) error { return finishObservedTransaction(ctx, tx, err) })
+}
+
+// unobservedBatch tells census it observed nothing of any item of batch, for cause.
+func unobservedBatch(census *txrecord.Census, batch *pgx.Batch, cause txrecord.Unobserved) {
+	for _, item := range batch.QueuedQueries {
+		recordUnobserved(census, RanStatement{SQL: item.SQL}, cause)
+	}
 }
 
 // sampleBatch runs batch's items under the census one at a time in tx, and samples the backend

@@ -384,6 +384,11 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	observation := startObservation(ctx, t.inner, statement)
 	rows, err := t.inner.Query(ctx, bound, args...)
 	t.state.attempt.refused(err, AtStatement)
+	if err != nil {
+		// Rows a failed Query answers are not read, so the observation ends here.
+		observation.finish(pgconn.CommandTag{}, err)
+		observation = nil
+	}
 	return protectRows(rows, t.state.attempt, nil, observation), err
 }
 

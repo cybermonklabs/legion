@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
@@ -87,7 +88,14 @@ func (s *Sampler) Sample(ctx context.Context, observed *pgx.Conn) (bool, []txrec
 			c.mu.Unlock()
 			continue
 		}
+		held := c.conn != nil && !c.conn.IsClosed()
 		xid, locks, err := c.sample(ctx, config, pid)
+		if err != nil && held && ctx.Err() == nil && c.endedByServer(ctx, err) {
+			// A test can end every other backend of its database (pg_terminate_backend), the
+			// census's own among them. That connection is no part of what the census observes, so
+			// a new one samples again.
+			xid, locks, err = c.sample(ctx, config, pid)
+		}
 		c.mu.Unlock()
 		return xid, locks, err
 	}
@@ -102,6 +110,19 @@ func (s *Sampler) connTo(key database) *sampleConn {
 		s.conns[key] = c
 	}
 	return c
+}
+
+// endedByServer reports whether err shows that the server ended the census's connection, and
+// closes that connection if so. A FATAL answer, such as a terminated backend's (57P01), ends the
+// session before pgx has read the end of the stream, and pgx closes a connection whose socket the
+// server closed.
+func (c *sampleConn) endedByServer(ctx context.Context, err error) bool {
+	var pgErr *pgconn.PgError
+	if !c.conn.IsClosed() && !(errors.As(err, &pgErr) && pgErr.Severity == "FATAL") {
+		return false
+	}
+	_ = c.conn.Close(ctx)
+	return true
 }
 
 func (c *sampleConn) sample(ctx context.Context, config *pgx.ConnConfig, pid int32) (bool, []txrecord.Lock, error) {

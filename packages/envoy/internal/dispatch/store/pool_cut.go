@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
 
 // Under a cut, the database itself holds each statement of the pool to reading. Bind refuses a
@@ -76,17 +77,17 @@ func cutRefusal(sql string, cut asof.Cut, err error) error {
 func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
-		return nil, err
+		return nil, failedAtCut(sql, err)
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return nil, err
+		return nil, failedAtCut(sql, err)
 	}
 	obs := startObservation(ctx, tx, RanStatement{SQL: sql})
 	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
 	if err != nil {
 		endRead(ctx, tx)
-		return nil, err
+		return nil, obs.finish(pgconn.CommandTag{}, err)
 	}
 	release := hold(ctx)
 	return protectRows(rows, nil, func() {
@@ -102,18 +103,18 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []
 func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) pgx.Row {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
-		return errRow{err: err}
+		return errRow{err: failedAtCut(sql, err)}
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return errRow{err: err}
+		return errRow{err: failedAtCut(sql, err)}
 	}
 	if observingCensus() {
 		obs := startObservation(ctx, tx, RanStatement{SQL: sql})
 		rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
 		if err != nil {
 			endRead(ctx, tx)
-			return errRow{err: err}
+			return errRow{err: obs.finish(pgconn.CommandTag{}, err)}
 		}
 		return batchRow{rows: protectRows(rows, nil, func() { endRead(ctx, tx) }, obs)}
 	}
@@ -124,16 +125,23 @@ func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, sql string, args
 func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgconn.CommandTag, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
-		return pgconn.CommandTag{}, err
+		return pgconn.CommandTag{}, failedAtCut(sql, err)
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return pgconn.CommandTag{}, err
+		return pgconn.CommandTag{}, failedAtCut(sql, err)
 	}
 	defer endRead(ctx, tx)
 	obs := startObservation(ctx, tx, RanStatement{SQL: sql})
 	tag, err := tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
 	return tag, obs.finish(tag, err)
+}
+
+// failedAtCut tells the census it observed nothing of sql, a statement under a cut that its bind or
+// its transaction's begin refused before it ran, and answers err.
+func failedAtCut(sql string, err error) error {
+	recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
+	return err
 }
 
 // sendBatchAtCut is SendBatch under cut: each statement of batch bound to cut, sent one at a time
@@ -145,10 +153,12 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	}
 	statements, err := bindBatch(batch, cut)
 	if err != nil {
+		unobservedBatch(classCensus, batch, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
+		unobservedBatch(classCensus, batch, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
 	}
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, ownTx: true}
@@ -276,8 +286,8 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	observation := startObservation(b.ctx, b.tx, statement.original)
 	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
 	if err != nil {
-		b.err = err
-		return failedRows(err), err
+		b.err = observation.finish(pgconn.CommandTag{}, err)
+		return failedRows(b.err), b.err
 	}
 	b.rows = protectRows(rows, nil, nil, observation)
 	return b.rows, nil
@@ -307,6 +317,11 @@ func (b *cutBatchResults) Close() error {
 			b.err = b.rows.Err()
 		}
 		b.rows = nil
+	}
+	if b.err != nil {
+		for _, statement := range b.statements[b.next:] {
+			recordUnobserved(classCensus, statement.original, txrecord.UnobservedFailed)
+		}
 	}
 	b.closed = true
 	if b.ownTx {
