@@ -52,10 +52,13 @@ func (n *funcNode) describe(fset *token.FileSet) string {
 
 // node is an abstract location: a variable or a field (one for every value of the struct type),
 // a function's result, the elements or keys of every slice, array, map or channel of one element
-// type, or the result of one call.
+// type, or the result of one call. A location of a type the analysis follows only because a
+// socket value can flow through it is socketOnly: it holds socket values and NATS connections
+// alone.
 type node struct {
-	id  int
-	typ types.Type
+	id         int
+	typ        types.Type
+	socketOnly bool
 }
 
 type objKind int
@@ -67,12 +70,14 @@ const (
 	objConn
 	objType
 	objUnknown
+	objSocket
 )
 
 // object is a value the analysis follows: a function or method, a function literal, a value code
 // outside the repository made (the function that made it and the call that did, where known), a
 // NATS connection (its Connect call), the dynamic type of a value converted to an interface the
-// repository declares, or a value whose origin the walk cannot see (why).
+// repository declares, a value whose origin the walk cannot see (why), or a socket value (where
+// it comes from, as why).
 type object struct {
 	kind objKind
 	fn   *types.Func
@@ -81,6 +86,10 @@ type object struct {
 	typ  types.Type
 	why  string
 }
+
+// socketLike reports whether the object can be a socket value: a socket value, or a NATS
+// connection, which is one unless it is in-process.
+func (o *object) socketLike() bool { return o.kind == objSocket || o.kind == objConn }
 
 type objKey struct {
 	kind objKind
@@ -119,16 +128,17 @@ type methodValue struct {
 }
 
 // template is what one body contributes once it is reached; a body's template is the same in
-// every test, since the analysis keeps no calling context.
+// every test, since the analysis keeps no calling context. sockFlows carry socket values alone.
 type template struct {
-	flows   []flow
-	calls   []*callSite
-	convs   []conversion
-	mvals   []methodValue
-	uses    []*funcNode
-	starts  []*types.Func
-	escapes []source
-	items   []item
+	flows     []flow
+	sockFlows []flow
+	calls     []*callSite
+	convs     []conversion
+	mvals     []methodValue
+	uses      []*funcNode
+	starts    []*types.Func
+	escapes   []source
+	items     []item
 }
 
 // callSite is one call: what its callee can be, a call through an interface's method, its
@@ -158,23 +168,26 @@ type litKey struct {
 }
 
 // program is what the analysis reads of one listing's repository packages: every function body,
-// its template once built, and the nodes and objects they share.
+// its template once built, the nodes and objects they share, and the types the socket definition
+// takes as able to be sockets.
 type program struct {
-	l        *listing
-	fset     *token.FileSet
-	repo     map[*types.Package]*typedPkg
-	decls    map[*types.Func]*funcNode
-	lits     map[litKey]*funcNode
-	bodies   map[*typedPkg][]*funcNode
-	roots    map[*typedPkg][]*funcNode
-	addr     map[*types.Var]bool
-	vars     map[*types.Var]*node
-	elems    map[string]*node
-	objects  map[objKey]*object
-	typeObjs map[string][]*object
-	sites    map[*ast.CallExpr]*callSite
-	nodes    int
-	funcs    int
+	l           *listing
+	fset        *token.FileSet
+	repo        map[*types.Package]*typedPkg
+	decls       map[*types.Func]*funcNode
+	lits        map[litKey]*funcNode
+	roots       map[*typedPkg][]*funcNode
+	addr        map[*types.Var]bool
+	vars        map[*types.Var]*node
+	elems       map[string]*node
+	objects     map[objKey]*object
+	typeObjs    map[string][]*object
+	sites       map[*ast.CallExpr]*callSite
+	carriers    map[types.Type]bool
+	holders     map[types.Type]bool
+	socketTypes []types.Type
+	nodes       int
+	funcs       int
 }
 
 // newProgram indexes every repository package the listing type-checked: each function body,
@@ -187,7 +200,6 @@ func newProgram(l *listing) *program {
 		repo:     map[*types.Package]*typedPkg{},
 		decls:    map[*types.Func]*funcNode{},
 		lits:     map[litKey]*funcNode{},
-		bodies:   map[*typedPkg][]*funcNode{},
 		roots:    map[*typedPkg][]*funcNode{},
 		addr:     map[*types.Var]bool{},
 		vars:     map[*types.Var]*node{},
@@ -195,6 +207,8 @@ func newProgram(l *listing) *program {
 		objects:  map[objKey]*object{},
 		typeObjs: map[string][]*object{},
 		sites:    map[*ast.CallExpr]*callSite{},
+		carriers: map[types.Type]bool{},
+		holders:  map[types.Type]bool{},
 	}
 	ids := slices.Sorted(maps.Keys(l.typed))
 	for _, id := range ids {
@@ -207,7 +221,40 @@ func newProgram(l *listing) *program {
 			p.index(t)
 		}
 	}
+	p.socketTypes = socketTypes(l)
 	return p
+}
+
+// socketTypes are the types whose values the socket definition takes as able to be sockets, of
+// the packages the listing links: net's Conn and its connection types, tls's Conn, http's
+// Transport and ResponseWriter, and io's ReadWriteCloser.
+func socketTypes(l *listing) []types.Type {
+	var out []types.Type
+	for _, want := range []struct {
+		path, name string
+		pointer    bool
+	}{
+		{"net", "Conn", false}, {"net", "TCPConn", true}, {"net", "UDPConn", true}, {"net", "IPConn", true}, {"net", "UnixConn", true},
+		{"crypto/tls", "Conn", true}, {"net/http", "Transport", true}, {"net/http", "ResponseWriter", false}, {"io", "ReadWriteCloser", false},
+	} {
+		if pkg := l.pkgs[want.path]; pkg == nil || pkg.Export == "" {
+			continue
+		}
+		imported, err := l.gc.Import(want.path)
+		if err != nil {
+			continue
+		}
+		named, ok := imported.Scope().Lookup(want.name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		t := named.Type()
+		if want.pointer {
+			t = types.NewPointer(t)
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func (p *program) inRepo(pkg *types.Package) bool { return pkg != nil && p.repo[pkg] != nil }
@@ -252,7 +299,6 @@ func (p *program) index(t *typedPkg) {
 					node.sig, _ = fn.Type().(*types.Signature)
 					if x.Body != nil {
 						p.decls[fn] = node
-						p.bodies[t] = append(p.bodies[t], node)
 						if x.Recv == nil && x.Name.Name == "init" {
 							p.roots[t] = append(p.roots[t], node)
 						}
@@ -268,7 +314,6 @@ func (p *program) index(t *typedPkg) {
 				node.lit, node.body = x, x.Body
 				node.sig, _ = info.TypeOf(x).(*types.Signature)
 				p.lits[litKey{t, x}] = node
-				p.bodies[t] = append(p.bodies[t], node)
 				p.setResults(node)
 				funcs = append(funcs, node)
 			case *ast.UnaryExpr:
@@ -294,7 +339,6 @@ func (p *program) index(t *typedPkg) {
 			return true
 		})
 	}
-	p.bodies[t] = append(p.bodies[t], initializers)
 	p.roots[t] = append(p.roots[t], initializers)
 }
 
@@ -345,7 +389,7 @@ func (p *program) setResults(n *funcNode) {
 
 func (p *program) newNode(t types.Type) *node {
 	p.nodes++
-	return &node{id: p.nodes, typ: t}
+	return &node{id: p.nodes, typ: t, socketOnly: !p.follows(t)}
 }
 
 func (p *program) varNode(v *types.Var) *node {
@@ -447,6 +491,29 @@ func (p *program) unknown(pos token.Pos, format string, args ...any) *object {
 	return p.obj(objKey{kind: objUnknown, why: why})
 }
 
+// socket is a socket value, named by where it comes from.
+func (p *program) socket(origin string) *object { return p.obj(objKey{kind: objSocket, why: origin}) }
+
+// unseenSocket is the socket value a value the walk cannot see is, where it becomes a value of
+// type t, or nil where t cannot hold one.
+func (p *program) unseenSocket(t types.Type, unknown *object) *object {
+	if !p.couldHoldSocket(t) {
+		return nil
+	}
+	return p.socket("a value the walk cannot see: " + unknown.why)
+}
+
+// unseen is a value whose source the walk cannot see, where it becomes a value of type t, with
+// the socket value it is where t could hold one.
+func (p *program) unseen(pos token.Pos, t types.Type, format string, args ...any) []source {
+	unknown := p.unknown(pos, format, args...)
+	srcs := []source{{obj: unknown}}
+	if sock := p.unseenSocket(t, unknown); sock != nil {
+		srcs = append(srcs, source{obj: sock})
+	}
+	return srcs
+}
+
 // isFunc reports whether values of the type are functions.
 func isFunc(t types.Type) bool {
 	if t == nil {
@@ -501,10 +568,80 @@ func (p *program) repoInterface(t types.Type) bool {
 	return false
 }
 
-// tracked reports whether the analysis follows values of the type: functions, the NATS client's
-// values, and values of interfaces the repository declares.
-func (p *program) tracked(t types.Type) bool {
+// follows reports whether the analysis follows every value of the type: functions, the NATS
+// client's values, and values of interfaces the repository declares.
+func (p *program) follows(t types.Type) bool {
 	return isFunc(t) || isNATS(t) || p.repoInterface(t)
+}
+
+// tracked reports whether the analysis has locations for values of the type: those follows
+// names, and those that can carry a socket value.
+func (p *program) tracked(t types.Type) bool {
+	return p.follows(t) || p.carriesSocket(t)
+}
+
+// carriesSocket reports whether a value of the type can hold a socket value: an interface other
+// than error, context.Context and fmt.Stringer, or a pointer to a struct type declared outside the
+// repository.
+func (p *program) carriesSocket(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if carries, ok := p.carriers[t]; ok {
+		return carries
+	}
+	carries := false
+	switch u := types.Unalias(t).(type) {
+	case *types.TypeParam:
+	case *types.Pointer:
+		if named, ok := types.Unalias(u.Elem()).(*types.Named); ok && named.Obj().Pkg() != nil && !p.inRepo(named.Obj().Pkg()) {
+			_, carries = named.Underlying().(*types.Struct)
+		}
+	default:
+		_, iface := t.Underlying().(*types.Interface)
+		carries = iface && !quiet(t)
+	}
+	p.carriers[t] = carries
+	return carries
+}
+
+// quiet reports whether the type is error, context.Context or fmt.Stringer, whose values are no
+// socket values.
+func quiet(t types.Type) bool {
+	if types.Identical(t, types.Universe.Lookup("error").Type()) {
+		return true
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+	switch named.Obj().Pkg().Path() + "." + named.Obj().Name() {
+	case "context.Context", "fmt.Stringer":
+		return true
+	}
+	return false
+}
+
+// couldHoldSocket reports whether a value of the type whose source the walk cannot see is a
+// socket value: the type is an interface carriesSocket takes that one of socketTypes implements.
+func (p *program) couldHoldSocket(t types.Type) bool {
+	if !p.carriesSocket(t) {
+		return false
+	}
+	if holds, ok := p.holders[t]; ok {
+		return holds
+	}
+	holds := false
+	if iface, ok := t.Underlying().(*types.Interface); ok {
+		holds = slices.ContainsFunc(p.socketTypes, func(st types.Type) bool { return types.Implements(st, iface) })
+	}
+	p.holders[t] = holds
+	return holds
+}
+
+// socketPackage reports whether a package-level variable of the package holds a socket value.
+func socketPackage(path string) bool {
+	return path == "net" || path == "net/http" || path == "crypto/tls" || isNATSPackage(path)
 }
 
 func derefType(t types.Type) types.Type {
@@ -551,6 +688,16 @@ func (g *generator) flowAll(from []source, to *node) {
 	}
 }
 
+// sockFlowAll makes to hold each socket value the sources hold.
+func (g *generator) sockFlowAll(from []source, to *node) {
+	if to == nil {
+		return
+	}
+	for _, src := range from {
+		g.t.sockFlows = append(g.t.sockFlows, flow{from: src, to: to})
+	}
+}
+
 func (g *generator) visit(n ast.Node) bool {
 	info := g.info
 	switch x := n.(type) {
@@ -592,11 +739,13 @@ func (g *generator) visit(n ast.Node) bool {
 		}
 	case *ast.UnaryExpr:
 		if ix, ok := ast.Unparen(x.X).(*ast.IndexExpr); ok && x.Op == token.AND {
-			g.flowAll([]source{{obj: g.p.unknown(x.Pos(), "an element whose address is taken")}}, g.p.elemNode(containerElem(info.TypeOf(ix.X))))
+			elem := containerElem(info.TypeOf(ix.X))
+			g.flowAll(g.p.unseen(x.Pos(), elem, "an element whose address is taken"), g.p.elemNode(elem))
 		}
 	case *ast.TypeAssertExpr:
 		if x.Type != nil {
-			g.flowAll([]source{{obj: g.p.unknown(x.Pos(), "elements of a type assertion's container")}}, g.p.elemNode(containerElem(info.TypeOf(x))))
+			elem := containerElem(info.TypeOf(x))
+			g.flowAll(g.p.unseen(x.Pos(), elem, "elements of a type assertion's container"), g.p.elemNode(elem))
 		}
 	case *ast.TypeSwitchStmt:
 		// Each clause's variable holds what the switched value held, which the walk cannot see.
@@ -605,11 +754,11 @@ func (g *generator) visit(n ast.Node) bool {
 			if !ok {
 				continue
 			}
-			unknown := []source{{obj: g.p.unknown(clause.Pos(), "a type switch's value")}}
 			if g.p.tracked(v.Type()) {
-				g.flowAll(unknown, g.p.varNode(v))
+				g.flowAll(g.p.unseen(clause.Pos(), v.Type(), "a type switch's value"), g.p.varNode(v))
 			}
-			g.flowAll(unknown, g.p.elemNode(containerElem(v.Type())))
+			elem := containerElem(v.Type())
+			g.flowAll(g.p.unseen(clause.Pos(), elem, "a type switch's value"), g.p.elemNode(elem))
 		}
 	case *ast.AssignStmt:
 		if x.Tok != token.ASSIGN && x.Tok != token.DEFINE {
@@ -774,8 +923,11 @@ func (g *generator) rangeStores(x *ast.RangeStmt) {
 		}
 	case *types.Signature:
 		for _, target := range []ast.Expr{x.Key, x.Value} {
-			if target != nil && g.p.tracked(g.info.TypeOf(target)) {
-				g.store(target, []source{{obj: g.p.unknown(x.Pos(), "a value a range over a function yields")}})
+			if target == nil {
+				continue
+			}
+			if t := g.info.TypeOf(target); g.p.tracked(t) {
+				g.store(target, g.p.unseen(x.Pos(), t, "a value a range over a function yields"))
 			}
 		}
 	}
@@ -962,25 +1114,25 @@ func (g *generator) read(e ast.Expr) []source {
 		return nil
 	case *ast.TypeAssertExpr:
 		if g.p.tracked(t) {
-			return []source{{obj: g.p.unknown(x.Pos(), "a type assertion")}}
+			return g.p.unseen(x.Pos(), t, "a type assertion")
 		}
 		return nil
 	case *ast.StarExpr:
 		if g.p.tracked(t) {
-			return []source{{obj: g.p.unknown(x.Pos(), "a value read through a pointer")}}
+			return g.p.unseen(x.Pos(), t, "a value read through a pointer")
 		}
 		return nil
 	case *ast.CompositeLit, *ast.BasicLit, *ast.BinaryExpr, *ast.SliceExpr, *ast.KeyValueExpr:
 		return nil
 	}
 	if g.p.tracked(t) {
-		return []source{{obj: g.p.unknown(e.Pos(), "%s, which no rule of the resolver reads", types.ExprString(e))}}
+		return g.p.unseen(e.Pos(), t, "%s, which no rule of the resolver reads", types.ExprString(e))
 	}
 	return nil
 }
 
 // fieldValue is the value of a field read from the value of base. A NATS value read from another
-// one belongs to the same connection.
+// one belongs to the same connection, and a field read from a socket value is one.
 func (g *generator) fieldValue(f *types.Var, base ast.Expr, pos token.Pos) []source {
 	f = f.Origin()
 	if !g.p.tracked(f.Type()) {
@@ -991,11 +1143,17 @@ func (g *generator) fieldValue(f *types.Var, base ast.Expr, pos token.Pos) []sou
 			return g.src(base)
 		}
 		n := g.p.varNode(f)
-		g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.made(nil, nil)}, to: n})
-		return []source{{node: n}}
+		if !n.socketOnly {
+			g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.made(nil, nil)}, to: n})
+			return []source{{node: n}}
+		}
+		read := g.p.newNode(f.Type())
+		g.sockFlowAll(g.src(base), read)
+		g.flowAll([]source{{node: n}}, read)
+		return []source{{node: read}}
 	}
 	if g.p.addr[f] {
-		return []source{{obj: g.p.unknown(pos, "the field %s, whose address is taken", f.Name())}}
+		return g.p.unseen(pos, f.Type(), "the field %s, whose address is taken", f.Name())
 	}
 	return []source{{node: g.p.varNode(f)}}
 }
@@ -1031,7 +1189,7 @@ func (g *generator) methodValue(x *ast.SelectorExpr, sel *types.Selection, t typ
 	if sel.Kind() == types.MethodVal {
 		recvSrc = g.receiver(x.X, sel)
 	} else if recv != nil && g.p.tracked(recv.Type()) {
-		recvSrc = []source{{obj: g.p.unknown(x.Pos(), "the receiver a method expression's caller passes")}}
+		recvSrc = g.p.unseen(x.Pos(), recv.Type(), "the receiver a method expression's caller passes")
 	}
 	if recv != nil && types.IsInterface(recv.Type()) {
 		n := g.p.newNode(t)
@@ -1070,11 +1228,15 @@ func (g *generator) object(obj types.Object, id *ast.Ident) []source {
 		v := obj.Origin()
 		if !g.p.inRepo(v.Pkg()) {
 			n := g.p.varNode(v)
-			g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.made(nil, nil)}, to: n})
+			from := g.p.made(nil, nil)
+			if !isFunc(v.Type()) && socketPackage(v.Pkg().Path()) {
+				from = g.p.socket(v.Pkg().Name() + "." + v.Name())
+			}
+			g.t.flows = append(g.t.flows, flow{from: source{obj: from}, to: n})
 			return []source{{node: n}}
 		}
 		if g.p.addr[v] {
-			return []source{{obj: g.p.unknown(id.Pos(), "%s, whose address is taken", v.Name())}}
+			return g.p.unseen(id.Pos(), v.Type(), "%s, whose address is taken", v.Name())
 		}
 		return []source{{node: g.p.varNode(v)}}
 	}

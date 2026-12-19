@@ -13,7 +13,8 @@ import (
 	"strings"
 )
 
-// The kinds of evidence a test's reach holds.
+// The kinds of evidence a test's reach holds. A kindBubbleSocket item is a call that takes a
+// socket value, which is a socket operation only inside a bubble.
 const (
 	kindSocket = iota
 	kindNATS
@@ -21,6 +22,7 @@ const (
 	kindClock
 	kindUnresolved
 	kindClockUnresolved
+	kindBubbleSocket
 )
 
 // item is one piece of evidence: its kind, where it is, what it is, and the declaration whose
@@ -133,8 +135,8 @@ func (s *state) inProcess(conn *object) bool {
 }
 
 // onRealConnection reports whether NATS values belong to a connection nats.InProcessServer did
-// not make, or to one the walk cannot see. A value of no connection, such as a message the test
-// builds, is on none.
+// not make, to one the walk cannot see, or are a socket value. A value of no connection, such as a
+// message the test builds, is on none.
 func (s *state) onRealConnection(srcs []source) bool {
 	for _, o := range s.sourceObjects(srcs) {
 		switch o.kind {
@@ -142,7 +144,7 @@ func (s *state) onRealConnection(srcs []source) bool {
 			if !s.inProcess(o) {
 				return true
 			}
-		case objUnknown, objMade:
+		case objUnknown, objMade, objSocket:
 			return true
 		}
 	}
@@ -229,10 +231,12 @@ func withoutRecv(sig *types.Signature) *types.Signature {
 }
 
 // reached is what one test's reach holds: the helpers of its own directory, the changed functions
-// among them, and each kind of evidence, each as the inventory prints it.
+// among them, each kind of evidence, each as the inventory prints it, and whether it starts a
+// bubble.
 type reached struct {
 	helpers, touched, nats, socket, synctest, clock map[string]bool
 	bubbleSocket, unresolved, bubbleUnresolved      map[string]bool
+	bubbles                                         bool
 }
 
 type heldItem struct {
@@ -252,10 +256,126 @@ type unresolvedCall struct {
 	why  string
 }
 
-// reachOf reads a test's evidence from its solved state: every body the test, its binary's
-// TestMain and its packages' initializers reach. A bubble's callback starts the clock question:
-// the bodies reachable from it in the call graph run in the bubble.
-func (s *state) reachOf(test *funcNode, changed map[string]string) reached {
+// bodyRead is what one body contributes to the evidence of every reach that holds it: its items,
+// the bubbles it starts and its calls that do not resolve.
+type bodyRead struct {
+	items      []heldItem
+	bubbles    []bubbleStart
+	unresolved []unresolvedCall
+}
+
+// bubbleRead is what one bubble contributes: the items its callback gives, the socket operations
+// its callback is itself, and the bodies that run in it.
+type bubbleRead struct {
+	items   []heldItem
+	sockets []item
+	in      []*funcNode
+}
+
+// helper is how a body of a test's own directory is listed among its helpers.
+type helper struct {
+	label, dir, key string
+}
+
+// reader reads the evidence of reaches from one solved state, reading each body and each bubble
+// once however many reaches hold it. A binary's reader reads the calls that may start a bubble
+// the walk cannot see from the binary's signatures in sigs; a test's own reader from the
+// functions its reach uses as values.
+type reader struct {
+	s       *state
+	binary  bool
+	sigs    []bubbleSig
+	bodies  map[*funcNode]*bodyRead
+	bubbles map[*callSite]*bubbleRead
+	helpers map[*funcNode]helper
+}
+
+func newReader(s *state) *reader {
+	return &reader{s: s, bodies: map[*funcNode]*bodyRead{}, bubbles: map[*callSite]*bubbleRead{}, helpers: map[*funcNode]helper{}}
+}
+
+func (r *reader) body(fn *funcNode) *bodyRead {
+	if read := r.bodies[fn]; read != nil {
+		return read
+	}
+	read := &bodyRead{}
+	t := r.s.p.template(fn)
+	for _, it := range t.items {
+		read.items = append(read.items, heldItem{it, fn})
+	}
+	for _, site := range t.calls {
+		r.s.classify(site, &read.items, &read.bubbles, &read.unresolved)
+	}
+	r.bodies[fn] = read
+	return read
+}
+
+func (r *reader) helper(fn *funcNode) helper {
+	if h, ok := r.helpers[fn]; ok {
+		return h
+	}
+	at := r.s.p.fset.Position(fn.decl.Pos())
+	key := funcKey(fn.decl)
+	h := helper{label: fmt.Sprintf("%s (%s:%d)", key, at.Filename, at.Line), dir: path.Dir(at.Filename), key: key}
+	r.helpers[fn] = h
+	return h
+}
+
+// bubble reads one bubble: its callback's values, and each body the call graph reaches from the
+// bodies among them.
+func (r *reader) bubble(b bubbleStart) *bubbleRead {
+	if read := r.bubbles[b.site]; read != nil {
+		return read
+	}
+	s := r.s
+	read := &bubbleRead{}
+	in := b.holder.holder()
+	objs := s.sourceObjects(b.callback)
+	if len(objs) == 0 {
+		read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: types.ExprString(b.site.call) + ": its callback holds no value the walk can see", in: in}, b.holder})
+	}
+	var queue []*funcNode
+	var unseen []string
+	for _, o := range objs {
+		switch o.kind {
+		case objLit:
+			queue = append(queue, o.lit)
+		case objFunc:
+			if body := s.p.decls[o.fn]; body != nil {
+				queue = append(queue, body)
+			} else if label := socketOp(o.fn); label != "" {
+				read.items = append(read.items, heldItem{item{kind: kindSocket, pos: b.pos, text: label, in: in}, nil})
+				read.sockets = append(read.sockets, item{pos: b.pos, text: label, in: in})
+			}
+		case objUnknown:
+			unseen = append(unseen, o.why)
+		case objMade:
+			unseen = append(unseen, "a value code outside the repository made")
+		}
+	}
+	if len(unseen) > 0 {
+		slices.Sort(unseen)
+		read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: fmt.Sprintf("%s: its callback is a value the walk cannot see, so it cannot see what runs in the bubble: %s", types.ExprString(b.site.call), unseen[0]), in: in}, b.holder})
+	}
+	seen := map[*funcNode]bool{}
+	for len(queue) > 0 {
+		fn := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		if seen[fn] {
+			continue
+		}
+		seen[fn] = true
+		read.in = append(read.in, fn)
+		queue = append(queue, s.successors(fn)...)
+	}
+	r.bubbles[b.site] = read
+	return read
+}
+
+// reachOf reads a test's evidence from the bodies its reach holds. A bubble's callback starts the
+// clock question: the bodies reachable from it in the call graph run in the bubble.
+func (r *reader) reachOf(test *funcNode, bodies []*funcNode, changed map[string]string) reached {
+	s := r.s
 	found := reached{
 		helpers: map[string]bool{}, touched: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{},
 		bubbleSocket: map[string]bool{}, unresolved: map[string]bool{}, bubbleUnresolved: map[string]bool{},
@@ -267,71 +387,48 @@ func (s *state) reachOf(test *funcNode, changed map[string]string) reached {
 	var unresolved []unresolvedCall
 	var uses []*funcNode
 	var starts []*types.Func
-	for _, fn := range s.reachable() {
-		if decl := fn.decl; decl != nil && decl != test.decl {
-			at := fset.Position(decl.Pos())
-			if path.Dir(at.Filename) == testDir {
-				key := funcKey(decl)
-				found.helpers[fmt.Sprintf("%s (%s:%d)", key, at.Filename, at.Line)] = true
-				if _, ok := changed[key]; ok {
-					found.touched[key] = true
+	for _, fn := range bodies {
+		if fn.decl != nil && fn.decl != test.decl {
+			if h := r.helper(fn); h.dir == testDir {
+				found.helpers[h.label] = true
+				if _, ok := changed[h.key]; ok {
+					found.touched[h.key] = true
 				}
 			}
 		}
-		t := s.p.template(fn)
-		uses = append(uses, t.uses...)
-		starts = append(starts, t.starts...)
-		for _, it := range t.items {
-			items = append(items, heldItem{it, fn})
+		if !r.binary {
+			t := s.p.template(fn)
+			uses = append(uses, t.uses...)
+			starts = append(starts, t.starts...)
 		}
-		for _, site := range t.calls {
-			s.classify(site, &items, &bubbles, &unresolved)
-		}
+		read := r.body(fn)
+		items = append(items, read.items...)
+		bubbles = append(bubbles, read.bubbles...)
+		unresolved = append(unresolved, read.unresolved...)
 	}
+	found.bubbles = len(bubbles) > 0
 	inBubble := map[*funcNode]bool{}
-	var queue []*funcNode
 	for _, b := range bubbles {
-		objs := s.sourceObjects(b.callback)
-		if len(objs) == 0 {
-			items = append(items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: types.ExprString(b.site.call) + ": its callback holds no value the walk can see", in: b.holder.holder()}, b.holder})
+		read := r.bubble(b)
+		items = append(items, read.items...)
+		for _, it := range read.sockets {
+			found.bubbleSocket[s.where(it, test)] = true
 		}
-		var unseen []string
-		for _, o := range objs {
-			switch o.kind {
-			case objLit:
-				queue = append(queue, o.lit)
-			case objFunc:
-				if body := s.p.decls[o.fn]; body != nil {
-					queue = append(queue, body)
-				} else if label := socketOp(o.fn); label != "" {
-					items = append(items, heldItem{item{kind: kindSocket, pos: b.pos, text: label, in: b.holder.holder()}, nil})
-					found.bubbleSocket[s.where(item{pos: b.pos, text: label, in: b.holder.holder()}, test)] = true
-				}
-			case objUnknown:
-				unseen = append(unseen, o.why)
-			case objMade:
-				unseen = append(unseen, "a value code outside the repository made")
-			}
+		for _, fn := range read.in {
+			inBubble[fn] = true
 		}
-		if len(unseen) > 0 {
-			slices.Sort(unseen)
-			items = append(items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: fmt.Sprintf("%s: its callback is a value the walk cannot see, so it cannot see what runs in the bubble: %s", types.ExprString(b.site.call), unseen[0]), in: b.holder.holder()}, b.holder})
-		}
-	}
-	for len(queue) > 0 {
-		fn := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		if inBubble[fn] {
-			continue
-		}
-		inBubble[fn] = true
-		queue = append(queue, s.successors(fn)...)
 	}
 	for _, u := range unresolved {
 		if inBubble[u.site.holder] {
 			continue
 		}
-		if c := s.hiddenBubble(u.site, uses, starts); c != "" {
+		c := ""
+		if r.binary {
+			c = hiddenBySig(r.sigs, u.site)
+		} else {
+			c = s.hiddenBubble(u.site, uses, starts)
+		}
+		if c != "" {
 			items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: fmt.Sprintf("%s: %s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see", types.ExprString(u.site.call), u.why, c), in: u.site.holder.holder()}, u.site.holder})
 		}
 	}
@@ -341,6 +438,11 @@ func (s *state) reachOf(test *funcNode, changed map[string]string) reached {
 		case kindSocket:
 			found.socket[s.where(h.it, test)] = true
 			if bubble {
+				found.bubbleSocket[s.where(h.it, test)] = true
+			}
+		case kindBubbleSocket:
+			if bubble {
+				found.socket[s.where(h.it, test)] = true
 				found.bubbleSocket[s.where(h.it, test)] = true
 			}
 		case kindNATS:
@@ -375,19 +477,27 @@ func (s *state) where(it item, test *funcNode) string {
 	return text
 }
 
+// calleeSig is the signature of a call's callee as the type of a function value, or nil.
+func calleeSig(site *callSite) *types.Signature {
+	callee := site.holder.pkg.info.TypeOf(site.call.Fun)
+	if callee == nil {
+		return nil
+	}
+	sig, ok := callee.Underlying().(*types.Signature)
+	if !ok {
+		return nil
+	}
+	return withoutRecv(sig)
+}
+
 // hiddenBubble names a function the reach uses as a value, of the signature of a call that does
 // not resolve, that may start a synctest bubble: testing/synctest's Test or Run itself, or a
 // repository function that reaches one of them. It is "" where there is none.
 func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.Func) string {
-	callee := site.holder.pkg.info.TypeOf(site.call.Fun)
-	if callee == nil {
+	sig := calleeSig(site)
+	if sig == nil {
 		return ""
 	}
-	sig, ok := callee.Underlying().(*types.Signature)
-	if !ok {
-		return ""
-	}
-	sig = withoutRecv(sig)
 	for _, start := range starts {
 		if types.Identical(start.Type(), sig) {
 			return "testing/synctest." + start.Name()
@@ -471,14 +581,16 @@ func (s *state) startsBubble(n *funcNode) bool {
 // classify reads one call of the reach: a callee the walk cannot see, an interface value whose
 // dynamic type it cannot see, a socket operation, a method of an interface the repository
 // declares called on a NATS value of a real connection, a socket handed to code outside the
-// repository, a natsd process, a synctest bubble, and synctest's own start handed to code
-// outside.
+// repository, a call that takes a socket value, a natsd process, a synctest bubble, and synctest's
+// own start handed to code outside.
 func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleStart, unresolved *[]unresolvedCall) {
 	holder := site.holder
 	info := holder.pkg.info
 	in := holder.holder()
+	operates := false
 	add := func(kind int, pos token.Pos, text string) {
 		*items = append(*items, heldItem{item{kind: kind, pos: pos, text: text, in: in}, holder})
+		operates = operates || kind == kindSocket
 	}
 	callees := s.siteCallees(site)
 	var unseen []string
@@ -515,6 +627,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		add(kindUnresolved, site.call.Pos(), types.ExprString(site.call)+": "+why)
 		*unresolved = append(*unresolved, unresolvedCall{site, why})
 	}
+	callsOutside := false
 	for _, o := range callees {
 		var outside string
 		switch {
@@ -527,6 +640,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		default:
 			continue
 		}
+		callsOutside = true
 		for i, arg := range site.argExprs {
 			t := info.TypeOf(arg)
 			name := socketType(t)
@@ -568,4 +682,62 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			}
 		}
 	}
+	if !operates && (callsOutside || site.iface != nil) {
+		if taken := s.socketTaken(site, !callsOutside); taken != "" {
+			add(kindBubbleSocket, site.call.Pos(), fmt.Sprintf("%s takes a socket value: %s", types.ExprString(site.call.Fun), taken))
+		}
+	}
+}
+
+// socketTaken names the socket value a call takes as its receiver or, unless recvOnly, an
+// argument, or "": a socket value, or a NATS connection that is not in-process, held by a value of
+// a type that is not one of the NATS client's, which the NATS rules judge.
+func (s *state) socketTaken(site *callSite, recvOnly bool) string {
+	info := site.holder.pkg.info
+	var origins []string
+	look := func(t types.Type, srcs []source) {
+		if isNATS(t) {
+			return
+		}
+		for _, o := range s.sourceObjects(srcs) {
+			switch {
+			case o.kind == objSocket:
+				origins = append(origins, o.why)
+			case o.kind == objConn && !s.inProcess(o):
+				at := s.p.fset.Position(o.site.call.Pos())
+				origins = append(origins, fmt.Sprintf("the NATS connection made at %s:%d", at.Filename, at.Line))
+			}
+		}
+	}
+	if site.recvExpr != nil {
+		look(info.TypeOf(site.recvExpr), site.recv)
+	}
+	if !recvOnly {
+		if site.tuple != nil {
+			if tuple, ok := info.TypeOf(site.argExprs[0]).(*types.Tuple); ok {
+				for i, srcs := range site.tuple {
+					look(tuple.At(i).Type(), srcs)
+				}
+			}
+		} else {
+			for i, srcs := range site.args {
+				look(info.TypeOf(site.argExprs[i]), srcs)
+			}
+		}
+		for _, e := range site.argElems {
+			if e != nil {
+				look(e.typ, []source{{node: e}})
+			}
+		}
+	}
+	if len(origins) == 0 {
+		return ""
+	}
+	slices.Sort(origins)
+	origins = slices.Compact(origins)
+	taken := origins[0]
+	if len(origins) > 1 {
+		taken += fmt.Sprintf(" (and %d more)", len(origins)-1)
+	}
+	return taken
 }

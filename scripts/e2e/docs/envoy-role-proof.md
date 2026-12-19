@@ -36,6 +36,7 @@ Every list is sorted, every path is relative to the repository or to `<out>`, an
 `<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-ls-tree-base`, `git-archive-base`, `tar-base`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
 Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the affected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
+`logs/inventory.err` holds the test inventory's progress (see "The reach of a test"), and the time each of its phases took.
 `<out>/run-times.txt` holds how long each step took.
 
 The run exits 0 when every row passes.
@@ -110,10 +111,10 @@ So is each call in a bubble that does not resolve, since what it reaches cannot 
 
 A call that resolves to `testing/synctest`'s `Test` or `Run` starts a bubble.
 Its callback, argument 1 of `Test` and argument 0 of `Run`, resolves as any value does (see "The test and helper inventory").
-The bubble holds each body the callback resolves to, and each body the test's call graph reaches from those.
+The bubble holds each body the callback resolves to, and each body the call graph (see "The reach of a test") reaches from those.
 The callback is where the clock question starts inside the test's reach; it is no root of its own.
 A wrapper such as `testwait.Bubble` that passes its own parameter to `synctest.Test` is followed through that parameter's call sites, so the callback its caller gives it is in the bubble, while a setup callback the wrapper calls before `synctest.Test` stays outside it.
-The call graph has one edge for each callee of a body, whatever the calling context, so a body in a bubble brings into it each body it calls anywhere in the test's reach.
+The call graph has one edge for each callee of a body, whatever the calling context, so a body in a bubble brings into it each body it calls anywhere in the reach.
 
 A bubble the walk cannot see cannot be judged, so three more are findings:
 
@@ -123,7 +124,7 @@ A bubble the walk cannot see cannot be judged, so three more are findings:
 
 - A call outside a bubble that does not resolve, where a function the test's reach uses as a value, with the signature of the call's callee, reaches `synctest.Test` or `synctest.Run`.
   A function used as a value is one named and not called, `synctest.Test` and `synctest.Run` included, or a function literal not called where it is written.
-  It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls the test's fixpoint resolved, calls one or names one as a value.
+  It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls the fixpoint resolved, calls one or names one as a value.
   So a table entry of type `func(*testing.T)` whose body calls `synctest.Test`, called through a value the walk cannot see, is a finding, though its type is neither of `synctest`'s signatures.
 
 A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:
@@ -148,8 +149,26 @@ A socket operation is a call of a function or method outside the repository, by 
   So is a call of a method of an interface the repository declares on a value that holds a NATS value of a connection that is not in-process, and passing a `*nats.Conn` of one to code outside the repository.
   A `nats.Connect` to a server's address in a bubble is a finding.
 
+Inside a bubble, a call of code outside the repository (a function or method outside it, a function value made outside it, or one the walk cannot see) that takes a socket value, as its receiver or an argument, is a socket operation too, and so is a call of a method of an interface the repository declares whose receiver holds one.
+A socket value is:
+
+- the result of a socket operation, such as the conn `net.Dial` returns or the response `http.Get` returns;
+
+- a value read from a package-level variable of `net`, `net/http`, `crypto/tls` or the NATS client's packages, such as `http.DefaultTransport`;
+
+- the result of a call of code outside the repository that takes a socket value as its receiver or an argument, such as `bufio.NewReader(conn)`;
+
+- a field read from a socket value, such as `resp.Body`;
+
+- a value whose source the walk cannot see (see "The reach of a test"), or the result of a call that does not resolve, where its type is an interface that `net.Conn`, one of `net`'s connection types, `*tls.Conn`, `*http.Transport`, `io.ReadWriteCloser` or `http.ResponseWriter` implements, such as `io.Writer`, `io.Reader` or `any`.
+
+A NATS connection that is not in-process is a socket value too where a value of a type none of the NATS client's holds it, such as an `io.Closer`; a value of a NATS type is judged by the NATS rules above.
+A value of `error`, `context.Context` or `fmt.Stringer` is never a socket value.
+Such a call is listed as `<call> takes a socket value: <its source>`, where the source is `the result of <operation> at <file:line>`, the variable, such as `http.DefaultTransport`, `the NATS connection made at <file:line>`, or `a value the walk cannot see: <why>`.
+A call that is a socket operation already is listed once, as that.
+
 The inventory records each test's `clocktest.Fake` too: a reference to `clocktest.New`, `clocktest.Held` or `clocktest.Fake` of a package whose import path ends in `/clock/clocktest`.
-`socket` lists every socket operation the test's reach holds, in a bubble or not, and `synctest` every reference to `synctest.Test` or `synctest.Run`.
+`socket` lists every socket operation the test's reach holds, in a bubble or not, a call that takes a socket value only in a bubble, and `synctest` every reference to `synctest.Test` or `synctest.Run`.
 `synctest_socket` lists those in a bubble, and `synctest_unresolved` the calls in a bubble that do not resolve and the bubbles the walk cannot see; the clock row judges both.
 
 ### engine
@@ -162,7 +181,7 @@ A changed non-test file outside `packages/envoy/cmd/listener` that imports a NAT
 
 ## The test and helper inventory
 
-The affected tests are each top-level test (`TestXxx`, one parameter) of a changed `_test.go` file the head holds, and each test of a directory with a changed non-test Go file that reaches a function or method whose declaration that file added or whose text it changed against the base.
+The affected tests are each top-level test (`TestXxx`, one parameter) of a changed `_test.go` file the head holds, and each test of a directory with a changed non-test Go file whose walk (see "The reach of a test") reaches a function or method whose declaration that file added or whose text it changed against the base.
 Each test records why it was selected.
 A changed Go file whose build constraint is `ignore` alone is read by no build, so it holds no test and no function a test reaches, and it makes no directory affected.
 
@@ -192,16 +211,24 @@ A preparation that fails leaves that build's inventory incomplete, one finding o
 
 ### The reach of a test
 
-Each test's reach is computed by Rapid Type Analysis with one context-insensitive fixpoint, written with the standard library alone.
-Its roots are the test function, its test binary's `TestMain`, and each `init` function and the package-level variable initializers of each repository package the binary links, by the listing of `P.test`'s `Deps`.
-The reach is each body the roots reach through calls, the bodies handed to code outside the repository, and the methods of the types converted to an interface in it.
+The reach is computed by Rapid Type Analysis with context-insensitive fixpoints, written with the standard library alone, one test binary at a time.
+Each test binary, the listing's `P.test`, has one fixpoint, from every body `go test` can start the binary at: each test, benchmark, fuzz target and example of its `_test.go` files (`TestXxx`, `BenchmarkXxx` and `FuzzXxx` with one parameter, `ExampleXxx` with none), its `TestMain`, and each `init` function and the package-level variable initializers of each repository package the binary links, by the listing of `P.test`'s `Deps`.
+A fixpoint's reach is each body its roots reach through calls, the bodies handed to code outside the repository, and the methods of the types converted to an interface in it.
 A function named or written as a value and never called, or handed to no code outside the repository, adds nothing to it.
-The test's helpers are the functions and methods of its own directory in its reach, each as its name or `Receiver.Name`, with its `file:line`, so a test of a directory whose changed non-test file changed an `init` function is selected.
+
+Each test of a changed `_test.go` file, and each test of a directory whose changed non-test file changed a function, is walked: its walk holds each body the binary's call graph reaches from the test, from its `TestMain` and from the initializers.
+The walk selects the test, and the test's helpers are the functions and methods of its own directory in the walk, each as its name or `Receiver.Name`, with its `file:line`, so a test of a directory whose changed non-test file changed an `init` function is selected.
+The walk reads the test's evidence too.
+Where the walk starts a bubble, or its evidence gives the boundary or the clock row a finding, the test's own fixpoint, from the test, its `TestMain` and the initializers, reads its evidence again, and the rows judge that evidence; the test's selection and helpers stay the walk's.
+The binary's fixpoint holds what each test's own fixpoint holds, so the boundary row's evidence, and the clock row's findings in a walk that starts no bubble, can only be larger in the walk.
+A bubble's verdict can be smaller in the walk: a connection counts as in-process only while every option it is given is `nats.InProcessServer`'s, and another test can fill the location a callback is read from.
+So a test whose walk starts no bubble and gives no finding has none in its own fixpoint either, and its evidence is the walk's.
 
 The fixpoint runs over calls, stores and conversions together, until no location gains a value.
-It follows values of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
+It follows every value of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
+Of every other interface but `error`, `context.Context` and `fmt.Stringer`, and of each pointer to a struct type declared outside the repository, it follows the socket values (see "clock") alone: a location of such a type holds socket values and NATS connections and nothing else.
 Its locations are each variable, parameter and result; each struct field, one location for that field of every value of the struct type; one location for each element or key type, shared by the elements of every slice, array, map and channel and the keys of every map of that type, so aliasing, `copy`, `slices.Clone`, a comma-ok lookup and passing a container to a callee hide no value; and each call's results.
-Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares, and a value the walk cannot see, with why.
+Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares, a value the walk cannot see, with why, and a socket value, with where it comes from.
 
 A call resolves through these rules, and through nothing else:
 
@@ -234,12 +261,20 @@ Where these rules are silent, the inventory reads code as follows:
   Its parameters hold what code outside passes, which the walk cannot see, except that a NATS value a NATS call passes it belongs to that call's connections.
   Its receiver holds what the method value or the conversion that handed it out was taken from.
 
-- Another test or `TestMain` can leave a value in a package-level variable, so what a package-level variable holds comes from each store in each body, literals included, of the repository packages the binary links, not from the reach alone.
-  So does what the fields, elements and keys of the values it holds hold, through pointers, struct fields and containers, for each value of those struct, element and key types.
-  A value of an interface the repository declares carries its dynamic type with it; for an interface with methods declared outside the repository that such a value holds, each type converted to it anywhere in that code is one that a call of that interface's methods in the reach reaches.
+- Another test or `TestMain` can leave a value in a package-level variable.
+  The binary's fixpoint holds the stores of every body that can run in the binary, so a walk sees such a value.
+  A test's own fixpoint starts from what the binary's fixpoint found a package-level variable holds, and what it found the fields, elements and keys of the values it holds hold, through pointers, struct fields and containers, for each value of those struct, element and key types.
+  A value of an interface the repository declares carries its dynamic type with it; for an interface with methods declared outside the repository that such a value holds, each type converted to it in the binary's reach is one that a call of that interface's methods in the test's own fixpoint reaches.
 
 Each piece of evidence is `file:line: <what>`, with ` in <function>` where the declaration that holds it is not the test; an unresolved call is `file:line: <call>: <why>`.
 Every list is sorted, so the same range gives the same bytes.
+
+For the walks, the functions used as values that reach `synctest.Test` or `synctest.Run` are found once for each binary, by one pass back from the bodies that call or name one, over their direct calls, the function values they name, the calls the binary's fixpoint resolved and its call graph's edges.
+For each signature through which a call that does not resolve may start a bubble, the binary keeps the first such function, or `synctest.Test` or `synctest.Run` itself where its reach names one as a value.
+A test's own fixpoint judges such a call with the functions its own reach uses as values.
+
+The inventory writes its progress to standard error, which `architecture.sh` keeps as `logs/inventory.err`: for each listing the packages it lists, for each type check the repository packages it checks, and for each test binary the roots and the bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
+Its last line has the time each phase took: `listing` (the `go list` runs and `forced-order-prepare.sh`), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints`.
 
 ## The notice-meaning capture
 

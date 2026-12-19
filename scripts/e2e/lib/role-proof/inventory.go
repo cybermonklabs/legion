@@ -16,7 +16,9 @@
 // It writes DIR/architecture.json and, under DIR/logs, the arguments, output and exit status of
 // each go list it runs. It prints each finding as "<row>: <finding>" and exits 0 when every row
 // passes, 1 when a row fails, and 2 when it cannot read its inputs at all. The same inputs give
-// the same bytes: every list is sorted, and no time or scratch path enters the file.
+// the same bytes: every list is sorted, and no time or scratch path enters the file. Standard
+// error has the test inventory's progress, a line for each listing, type check and test binary,
+// and the time each of its phases took.
 package main
 
 import (
@@ -32,6 +34,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -81,9 +84,9 @@ type checkerEntry struct {
 }
 
 // runner holds the inputs of one run, the findings each row has gathered so far, the base path of
-// each changed file the base held, and what it has read of the head's Go: each Go file it parsed,
-// on one file set, each import's package name, each logic package and each module's odatrace
-// workspace.
+// each changed file the base held, what it has read of the head's Go (each Go file it parsed, on
+// one file set, each import's package name, each logic package and each module's odatrace
+// workspace), and how long each phase of the test inventory has taken.
 type runner struct {
 	headTree, baseTree, out string
 	head, base              *noteSet
@@ -95,6 +98,33 @@ type runner struct {
 	packageNames            map[string]string
 	logic                   map[string]logicInfo
 	prepared                map[module]*prepared
+	phases                  map[string]time.Duration
+}
+
+// phaseNames are the phases of the test inventory whose times the run writes to standard error.
+var phaseNames = []string{"listing", "type check", "fixpoint", "walks", "per-test fixpoints"}
+
+// progress writes one line of the test inventory's progress to standard error, which no byte of
+// architecture.json depends on.
+func (r *runner) progress(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "inventory: "+format+"\n", args...)
+}
+
+// lap adds the time since started to a phase, and prints it as seconds does.
+func (r *runner) lap(phase string, started time.Time) string {
+	took := time.Since(started)
+	r.phases[phase] += took
+	return seconds(took)
+}
+
+func seconds(d time.Duration) string { return fmt.Sprintf("%.2fs", d.Seconds()) }
+
+// count is n of a thing, by its singular or its plural.
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 func main() { os.Exit(run()) }
@@ -128,7 +158,7 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "role-proof-inventory: -checker-exit is required")
 		return 2
 	}
-	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}}
+	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, phases: map[string]time.Duration{}}
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)

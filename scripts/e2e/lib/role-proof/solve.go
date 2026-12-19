@@ -3,15 +3,15 @@
 package main
 
 import (
+	"fmt"
 	"go/types"
 	"slices"
-	"strings"
 )
 
 // state is one fixpoint over calls, stores and conversions together: what each node can hold,
-// the bodies reached, the call graph, and the types converted to an interface. A test's state
-// layers over its test binary's base state, which it reads and never writes, so the base is built
-// once for every test of the binary.
+// the bodies reached, the call graph, and the types converted to an interface. A per-test state
+// layers over its test binary's seed, which it reads and never writes, so the seed is built once
+// for every test of the binary.
 type state struct {
 	p      *program
 	parent *state
@@ -21,6 +21,7 @@ type state struct {
 	order        []*funcNode
 	edges        map[*funcNode]map[*funcNode]bool
 	copies       map[*node][]*node
+	sockFlows    map[*node][]*node
 	sites        map[*node][]*callSite
 	recvSites    map[*node][]*callSite
 	escs         map[*node][]escapeTo
@@ -76,6 +77,7 @@ func newState(p *program, parent *state) *state {
 		reach:        map[*funcNode]bool{},
 		edges:        map[*funcNode]map[*funcNode]bool{},
 		copies:       map[*node][]*node{},
+		sockFlows:    map[*node][]*node{},
 		sites:        map[*node][]*callSite{},
 		recvSites:    map[*node][]*callSite{},
 		escs:         map[*node][]escapeTo{},
@@ -128,7 +130,7 @@ func (s *state) sourceObjects(srcs []source) []*object {
 }
 
 func (s *state) add(n *node, o *object) {
-	if n == nil || s.has(n, o) {
+	if n == nil || (n.socketOnly && !o.socketLike()) || s.has(n, o) {
 		return
 	}
 	if s.pts[n] == nil {
@@ -142,6 +144,10 @@ func (s *state) addFlow(from source, to *node) {
 	if to == nil {
 		return
 	}
+	if to.socketOnly {
+		s.addSockFlow(from, to)
+		return
+	}
 	if from.obj != nil {
 		s.add(to, from.obj)
 		return
@@ -149,6 +155,25 @@ func (s *state) addFlow(from source, to *node) {
 	s.copies[from.node] = append(s.copies[from.node], to)
 	for _, o := range s.objects(from.node) {
 		s.add(to, o)
+	}
+}
+
+// addSockFlow makes to hold each socket value and each NATS connection from holds.
+func (s *state) addSockFlow(from source, to *node) {
+	if to == nil {
+		return
+	}
+	if from.obj != nil {
+		if from.obj.socketLike() {
+			s.add(to, from.obj)
+		}
+		return
+	}
+	s.sockFlows[from.node] = append(s.sockFlows[from.node], to)
+	for _, o := range s.objects(from.node) {
+		if o.socketLike() {
+			s.add(to, o)
+		}
 	}
 }
 
@@ -209,6 +234,9 @@ func (s *state) activate(fn *funcNode) {
 	t := s.p.template(fn)
 	for _, f := range t.flows {
 		s.addFlow(f.from, f.to)
+	}
+	for _, f := range t.sockFlows {
+		s.addSockFlow(f.from, f.to)
 	}
 	for _, site := range t.calls {
 		s.addSite(site)
@@ -422,8 +450,11 @@ func (s *state) dispatch(site *callSite, o *object) {
 	case objUnknown:
 		unknown := s.p.unknown(site.call.Pos(), "a result of a call that does not resolve")
 		for i, r := range site.results {
-			s.add(r, unknown)
-			s.add(site.resElems[i], unknown)
+			for _, n := range []*node{r, site.resElems[i]} {
+				s.add(n, unknown)
+				s.addUnseenSocket(n, unknown)
+				s.socketResult(site, n, "")
+			}
 		}
 		s.escapeArgs(site, escapeTo{holder: site.holder, via: site})
 	}
@@ -494,11 +525,12 @@ func (s *state) natsInputs(site *callSite) []source {
 
 // outside applies a call of a function outside the repository: a NATS value it returns belongs to
 // the connections its NATS inputs belong to, nats.Connect makes a connection, any other value it
-// returns was made outside by this call, and each function value it is given is called by code
-// outside.
+// returns was made outside by this call, with the socket values socketResult gives it, and each
+// function value it is given is called by code outside.
 func (s *state) outside(site *callSite, fn *types.Func) {
 	natsCall := fn.Pkg() != nil && isNATSPackage(fn.Pkg().Path())
 	in := s.natsInputs(site)
+	op := socketOp(fn)
 	for i, r := range site.results {
 		switch {
 		case r == nil:
@@ -510,6 +542,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 			}
 		default:
 			s.add(r, s.p.made(fn, site))
+			s.socketResult(site, r, op)
 		}
 		if e := site.resElems[i]; e != nil {
 			if isNATS(e.typ) && !isFunc(e.typ) {
@@ -518,6 +551,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 				}
 			} else {
 				s.add(e, s.p.made(fn, site))
+				s.socketResult(site, e, op)
 			}
 		}
 	}
@@ -528,14 +562,58 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 	s.escapeArgs(site, to)
 }
 
+// socketResult gives a result of a call of code outside the repository the socket values it is,
+// where its type can carry one: the result of a socket operation (op names it) is one, and so is
+// the result of a call that takes one as its receiver or an argument.
+func (s *state) socketResult(site *callSite, r *node, op string) {
+	if r == nil || !r.socketOnly {
+		return
+	}
+	if op != "" {
+		at := s.p.fset.Position(site.call.Pos())
+		s.add(r, s.p.socket(fmt.Sprintf("the result of %s at %s:%d", op, at.Filename, at.Line)))
+	}
+	for _, src := range site.recv {
+		s.addSockFlow(src, r)
+	}
+	args := site.args
+	if site.tuple != nil {
+		args = site.tuple
+	}
+	for _, arg := range args {
+		for _, src := range arg {
+			s.addSockFlow(src, r)
+		}
+	}
+	for _, e := range site.argElems {
+		if e != nil {
+			s.addSockFlow(source{node: e}, r)
+		}
+	}
+}
+
+// addUnseenSocket gives a location that receives a value the walk cannot see the socket value
+// that value is, where the location's type could hold one.
+func (s *state) addUnseenSocket(n *node, unknown *object) {
+	if n == nil {
+		return
+	}
+	if sock := s.p.unseenSocket(n.typ, unknown); sock != nil {
+		s.add(n, sock)
+	}
+}
+
 // callMade applies a call of a function value made outside the repository by the call maker: its
-// results are made outside by this call, each function value it is given is called by code
-// outside, and it may call each function value handed to maker.
+// results are made outside by this call, with the socket values socketResult gives them, each
+// function value it is given is called by code outside, and it may call each function value
+// handed to maker.
 func (s *state) callMade(site, maker *callSite) {
 	made := s.p.made(nil, site)
 	for i, r := range site.results {
-		s.add(r, made)
-		s.add(site.resElems[i], made)
+		for _, n := range []*node{r, site.resElems[i]} {
+			s.add(n, made)
+			s.socketResult(site, n, "")
+		}
 	}
 	s.escapeArgs(site, escapeTo{holder: site.holder, via: site})
 	if maker == nil {
@@ -581,9 +659,10 @@ func (s *state) addEscape(src source, to escapeTo) {
 
 // escape makes a repository function that code outside the repository may call reached from the
 // body that hands it out, and from each body that calls a function value the code it was handed
-// to made. What that code passes its parameters is a value the walk cannot see, unless it is a
-// NATS value of the NATS call the function was handed to, which belongs to that call's
-// connections. Its receiver was bound where the method value or the conversion was made.
+// to made. What that code passes its parameters is a value the walk cannot see, and a socket value
+// where a parameter's type could hold one, unless it is a NATS value of the NATS call the
+// function was handed to, which belongs to that call's connections. Its receiver was bound where
+// the method value or the conversion was made.
 func (s *state) escape(o *object, to escapeTo) {
 	var body *funcNode
 	switch o.kind {
@@ -640,6 +719,7 @@ func (s *state) escape(o *object, to escapeTo) {
 			continue
 		}
 		s.add(target, unknown)
+		s.addUnseenSocket(target, unknown)
 	}
 }
 
@@ -651,6 +731,11 @@ func (s *state) solve() {
 		for l := s; l != nil; l = l.parent {
 			for _, to := range l.copies[w.n] {
 				s.add(to, w.o)
+			}
+			if w.o.socketLike() {
+				for _, to := range l.sockFlows[w.n] {
+					s.add(to, w.o)
+				}
 			}
 			for _, site := range l.sites[w.n] {
 				s.dispatch(site, w.o)
@@ -668,85 +753,6 @@ func (s *state) solve() {
 			}
 		}
 	}
-}
-
-// binaryBase solves what every test of one test binary starts from. Another test or TestMain can
-// leave a value in a package-level variable, so what a package-level variable holds, and what the
-// fields, elements and keys of the values it holds hold, comes from every store in every body of
-// the repository packages the binary links, and so do the types converted to an interface such a
-// variable holds. On that, the base reaches its packages' init functions and variable
-// initializers, and its TestMain.
-func (p *program) binaryBase(importPath string, deps []string) *state {
-	testIDs := []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"}
-	linked := map[*typedPkg]bool{}
-	for _, id := range append(slices.Clone(testIDs), deps...) {
-		if t := p.l.typed[id]; t != nil && t.types != nil {
-			linked[t] = true
-		}
-	}
-	var pkgs []*typedPkg
-	for t := range linked {
-		pkgs = append(pkgs, t)
-	}
-	slices.SortFunc(pkgs, func(a, b *typedPkg) int { return strings.Compare(a.id, b.id) })
-	all := newState(p, nil)
-	for _, t := range pkgs {
-		for _, body := range p.bodies[t] {
-			all.activate(body)
-		}
-	}
-	all.solve()
-	base := newState(p, nil)
-	held := heldTypes{}
-	for v, n := range p.vars {
-		if v.IsField() || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !linked[p.repo[v.Pkg()]] {
-			continue
-		}
-		for _, o := range all.objects(n) {
-			base.add(n, o)
-		}
-	}
-	for _, t := range pkgs {
-		scope := t.types.Scope()
-		for _, name := range scope.Names() {
-			if v, ok := scope.Lookup(name).(*types.Var); ok {
-				held.add(v.Type())
-			}
-		}
-	}
-	for _, f := range held.fields {
-		if n := p.vars[f]; n != nil {
-			for _, o := range all.objects(n) {
-				base.add(n, o)
-			}
-		}
-	}
-	for _, t := range held.elems {
-		if n := p.elems[types.TypeString(t, nil)]; n != nil {
-			for _, o := range all.objects(n) {
-				base.add(n, o)
-			}
-		}
-	}
-	for _, fn := range all.order {
-		for _, c := range p.template(fn).convs {
-			if held.holdsInterface(c.iface) && !p.repoInterface(c.iface) {
-				base.addRuntimeType(c.typ)
-			}
-		}
-	}
-	for _, t := range pkgs {
-		for _, root := range p.roots[t] {
-			base.activate(root)
-		}
-		if slices.Contains(testIDs, t.id) {
-			if fn, ok := t.types.Scope().Lookup("TestMain").(*types.Func); ok && p.decls[fn] != nil {
-				base.activate(p.decls[fn])
-			}
-		}
-	}
-	base.solve()
-	return base
 }
 
 // heldTypes are the types a package-level variable holds, through pointers, struct fields and the

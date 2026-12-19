@@ -15,8 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+	"time"
 )
 
 // buildConstraint is the //go:build line of a file, or "".
@@ -97,17 +96,7 @@ func receiverName(expr ast.Expr) string {
 // isTest reports whether a declaration is a top-level test go test runs: TestXxx, no receiver,
 // one parameter.
 func isTest(fn *ast.FuncDecl) bool {
-	name := fn.Name.Name
-	if fn.Recv != nil || !strings.HasPrefix(name, "Test") || fn.Type.Params == nil || len(fn.Type.Params.List) != 1 {
-		return false
-	}
-	if rest := name[len("Test"):]; rest != "" {
-		first, _ := utf8.DecodeRuneInString(rest)
-		if unicode.IsLower(first) {
-			return false
-		}
-	}
-	return true
+	return fn.Recv == nil && testName(fn.Name.Name, "Test") && fn.Type.Params != nil && len(fn.Type.Params.List) == 1
 }
 
 type testEntry struct {
@@ -138,7 +127,8 @@ type testEntry struct {
 // type-checked in the default build, and again in each build that brings in test files the
 // default build leaves out, whose tests alone that build inventories. For each test it walks what
 // the test reaches and records what reaches real NATS, a socket, testing/synctest,
-// clocktest.Fake and a call that does not resolve.
+// clocktest.Fake and a call that does not resolve. It writes the time each phase took to standard
+// error.
 func (r *runner) testInventory(changes []change) []testEntry {
 	changedTests := map[string]bool{}
 	changedSymbols := map[string]map[string]string{}
@@ -224,13 +214,25 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		}
 		return a.Line - b.Line
 	})
+	var phases []string
+	for _, phase := range phaseNames {
+		phases = append(phases, phase+" "+seconds(r.phases[phase]))
+	}
+	r.progress("phases: %s", strings.Join(phases, ", "))
 	return entries
+}
+
+// testFile is one _test.go file of a listing's test package, and the root it belongs to.
+type testFile struct {
+	dir, importPath string
+	pkg             *typedPkg
+	file            *ast.File
 }
 
 // inventoryOf type-checks the test packages of each root of a listing, the package with its own
 // _test.go files and the external test package, and inventories the tests their _test.go files
-// declare: every one, or with only set, those of the files it names. An unlisted listing has
-// nothing to read beyond the finding that says why.
+// declare, one test binary at a time: every one, or with only set, those of the files it names.
+// An unlisted listing has nothing to read beyond the finding that says why.
 func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool, changedTests map[string]bool, changedSymbols map[string]map[string]string) []testEntry {
 	if l.unlisted {
 		return nil
@@ -240,11 +242,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 		rootIDs[importPath] = true
 	}
 	l.reportErrors(rootIDs)
-	type testFile struct {
-		dir, importPath string
-		pkg             *typedPkg
-		file            *ast.File
-	}
+	started := time.Now()
 	var files []testFile
 	seen := map[string]bool{}
 	for _, dir := range slices.Sorted(maps.Keys(roots)) {
@@ -271,20 +269,45 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	}
 	l.reportTypeErrors()
 	p := newProgram(l)
-	bases := map[string]*state{}
+	r.progress("type check %s: %s in %s", l.where(), count(len(l.typed), "repository package", "repository packages"), r.lap("type check", started))
 	var entries []testEntry
+	for first := 0; first < len(files); {
+		end := first + 1
+		for end < len(files) && files[end].importPath == files[first].importPath {
+			end++
+		}
+		entries = append(entries, r.inventoryBinary(l, p, files[first:end], changedTests, changedSymbols)...)
+		first = end
+	}
+	return entries
+}
+
+// inventoryBinary solves one test binary and inventories the tests of its files. Each test's walk
+// of the binary's call graph selects it, lists its helpers and reads its evidence; where the walk
+// starts a bubble, or its evidence gives the boundary or the clock row a finding, the test's own
+// fixpoint reads the evidence again, and the rows judge that. A bubble's verdict can shrink as
+// the binary's fixpoint grows: a connection is in-process only while every option it is given is
+// nats.InProcessServer's, and a callback another test fills holds a value in the binary alone. The
+// boundary row's evidence and the clock row's findings outside a bubble only grow with it, so a
+// test whose walk starts no bubble and gives no finding is clear.
+func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, changedTests map[string]bool, changedSymbols map[string]map[string]string) []testEntry {
+	importPath := files[0].importPath
+	var links []string
+	if main := l.pkgs[importPath+".test"]; main != nil {
+		links = main.Deps
+	}
+	linksNATS := slices.ContainsFunc(links, func(dep string) bool { return strings.HasPrefix(dep, "github.com/nats-io/") })
+	name := importPath + ".test"
+	if build := l.build.String(); build != "" {
+		name += " (" + build + ")"
+	}
+	var b *binary
+	var entries []testEntry
+	walked, refined := 0, 0
+	var walks, fixpoints time.Duration
 	for _, tf := range files {
-		var links []string
-		if main := l.pkgs[tf.importPath+".test"]; main != nil {
-			links = main.Deps
-		}
-		linksNATS := slices.ContainsFunc(links, func(dep string) bool { return strings.HasPrefix(dep, "github.com/nats-io/") })
-		base := bases[tf.importPath]
-		if base == nil {
-			base = p.binaryBase(tf.importPath, links)
-			bases[tf.importPath] = base
-		}
 		info := r.logic[tf.dir]
+		changed := changedSymbols[tf.dir]
 		for _, declared := range tf.file.Decls {
 			fn, ok := declared.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || !isTest(fn) {
@@ -296,67 +319,107 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 				continue
 			}
 			at := r.fset.Position(fn.Pos())
+			if !changedTests[at.Filename] && len(changed) == 0 {
+				continue
+			}
+			if b == nil {
+				r.progress("binary %s: solving its fixpoint", name)
+				started := time.Now()
+				b = p.newBinary(importPath, links)
+				r.progress("binary %s: its fixpoint from %s reaches %s in %s", name, count(b.roots, "root", "roots"), count(len(b.state.order), "body", "bodies"), r.lap("fixpoint", started))
+			}
+			started := time.Now()
+			found := b.walk(node, changed)
+			walks += time.Since(started)
+			walked++
 			var because []string
 			if changedTests[at.Filename] {
 				because = append(because, "declared in a changed test file")
 			}
-			reach := newState(p, base)
-			reach.activate(node)
-			reach.solve()
-			found := reach.reachOf(node, changedSymbols[tf.dir])
 			if len(found.touched) > 0 {
 				because = append(because, "reaches what the change altered: "+strings.Join(slices.Sorted(maps.Keys(found.touched)), ", "))
 			}
 			if len(because) == 0 {
 				continue
 			}
-			clockUnresolved := found.bubbleUnresolved
-			logicUnresolved := map[string]bool{}
-			if info.logic && linksNATS {
-				logicUnresolved = found.unresolved
-			}
 			entry := testEntry{
-				Package:            tf.dir,
-				File:               at.Filename,
-				Name:               fn.Name.Name,
-				Line:               at.Line,
-				Constraint:         buildConstraint(tf.file),
-				Build:              l.build.String(),
-				Selected:           because,
-				LogicPackage:       info.logic,
-				BoundaryImport:     info.boundary,
-				Helpers:            sortedKeys(found.helpers),
-				RealNATS:           sortedKeys(found.nats),
-				Socket:             sortedKeys(found.socket),
-				SynctestSocket:     sortedKeys(found.bubbleSocket),
-				Synctest:           sortedKeys(found.synctest),
-				ClocktestFake:      sortedKeys(found.clock),
-				SynctestUnresolved: sortedKeys(clockUnresolved),
-				LogicUnresolved:    sortedKeys(logicUnresolved),
+				Package:        tf.dir,
+				File:           at.Filename,
+				Name:           fn.Name.Name,
+				Line:           at.Line,
+				Constraint:     buildConstraint(tf.file),
+				Build:          l.build.String(),
+				Selected:       because,
+				LogicPackage:   info.logic,
+				BoundaryImport: info.boundary,
+				Helpers:        sortedKeys(found.helpers),
 			}
-			where := fmt.Sprintf("%s:%d %s", entry.File, entry.Line, entry.Name)
-			if entry.Build != "" {
-				where += " (" + entry.Build + ")"
+			entry.setEvidence(found, info.logic && linksNATS)
+			findings := entry.findings(info)
+			if found.bubbles || len(findings) > 0 {
+				started := time.Now()
+				entry.setEvidence(b.testFixpoint(node, changed), info.logic && linksNATS)
+				fixpoints += time.Since(started)
+				refined++
+				findings = entry.findings(info)
 			}
-			switch {
-			case len(entry.RealNATS) > 0 && info.problem != "":
-				r.finding("boundary", "%s: reaches real NATS (%s), and whether %s is a logic package cannot be read: %s", where, strings.Join(entry.RealNATS, "; "), tf.dir, info.problem)
-			case info.logic && len(entry.RealNATS) > 0:
-				r.finding("boundary", "%s: a test of the logic package %s reaches real NATS: %s", where, tf.dir, strings.Join(entry.RealNATS, "; "))
-			}
-			for _, call := range entry.LogicUnresolved {
-				r.finding("boundary", "%s: a test of the logic package %s, whose test binary links NATS, reaches a call that does not resolve: %s", where, tf.dir, call)
-			}
-			if len(entry.SynctestSocket) > 0 {
-				r.finding("clock", "%s: runs under testing/synctest (%s) and reaches a socket (%s); a socket deadline test uses clocktest.Fake", where, strings.Join(entry.Synctest, "; "), strings.Join(entry.SynctestSocket, "; "))
-			}
-			for _, call := range entry.SynctestUnresolved {
-				r.finding("clock", "%s: the clock row cannot judge what a call reaches: %s", where, call)
+			for _, f := range findings {
+				r.finding(f.row, "%s", f.text)
 			}
 			entries = append(entries, entry)
 		}
 	}
+	r.phases["walks"] += walks
+	r.phases["per-test fixpoints"] += fixpoints
+	if b != nil {
+		r.progress("binary %s: %s walked in %s, %d selected, %s in %s", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(refined, "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints))
+	}
 	return entries
+}
+
+// setEvidence fills a test's evidence from a reach. Its unresolved calls are the boundary row's
+// only in a logic package whose test binary links NATS.
+func (e *testEntry) setEvidence(found reached, logicNATS bool) {
+	e.RealNATS = sortedKeys(found.nats)
+	e.Socket = sortedKeys(found.socket)
+	e.SynctestSocket = sortedKeys(found.bubbleSocket)
+	e.Synctest = sortedKeys(found.synctest)
+	e.ClocktestFake = sortedKeys(found.clock)
+	e.SynctestUnresolved = sortedKeys(found.bubbleUnresolved)
+	e.LogicUnresolved = []string{}
+	if logicNATS {
+		e.LogicUnresolved = sortedKeys(found.unresolved)
+	}
+}
+
+// rowFinding is one finding of one row.
+type rowFinding struct {
+	row, text string
+}
+
+// findings are the boundary and clock rows' findings on a test's evidence.
+func (e *testEntry) findings(info logicInfo) []rowFinding {
+	where := fmt.Sprintf("%s:%d %s", e.File, e.Line, e.Name)
+	if e.Build != "" {
+		where += " (" + e.Build + ")"
+	}
+	var out []rowFinding
+	switch {
+	case len(e.RealNATS) > 0 && info.problem != "":
+		out = append(out, rowFinding{"boundary", fmt.Sprintf("%s: reaches real NATS (%s), and whether %s is a logic package cannot be read: %s", where, strings.Join(e.RealNATS, "; "), e.Package, info.problem)})
+	case info.logic && len(e.RealNATS) > 0:
+		out = append(out, rowFinding{"boundary", fmt.Sprintf("%s: a test of the logic package %s reaches real NATS: %s", where, e.Package, strings.Join(e.RealNATS, "; "))})
+	}
+	for _, call := range e.LogicUnresolved {
+		out = append(out, rowFinding{"boundary", fmt.Sprintf("%s: a test of the logic package %s, whose test binary links NATS, reaches a call that does not resolve: %s", where, e.Package, call)})
+	}
+	if len(e.SynctestSocket) > 0 {
+		out = append(out, rowFinding{"clock", fmt.Sprintf("%s: runs under testing/synctest (%s) and reaches a socket (%s); a socket deadline test uses clocktest.Fake", where, strings.Join(e.Synctest, "; "), strings.Join(e.SynctestSocket, "; "))})
+	}
+	for _, call := range e.SynctestUnresolved {
+		out = append(out, rowFinding{"clock", fmt.Sprintf("%s: the clock row cannot judge what a call reaches: %s", where, call)})
+	}
+	return out
 }
 
 // logicInfo is the boundary row's reading of one directory: whether it is a logic package, what

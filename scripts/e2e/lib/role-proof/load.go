@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // goBuild is the build one listing reads: the default build, or the platform and tags that bring
@@ -115,6 +116,7 @@ type parsedFile struct {
 // list runs go list over the import paths in the module in the build, through runGo, and reads
 // its JSON stream.
 func (r *runner) list(mod module, build goBuild, importPaths []string) *listing {
+	started := time.Now()
 	goarch := build.goarch
 	if goarch == "" {
 		goarch = defaultGOARCH()
@@ -127,6 +129,7 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		if prepared.problem != "" {
 			l.incomplete("%s", prepared.problem)
 			l.unlisted = true
+			r.progress("listing %s: not run, as its workspace is not ready, in %s", l.where(), r.lap("listing", started))
 			return l
 		}
 		env = append(env, prepared.env...)
@@ -158,6 +161,7 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		}
 		return os.Open(pkg.Export)
 	})
+	r.progress("listing %s: %s in %s", l.where(), count(len(l.pkgs), "package", "packages"), r.lap("listing", started))
 	return l
 }
 
@@ -211,14 +215,19 @@ func (r *runner) forcedOrder(mod module) *prepared {
 // clock rows, with the head tree and the run's scratch directory beside it named alike in every
 // run.
 func (l *listing) incomplete(format string, args ...any) {
+	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, "<head>")
+	problem = strings.ReplaceAll(problem, filepath.Dir(l.r.headTree), "<scratch>")
+	l.r.finding("boundary", "%s: the test inventory is incomplete: %s", l.where(), problem)
+	l.r.finding("clock", "%s: the test inventory is incomplete: %s", l.where(), problem)
+}
+
+// where names the listing's module and build, as its findings and progress lines do.
+func (l *listing) where() string {
 	where := l.mod.dir
 	if b := l.build.String(); b != "" {
 		where += " (" + b + ")"
 	}
-	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, "<head>")
-	problem = strings.ReplaceAll(problem, filepath.Dir(l.r.headTree), "<scratch>")
-	l.r.finding("boundary", "%s: the test inventory is incomplete: %s", where, problem)
-	l.r.finding("clock", "%s: the test inventory is incomplete: %s", where, problem)
+	return where
 }
 
 // reportErrors adds a finding for each root go list gave no answer for, each package the listing
