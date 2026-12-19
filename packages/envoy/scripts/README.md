@@ -197,7 +197,7 @@ after the completed read), not after a fixed wait.
 - `recreate-live`: recreates the session bucket under a running listener, 26 to 28 s before a
   self-health tick, so the tick cannot be what reads it, in two shapes: an old stream shorter than
   the new one, and one longer (the old bucket's records written three times). The old bucket has a
-  60 s `MaxAge` (the listener adopts a bucket's), 1,000 `same` and 1,000 `chg` sessions, and `hb`,
+  30 s `MaxAge` (the listener adopts a bucket's), 1,000 `same` and 1,000 `chg` sessions, and `hb`,
   whose old record expires 3.5 s after the recreate; the new one holds `same` unchanged, `chg` with
   changed titles, 1,000 `new` and `hb` renewed. The recreate lands between two of the watcher's
   stream probes, and NATS is stopped for 4 s from the watcher's `bucket was recreated under its

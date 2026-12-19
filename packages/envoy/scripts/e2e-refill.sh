@@ -216,13 +216,14 @@ readonly interrupt_count=40000
 readonly interrupt_side_count=1000
 readonly boot_count=40000
 # recreate-live: same and chg sessions of this many each in the old bucket, which is created with
-# this MaxAge (the listener adopts a bucket's, so the renewed session's old record expires within a
-# minute rather than the 2 hours of a bucket envoy-infra buckets creates, session.BucketMaxAge);
-# that record expires this long after the recreate; NATS is stopped this long from the watcher's
-# finding, well under the 10 s the listener's JetStream requests wait, so the read of the new
-# bucket comes after that expiry; the longer shape writes same and chg this many times more.
+# this MaxAge (the listener adopts a bucket's, so the renewed session's old record expires within
+# 30 s rather than the 2 hours of a bucket envoy-infra buckets creates, session.BucketMaxAge, and
+# each shape waits out that much before its recreate; half of it, the stale bound, is well past the
+# 4 s stop below); that record expires this long after the recreate; NATS is stopped this long from
+# the watcher's finding, well under the 10 s the listener's JetStream requests wait, so the read of
+# the new bucket comes after that expiry; the longer shape writes same and chg this many times more.
 readonly live_count=1000
-readonly live_ttl_seconds=60
+readonly live_ttl_seconds=30
 readonly live_renewed_expiry_ms=3500
 readonly live_stop_seconds=4
 readonly live_pads=2
@@ -664,7 +665,7 @@ run_interrupt() {
 
 # live_shape runs one attempt at one shape of recreate-live into phase_result, on a NATS and
 # listener of its own, with its evidence in <out>/<dir>.
-# The old session bucket has a 60 s MaxAge and holds hb, written so its old record expires 3.5 s
+# The old session bucket has a 30 s MaxAge and holds hb, written so its old record expires 3.5 s
 # after the recreate, and same and chg, written pads+1 times, which makes the old stream shorter (0)
 # or longer (2) than the new one. The recreate lands 2 to 4 s after a self-health tick, 26 to 28 s
 # before the next, with the listener running, and 1 s after one of the session watcher's stream
@@ -690,14 +691,17 @@ live_shape() {
   probe_ms=$((${line%% *} / 1000000))
   now_ms=$(($(date +%s%N) / 1000000))
   ready_ms=$((ready_ns / 1000000))
-  recreate_ms=$((ready_ms + ((now_ms + 56000 - ready_ms) / 30000 + 1) * 30000 + 2000 + (3000 - (ready_ms - probe_ms) % 2000) % 2000))
+  # The first tick at least live_ttl_seconds - 4 s ahead, so hb's write, live_ttl_seconds - 3.5 s
+  # before the recreate, is still ahead too.
+  recreate_ms=$((ready_ms + ((now_ms + live_ttl_seconds * 1000 - 4000 - ready_ms) / 30000 + 1) * 30000 + 2000 + (3000 - (ready_ms - probe_ms) % 2000) % 2000))
   say "recreate-live (${shape}): recreating the session bucket in $(((recreate_ms - now_ms) / 1000)) s, $(((recreate_ms - ready_ms) % 30000)) ms after a self-health tick"
   sleep_until_ms $((recreate_ms + live_renewed_expiry_ms - live_ttl_seconds * 1000))
   renewed_from="$(date +%s%N)"
   "$rig" seed -nats "$nats_url" -buckets sessions -sets "hb=1:1" >&2
   renewed_to="$(date +%s%N)"
-  # same and chg are written late enough that their old records outlive the shape, even for a
-  # listener whose copy follows the deleted bucket until the tick's read.
+  # same and chg are written after hb, so their old records expire live_ttl_seconds - 22 s after
+  # the recreate: past the finding, 1 s after it, from which the copy keeps every record of the old
+  # copy until its read of the new bucket completes, 4 s later.
   sleep_until_ms $((recreate_ms - 22000))
   for ((pad = 0; pad <= pads; pad++)); do
     "$rig" seed -nats "$nats_url" -buckets sessions -sets "same=${n}:1,chg=${n}:1" >&2
