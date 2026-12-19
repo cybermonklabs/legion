@@ -1534,6 +1534,22 @@ So CI runs them in a job of their own, the multiprocess-witness job of `.github/
 The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
 `DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand.
 
+`askViewMovesSpecs`, `forcedOpenSpecs`, `openPressSpecs`, `oldClientSpecs`, `paintProbeRows` and `paintCalibrationRows`:
+The two-process files and rows that one command alone runs, each only in a run that names it.
+The ask view moves (`e2e/inbox-ask-view-moves.multiprocess.e2e.ts`) run under `INBOX_ASK_MOVES`, the forced opens (`e2e/inbox-open-forced.multiprocess.e2e.ts`) under `INBOX_OPEN_FORCED=on`, and the open press (`e2e/inbox-open-press.multiprocess.e2e.ts`) under `INBOX_OPEN_PRESS_OUT`, which `e2e/acceptance/inbox-open-press.sh` sets.
+The old client against the frozen base (`e2e/inbox-thread-old-client.multiprocess.e2e.ts`) runs under `DISPATCH_E2E_BINARY_B`; its paint probes need `DISPATCH_E2E_THREAD_PAINT_PROBE=1` as well, and its calibrations `DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1`.
+Its file waits on B's binary, not on `DISPATCH_E2E_WEB_DIST_B` as the two-builds spec does, because its rows read the `COMMIT` file beside that binary.
+Each of these rows skips in its own body without its variable, after the database reset that the `test` of `e2e/test.ts` makes before every row, so a run that did not name it would start the row only to skip it.
+`multiprocessProjects` leaves the files out by `testIgnore` and the probes and calibrations by `grepInvert`, as `namesBuildB` leaves out the two-builds spec, so the multiprocess job's two-process run (`e2e/multiprocess-run.sh`) starts none of them.
+`e2e/__tests__/gated-rows.test.ts` states each gate's variables and rows apart from `e2e/playwright.config.ts`, and holds each default run to what it lists with every gate open, less the gated rows alone.
+
+`parityReopenRow`:
+The parity spec's sampled-reopen row (`R4:` in `e2e/inbox-thread-parity.e2e.ts`), which `chromium` inverts unless the run is one of the parity procedure's (`namesParityRun`; `e2e/acceptance/inbox-open-press.md` has the procedure).
+The base's run, under `DISPATCH_E2E_THREAD_PARITY_BUILD=base`, writes the record of the reopen it samples; a candidate's run holds its own reopen to that record, which `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` and `DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE` name.
+Without them the candidate's row cannot decide, and the full lane sets neither.
+Either one names the run, so a candidate run that sets one of them alone runs the row, which then fails and names the one missing.
+The spec's other rows decide without either, so the row is inverted by its title, and the file stays in the full lane and in its spec group.
+
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
 a harness a person started and left listening, or the one `e2e/harness-up.ts` printed for
@@ -1670,8 +1686,9 @@ Move it only on a measurement of the same shape.
 Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
 verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
 two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
-and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
-of `twoProcessWitnessSpecs`).
+the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
+of `twoProcessWitnessSpecs`), and the files and rows that one command alone runs only where that
+command's variable names them (the paragraph of `askViewMovesSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
 This project's argument is that nothing publishes its flaky rows.
 The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
@@ -1699,11 +1716,12 @@ spec in this directory, so the ignore is what keeps this file to its own two pro
 Every project that runs as wide as the run's own workers.
 
 `chromium`:
-The desktop half of the pair: every row of the suite except the three kinds this project is
+The desktop half of the pair: every row of the suite except the four kinds this project is
 not the one for. A `@phone-only` row has no desktop case to make, the one row of
-`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, and a row whose claim is a
+`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, a row whose claim is a
 delivery the outbox makes over a bus is in a file of its own that this project's
-`testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
+`testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs, and the
+parity spec's sampled reopen runs only in a run of its procedure (the paragraph of `parityReopenRow`).
 
 `webkit`:
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the

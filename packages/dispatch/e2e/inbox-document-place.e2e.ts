@@ -66,6 +66,7 @@ import {
 } from "./inbox-threads";
 import { sql } from "./psql";
 import { isPhone } from "./reading-pane";
+import { requestRoundTrip } from "./round-trips";
 import { sqlLiteral } from "./seed";
 import { refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { settledValue } from "./settled";
@@ -2234,53 +2235,44 @@ async function expectUnreadableDecision(pane: Locator, rooms: () => string[]): P
   expect(rooms()).toEqual([]);
 }
 
-// SLOW(>=2s): a decision seeded and its document retired, then its readiness read refused.
-test("a decision in a retired document whose readiness read fails shows its question with nothing to answer and opens no room", async ({
-  browser,
-}) => {
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    const seeded = await seedRetiredDecision(page, "failread-order");
-    const rooms = watchRooms(page);
-    await failReadiness(page);
-    await holdReadMarks(page);
-    await page.goto("/");
-    await selectInboxRow(page, seeded.row);
-    await expectUnreadableDecision(inboxPane(page), rooms);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): a decision seeded and its document retired, then its readiness answered without it.
-test("a decision in a retired document whose readiness answers without its block shows its question with nothing to answer and opens no room", async ({
-  browser,
-}) => {
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    const seeded = await seedRetiredDecision(page, "noblock-order");
-    const rooms = watchRooms(page);
-    await page.route(READINESS, async (route) => {
-      const response = await route.fetch();
-      const readiness = await response.json();
-      await route.fulfill({
-        json: {
-          ...readiness,
-          node: { content: [{ text: "Not a decision.", type: "text" }], type: "paragraph" },
-        },
-        response,
-      });
-    });
-    await holdReadMarks(page);
-    await page.goto("/");
-    await selectInboxRow(page, seeded.row);
-    await expectUnreadableDecision(inboxPane(page), rooms);
-  } finally {
-    await alice.close();
-  }
-});
+for (const { readiness, slug } of [
+  { readiness: "read fails", slug: "failread-order" },
+  { readiness: "answers without its block", slug: "noblock-order" },
+] as const) {
+  // SLOW(>=2s): a decision seeded and its document retired, then its readiness read refused or
+  // answered without its block.
+  test(`a decision in a retired document whose readiness ${readiness} shows its question with nothing to answer and opens no room`, async ({
+    browser,
+  }) => {
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const seeded = await seedRetiredDecision(page, slug);
+      const rooms = watchRooms(page);
+      if (readiness === "read fails") {
+        await failReadiness(page);
+      } else {
+        await page.route(READINESS, async (route) => {
+          const response = await route.fetch();
+          const answer = await response.json();
+          await route.fulfill({
+            json: {
+              ...answer,
+              node: { content: [{ text: "Not a decision.", type: "text" }], type: "paragraph" },
+            },
+            response,
+          });
+        });
+      }
+      await holdReadMarks(page);
+      await page.goto("/");
+      await selectInboxRow(page, seeded.row);
+      await expectUnreadableDecision(inboxPane(page), rooms);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 // The document's own read is held: a retired decision's block is placed as its current text
 // draws, with no settle and no live document read to wait for.
@@ -2387,7 +2379,10 @@ async function seedLanding(): Promise<string> {
 }
 
 /** Lands alice's Inbox on `landing` with RUM configured and read marks held, then presses `row`
- *  with the open's measured marks watched (`watchMarks`). */
+ *  with the open's measured marks watched (`watchMarks`). A row of these marks waits on the wall
+ *  clock, never on `page.clock`: the page's clock replaces `performance.now()` and each event's
+ *  `timeStamp`, which the open's mark reads against the paint times of Element Timing, and the
+ *  page's clock moves none of those. */
 async function pressWithMarks(
   page: Page,
   landing: string,
@@ -2789,9 +2784,10 @@ test("a retired decision's present read let go after the reader moved to a live 
     const releaseRetired = await holdGets(page, `**/api/v1/artifacts/${retiredOne.artifactId}`);
     const asked = page.waitForRequest(`**/api/v1/artifacts/${retiredOne.artifactId}`);
     await holdReadMarks(page);
+    await page.clock.install();
     await page.goto(`/?item=${encodeURIComponent(landing)}`);
     await selectInboxRow(page, retiredOne.row);
-    await asked;
+    const retiredRead = await asked;
     await selectInboxRow(page, live.row);
     const pane = inboxPane(page);
     const liveCard = pane
@@ -2800,8 +2796,11 @@ test("a retired decision's present read let go after the reader moved to a live 
     await expect(liveCard).toBeVisible();
 
     releaseRetired();
-    // The retired document's answer, taken for the live one's, would draw within this.
-    await pause(500);
+    // The retired document's answer, taken for the live one's, would draw once it has come, on the
+    // timers and in the frames after it.
+    await (await retiredRead.response())?.finished();
+    await page.clock.runFor(500);
+    await nextFrames(page);
     await expectNotRetired(pane);
     await expect(liveCard).toBeVisible();
   } finally {
@@ -2859,6 +2858,7 @@ test("a decision whose writable readiness was computed before its document was r
     );
     await holdDocument(page, seeded.artifactId);
     await holdReadMarks(page);
+    await page.clock.install();
     await page.goto(`/?item=${encodeURIComponent(landing)}`);
     await selectInboxRow(page, seeded.row);
     const computed = await computedSnapshot(held);
@@ -2876,8 +2876,10 @@ test("a decision whose writable readiness was computed before its document was r
 
     await live.reset();
     await selectInboxRow(page, seeded.row);
-    // The read again stays held a while, in which an answer the page kept would be drawn.
-    await pause(500);
+    // The read again stays held a while, in which an answer the page kept would be drawn: on the
+    // page's timers of that while and in the frames after them.
+    await page.clock.runFor(500);
+    await nextFrames(page);
     held.releaseRefreshes();
     await expect(pane).toContainText("This document is retired.");
     await expect(pane).toContainText(DECISION_QUESTION);
@@ -3742,7 +3744,17 @@ for (const failure of [
           });
         });
       }
+      let documentReads = 0;
+      page.on("request", (request) => {
+        if (
+          request.method() === "GET" &&
+          new URL(request.url()).pathname === `/api/v1/artifacts/${seeded.artifactId}`
+        ) {
+          documentReads += 1;
+        }
+      });
       await holdReadMarks(page);
+      await page.clock.install();
       await page.goto("/");
       await selectInboxRow(page, seeded.row);
       const pane = inboxPane(page);
@@ -3753,8 +3765,10 @@ for (const failure of [
         await expect
           .poll(closed, { message: "SETUP: the page tries the document's room" })
           .toBeGreaterThan(0);
-        // Past the settle timer and the read grace, a refused room taken as retirement would replace the form.
-        await pause(PAST_SETTLE_AND_GRACE_MS);
+        // Past the settle timer and the read grace, a refused room taken as retirement would replace
+        // the form: on the page's timers of that span and in the frames after them.
+        await page.clock.runFor(PAST_SETTLE_AND_GRACE_MS);
+        await nextFrames(page);
         // Retirement is looked for before the form, so a close taken for it fails on the retired
         // notice it draws, not on the form that notice replaces.
         await expectNotRetired(pane);
@@ -3787,8 +3801,16 @@ for (const failure of [
             message: "SETUP: the readiness read and its retries abort",
           })
           .toBeGreaterThanOrEqual(3);
-        // That read, and a failure taken for retirement drawn from its answer, come within this.
-        await pause(500);
+        // That read comes on the page's timers, and a failure taken for retirement would draw from
+        // its answer: each document read the page sent has answered, and the frames after it ran.
+        await page.clock.runFor(500);
+        await requestRoundTrip(page);
+        await expect
+          .poll(() => retiredHeaders().length, {
+            message: "each document read the page sent answered",
+          })
+          .toBe(documentReads);
+        await nextFrames(page);
       }
       await expectNotRetired(pane);
       const headers = retiredHeaders();
@@ -3809,13 +3831,16 @@ test("an anchored thread whose document socket closes abnormally is not taken fo
   try {
     const page = await alice.newPage();
     const closed = await failDocumentSockets(page);
+    await page.clock.install();
     const pane = await openThread(page, seeded.root.id);
     await expect(earlyThread(pane, seeded.root.id)).toContainText("One hour, then it gives up.");
     await expect
       .poll(closed, { message: "SETUP: the page tries the document's room" })
       .toBeGreaterThan(0);
-    // Past the settle timer and the read grace, a refused room taken as retirement would replace the thread.
-    await pause(PAST_SETTLE_AND_GRACE_MS);
+    // Past the settle timer and the read grace, a refused room taken as retirement would replace
+    // the thread: on the page's timers of that span and in the frames after them.
+    await page.clock.runFor(PAST_SETTLE_AND_GRACE_MS);
+    await nextFrames(page);
     await expect(earlyThread(pane, seeded.root.id)).toContainText("One hour, then it gives up.");
     await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
     await expectNotRetired(pane);
@@ -4159,6 +4184,7 @@ test("a decision whose readiness answers after its document placed it keeps its 
     const sawEarly = await watchEarlyDecision(page);
     const releaseReadiness = await holdGets(page, READINESS);
     await holdReadMarks(page);
+    await page.clock.install();
     await page.goto("/");
     await selectInboxRow(page, seeded.row);
     const pane = inboxPane(page);
@@ -4172,10 +4198,11 @@ test("a decision whose readiness answers after its document placed it keeps its 
     });
     const answered = page.waitForResponse(READINESS);
     releaseReadiness();
-    await answered;
-    // A form the late answer drew, or a card it put in place of the placed one, would stand within
-    // frames of it.
-    await pause(500);
+    await (await answered).finished();
+    // A form the late answer drew, or a card it put in place of the placed one, would stand on the
+    // page's timers after it and in the frames after them.
+    await page.clock.runFor(500);
+    await nextFrames(page);
     await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
     await expect(box).toHaveValue("Ledger first, the mirrors after.");
     expect(await caretOf(box)).toEqual({ caret: [2, 6, "backward"], focused: true });
@@ -4532,6 +4559,16 @@ for (const [kind, row] of [
           page.evaluate((): { longest: number; shown: boolean } =>
             Reflect.get(window, "__newestExposure")
           );
+        // The dwell is a page timer (`DWELL_MS`), so the page's own clock spends it, installed
+        // before the first load. That clock runs at the wall clock's pace between the jumps this
+        // row makes, so the page's time is the wall clock's plus every jump spent so far.
+        let spent = 0;
+        const pageTime = () => Date.now() + spent;
+        const spend = async (ms: number) => {
+          spent += ms;
+          await page.clock.runFor(ms);
+          await requestRoundTrip(page);
+        };
         const marks: { at: number; readThrough: unknown }[] = [];
         page.on("request", (request: Request) => {
           if (
@@ -4540,7 +4577,7 @@ for (const [kind, row] of [
           ) {
             const mark: unknown = request.postDataJSON();
             marks.push({
-              at: Date.now(),
+              at: pageTime(),
               readThrough:
                 mark !== null && typeof mark === "object" && "read_through" in mark
                   ? mark.read_through
@@ -4549,6 +4586,7 @@ for (const [kind, row] of [
           }
         });
         const release = await holdGets(page, target.hold);
+        await page.clock.install();
         await page.goto(`/?item=${encodeURIComponent(landing)}`);
         await expect(page.locator(`[data-inbox-row="${landing}"]`)).toHaveAttribute(
           "data-inbox-selected",
@@ -4564,18 +4602,22 @@ for (const [kind, row] of [
         const pane = inboxPane(page);
         await expect(pane.locator(newest)).toBeAttached();
         // A mount alone sends no mark: one dwell and 150 ms more would have sent it.
-        await pause(DWELL_MS + 150);
+        await spend(DWELL_MS + 150);
         expect(marks, "a mark of the hidden, mounted stage").toEqual([]);
+        // Each time the reply is shown, the observer reports it at the browser's next rendering,
+        // which the page's two frames at the wall clock's pace leave room for, so its dwell has
+        // begun before the jump.
         await expose(true);
+        await nextFrames(page);
         // Shown for a third of the dwell only, which must send no mark.
-        await pause(Math.floor(DWELL_MS / 3));
+        await spend(Math.floor(DWELL_MS / 3));
         await expose(false);
         expect(marks, "a mark of a third of the dwell").toEqual([]);
         // Hidden again for a whole dwell and more, in which hidden content must send no mark.
-        await pause(DWELL_MS + 150);
+        await spend(DWELL_MS + 150);
         expect(marks, "a mark of hidden content").toEqual([]);
 
-        const shownAt = Date.now();
+        const shownAt = pageTime();
         await expose(true);
         if (!below && kind === "spec-comment") {
           // The reader wheels before the placement lands, so what keeps the newest reply where
@@ -4584,7 +4626,8 @@ for (const [kind, row] of [
           await page.mouse.wheel(0, 40);
         }
         // Half a dwell shown before the placement lands, which the mark's dwell must not count short.
-        await pause(Math.floor(DWELL_MS / 2));
+        await nextFrames(page);
+        await spend(Math.floor(DWELL_MS / 2));
         release();
         await expect(target.placed(pane)).toBeVisible();
         await nextFrames(page);
@@ -4593,24 +4636,25 @@ for (const [kind, row] of [
         );
         if (marksNothing) {
           // Two dwells shown, in which no mark may come.
-          await pause(2 * DWELL_MS);
+          await spend(2 * DWELL_MS);
           await pane.locator(newest).scrollIntoViewIfNeeded();
+          await nextFrames(page);
           // A dwell and 150 ms with the newest reply scrolled to, in which no mark may come either.
-          await pause(DWELL_MS + 150);
+          await spend(DWELL_MS + 150);
           expect(marks, "a mark of a decision that waits on its reader").toEqual([]);
         } else if (!below) {
           await expect.poll(() => marks.length, { timeout: 10_000 }).toBe(1);
           expect(marks[0].at - shownAt).toBeGreaterThanOrEqual(DWELL_MS);
           expect(marks[0].readThrough).toBe(target.newest.created_at);
           // Two dwells more, in which the same reading must send no second mark.
-          await pause(2 * DWELL_MS);
+          await spend(2 * DWELL_MS);
           expect(marks, "a second mark of the same reading").toHaveLength(1);
         } else {
           // Two dwells, in which a reply below the fold must send no mark.
-          await pause(2 * DWELL_MS);
+          await spend(2 * DWELL_MS);
           expect(marks, "a mark of a reply below the fold").toEqual([]);
           expect((await exposure()).longest).toBeLessThan(DWELL_MS);
-          const scrolledAt = Date.now();
+          const scrolledAt = pageTime();
           await pane.locator(newest).scrollIntoViewIfNeeded();
           await expect.poll(() => marks.length, { timeout: 10_000 }).toBe(1);
           expect(marks[0].at - scrolledAt).toBeGreaterThanOrEqual(DWELL_MS);
