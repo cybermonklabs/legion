@@ -426,23 +426,29 @@ func TestSettlementVersionsADocumentAtTheDecodeCapAsTheRoomHoldsIt(t *testing.T)
 // ask's state back (WriteIssueAskStates). On a document at the decode cap either write would carry
 // it past, so the close or the reopen goes on without the document: it succeeds, the room is left
 // byte for byte as it was, its stored history still decodes, the ask keeps the state its row holds,
-// and the refusal is logged once a room.
+// and the refusal is logged once a room. The reopen row runs while another build serves, where the
+// open state is written as an attribute (rollWindowAskWrite); with one build the reopen takes the
+// closed state off, a deletion that adds no struct and is written at the cap.
 func TestAnIssuesCloseOrReopenLeavesADocumentAtTheDecodeCapAsItWas(t *testing.T) {
 	// Not parallel: each row holds a million-struct document in its room and a browser's copy.
 	closer := model.Actor{Kind: "user", ID: "carol"}
 	for _, test := range []struct {
 		name string
-		// closed is whether the close wrote the withdrawn state into the block before the cap.
-		closed bool
-		write  func(region model.Ask) (asks []model.Ask, markUnindexed bool)
+		// closed is whether the close wrote the withdrawn state into the block before the cap, and
+		// twoBuilds whether another build serves.
+		closed, twoBuilds bool
+		write             func(region model.Ask) (asks []model.Ask, markUnindexed bool)
 	}{
-		{"close", false, func(region model.Ask) ([]model.Ask, bool) { return []model.Ask{withdrawnAsk(region, closer)}, true }},
-		{"reopen", true, func(region model.Ask) ([]model.Ask, bool) { return []model.Ask{region}, false }},
+		{"close", false, false, func(region model.Ask) ([]model.Ask, bool) { return []model.Ask{withdrawnAsk(region, closer)}, true }},
+		{"reopen", true, true, func(region model.Ask) ([]model.Ask, bool) { return []model.Ask{region}, false }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logs, logger := testLogger(slog.LevelInfo)
 			service, artifactID := newTestServiceTo(t, logger)
 			service.settle = time.Hour
+			if test.twoBuilds {
+				serveTwoBuilds(t, service.store)
+			}
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			region := blockAskOn(t, service, artifactID, "region")
