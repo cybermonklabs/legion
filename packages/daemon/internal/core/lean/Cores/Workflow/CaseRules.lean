@@ -547,7 +547,9 @@ theorem runsCond (s : State) (u : Task) (o : Option LineStep) (p : Phase) (role 
     rw [runsStep_rule]
     by_cases hr : step.role = role
     · subst hr; simp [Bool.and_assoc]
-    · simp [hr]
+    · have hb : (step.role == role) = false := beq_eq_false_iff_ne.mpr hr
+      simp only [Option.isSome_some, Option.getD_some, Option.any_some, hb, Bool.and_false, Bool.false_and,
+        Bool.true_and]
 
 theorem runsAt_rule (s : State) (p : Phase) (role : String) :
     runsAt s p role = decide (RunsAt s p role) := by
@@ -1449,10 +1451,16 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms stoodAt_rule
 /-- info: 'Workflow.CaseRules.find?_isSome_any' does not depend on any axioms -/
 #guard_msgs in #print axioms find?_isSome_any
-/-- info: 'Workflow.CaseRules.runsCond' depends on axioms: [propext] -/
+/-- info: 'Workflow.CaseRules.runsStep_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms runsStep_rule
+/-- info: 'Workflow.CaseRules.runsCond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runsCond
 /-- info: 'Workflow.CaseRules.runsAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runsAt_rule
+/-- info: 'Workflow.CaseRules.runsAt_before' depends on axioms: [propext] -/
+#guard_msgs in #print axioms runsAt_before
+/-- info: 'Workflow.CaseRules.current_needs_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms current_needs_run
 /-- info: 'Workflow.CaseRules.forIn_placed' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms forIn_placed
 /-- info: 'Workflow.CaseRules.rolePlace_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
