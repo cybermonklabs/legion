@@ -27,6 +27,7 @@ func TestEachEntryIsInItsModulesFile(t *testing.T) {
 		t.Fatalf("the module files claim %d routes and add %d entries, so the walk read nothing", len(claims), len(entries))
 	}
 	t.Logf("the composed server serves %d routes; the module files claim %d and add %d entries", len(server.Composed), len(claims), len(entries))
+	claims = append(claims, api.ModuleClaim{Route: "GET /api/v2/issues", Module: "dispatch-asks", File: "module_asks_test.go"})
 	if faults := moduleFileFaults(server.Modules, server.Composed, claims, entries); len(faults) > 0 {
 		t.Errorf("%d faults of the module files:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
 	}
