@@ -322,14 +322,31 @@ func (e *Engine) FactOpen(ctx context.Context) bool {
 
 // PutTaskStanding writes issue where its tasks put it once the core moved task (putScope): the copy
 // of its phase and hold, and, where that phase is another than the copy names, the phase's
-// Dispatch status, its write queued, and the run's mark, as a move's write of the issue does.
+// Dispatch status, its write queued, and the run's mark, as a move's write of the issue does. Where
+// the write puts the issue in held - a parent the core holds for its children before its retro or
+// beside its merge (INFRA-3570 S3: the core's round now makes that move) - the hold begins now
+// (holdBegan), unless the issue stood held already, as the engine's own move into held dates it
+// (arrive).
 func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	_, err = e.putScope(ctx, tx, &s)
-	return err
+	stood, err := e.store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if stood == nil {
+		return fmt.Errorf("write the standing of task %s of %s: the record holds no such issue", task, issue.Key)
+	}
+	written, err := e.putScope(ctx, tx, &s)
+	if err != nil {
+		return err
+	}
+	if heldAsWritten(written) {
+		return e.holdBegan(ctx, tx, issue.Key, stood.Phase)
+	}
+	return nil
 }
 
 // StartReady starts each task of issue's plan that waits and whose needs are done (startReady),
