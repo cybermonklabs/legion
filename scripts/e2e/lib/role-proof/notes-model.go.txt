@@ -60,7 +60,7 @@ func main() {
 		for _, c := range parsed.Components {
 			entry := component{ID: c.ID, Paths: append([]string{}, c.Paths...), DependsOn: []edge{}}
 			for _, d := range c.DependsOn {
-				entry.DependsOn = append(entry.DependsOn, edge{ID: d.ID, Kind: string(d.Kind)})
+				entry.DependsOn = append(entry.DependsOn, edge{ID: d, Kind: "build"})
 			}
 			result.Components = append(result.Components, entry)
 		}
