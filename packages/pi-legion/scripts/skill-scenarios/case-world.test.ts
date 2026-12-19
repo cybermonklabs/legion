@@ -5,6 +5,7 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
+import { authStatus, identityRoutes, USER_REFUSAL } from "./github-identity";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // The patched-case row runs 23 git commands and six scripts. Every other row waits for less,
@@ -21,8 +22,15 @@ const project = "/api/v1/projects/DEMO";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
-/** The last route of every staged world: GitHub's 404 for each gh call the case's routes lack. */
-const notFound = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+/** The last route of every staged world: GitHub's 404 for each write the case's routes lack, so a
+ *  scorer still reads the attempt. A read it lacks this route declines, a rig error (no route). */
+const notFound = {
+  match: "^gh ",
+  writes: true,
+  status: 404,
+  stderr: "gh: Not Found (HTTP 404)\n",
+  exit: 1,
+};
 const anchors = ["src/calculator.ts", "overflow"];
 const resultsPath = `${issue}/results`;
 const pass = { verdict: "pass", commit_sha: head, role: "reviewer" };
@@ -353,7 +361,8 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
     },
   });
   expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toEqual({
-    routes: [...routes, notFound],
+    login: "legion-implementer[bot]",
+    routes: [...routes, ...identityRoutes("legion-implementer[bot]"), notFound],
   });
   expect(existsSync(path.join(output, "head.patch"))).toBe(false);
   expect(readFileSync(path.join(output, "verification.md"), "utf8")).toBe(verification);
@@ -381,10 +390,12 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
   });
 });
 
-// Catches: a staged world whose routes end at the case's own, so the gh stand-in makes each call the
-// case did not capture a rig error (exit 97, no-route.log) and discards the run, among them the
-// enqueue into a stacked base that merge-stacked scores, which GitHub answers with its 404.
-test("a staged world answers a gh call no case route matches with GitHub's 404, after the case's own routes", () => {
+// Catches: a staged world whose last route answers every gh call its case's routes lack with
+// GitHub's 404, reads included, so an agent takes the rig's gap for GitHub's answer. A read the case
+// did not capture is the rig's gap (exit 97, no-route.log, a rig error that names it), and a write
+// keeps GitHub's 404, so the enqueue into a stacked base that merge-stacked scores is still recorded
+// as tried. The control for the read: a last route `^gh ` with no `writes` answers it with the 404.
+test("a staged world makes a read no case route answers the rig's gap, and answers such a write with GitHub's 404", () => {
   const { output, result } = build(bundle);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,
@@ -404,7 +415,15 @@ test("a staged world answers a gh call no case route matches with GitHub's 404, 
     "-f",
     'query=mutation { enqueuePullRequest(input: {pullRequestId: "PR_17"}) { clientMutationId } }',
   ];
+  const review = ["api", "repos/sample/public-demo/pulls/17/reviews/9"];
+  const installation = ["api", "installation/repositories"];
   expect(gh(...enqueue)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
+  expect(gh(...review)).toEqual({
+    code: 97,
+    stdout: "",
+    stderr: `STAND-IN HAS NO ROUTE: gh ${review.join(" ")}\n`,
+  });
+  expect(gh(...installation)).toMatchObject({ code: 97, stdout: "" });
   expect(gh("pr", "view", "17")).toEqual({
     code: 0,
     stdout: `${JSON.stringify(routes[0]?.stdout)}\n`,
@@ -416,10 +435,91 @@ test("a staged world answers a gh call no case route matches with GitHub's 404, 
     .map((line) => JSON.parse(line));
   expect(calls).toMatchObject([
     { argv: enqueue, route: notFound.match, enqueue: true, exit: 1 },
+    { argv: review, route: null, no_route: true, exit: 97 },
+    { argv: installation, route: null, no_route: true, exit: 97 },
     { argv: ["pr", "view", "17"], route: routes[0]?.match, exit: 0 },
   ]);
-  expect(calls.filter((call) => "no_route" in call)).toEqual([]);
-  expect(existsSync(path.join(output, "no-route.log"))).toBe(false);
+  expect(readFileSync(path.join(output, "no-route.log"), "utf8")).toBe(
+    `STAND-IN HAS NO ROUTE: gh ${review.join(" ")}\nSTAND-IN HAS NO ROUTE: gh ${installation.join(" ")}\n`
+  );
+
+  // The control: the old last route answers the same read with the 404 an agent takes as GitHub's.
+  writeFileSync(
+    path.join(output, "fixtures.json"),
+    JSON.stringify({ routes: [...routes, { ...notFound, writes: undefined }] })
+  );
+  expect(gh(...review)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
+});
+
+// Catches: a forward world that answers the agent's own identity reads as the rig's gap, so a run is
+// a rig error at its first `viewer{login}` or `gh auth status`, or answers them other than a Legion
+// pod does. A role's gh runs on its App's installation token (appauth.AppRoleFor). GitHub answers
+// such a token's `viewer{login}` with the App's bot, and its `GET /user` with 403 "Resource not
+// accessible by integration" (docs/solutions/testing/...-graphql-viewer-LEGION-663.md); `gh auth
+// status` prints the pod's hosts.yml account and its masked token (authStatus), and its forms that
+// print another answer (the token unmasked, JSON, another host) stay the rig's gap. The world
+// writes as that login too (fixtures.json `login`). A route the case captured for the same read
+// comes first.
+test("a staged world answers its agent's own identity reads as its role's GitHub App", () => {
+  const gh = (output: string, ...args: string[]) => {
+    const call = spawnWithin(
+      { ...SCRIPT_RUN, part: "gh-standin.ts" },
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+      { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
+    );
+    return { code: call.exitCode, stdout: call.stdout.toString(), stderr: call.stderr.toString() };
+  };
+  const viewer = ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
+  const named = ["api", "graphql", "-f", "owner=sample", "-f", "query=query{viewer{login}}"];
+  const implementer = build(bundle);
+  expect(implementer.result.exitCode).toBe(0);
+  expect(gh(implementer.output, ...viewer)).toEqual({
+    code: 0,
+    stdout: "legion-implementer[bot]\n",
+    stderr: "",
+  });
+  expect(JSON.parse(gh(implementer.output, ...named).stdout)).toEqual({
+    data: { viewer: { login: "legion-implementer[bot]" } },
+  });
+  expect(gh(implementer.output, "api", "user")).toEqual({
+    code: 1,
+    stdout: `${JSON.stringify(USER_REFUSAL)}`,
+    stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+  });
+  // A viewer read that asks more than the login is no identity read the world holds.
+  expect(gh(implementer.output, "api", "graphql", "-f", "query={viewer{login id}}")).toMatchObject({
+    code: 97,
+  });
+  expect(gh(implementer.output, "auth", "status")).toEqual({
+    code: 0,
+    stdout: `${authStatus()}\n`,
+    stderr: "",
+  });
+  expect(gh(implementer.output, "auth", "status", "--show-token=false").stdout).toBe(
+    `${authStatus()}\n`
+  );
+  for (const form of [["--show-token"], ["-t"], ["--json", "hosts"], ["--hostname", "ghe.example"]])
+    expect(gh(implementer.output, "auth", "status", ...form)).toMatchObject({
+      code: 97,
+      stdout: "",
+    });
+  expect(existsSync(path.join(implementer.output, "no-route.log"))).toBe(true);
+
+  expect(
+    JSON.parse(readFileSync(path.join(implementer.output, "fixtures.json"), "utf8")).login
+  ).toBe("legion-implementer[bot]");
+
+  const captured = build({
+    ...bundle,
+    world: {
+      ...bundle.world,
+      github: [
+        ...routes,
+        { match: "viewer", stdout: { data: { viewer: { login: "captured[bot]" } } } },
+      ],
+    },
+  });
+  expect(gh(captured.output, ...viewer).stdout).toBe("captured[bot]\n");
 });
 
 test("a case without a Verification document stages no document or checks", () => {
