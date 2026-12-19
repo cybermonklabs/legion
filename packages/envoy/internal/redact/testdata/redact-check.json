@@ -3034,12 +3034,12 @@
       "package": "./internal/dispatch/envoy",
       "test": "TestAListenerCallNamesNoCredentialTheConfiguredURLCarries",
       "production": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).Unsubscribe",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).Unsubscribe",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).transportCause",
       "capture": "envoy.Client.Unsubscribe",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/envoy/client.go",
-        "preimage": "\"%w: %s: %v\", ErrUnavailable, route, redact.Cause(err, c.baseURL)",
-        "replacement": "\"%w: %s: %v\", ErrUnavailable, route, err"
+        "preimage": "return redact.Cause(err, c.baseURL)",
+        "replacement": "return err"
       }
     },
     {
@@ -3062,12 +3062,12 @@
       "package": "./internal/dispatch/envoy",
       "test": "TestAListenerCallNamesNoCredentialTheConfiguredURLCarries",
       "production": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).get",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).get",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).transportCause",
       "capture": "envoy.Client.Sessions",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/envoy/client.go",
-        "preimage": "\"%w: GET %s: %v\", ErrUnavailable, route, redact.Cause(err, c.baseURL)",
-        "replacement": "\"%w: GET %s: %v\", ErrUnavailable, route, err"
+        "preimage": "return redact.Cause(err, c.baseURL)",
+        "replacement": "return err"
       }
     },
     {
@@ -5189,11 +5189,11 @@
       "requirement": "r3-each-site",
       "package": "./internal/dispatch/githubapp",
       "test": "TestAGitHubRefusalPrintsNoTokenItsAnswerEchoes",
-      "production": "(*github.com/sjawhar/envoy/internal/dispatch/githubapp.Client).send",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/githubapp.Client).send",
+      "production": "(*github.com/sjawhar/envoy/internal/dispatch/githubapp.Client).readRESTAnswer",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/githubapp.Client).readRESTAnswer",
       "capture": "githubapp.answer-echo",
       "mutation": {
-        "file": "packages/envoy/internal/dispatch/githubapp/client.go",
+        "file": "packages/envoy/internal/dispatch/githubapp/rest.go",
         "preimage": "redact.ReadAnswer(response, limit)",
         "replacement": "redact.ReadAnswer(&http.Response{StatusCode: response.StatusCode, Header: response.Header, Body: response.Body}, limit)"
       }
@@ -7946,7 +7946,7 @@
       "mutation": {
         "file": "packages/daemon/internal/daemon/base_rules.go",
         "preimage": "\"/rules/branches/\"+shown",
-        "replacement": "\"\""
+        "replacement": "\"/rules/branches/\"+path"
       }
     },
     {

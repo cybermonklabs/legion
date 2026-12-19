@@ -908,7 +908,8 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 		request.Header.Set("Content-Type", "application/json")
 		return request, nil
 	}, func(err error) error {
-		return unreachable(fmt.Errorf("%w: %s: %v", ErrUnavailable, route, redact.Cause(err, c.baseURL)))
+		// err is already the failure as transportCause prints it.
+		return unreachable(fmt.Errorf("%w: %s: %v", ErrUnavailable, route, err))
 	})
 	if err != nil {
 		return nil, err
@@ -1163,7 +1164,8 @@ func (c *Client) get(ctx context.Context, route, query string) (*http.Response, 
 		}
 		return request, nil
 	}, func(err error) error {
-		return unreachable(fmt.Errorf("%w: GET %s: %v", ErrUnavailable, route, redact.Cause(err, c.baseURL)))
+		// err is already the failure as transportCause prints it.
+		return unreachable(fmt.Errorf("%w: GET %s: %v", ErrUnavailable, route, err))
 	})
 }
 
