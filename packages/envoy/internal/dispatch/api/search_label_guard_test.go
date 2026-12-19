@@ -111,8 +111,11 @@ var searchLabelMoveAllowed = map[string]string{
 // issue_key), so the label is the owner's project for every row. The guard holds that to the envoy
 // module: no Go statement and no other file of it (SQL, shell, Python, TypeScript, JavaScript;
 // migrations, seeds and scripts included) may write a column that decides an item's owner, but the
-// places searchLabelMoveAllowed names with their reason. A move belongs behind the same rule:
-// relabel the moved items' rows of search_items in its transaction, then name it here.
+// places searchLabelMoveAllowed names with their reason. A move belongs behind the same rule: write a
+// queue row of search_items_queue for each moved item in its transaction, which the worker takes
+// under the search items lock, then name it here. A relabel of search_items in the move's
+// transaction would write search_items in a person's write, outside that lock
+// (TestNoRouteReachesAWriteOfSearchItems).
 func TestNothingMovesASearchItemToAnotherProject(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -150,8 +153,10 @@ func TestNothingMovesASearchItemToAnotherProject(t *testing.T) {
 	if len(offences) > 0 {
 		t.Fatalf("these move an item search_items holds, or its owner, to another owner:\n\t%s\n"+
 			"A search scoped to a project tests the item's project label first, so a move that leaves the "+
-			"label behind hides the item from its new project's searches. Relabel the moved items' rows "+
-			"of search_items in the move's transaction, then name the writer in searchLabelMoveAllowed.",
+			"label behind hides the item from its new project's searches. Write a row of search_items_queue "+
+			"for each moved item in the move's transaction, which the worker takes under the search items "+
+			"lock and relabels from: a relabel of search_items in the move would write it in a person's "+
+			"write, outside that lock. Then name the writer in searchLabelMoveAllowed.",
 			strings.Join(offences, "\n\t"))
 	}
 	for where := range searchLabelMoveAllowed {

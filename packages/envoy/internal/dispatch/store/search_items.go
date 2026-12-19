@@ -516,12 +516,12 @@ const SearchItemsFillBatchTarget = 250 * time.Millisecond
 
 // nextSearchItemsFillBatch is how many items the fill's next batch reads, after a batch that
 // read up to size items held the lock for held, and moved the cursor to the next kind where
-// newKind says so, in a pass whose batches read at most most: one item where the batch moved to
-// the next kind; where the batch held the lock past SearchItemsFillBatchTarget, size scaled down
-// by the target over held, and never fewer than one; where it held it for under half of that
-// target, twice size, and never more than most; and size again in between. FillSearchItems starts
-// every pass at one item, a pass that resumes too, and the size is the running pass's own: it
-// stores none.
+// newKind says so, in a pass whose batches read at most most and should hold the lock for target
+// at most (SearchItemsFillBatchTarget for the fill): one item where the batch moved to the next
+// kind; where the batch held the lock past target, size scaled down by target over held, and
+// never fewer than one; where it held it for under half of target, twice size, and never more
+// than most; and size again in between. FillSearchItems starts every pass at one item, a pass
+// that resumes too, and the size is the running pass's own: it stores none.
 //
 // Why a pass starts at one item and a long batch is corrected at once. A batch's time is set by
 // the size of its items, which the pass does not know before it reads them, and a worker batch
@@ -545,13 +545,13 @@ const SearchItemsFillBatchTarget = 250 * time.Millisecond
 // batch that ends a kind reads its short end, which is fast and would double the size, so the
 // next kind's first batch, documents after issues, would read up to most items of a cost the pass
 // has not seen. One item is the first read of each kind, as it is of the pass.
-func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) int {
+func nextSearchItemsFillBatch(size, most int, target, held time.Duration, newKind bool) int {
 	switch {
 	case newKind:
 		return 1
-	case held > SearchItemsFillBatchTarget:
-		return max(int(time.Duration(size)*SearchItemsFillBatchTarget/held), 1)
-	case held < SearchItemsFillBatchTarget/2:
+	case held > target:
+		return max(int(time.Duration(size)*target/held), 1)
+	case held < target/2:
 		return min(size*2, most)
 	}
 	return size
@@ -627,7 +627,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 			slog.Info(searchItemsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, batch.held, batch.newKind)
+		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, SearchItemsFillBatchTarget, batch.held, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
