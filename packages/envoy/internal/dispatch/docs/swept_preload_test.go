@@ -82,10 +82,16 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	}
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-	testwait.Receive(t, "the room's load never read the store, so nothing here is tested", reading)
+	select {
+	case <-reading:
+	case err := <-loaded:
+		t.Fatalf("the room's load returned (%v) without reading the store, so nothing here is tested", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the room's load never read the store by the test's give-up, so nothing here is tested")
+	}
 
 	cold := dialSocketAsync(t, server.URL, artifactID)
-	testwait.Receive(t, "the cold socket never offered its read while the room loaded, so nothing here is tested", offered)
+	testwait.Receive(t, "the cold socket to offer its read while the room loads", offered)
 	finish = func() *gws.Conn {
 		t.Helper()
 		letLoad()

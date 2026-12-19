@@ -419,7 +419,7 @@ func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	select {
 	case <-browser.Ended:
 	case <-testwait.Context(t).Done():
-		t.Fatalf("the browser's socket was still open after the rebuild, 30s before the test binary's deadline; its copy holds %q", peerMarkdown(browser))
+		t.Fatalf("the browser's socket was still open after the rebuild at the test's give-up; its copy holds %q", peerMarkdown(browser))
 	}
 	waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
 	again := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
@@ -478,6 +478,9 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
+	// The test waits for the catch-up below however late it finishes, and the room it must leave
+	// open has to stay resident until then.
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	ctx := context.Background()
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
@@ -511,7 +514,7 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
-	testwait.Receive(t, "the catch-up never finished", caught)
+	testwait.Receive(t, "the catch-up to finish", caught)
 	if service.srv.GetDoc(artifactID) != room {
 		t.Fatal("the catch-up closed the room this process was writing")
 	}
@@ -534,6 +537,9 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
+	// The test waits for the catch-up below however late it finishes, and the room it must leave
+	// open has to stay resident until then.
+	holdRoomsResident(t, service)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -568,7 +574,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 		})
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	testwait.Receive(t, "the catch-up never finished once the settlement committed", caught)
+	testwait.Receive(t, "the catch-up to finish once the settlement committed", caught)
 	if service.srv.GetDoc(artifactID) != room {
 		t.Fatal("the room was closed under this process's own repairing settlement")
 	}
@@ -663,7 +669,7 @@ func TestACatchUpForADocumentWithNoRoomHereDoesNothing(t *testing.T) {
 // roomCatchUps.sweep), which is why the wait below is on the reconnect and not on a notification.
 func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newResidentProcessPair(t)
 	hub := newListenerHub(pair.taskA)
 	up := make(chan struct{})
 	var dials atomic.Int32
@@ -690,7 +696,7 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 
 	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
 	close(up)
-	testwait.Receive(t, "the room sync never reconnected", connected)
+	testwait.Receive(t, "the room sync to reconnect", connected)
 	if roomBehind(t, pair.taskA, pair.artifactID) {
 		t.Fatal("task A's room is still behind the head after the reconnect's sweep")
 	}
@@ -784,17 +790,30 @@ type documentHeadNotification struct {
 }
 
 // listenForDocumentChanges listens on both document channels and a marker channel. Notifications
-// reach heard in listener order, so a marker proves every preceding notification was delivered.
+// reach heard in listener order, so a marker proves every preceding notification was delivered -
+// on one connection: a redial drops whatever was notified while the listener had none, so each
+// connection after the first puts listenerRedialed into heard in its place in that order, where a
+// marker or an announcement read after it fails the test.
 func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan documentHeadNotification {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	heard := make(chan documentHeadNotification, 16)
 	listening := make(chan struct{})
 	done := make(chan struct{})
+	var connects atomic.Int32
 	listener := &pglisten.Listener{
-		Dial:        database.Pool.Listener,
-		Channels:    []string{documentHeadChannel, documentChangedChannel, documentTestMarkerChannel},
-		OnConnected: sync.OnceFunc(func() { close(listening) }),
+		Dial:     database.Pool.Listener,
+		Channels: []string{documentHeadChannel, documentChangedChannel, documentTestMarkerChannel},
+		OnConnected: func() {
+			if connects.Add(1) == 1 {
+				close(listening)
+				return
+			}
+			select {
+			case heard <- documentHeadNotification{channel: listenerRedialed}:
+			case <-ctx.Done():
+			}
+		},
 		OnNotify: func(channel, payload string) {
 			select {
 			case heard <- documentHeadNotification{channel: channel, payload: payload}:
@@ -810,16 +829,20 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 		cancel()
 		<-done
 	})
-	testwait.Receive(t, "the test's own listener never listened", listening)
+	testwait.Receive(t, "the test's own listener to listen", listening)
 	return heard
 }
+
+// listenerRedialed stands in heard for a redial of the test's own listener
+// (listenForDocumentChanges).
+const listenerRedialed = "(the test's listener redialed)"
 
 // requireAnnouncement waits for the head announcement of artifactID at head from sender, and then
 // its bare twin, in that order.
 func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head int64, sender, what string) {
 	t.Helper()
 	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
-		got := testwait.Receive(t, what+": no "+want+" announcement", heard)
+		got := testwait.Receive(t, what+": the "+want+" announcement", heard)
 		if got.channel != want {
 			t.Fatalf("%s: heard %s first, want %s then %s", what, got.channel, documentHeadChannel, documentChangedChannel)
 		}
@@ -889,6 +912,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 			t.Fatalf("commit the append: %v", err)
 		}
 		requireAnnouncement(t, heard, artifactID, int64(version), "process-under-test", "a committed append")
+		requireNoAnnouncement(t, database, heard, "after the committed append's one announcement")
 	}
 }
 

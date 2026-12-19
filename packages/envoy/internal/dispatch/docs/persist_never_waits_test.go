@@ -137,9 +137,10 @@ func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) 
 	select {
 	case <-queued:
 	case <-testwait.Context(t).Done():
+		t.Error("the commits past the buffer did not return by the test's give-up: a commit into the room waited on its persistence worker")
 		unlock()
-		testwait.Receive(t, "the commits past the buffer once the lock was released", queued)
-		t.Fatal("the commits past the buffer did not return: a commit into the room waited on its persistence worker, 30s before the test binary's deadline")
+		testwait.Receive(t, "the commits past the buffer to return once the lock was released", queued)
+		t.FailNow()
 	}
 
 	applied, unsubscribe := sendAsBrowser(t, service, room, browser, "before, edited\n\nafter\n")
@@ -213,6 +214,6 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		settleCurrentGeneration(t, service, room)
 	}()
 	if fired {
-		t.Fatalf("the settlement did not return: a commit into the room waited on its persistence worker, 30s before the test binary's deadline\n%s", parked)
+		t.Fatalf("the settlement did not return by the test's give-up: a commit into the room waited on its persistence worker\n%s", parked)
 	}
 }

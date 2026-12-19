@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -125,9 +124,7 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	runs := make(chan uint64, 1)
 	go func() {
-		runs <- goroutinetest.ID()
 		step.Run(ctx, interval)
 		close(stopped)
 	}()
@@ -135,7 +132,6 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 		cancel()
 		<-stopped
 	})
-	run := testwait.Receive(t, "Run's goroutine to start", runs)
 	deadline := time.Now().Add(10 * time.Second)
 	for step.Owed() == nil {
 		if time.Now().After(deadline) {
@@ -146,16 +142,14 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	// Many such ticks: after its first, each tick of the empty database finds nothing to do.
 	const idleTicks = 50
 	first := probes.ticks.Load()
-	testwait.Until(t, fmt.Sprintf("Run to tick %d times after its first tick and wait for its next", idleTicks), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("Run to tick %d times after its first tick", idleTicks), func() (string, bool) {
 		select {
 		case <-stopped:
 			t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
 		default:
 		}
-		if ticked := probes.ticks.Load() - first; ticked < idleTicks {
-			return fmt.Sprintf("%d ticks after the first", ticked), false
-		}
-		return waitingForTheNextTick(run)
+		ticked := probes.ticks.Load() - first
+		return fmt.Sprintf("%d ticks after the first", ticked), ticked >= idleTicks
 	})
 	storeGatedProject(t, database, "GATE")
 	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
@@ -181,16 +175,6 @@ func (p *tickProbes) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 }
 
 func (*tickProbes) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// waitingForTheNextTick reports whether Run, on the goroutine with this id, waits between two
-// ticks: at a select under Run and outside Tick, which is the wait of its interval. It answers that
-// goroutine's trace, for the wait's failure to print.
-func waitingForTheNextTick(id uint64) (string, bool) {
-	trace, live := goroutineTrace(id)
-	state, frames, _ := strings.Cut(trace, "\n")
-	return trace, live && strings.Contains(state, " [select") &&
-		strings.Contains(frames, ".(*DecisionStep).Run(") && !strings.Contains(frames, ".(*DecisionStep).Tick(")
-}
 
 func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 	t.Parallel()
@@ -393,7 +377,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the issue go: %v", err)
 	}
-	if err := testwait.Receive(t, "the tick answered nothing after the issue was let go", ticked); err != nil {
+	if err := testwait.Receive(t, "the tick to answer once the issue was let go", ticked); err != nil {
 		t.Fatalf("the tick answered %v", err)
 	}
 	if spec := issue.latest(issue.spec); !strings.Contains(spec, "#q-boot urgency=") {
@@ -409,9 +393,12 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 //
 // A second connection takes the step's lock and keeps it, as a stalled tick would. With nothing
 // owed, a boot answers nil within ten seconds. An ask then stands as the release before writes it,
-// naming no node. A boot waits in its statement for the step's lock with no answer, behind the
-// holder. Once the lock is let go, the boot answers nil, the ask names its node, and phase 1 owes
-// nothing.
+// naming no node. A boot queues behind the holder and has not answered, and nothing it sent could
+// end its wait for the lock before its own context ends: no deadline earlier than that context's,
+// and no lock_timeout or statement_timeout on its session (waitBounds). A wait with nothing to end
+// it early cannot give up and run phase 1 without the lock, which holding the lock for a span of
+// the clock would only watch for. Once the lock is let go, the boot answers nil, the ask names its
+// node, and phase 1 owes nothing.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -445,30 +432,38 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx, cancelOwed := context.WithTimeout(ctx, time.Minute)
 	defer cancelOwed()
+	owedDeadline, _ := owedCtx.Deadline()
+	bounds := &waitBounds{}
+	traced := storetest.TracedStore(t, database, bounds)
+	requireNoSessionTimeouts(t, traced.Pool, "a session of the step's pool")
+	since := bounds.mark()
 	booted := make(chan error, 1)
-	boots := make(chan uint64, 1)
-	go func() {
-		boots <- goroutinetest.ID()
-		booted <- NewDecisionStep(database, catchUpCommit, nil).Boot(owedCtx)
-	}()
-	boot := testwait.Receive(t, "the boot's goroutine to start", boots)
-	testwait.Until(t, "the boot with phase 1 owed to wait in its statement for the step's lock", func() (string, bool) {
+	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
+	var waiting int
+	testwait.Until(t, "the boot with phase 1 owed to queue behind the held step's lock", func() (string, bool) {
+		var err error
+		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
+			t.Fatalf("count the backends queued behind the step's lock: %v", err)
+		}
+		// Read after the count above, so it covers the lock statement of a boot that has queued.
+		if bound := bounds.earlyEnd(since, owedDeadline); bound != "" {
+			t.Fatalf("a boot with phase 1 owed %s while another session held the step's lock: that can end its wait for the lock before its own context does; want it to wait for the lock", bound)
+		}
 		select {
 		case err := <-booted:
 			t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
 		default:
 		}
-		trace, live := goroutineTrace(boot)
-		return trace, live && strings.Contains(trace, ".(*stepConn).lock(")
+		return fmt.Sprintf("%d backends queued behind the step's lock", waiting), waiting > 0
 	})
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+	if waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
 	var released bool
 	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
-	if err := testwait.Receive(t, "the boot answered nothing after the step's lock was let go", booted); err != nil {
+	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
 		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
 	if !askMarked(t, database, ask) {

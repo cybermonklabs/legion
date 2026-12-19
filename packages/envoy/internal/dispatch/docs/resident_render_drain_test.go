@@ -58,7 +58,7 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 		case err := <-done:
 			t.Fatalf("%s update returned before its observer was held: %v", name, err)
 		case <-testwait.Context(t).Done():
-			t.Fatalf("%s update never reached its observer hook, 30s before the test binary's deadline", name)
+			t.Fatalf("%s update never reached its observer hook by the test's give-up", name)
 		}
 		return done
 	}

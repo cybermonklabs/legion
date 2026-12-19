@@ -295,8 +295,8 @@ func newExcerptServiceTo(t *testing.T, database *store.Store, persistence Versio
 	return service
 }
 
-// runExcerpts runs the reconciliation loop until the test ends, then waits for its return
-// through the shared deadline-only wait.
+// runExcerpts runs the reconciliation loop until the test ends, then waits for it to return once
+// its context has ended.
 func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -307,7 +307,7 @@ func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		testwait.Receive(t, "the reconciliation did not return once its context ended", done)
+		testwait.Receive(t, "the reconciliation to return once its context ended", done)
 	})
 }
 
@@ -542,7 +542,7 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	leases := excerptLeases(t, counted)
 	started := time.Now()
 	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, wake) })
-	testwait.Receive(t, "the hub did not connect", connected)
+	testwait.Receive(t, "the hub to connect", connected)
 	waitFor(t, 10*time.Second, "the boot pass to store the excerpt", func() bool { return !isOwed(t, database, document) })
 	// The hub's signal after its LISTEN earns one more pass, no sooner than the gap after the
 	// boot pass began; after it the loop is idle.

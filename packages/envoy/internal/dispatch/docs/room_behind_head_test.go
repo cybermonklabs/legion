@@ -721,7 +721,7 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 			pair.taskA.unlockState(pair.artifactID, state)
 			return func() {
 				release()
-				testwait.Receive(t, "the failed room's eviction never finished", done)
+				testwait.Receive(t, "the failed room's eviction to finish", done)
 			}
 		}},
 		{"a settlement's reservation", func(t *testing.T, pair processPair, live *crdt.Doc) func() {
@@ -765,7 +765,7 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 					t.Fatal("the catch-up's close never reserved the room, so nothing here is tested")
 				}
 				release()
-				testwait.Receive(t, "the failed room's eviction never finished", done)
+				testwait.Receive(t, "the failed room's eviction to finish", done)
 			}
 		}},
 	} {
@@ -1979,7 +1979,13 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	}
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-	testwait.Receive(t, "the room's load never reached the window it is held in", entered)
+	select {
+	case <-entered:
+	case err := <-loaded:
+		t.Fatalf("the room's load returned (%v) without reaching the window it is held in", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the room's load never reached the window it is held in by the test's give-up")
+	}
 
 	read := storedHead(t, service.store, artifactID)
 	ctx := context.Background()
@@ -2099,7 +2105,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	}
 
 	// The commit drops the lock, and the eviction the stamp held up finishes.
-	if err := testwait.Receive(t, "the failed room was never evicted once the stamp had committed", recovered); err != nil {
+	if err := testwait.Receive(t, "the failed room's eviction once the stamp had committed", recovered); err != nil {
 		t.Fatalf("evict the room the backfill stamped: %v", err)
 	}
 	head := storedHead(t, service.store, artifactID)

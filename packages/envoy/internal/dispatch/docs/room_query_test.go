@@ -195,7 +195,7 @@ func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 
 	deliverRoomQuery(t, pair.taskB, pair.taskA.ProcessID(), pair.artifactID, roomQueryFlush)
 
-	testwait.Receive(t, "the query woke none of task B's lingering appends: a batch of its keystrokes holds the answer up for a linger", lingering)
+	testwait.Receive(t, "the query to wake one of task B's lingering appends, which otherwise hold the answer up for a linger", lingering)
 	state = pair.taskB.lockExistingState(pair.artifactID)
 	flushed, waiters := state.appendsFlushed, state.appendWaiters
 	pair.taskB.unlockState(pair.artifactID, state)

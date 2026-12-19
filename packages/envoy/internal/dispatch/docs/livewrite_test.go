@@ -50,7 +50,13 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 		}
 		<-settled
 	})
-	testwait.Receive(t, "settlement never reached its warm hook", paused)
+	select {
+	case <-paused:
+	case <-settled:
+		t.Fatal("the settlement returned without reaching its warm hook")
+	case <-testwait.Context(t).Done():
+		t.Fatal("the settlement never reached its warm hook by the test's give-up")
+	}
 
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -76,7 +82,7 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	close(resume)
-	testwait.Receive(t, "paused settlement did not finish", settled)
+	testwait.Receive(t, "the paused settlement to finish", settled)
 	ledger.publish()
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -235,7 +241,7 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	// document's lock, as one lingering for the keystrokes after it is.
 	appends.armed.Store(true)
 	editAsPeer(t, service, artifactID, appendBlocks(t, "Browser words.\n"))
-	testwait.Receive(t, "the browser's update never reached the room's persistence", appends.entered)
+	testwait.Receive(t, "the browser's update to reach the room's persistence", appends.entered)
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	const markID = "00000000-0000-4000-8000-000000000605"
