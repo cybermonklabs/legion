@@ -3,10 +3,10 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { heldSession } from "../../__tests__/held-session";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
 
 function Throwing(): never {
   throw new Error("payload.deliveries is not iterable");
@@ -132,7 +132,9 @@ test("Reload Dispatch holds while the page shows unsaved input, and a second pre
     expect(save.asked(), "the press asked the document's save").toBe(1);
     await act(async () => save.answer(refused));
 
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("not saved"));
+    await waitFor(() =>
+      expect(screen.getByText(UNSAVED_HOLD_WORDS)).toHaveAttribute("role", "status")
+    );
     expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
 
     await user.click(screen.getByRole("button", { name: "Reload Dispatch" }));
@@ -169,7 +171,7 @@ test("while Reload Dispatch holds, the boundary shows the input not saved, with 
     );
 
     await waitFor(() =>
-      expect(within(boundary).getByRole("status")).toHaveTextContent("not saved")
+      expect(within(boundary).getByText(UNSAVED_HOLD_WORDS)).toHaveAttribute("role", "status")
     );
     const unsaved = within(boundary).getByRole("region", { name: "Edits not saved" });
     expect(within(unsaved).getByText("typed before the failure")).not.toBeNull();
