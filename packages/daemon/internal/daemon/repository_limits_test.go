@@ -553,15 +553,21 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 
 // The refresher's first job reads the repositories the records name repositoryReads at a time:
 // here more records than that each name a repository of their own, and GitHub, holding each read of
-// a default branch a moment, never has more than repositoryReads in flight, and every repository is
-// recorded on.
+// a default branch until every preparation the job has begun has sent its own, never has more than
+// repositoryReads in flight, and every repository is recorded on.
+//
+// A preparation reads the implement App's installation before its default branch (prepareName),
+// so the preparations begun are the repositories whose installation was read. Held so, the reads
+// the job runs at once are all in flight together, and most counts them: a preparation begun
+// beside repositoryReads held reads is one read more in flight before any of them is let go.
 func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	var inFlight, most atomic.Int64
+	var inFlight, most, arrived atomic.Int64
 	named := map[string]string{}
+	installs := &installations{}
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: &repositoryDispatch{},
-		dispatchProject: "LEGION", installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
+		dispatchProject: "LEGION", installs: installs, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
 	var repos []string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for index := range repositoryReads + 4 {
@@ -575,11 +581,24 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	github := newLimitedGitHub(t, named, func(http.ResponseWriter, string, int) bool {
+	begun := func() int64 {
+		var n int64
+		for _, repo := range repos {
+			if installs.reads("implement "+repo) != 0 {
+				n++
+			}
+		}
+		return n
+	}
+	end := time.Now().Add(testwait.Remaining(t))
+	github := newLimitedGitHub(t, named, func(_ http.ResponseWriter, repo string, _ int) bool {
 		now := inFlight.Add(1)
+		arrived.Add(1)
 		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 		}
-		time.Sleep(50 * time.Millisecond)
+		if !testwait.Holds(time.Until(end), testwait.Poll, func() bool { return arrived.Load() >= begun() }) {
+			t.Errorf("the read of %s was held to the test binary's deadline: %d preparations begun, %d reads arrived", repo, begun(), arrived.Load())
+		}
 		inFlight.Add(-1)
 		return false
 	})
