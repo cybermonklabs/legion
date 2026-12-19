@@ -11,8 +11,8 @@
  *  the merge base drew them: for bob, the private project's two sources, which the seed makes the
  *  sources of one link each, so leaving them out changes no other card.
  *
- *  Only a run that names that build's web/dist in DISPATCH_E2E_MAIN_WEB_DIST collects this file
- *  (`mainBundleSpecs`, e2e/configurations.ts): no CI lane builds the merge base's dashboard.
+ *  Only e2e/main-bundle.config.ts lists this file, and its rows serve the build that
+ *  DISPATCH_E2E_MAIN_WEB_DIST names: no CI lane builds the merge base's dashboard.
  *
  *  @stack real The server answers both dashboards from one database: each surface's rows and
  *  their count, the paged read's to this tree's page and the whole read's to the merge base's,

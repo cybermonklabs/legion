@@ -25,8 +25,6 @@ E2E_READS = {
     ],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
     "e2e/markdown-table-width.e2e.ts": ["e2e/fixtures/long-text-table.md"],
-    # The rows start main-bundle.ts as a program of its own, which serves the merge base's build.
-    "e2e/referenced-by-as-main.main-bundle.e2e.ts": ["e2e/main-bundle.ts"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
     "e2e/shard-reporter.ts": ["e2e/shard-weights.json"],
     "e2e/table-controls-coverage.ts": ["e2e/__tests__/fixtures/table-controls-base-inventory.tsv"],

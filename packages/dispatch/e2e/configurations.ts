@@ -244,13 +244,6 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
-// Specs that read this tree's dashboard beside the one built at the merge base, each named
-// `*.main-bundle.e2e.ts`, whose rows serve that build through e2e/main-bundle.ts. No CI lane builds
-// it, so the config ignores these files in every run but one that names the build's `web/dist` in
-// DISPATCH_E2E_MAIN_WEB_DIST (e2e/README.md, "The Playwright configuration", the paragraph of
-// `mainBundleIgnored`).
-export const mainBundleSpecs = /\.main-bundle\.e2e\.ts$/;
-
 /** The specs of the verified OIDC two-process profile beside `e2e/signin.multiprocess.e2e.ts`,
  *  each by the part of its file name that is its own: the GitHub line snippets' access and
  *  display rows, the account-link rows and the shared-cache rows. Each needs a verified issuer

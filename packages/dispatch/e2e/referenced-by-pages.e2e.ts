@@ -12,6 +12,7 @@
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
 import { armActClocks, installActClocks, readActClocks, readCountTime } from "./act-clocks";
 import { viewportAt } from "./issue-page";
 import {
@@ -26,7 +27,6 @@ import {
   type Reader,
   type ReferencedBySeed,
   readerRows,
-  rowKey,
   seedReferencedBy,
   type WholeEdge,
   widthOf,
@@ -43,8 +43,8 @@ import {
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
-// Serial: the clock rows read 200 ms on the page's own clock, and two rows of this file at once
-// on one machine would each slow the other's page past what the row measures.
+// Serial: each row reads 200 ms on the page's own clock, and two rows of this file at once on one
+// machine would each slow the other's page past what the row measures.
 test.describe.configure({ mode: "serial" });
 
 /** The bound on each of the click's three clocks. */
@@ -104,7 +104,7 @@ async function pageKeys(request: Request, what: string): Promise<string[]> {
   const response = await request.response();
   if (response === null) throw new Error(`${what} got no answer`);
   expect(response.status(), `${what} answered ${response.status()}`).toBe(200);
-  return (((await response.json()) as ListPage).items ?? []).map(rowKey);
+  return (((await response.json()) as ListPage).items ?? []).map(referencedByRowKey);
 }
 
 /** The times the drawn rows of `panel` say, in their order: each row's own line's first time. */
@@ -164,12 +164,45 @@ async function noteCountTime(
 }
 
 /**
- * Opens `surface`'s list as `login` and holds what its first page owes: the first read the click
- * sends is one page of that surface's rows, which is the row's first assertion; it answers the
- * first `PAGE_ROWS` rows the surface draws of today's whole read, less the rows withheld from
- * `login`; the list draws them; no other page is read while the page stands; and a press of the
- * control under the rows reads the next page and draws rows 21 to 40. On the new page the list's
- * count answers beside the first page, and the control names it once it has.
+ * Reads the three clocks of the click on the page's own clock (`e2e/act-clocks.ts`): click to the
+ * panel drawn, click to the read of the first page sent, and that read's answer to its rows drawn.
+ * Each is printed, kept as the row's annotation, and held to 200 ms.
+ */
+async function holdThreeClocks(
+  page: Page,
+  testInfo: TestInfo,
+  surface: ListSurface,
+  login: Reader,
+  what: string
+): Promise<void> {
+  const clocks = await readActClocks(page, what);
+  const readings = {
+    "answer-to-rows": clocks.rows - clocks.answered,
+    "click-to-region": clocks.region - clocks.click,
+    "click-to-send": clocks.sent - clocks.click,
+  };
+  const width = widthOf(testInfo);
+  const said = `REFERENCED-BY-CLOCKS ${surface} ${width} ${login} ${Object.entries(readings)
+    .map(([name, ms]) => `${name} ${ms.toFixed(1)}`)
+    .join(" ")}`;
+  console.log(said);
+  testInfo.annotations.push({ description: said, type: "act-clocks" });
+  for (const [name, ms] of Object.entries(readings)) {
+    expect
+      .soft(ms, `${what}: ${name} took ${ms.toFixed(1)} ms, past ${CLOCK_LIMIT_MS} ms`)
+      .toBeLessThanOrEqual(CLOCK_LIMIT_MS);
+  }
+}
+
+/**
+ * Clicks `surface`'s control of the list as `login` and holds what the click and its first page
+ * owe: the first read the click sends is one page of that surface's rows, which is the row's first
+ * assertion; the click's three clocks, and on the new page the time to the count in Show more, are
+ * read next, before the row's other work reaches the page; the first page answers the first
+ * `PAGE_ROWS` rows the surface draws of today's whole read, less the rows withheld from `login`;
+ * the list draws them; no other page is read while the page stands; and a press of the control
+ * under the rows reads the next page and draws rows 21 to 40. On the new page the list's count
+ * answers beside the first page, and the control names it once it has.
  */
 async function firstPageAndNext(
   browser: Browser,
@@ -183,7 +216,7 @@ async function firstPageAndNext(
   const { close, page } = await slowedPage(browser, testInfo, login);
   try {
     const traffic = watchApiRequests(page);
-    if (surface === "details") await installActClocks(page, PAGE_ROUTE);
+    await installActClocks(page, PAGE_ROUTE);
     const control = await listControl(page, seeded, surface);
     const pageReads: Request[] = [];
     page.on("request", (request) => {
@@ -194,18 +227,27 @@ async function firstPageAndNext(
       surface === "details"
         ? page.waitForResponse((response) => new URL(response.url()).pathname === COUNT_ROUTE)
         : undefined;
-    if (surface === "details") await armActClocks(page, LIST_PANELS.details, COUNTED_SHOW_MORE);
+    await armActClocks(
+      page,
+      LIST_PANELS[surface],
+      surface === "details" ? COUNTED_SHOW_MORE : undefined
+    );
     await control.click();
 
+    // The request is read in this process, not in the page, so the assertion on it changes no
+    // clock below.
     const first = await firstRead;
     expect(
       readName(first),
       `${what}: the first read the click on Referenced by sends is not the first page of the surface's rows; a read of every link answers the whole list at once`
     ).toBe(`GET ${PAGE_ROUTE} surface=${surface} offset=0`);
+    await holdThreeClocks(page, testInfo, surface, login, what);
+    if (surface === "details") await noteCountTime(page, testInfo, login, what);
+
     expect(
       await pageKeys(first, `${what}'s first page`),
       `${what}: the first page is not the first ${PAGE_ROWS} rows the surface draws of today's whole read, less the rows withheld from the reader`
-    ).toEqual(rows.slice(0, PAGE_ROWS).map(rowKey));
+    ).toEqual(rows.slice(0, PAGE_ROWS).map(referencedByRowKey));
 
     const panel = page.locator(LIST_PANELS[surface]);
     await expect(panel.locator("[data-reference-rows]")).toHaveCount(PAGE_ROWS);
@@ -221,7 +263,6 @@ async function firstPageAndNext(
       ).toBe(rows.length);
       await expect(more).toHaveText(showMoreName(rows.length - PAGE_ROWS));
       await expect(control).toHaveText(`${PROPERTY_LABELS.referenced_by} (${rows.length})`);
-      await noteCountTime(page, testInfo, login, what);
     } else {
       await expect(more).toHaveText(CONTROL_LABELS.show_more);
     }
@@ -244,7 +285,7 @@ async function firstPageAndNext(
     expect(
       await pageKeys(next, `${what}'s next page`),
       `${what}: the next page is not rows 21 to 40 of the surface's rows of today's whole read`
-    ).toEqual(rows.slice(PAGE_ROWS, 2 * PAGE_ROWS).map(rowKey));
+    ).toEqual(rows.slice(PAGE_ROWS, 2 * PAGE_ROWS).map(referencedByRowKey));
     await expect(panel.locator("[data-reference-rows]")).toHaveCount(2 * PAGE_ROWS);
     await expect
       .poll(() => drawnTimes(panel), {
@@ -259,92 +300,24 @@ async function firstPageAndNext(
   }
 }
 
-/**
- * Clicks `surface`'s control of the list as `login` and reads the three clocks of the click on the
- * page's own clock (`e2e/act-clocks.ts`): click to the panel drawn, click to the read of the first
- * page sent, and that read's answer to its rows drawn. Each is printed, kept as the row's
- * annotation, and held to 200 ms; on the new page the click to the count in Show more is printed
- * and kept too.
- */
-async function threeClocks(
-  browser: Browser,
-  testInfo: TestInfo,
-  seeded: ReferencedBySeed,
-  surface: ListSurface,
-  login: Reader
-): Promise<void> {
-  const width = widthOf(testInfo);
-  const { close, page } = await slowedPage(browser, testInfo, login);
-  try {
-    await installActClocks(page, PAGE_ROUTE);
-    const control = await listControl(page, seeded, surface);
-    await armActClocks(
-      page,
-      LIST_PANELS[surface],
-      surface === "details" ? COUNTED_SHOW_MORE : undefined
-    );
-    await control.click();
-    const what = `${surface}'s click on Referenced by as ${login} at ${width} px`;
-    const clocks = await readActClocks(page, what);
-    const readings = {
-      "answer-to-rows": clocks.rows - clocks.answered,
-      "click-to-region": clocks.region - clocks.click,
-      "click-to-send": clocks.sent - clocks.click,
-    };
-    const said = `REFERENCED-BY-CLOCKS ${surface} ${width} ${login} ${Object.entries(readings)
-      .map(([name, ms]) => `${name} ${ms.toFixed(1)}`)
-      .join(" ")}`;
-    console.log(said);
-    testInfo.annotations.push({ description: said, type: "act-clocks" });
-    if (surface === "details") await noteCountTime(page, testInfo, login, what);
-    for (const [name, ms] of Object.entries(readings)) {
-      expect
-        .soft(ms, `${what}: ${name} took ${ms.toFixed(1)} ms, past ${CLOCK_LIMIT_MS} ms`)
-        .toBeLessThanOrEqual(CLOCK_LIMIT_MS);
-    }
-  } finally {
-    await close();
-  }
-}
-
 // SLOW(>=2s): fifty links written through the API, then for each of two readers one load of
-// today's issue page and two reads of the list's pages, all with the processor slowed four times.
-test("today's header opens Referenced by on its first page from one first-page read, and Show more reads the next @phone", async ({
+// today's issue page, the click's three clocks read on the page's own clock and two reads of the
+// list's pages, all with the processor slowed four times.
+test("today's header opens Referenced by on its first page from one first-page read, holds the three clocks of INFRA-1196's R43 on the click, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(240_000);
+  test.setTimeout(60_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) await firstPageAndNext(browser, testInfo, seeded, "header", login);
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers one load of the
-// new issue page, two reads of the list's pages and one of its count, all with the processor
-// slowed four times.
-test("the new page's References opens Referenced by on its first page from one first-page read, and Show more reads the next @phone", async ({
+// new issue page, the click's three clocks and the time to its count read on the page's own clock,
+// two reads of the list's pages and one of its count, all with the processor slowed four times.
+test("the new page's References opens Referenced by on its first page from one first-page read, holds the three clocks of INFRA-1196's R43 on the click, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(240_000);
+  test.setTimeout(60_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) await firstPageAndNext(browser, testInfo, seeded, "details", login);
-});
-
-// SLOW(>=2s): fifty links written through the API, then for each of two readers one load of
-// today's issue page and one click read on the page's own clock, with the processor slowed four
-// times.
-test("today's header's click on Referenced by holds the three clocks of INFRA-1196's R43 on its first page @phone", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(240_000);
-  const seeded = await seedReferencedBy();
-  for (const login of READERS) await threeClocks(browser, testInfo, seeded, "header", login);
-});
-
-// SLOW(>=2s): fifty links written through the API, then for each of two readers one load of the
-// new issue page and one click read on the page's own clock, with the processor slowed four times.
-test("the new page's click on Referenced by holds the three clocks of INFRA-1196's R43 on its first page @phone", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(240_000);
-  const seeded = await seedReferencedBy();
-  for (const login of READERS) await threeClocks(browser, testInfo, seeded, "details", login);
 });

@@ -1164,10 +1164,28 @@ DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$TMPDIR/pinned-drawing/envoy-dis
 
 Every command runs after `bun run build:contracts` and a built `web/dist`, whose `source-maps/` the probes read.
 
+## The main-bundle rows
+
+`e2e/referenced-by-as-main.main-bundle.ts` draws each list of what references a node on this tree's dashboard and on the dashboard built at the merge base, on one seed against one server, and compares the two.
+Its rows start `e2e/main-bundle.ts` once for each worker: the program serves the merge base's `web/dist` on a loopback port and relays every path the Dispatch server answers to the worker's own server with that server's `Host` and `Origin`.
+`e2e/main-bundle.ts` refuses a directory that holds no `index.html` when a row starts it, and `e2e/__tests__/main-bundle.test.ts` holds what it serves and relays.
+
+No CI lane builds the merge base's dashboard, so no lane runs these rows and no listing of `e2e/playwright.config.ts` holds them.
+A file of such rows is named `*.main-bundle.ts`, which neither that config's `testMatch` nor the spec groups' glob in `packages/dispatch/BUILD.bazel` takes.
+`e2e/main-bundle.config.ts` lists them: it is `e2e/playwright.config.ts` with its own `testMatch` and that config's one-process `chromium` and `iphone` projects alone, so a row runs on the stack, the global setup and the projects a row of that config runs on.
+It reads no variable of its own, so its listing needs no build.
+To run the rows, build the dashboard at the merge base in a worktree of its own (`bun install && bun run build:web` in its `packages/dispatch`), then run this here:
+
+```bash
+DISPATCH_E2E_MAIN_WEB_DIST=<that web/dist> bun run e2e -- --config=e2e/main-bundle.config.ts e2e/referenced-by-as-main.main-bundle.ts --project=chromium --project=iphone
+```
+
+`bun run e2e` passes `--config e2e/playwright.config.ts` before these arguments, and Playwright reads the last `--config` a command names.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the main-bundle specs (`mainBundleIgnored` in `e2e/playwright.config.ts`, unless the run names the merge base's dashboard), the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 The three stub projects run that layer.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
@@ -1556,14 +1574,6 @@ Outside witness mode the file runs a few controls and cases of each class (`twoP
 So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
 The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
 `DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand.
-
-`mainBundleIgnored`:
-The specs that read this tree's dashboard beside the one built at the merge base, each named `*.main-bundle.e2e.ts` (`mainBundleSpecs` in `e2e/configurations.ts`).
-Each such file starts `e2e/main-bundle.ts` for its worker, which serves the merge base's `web/dist` on a loopback port and relays every path the Dispatch server answers to the worker's own server with that server's `Host` and `Origin`, so one row draws one surface on both dashboards against one server and compares the two.
-No CI lane builds the merge base's dashboard, so every run ignores these files, in the top-level `testIgnore` and in the `testIgnore` of `chromium`, `iphone`, `webkit` and `firefox`, which replaces it, except a run that names that build's `web/dist` in `DISPATCH_E2E_MAIN_WEB_DIST`.
-The config reads only whether the variable is set and checks no directory, so a listing names the rows with no build behind it (`e2e/__tests__/no-browser-rows.test.ts` reads such a listing); `e2e/main-bundle.ts` refuses a directory that holds no `index.html` when a row starts it.
-No browser spec group holds these files: `packages/dispatch/BUILD.bazel` leaves them out by their suffix, as it leaves out the two-process files.
-To run them, build the dashboard at the merge base in a worktree of its own (`bun install && bun run build:web` in its `packages/dispatch`), then run `DISPATCH_E2E_MAIN_WEB_DIST=<that web/dist> bun run e2e -- e2e/referenced-by-as-main.main-bundle.e2e.ts --project=chromium --project=iphone` here.
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:

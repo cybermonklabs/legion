@@ -3,7 +3,7 @@
 // server answers itself relayed to the row's own Dispatch server. A page loaded from here is
 // `main`'s page reading this tree's server, so what it draws is what `main` draws of the same
 // data, and a row compares the page of this tree with it in the same run
-// (e2e/referenced-by-as-main.main-bundle.e2e.ts).
+// (e2e/referenced-by-as-main.main-bundle.ts).
 //
 //   DISPATCH_E2E_MAIN_WEB_DIST=<main's web/dist> DISPATCH_E2E_MAIN_TARGET=<origin> bun e2e/main-bundle.ts
 //
@@ -19,8 +19,8 @@
 //
 // DISPATCH_E2E_MAIN_WEB_DIST names the bundle, absolute or from this package's directory, and is
 // checked here, when the rows run: a directory with no `index.html` stops this program before it
-// listens. The Playwright config reads only whether the variable is set, since a listing runs
-// with no bundle behind it. Once it serves, it prints
+// listens. Its Playwright config (e2e/main-bundle.config.ts) does not read the variable, so a
+// listing runs with no bundle behind it. Once it serves, it prints
 //   main bundle on http://127.0.0.1:<port> for <target> over <dist>
 // on stdout, the line its caller reads the port from, and runs until it is stopped.
 import { statSync } from "node:fs";

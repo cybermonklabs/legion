@@ -20,8 +20,7 @@ E2E_CLOCK_SPECS = [
 # chromium, iphone, webkit and firefox): the bus file, the ask card's pictures (run only where
 # their project is named), the verified GitHub snippet file (the OIDC two-process profile), the
 # view-switch timings (on demand), the visual file and the nesting-layout specs
-# (E2E_LAYOUT_SPECS, below). The .multiprocess.e2e.ts files, and the .main-bundle.e2e.ts files
-# that only a run naming the merge base's dashboard lists, are left out by their suffix.
+# (E2E_LAYOUT_SPECS, below). The .multiprocess.e2e.ts files are left out by their suffix.
 # e2e/__tests__/pull-request-lane.test.ts holds the groups' union, every spec file but these, to
 # the files each lane's projects select.
 E2E_OTHER_STEP_SPECS = [

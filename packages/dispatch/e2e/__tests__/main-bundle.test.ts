@@ -9,7 +9,7 @@ import type { Server, Subprocess } from "bun";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // e2e/main-bundle.ts serves the dashboard built at the merge base beside the row's own Dispatch
-// server, so a row of `*.main-bundle.e2e.ts` reads one surface on both dashboards against one
+// server, so a row of `*.main-bundle.ts` reads one surface on both dashboards against one
 // server. What it answers is this file's subject: the bundle's files as the Go router answers its
 // own, and every path the server answers relayed to that server with the server's `Host` and, for
 // the page's own `Origin`, the server's origin. A stand-in upstream of this file's own records what

@@ -35,7 +35,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
-  mainBundleSpecs,
   multiprocessSpecs,
   outOfDefaultProjectNames,
   rowsOfListing,
@@ -189,16 +188,13 @@ if (missing.length > 0) {
 }
 // And the other direction: a file that declares the real stack and whose every row moved, or that
 // no listed project runs any more, tells a reader something that is no longer true. No project of
-// these two listings runs the multiprocess files, the verified GitHub specs or the main-bundle
-// files: the first two list only in their own two-process profiles, and the last only where the
-// run names the merge base's dashboard (DISPATCH_E2E_MAIN_WEB_DIST), and each declares the real
-// stack all the same.
+// these two listings runs the multiprocess files or the verified GitHub specs, which list only in
+// their own two-process profiles and declare the real stack all the same.
 const unused = Object.entries(declarations)
   .filter(
     ([file, { choice }]) =>
       choice === "real" &&
       !multiprocessSpecs.test(file) &&
-      !mainBundleSpecs.test(file) &&
       !verifiedGithubSpecs.test(`/${file}`) &&
       !realFileSet.has(file)
   )
