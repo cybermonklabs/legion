@@ -861,3 +861,104 @@ func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
 		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)
 	}
 }
+
+// The search word counts walk's loop writes searchWordCountsListEmptyLine on its first look that
+// finds no project listed, and again on the first such look after a look that found one listed and
+// walked it, each time with how many times in all a statement has listed a project again for a
+// count it found wrong (relists); a look that finds the list empty after the line has said so writes
+// none, so the line marks the moments the list became empty, the loop's start and the end of each
+// walk, and not every minute.
+//
+// Negative controls: a loop that writes the line on every look that finds the list empty fails the
+// check after the second look; one that writes it only at its start fails the check after the walk;
+// one that writes a relists other than the relist record's total fails the relists' checks.
+func TestTheSearchWordCountsWalkSaysWhenItsListIsEmpty(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the loop's lines.
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `update search_items_fill set done = true, completed_at = now()`); err != nil {
+		t.Fatalf("record the search items fill done: %v", err)
+	}
+	var listed int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_word_projects where listed`).Scan(&listed); err != nil || listed != 0 {
+		t.Fatalf("the test database lists %d projects for the walk (%v), want none", listed, err)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	leases := sweepLeases(t, database)
+	fake := clocktest.New(fillClockStart)
+	walkCtx, stopWalk := context.WithCancel(ctx)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runSearchWordCountsFillOn(walkCtx, fake, database, leases)
+	}()
+	defer func() {
+		stopWalk()
+		testwait.Receive(t, "the walk's loop to return once its context ends", returned)
+	}()
+	// said is the relists of each searchWordCountsListEmptyLine the loop has written, in order.
+	said := func() []int64 {
+		var relists []int64
+		for _, record := range records.Records() {
+			if record.Message != searchWordCountsListEmptyLine {
+				continue
+			}
+			found := int64(-1)
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "relists" {
+					found = attr.Value.Int64()
+					return false
+				}
+				return true
+			})
+			relists = append(relists, found)
+		}
+		return relists
+	}
+	// lookAgain moves the fake clock to the wait the loop armed after its look, and waits until the
+	// loop has armed the next one: the look between the two is then over.
+	wait := fake.AwaitArmed(t, "the walk loop's wait after its first look", 1)
+	lookAgain := func(what string) {
+		t.Helper()
+		fake.Set(wait[0])
+		wait = fake.AwaitArmed(t, "the walk loop's wait after "+what, 1)
+	}
+
+	if got := said(); !slices.Equal(got, []int64{0}) {
+		t.Fatalf("after its first look the loop wrote the empty list's line with relists %v, want one line with 0", got)
+	}
+	lookAgain("its second look")
+	if got := said(); !slices.Equal(got, []int64{0}) {
+		t.Errorf("after a second look at the same empty list the loop's lines carry relists %v, want the first line alone", got)
+	}
+
+	for _, step := range []struct{ what, statement string }{
+		{"two rows of a project", `
+			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('issue', 'EMPTYA-1', 'EMPTYA', now(), 'issue', 'EMPTYA-1', 'alpha beta', 'alpha beta'::tsvector),
+			       ('issue', 'EMPTYA-2', 'EMPTYA', now(), 'issue', 'EMPTYA-2', 'beta', 'beta'::tsvector)`},
+		{"the project's count of alpha deleted by hand", `delete from search_word_counts where project_key = 'EMPTYA' and word = 'alpha'`},
+		{"a delete that takes that count below zero, which relists the project", `delete from search_items where kind = 'issue' and id = 'EMPTYA-1'`},
+	} {
+		if _, err := database.Pool.Exec(ctx, step.statement); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	lookAgain("the look that walks the relisted project")
+	var stillListed bool
+	if err := database.Pool.QueryRow(ctx, `select listed from search_word_projects where project_key = 'EMPTYA'`).Scan(&stillListed); err != nil || stillListed {
+		t.Fatalf("after the look that found EMPTYA listed it reads listed %t (%v), want the walk to have taken it off the list", stillListed, err)
+	}
+	if got := said(); !slices.Equal(got, []int64{0}) {
+		t.Errorf("after the look that found a project listed the loop's lines carry relists %v, want the first line alone", got)
+	}
+	lookAgain("the look after the walk")
+	if got := said(); !slices.Equal(got, []int64{0, 1}) {
+		t.Errorf("after the look that follows the walk the loop's lines carry relists %v, want [0 1]: a second line, after the one relist", got)
+	}
+	lookAgain("a later look at the same empty list")
+	if got := said(); !slices.Equal(got, []int64{0, 1}) {
+		t.Errorf("after a later look at the same empty list the loop's lines carry relists %v, want [0 1]", got)
+	}
+}

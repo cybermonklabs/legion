@@ -13,8 +13,8 @@ import (
 )
 
 // search_word_counts and search_word_projects (migration 20261219040000) hold, for each project,
-// each word's count of its rows of search_items and the number of its rows that hold a word, which
-// the term picker reads (api's pickRelatedTerms). Statement triggers on search_items keep them for
+// each word's count of its rows of search_items and the number of its rows that hold a word, for
+// the term picker (api's pickRelatedTerms). Statement triggers on search_items keep them for
 // every project off the list (search_word_projects.listed), and for a listed project its rows at
 // or before its cursor; the walk (FillSearchWordCounts) counts a listed project's other rows and
 // takes the project off the list once its cursor reaches the end of the table. The rule which rows
@@ -51,6 +51,7 @@ const SearchWordCountsFillBatchTarget = 150 * time.Millisecond
 // walk still running from one that finished.
 const (
 	searchWordCountsWalkBeganLine    = "dispatch: the search word counts walk began"
+	searchWordCountsWalkRelistedLine = "dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong"
 	searchWordCountsWalkCountingLine = "dispatch: the search word counts walk is counting"
 	searchWordCountsWalkFinishedLine = "dispatch: the search word counts walk finished"
 )
@@ -58,8 +59,14 @@ const (
 // searchWordCountsListedQuery is whether any project is on the list.
 const searchWordCountsListedQuery = `select exists (select 1 from search_word_projects where listed)`
 
-// searchWordCountsListedCountQuery is how many projects are on the list.
-const searchWordCountsListedCountQuery = `select count(*) from search_word_projects where listed`
+// searchWordCountsListedProjectsQuery is each project on the list, with how many times a statement
+// listed it again for a count it found wrong and the count it found wrong the last time.
+const searchWordCountsListedProjectsQuery = `
+	select project_key, relists, coalesce(relisted_word, '') from search_word_projects where listed order by project_key`
+
+// searchWordCountsRelistsQuery is how many times in all a statement listed a project again for a
+// count it found wrong.
+const searchWordCountsRelistsQuery = `select coalesce(sum(relists), 0) from search_word_projects`
 
 // SearchWordCountsListed answers whether a project is on the list the walk has not filled yet:
 // whether a walk is owed. It takes no lock.
@@ -69,6 +76,17 @@ func (s *Store) SearchWordCountsListed(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read whether a project's search word counts are owed: %w", err)
 	}
 	return listed, nil
+}
+
+// SearchWordCountsRelists answers how many times in all a statement listed a project again for a
+// count it found wrong (search_word_projects.relists, which a recount by hand leaves as it is): 0
+// where no statement has found a count wrong since the migration. It takes no lock.
+func (s *Store) SearchWordCountsRelists(ctx context.Context) (int64, error) {
+	var relists int64
+	if err := s.Pool.QueryRow(ctx, searchWordCountsRelistsQuery).Scan(&relists); err != nil {
+		return 0, fmt.Errorf("read how many times a statement relisted a project for the search word counts walk: %w", err)
+	}
+	return relists, nil
 }
 
 // FillSearchWordCounts walks search_items to its end, counting each listed project's rows past its
@@ -81,27 +99,35 @@ func (s *Store) SearchWordCountsListed(ctx context.Context) (bool, error) {
 //
 // One walk serves every listed project, the ones a recount lists while it runs too: each batch
 // starts after the smallest listed cursor, which a project listed mid-walk sets back to the start of
-// the table. A walk with no project listed reads one row and writes nothing.
+// the table. A walk with no project listed runs one read and writes nothing.
 //
 // What it logs, in the shape FillSearchItems logs: one line that it began, with the projects
-// listed, one every searchItemsFillProgressEvery while it runs with the rows and batches so far and
-// the size of the next batch, and one that it finished, with the rows, the batches, how long it
-// took and, as relisted, each project it took off the list that a statement ever listed again for
-// a count it found wrong, with how many times (relists) and the count it found wrong the last time
-// (relisted_word, "" for the item count), since a warning in the server's log is no count a reader
+// listed, and one for each of them that a statement listed again for a count it found wrong, with
+// how many times (relists) and the count it found wrong the last time (relisted_word, "" for the
+// item count), so a relist is in the server's log within a look of the walk's loop and does not
+// wait for the walk to end; one every searchItemsFillProgressEvery while it runs with the rows and
+// batches so far and the size of the next batch; and one that it finished, with the rows, the
+// batches, how long it took and, as relisted, each project it took off the list that a statement
+// ever listed again, with the same two, since a warning in the server's log is no count a reader
 // of the deployment can rely on.
 func (s *Store) FillSearchWordCounts(ctx context.Context) (int64, error) {
-	var listed int64
-	if err := s.Pool.QueryRow(ctx, searchWordCountsListedCountQuery).Scan(&listed); err != nil {
-		return 0, fmt.Errorf("count the projects the search word counts walk owes: %w", err)
+	listed, err := readSearchWordProjects(ctx, s.Pool, searchWordCountsListedProjectsQuery)
+	if err != nil {
+		return 0, fmt.Errorf("read the projects the search word counts walk owes: %w", err)
 	}
-	if listed == 0 {
+	if len(listed) == 0 {
 		return 0, nil
 	}
 	// One row, not most, for the reason FillSearchItems starts at one item.
 	size := 1
 	started := time.Now()
-	slog.Info(searchWordCountsWalkBeganLine, "listed", listed, "batch", size)
+	slog.Info(searchWordCountsWalkBeganLine, "listed", len(listed), "batch", size)
+	for _, project := range listed {
+		if project.relists > 0 {
+			slog.Warn(searchWordCountsWalkRelistedLine, "project", project.key, "relists", project.relists,
+				"relisted_word", project.relistedWord)
+		}
+	}
 	var counted, batches int64
 	said := started
 	for {
@@ -288,24 +314,42 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 // unlistSearchWordProjects takes every listed project off the list (unlistSearchWordProjectsQuery)
 // and answers each of them that a statement ever listed again, as the batch's relisted holds it.
 func unlistSearchWordProjects(ctx context.Context, tx pgx.Tx) ([]string, error) {
-	rows, err := tx.Query(ctx, unlistSearchWordProjectsQuery)
+	unlisted, err := readSearchWordProjects(ctx, tx, unlistSearchWordProjectsQuery)
 	if err != nil {
 		return nil, fmt.Errorf("take the counted projects off the search word counts' list: %w", err)
 	}
-	defer rows.Close()
 	relisted := []string{}
-	for rows.Next() {
-		var project, word string
-		var relists int
-		if err := rows.Scan(&project, &relists, &word); err != nil {
-			return nil, fmt.Errorf("read a project taken off the search word counts' list: %w", err)
-		}
-		relisted = append(relisted, fmt.Sprintf("%s relists=%d relisted_word=%q", project, relists, word))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("take the counted projects off the search word counts' list: %w", err)
+	for _, project := range unlisted {
+		relisted = append(relisted, fmt.Sprintf("%s relists=%d relisted_word=%q", project.key, project.relists, project.relistedWord))
 	}
 	return relisted, nil
+}
+
+// searchWordProject is a row of search_word_projects as the walk's lines name it: its project, how
+// many times a statement listed it again for a count it found wrong, and the count it found wrong
+// the last time ("" for the item count, and for a project never relisted).
+type searchWordProject struct {
+	key, relistedWord string
+	relists           int
+}
+
+// readSearchWordProjects runs query, a statement that answers a project, its relists and its
+// relisted word for each of its rows, on q and answers the rows in its order.
+func readSearchWordProjects(ctx context.Context, q Queryer, query string) ([]searchWordProject, error) {
+	rows, err := q.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var projects []searchWordProject
+	for rows.Next() {
+		var project searchWordProject
+		if err := rows.Scan(&project.key, &project.relists, &project.relistedWord); err != nil {
+			return nil, err
+		}
+		projects = append(projects, project)
+	}
+	return projects, rows.Err()
 }
 
 // The two statements of a recount: the project's word counts go, and the project is listed with

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The search word counts' migration.
@@ -431,12 +433,14 @@ func TestARecountListedMidWalkEndsExact(t *testing.T) {
 // the walk then fills the project to its rows again, and its last batch names each project it
 // takes off the list that a statement relisted. Once at a word count deleted by hand, beside a
 // project whose changes apply, and once at an item count set to 0 by hand. A recount by hand
-// changes no relist record.
+// changes no relist record, and SearchWordCountsRelists answers the relists of every project
+// together: 0 before the first, 2 after both.
 //
 // Negative control: a search_word_counts_add that applies every project's changes fails the
 // first delete on the check (items >= 0); one that recounts every project of the statement
 // leaves WORDB listed and fails the list's check; one that records no relist fails WORDA's
-// record; and a RecountSearchWordCounts that counts a relist fails WORDC's.
+// record; a RecountSearchWordCounts that counts a relist fails WORDC's; and a
+// SearchWordCountsRelists that counts the listed projects fails the last check.
 func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -450,6 +454,9 @@ func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *test
 		wordCountRow{"issue", "WORDC-1", "WORDC", "epsilon"},
 	)
 	requireWordCountsHoldTheirRows(t, store, "the first rows", "WORDA", "WORDB", "WORDC")
+	if relists, err := store.SearchWordCountsRelists(ctx); err != nil || relists != 0 {
+		t.Errorf("SearchWordCountsRelists = %d, %v before any count was found wrong, want 0", relists, err)
+	}
 	// relistOf reads project's relist record: how many times a statement listed it again, and the
 	// count it found wrong the last time, "<null>" for none.
 	relistOf := func(project string) string {
@@ -543,6 +550,59 @@ func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *test
 	if got := relistOf("WORDA"); got != `1 "alpha"` {
 		t.Errorf("WORDA's relist record after a recount by hand = %s, want 1 \"alpha\" as it was", got)
 	}
+	if relists, err := store.SearchWordCountsRelists(ctx); err != nil || relists != 2 {
+		t.Errorf("SearchWordCountsRelists = %d, %v; want 2, WORDA's and WORDB's, and none for the recounts by hand", relists, err)
+	}
+}
+
+// The walk writes, as it begins, one line for each listed project that a statement listed again for
+// a count it found wrong, naming the project, how many times (relists) and the count it found wrong
+// the last time (relisted_word), before its first batch, so a relist reaches the server's log when
+// the walk that recounts it starts and not only when that walk ends; a project listed by a recount
+// by hand, and one off the list, get none.
+//
+// Negative controls: a walk that writes no such line fails the first check; one that writes it for
+// every listed project fails it on WORDC; one that writes it at its end fails the order's check.
+func TestTheWordCountsWalkNamesEachRelistedProjectAsItBegins(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the walk's lines.
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA", "WORDB", "WORDC")
+	writeWordCountRows(t, store,
+		wordCountRow{"issue", "WORDA-1", "WORDA", "alpha beta"},
+		wordCountRow{"issue", "WORDA-2", "WORDA", "beta"},
+		wordCountRow{"issue", "WORDB-1", "WORDB", "gamma"},
+		wordCountRow{"issue", "WORDC-1", "WORDC", "epsilon"},
+	)
+	seedSearchItemsExec(t, store, "WORDA's count of alpha deleted by hand",
+		`delete from search_word_counts where project_key = 'WORDA' and word = 'alpha'`)
+	seedSearchItemsExec(t, store, "a delete that would take WORDA's count of alpha below zero",
+		`delete from search_items where kind = 'issue' and id = 'WORDA-1'`)
+	recountWordCounts(t, store, "WORDC")
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+
+	if _, err := store.FillSearchWordCounts(ctx); err != nil {
+		t.Fatalf("the walk: %v", err)
+	}
+	var named []string
+	for _, line := range loggedLines(records, searchWordCountsWalkRelistedLine) {
+		named = append(named, fmt.Sprintf("%s relists=%d relisted_word=%q", loggedAttr(t, line, "project").String(),
+			loggedAttr(t, line, "relists").Int64(), loggedAttr(t, line, "relisted_word").String()))
+	}
+	if want := []string{`WORDA relists=1 relisted_word="alpha"`}; !slices.Equal(named, want) {
+		t.Errorf("as it begins the walk names %q as relisted, want %q: a recount by hand listed WORDC, and WORDB is off the list", named, want)
+	}
+	var order []string
+	for _, record := range records.Records() {
+		if record.Message == searchWordCountsWalkRelistedLine || record.Message == searchWordCountsWalkFinishedLine {
+			order = append(order, record.Message)
+		}
+	}
+	if want := []string{searchWordCountsWalkRelistedLine, searchWordCountsWalkFinishedLine}; !slices.Equal(order, want) {
+		t.Errorf("the walk wrote %q in this order, want the relisted project's line before the walk's end", order)
+	}
+	requireWordCountsHoldTheirRows(t, store, "the walk", "WORDA", "WORDB", "WORDC")
 }
 
 // A project made after the migration is off the list from its creation (SearchWordCountsListedSQL

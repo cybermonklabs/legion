@@ -98,12 +98,13 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	//
-	// The search word counts (migration 20261219040000), which the term picker reads, are kept by
-	// triggers on search_items for every project their list does not hold, and the walk fills each
-	// listed project under the lease search-word-counts-fill, whenever the list holds one
-	// (api.RunSearchWordCountsFill). It walks only once the fill has finished, so it runs on the
-	// fill's goroutine after the fill's loop returns, on the fill's reservation of the lease pool:
-	// the two never hold a connection of the pool at once.
+	// The search word counts (migration 20261219040000), each project's count of its rows of
+	// search_items that hold each word, are kept by triggers on search_items for every project their
+	// list does not hold, and the walk fills each listed project under the lease
+	// search-word-counts-fill, whenever the list holds one (api.RunSearchWordCountsFill). It walks
+	// only once the fill has finished, so it runs on the fill's goroutine after the fill's loop
+	// returns, on the fill's reservation of the lease pool: the two never hold a connection of the
+	// pool at once.
 	go func() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunSearchWordCountsFill(ctx, database, searchItemsFillLeases)
