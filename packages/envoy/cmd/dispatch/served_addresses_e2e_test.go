@@ -285,11 +285,18 @@ type e2eServer struct {
 }
 
 // start starts binary with settings on a database of its own and serves it behind a front door,
-// once it is healthy. Header identity's acknowledgement goes: the server signs people in.
+// once it is healthy. Header identity's acknowledgement goes: the server signs people in. A build
+// of another commit migrates an empty database itself: a migration this tree rewrote after that
+// commit leaves a database this tree's migrations made one that build refuses.
 func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) *e2eServer {
 	t.Helper()
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+	var databaseURL string
+	if binary == r.dispatchBin {
+		databaseURL = storetest.Open(t).Pool.Config().ConnString()
+	} else {
+		databaseURL = storetest.Empty(t)
+	}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		Binary: binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)
