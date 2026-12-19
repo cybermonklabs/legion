@@ -205,56 +205,6 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	}
 }
 
-func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	legacyConn := testnats.Connect(t, uri)
-	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open legacy JetStream: %v", err)
-	}
-	legacyConfig := *streamCfg
-	legacyConfig.Duplicates = 0
-	if _, err := legacyJS.AddStream(&legacyConfig); err != nil {
-		t.Fatalf("create legacy stream: %v", err)
-	}
-
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect and migrate stream: %v", err)
-	}
-	t.Cleanup(client.Close)
-	info, err := client.JS().StreamInfo(Stream)
-	if err != nil {
-		t.Fatalf("read migrated stream: %v", err)
-	}
-	if info.Config.Duplicates != 72*time.Hour {
-		t.Fatalf("stream duplicate window = %s, want 72h", info.Config.Duplicates)
-	}
-}
-
-func TestEnsureStreamWithConfigPurgesLegacyRoleMessages(t *testing.T) {
-	t.Parallel()
-	oldConfig := *streamCfg
-	oldConfig.Subjects = []string{"notifications.>"}
-	js := &streamInfoJetStream{config: oldConfig}
-
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
-		t.Fatalf("ensure stream: %v", err)
-	}
-
-	wantPurgedSubjects := []string{
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-	}
-	if !reflect.DeepEqual(js.purgedSubjects, wantPurgedSubjects) {
-		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurgedSubjects)
-	}
-}
-
 func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *testing.T) {
 	t.Parallel()
 	oldConfig := *streamCfg

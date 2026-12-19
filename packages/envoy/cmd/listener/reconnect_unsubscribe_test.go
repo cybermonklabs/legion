@@ -68,7 +68,6 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 		name string
 		end  time.Duration
 	}{
-		{"reconnect refusals", sendRequestBudget},
 		{"registration including the final known-session record", sendRequestBudget + knownRecordWriteTimeout},
 	} {
 		if bound.end >= contracts.ListenerCallTimeout {

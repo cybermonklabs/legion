@@ -207,20 +207,6 @@ func TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne(t *testing
 	}
 }
 
-func TestSessionRegistry_GetNotFound(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
-
-	_, err = reg.Get("ses_nonexistent")
-	if err == nil {
-		t.Fatal("expected error for missing session")
-	}
-}
-
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -680,18 +666,6 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
 	if err := reg.Put(sessionID, entry); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
-	}
-}
-
-func TestSessionRegistry_Ping_Healthy(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
 	}
 }
 

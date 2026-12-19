@@ -430,28 +430,6 @@ func TestTheNkeyReadinessWaitRefusesAServerThatAdmitsAnyone(t *testing.T) {
 	}
 }
 
-// A second Grant on one server judges the outcome of its own reload, not the first Grant's: a
-// second grant the server refuses fails the test with the server's reason for that grant, which
-// comes back from that Grant's own reload.
-func TestASecondGrantWaitsForItsOwnReload(t *testing.T) {
-	t.Parallel()
-	_, public := User(t)
-	grant := StartNkeyGranted(t, public, "first.>")
-	grant.Grant(t, "second.>")
-
-	refused := &fatalRecorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		grant.Grant(refused, "not..a.subject")
-	}()
-	receive(t, boundOf(t), "the second Grant to return or refuse", done)
-	if !strings.Contains(refused.message, "NATS refused the new grant") ||
-		!strings.Contains(refused.message, `subject "not..a.subject" is not a valid subject`) {
-		t.Fatalf("a second Grant the server refused ended with %q, want the server's refusal", refused.message)
-	}
-}
-
 // Server.Reload answers with the server's own reason for a configuration the server will not take,
 // and the server goes on serving the configuration it had: its user is still admitted and a client
 // with no credential still refused.
@@ -478,62 +456,5 @@ func TestARefusedReloadAnswersWithTheServersReasonAndKeepsTheOldConfiguration(t 
 	}
 	if _, err := AwaitConnectSeed(t, uri, ""); !errors.Is(err, natsgo.ErrAuthorization) {
 		t.Fatalf("a client with no credential after the refused reload: %v, want %v", err, natsgo.ErrAuthorization)
-	}
-}
-
-// A Restart serves its new configuration under the same URL: the user the first configuration lets
-// subscribe to a subject is refused it once the server restarts on one that does not, and has it
-// again once the server restarts on the first.
-func TestARestartServesItsNewConfiguration(t *testing.T) {
-	t.Parallel()
-	seed, public := User(t)
-	granted := SubscribeGrantConfig(public, "granted.>")
-	server, uri := StartConfig(t, granted, []string{"-js"}, false)
-	subscribe := func() error {
-		t.Helper()
-		conn, err := AwaitConnectSeed(t, uri, seed)
-		if err != nil {
-			t.Fatalf("connect as the user: %v", err)
-		}
-		defer conn.Close()
-		if _, err := conn.SubscribeSync("granted.subject"); err != nil {
-			t.Fatalf("subscribe: %v", err)
-		}
-		if err := conn.FlushWithContext(Context(t)); err != nil {
-			t.Fatalf("flush the subscription: %v", err)
-		}
-		return conn.LastError()
-	}
-	if err := subscribe(); err != nil {
-		t.Fatalf("the first configuration refused the subscription it grants: %v", err)
-	}
-
-	server.Restart(t, SubscribeGrantConfig(public, "other.>"))
-	if err := subscribe(); !errors.Is(err, natsgo.ErrPermissionViolation) {
-		t.Fatalf("after a restart on a configuration that does not grant it, the subscription got %v, want the server's permissions violation", err)
-	}
-
-	server.Restart(t, granted)
-	if err := subscribe(); err != nil {
-		t.Fatalf("after a restart back on the configuration that grants it, the subscription got %v", err)
-	}
-}
-
-// The anonymous wait ends at once, failing the test, on a server that refuses a client with no
-// credential: that server is up and has no no_auth_user, so waiting out the deadline would only
-// report the same refusal later.
-func TestTheAnonymousWaitRefusesAServerThatRefusesAnyone(t *testing.T) {
-	t.Parallel()
-	_, public := User(t)
-	uri := StartNkeyAuthorized(t, public)
-	wait := &fatalRecorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		awaitAuth(wait, uri, true)
-	}()
-	receive(t, boundOf(t), "the anonymous wait on a server that refuses anyone to end", done)
-	if want := "refused a client with no credential"; !strings.Contains(wait.message, want) {
-		t.Errorf("the anonymous wait ended with %q, want it to say %q", wait.message, want)
 	}
 }

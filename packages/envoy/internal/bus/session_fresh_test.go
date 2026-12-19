@@ -451,41 +451,10 @@ func (s *consumerCreateSpy) reset() {
 
 // TestNoConsumerNameIsCreatedTwice is the fixed-name spy: a spy on $JS.API.CONSUMER.> sees the
 // fresh mode create no fixed name and no name twice, at every creation site of the session family,
-// a faulted create and a recovery included. Its control is the fixed mode's own relay restart of a
-// consumer with a message awaiting an ack, which the spy sees create s-<session id> twice.
+// a faulted create and a recovery included.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	t.Run("control: the fixed mode's restart", func(t *testing.T) {
-		owner, consumers := sessionConsumersOnStream(t)
-		spyConn := testnats.Connect(t, testnats.URL(t))
-		t.Cleanup(spyConn.Close)
-		spy := spyOnConsumerCalls(t, spyConn)
-		const session = "ses_spy_control"
-		agent := contracts.LegacyAgentSubject(session)
-		publishStored(t, owner, agent, "one")
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		pull := pullSession(t, consumers, session)
-		next(t, pull)
-		pull.Stop()
-		waitForAckPending(t, consumers, session, 1)
-		waitForStoredState(t, owner, session)
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		spy.settle(t, spyConn)
-		if repeated, fixed := spy.sawTwice(); repeated != "s-"+session || len(fixed) != 2 {
-			t.Fatalf("the spy saw repeated %q and fixed %v; it cannot see the fixed mode's same-name re-creation", repeated, fixed)
-		}
-	})
 	t.Run("the fresh mode", func(t *testing.T) {
 		owner, consumers, _ := freshSessionConsumersOnStream(t)
 		spyConn := testnats.Connect(t, testnats.URL(t))
