@@ -56,6 +56,7 @@ go_test(
         "nats_clickhouse_test.go",
         "nats_services_test.go",
         "person_containers_test.go",
+        "person_pod_accounts_test.go",
         "person_pods_test.go",
         "pod_operators_test.go",
         "project_repositories_settings_test.go",

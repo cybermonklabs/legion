@@ -75,7 +75,7 @@ var (
 // names, in the order rowFactsRead.dest scans it: the record's kind, the approver, the holder's id,
 // the request's reason, its names (every one it asked for, or, released, each it was not denied,
 // sorted), and the credential that asked and the one that holds it, each with its launcher
-// credential's service (credentialColumns). It reads through rowFactsJoins.
+// credential's service (credentialColumnsOf). It reads through rowFactsJoins.
 func rowFactsColumns(key rowKey) string {
 	names := `rs.request_id = ` + key.request + `.id`
 	if key.released {
@@ -83,7 +83,7 @@ func rowFactsColumns(key rowKey) string {
 	}
 	return `coalesce(cr.kind, ''), ` + key.approver + `, coalesce(` + key.held + `::text, ''), coalesce(` + key.request + `.reason, ''),
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where ` + names + `), '{}'),
-		` + credentialColumns + `, ` + currentCredentialColumns
+		` + credentialColumnsOf("enr") + `, ` + credentialColumnsOf("cur")
 }
 
 // rowFactsJoins are the joins rowFactsColumns reads past key's own tables: the enrollment that
@@ -213,9 +213,10 @@ func (m *Machine) hideUnseenRow(ctx context.Context, login string, facts rowFact
 // project keeps them from ending it. The operator's revoke asks Dispatch nothing at all; an
 // approver's then asks whether Dispatch calls them a restricted member, who is no approver of a
 // secret, and goes ahead while Dispatch does not answer (revokeApproves). A person's pod that
-// BROKER_POD_OPERATORS no longer maps acts for no person (unmappedPersonPod), and names its
-// exchange entry's project, not its operator's, so its operator column names whom it once acted
-// for, not a person the grant names: operatorOf gives none for it. Anyone else is asked the rule
+// BROKER_POD_OPERATORS no longer maps, or whose role namespace's roster group no longer admits
+// its person, acts for no person (unmappedPersonPod), and names its exchange entry's project, not
+// its operator's, so its operator column names whom it once acted for, not a person the grant
+// names: operatorOf gives none for it. Anyone else is asked the rule
 // (hideUnseenRow): pgx.ErrNoRows for an id no grant has and for a grant they may not see,
 // ErrProjectAccessUnavailable when Dispatch could not say, and nil for a grant they may see, which
 // mayRevoke then lets them end only where its approver is record.AnyoneApprover or a group that
@@ -255,10 +256,12 @@ type grantJudged struct {
 }
 
 // operatorOf is the person enrollment enr acts for now: enr's operator, and nil for a person's
-// pod that BROKER_POD_OPERATORS no longer maps (unmappedPersonPod), which acts for no person, as
-// for a service's pod and a machine's own session, which carry none. requester, the person
-// rule's exemption (namedOnGrant), mayRevoke and the grant list read it. The member-kind read
-// does not: restrictedOperator asks about the person enr was made for.
+// pod that acts for no person now (unmappedPersonPod, enroll.Service.ActingPerson), as for a
+// service's pod and a machine's own session, which carry none. A person's pod acts for no person
+// once BROKER_POD_OPERATORS no longer maps its account to its person, or, for a person's pod of a
+// role namespace, once no read of its namespace's roster group two hours old or newer lists them.
+// requester, the person rule's exemption (namedOnGrant), mayRevoke and the grant list read it.
+// The member-kind read does not: restrictedOperator asks about the person enr was made for.
 func (m *Machine) operatorOf(enr enrollmentRow) *string {
 	if m.unmappedPersonPod(enr) {
 		return nil
@@ -327,7 +330,7 @@ const sessionRuleReserve = 3 * time.Second
 // request's deadline (projectaccess.ReadContext).
 func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, facts rowFacts) error {
 	var caller enrollmentRow
-	if err := m.Store.Pool.QueryRow(ctx, `select kind, operator, subject, issuer, coalesce(projects, '{}') from enrollments where id=$1`, enrollmentID).
+	if err := m.Store.Pool.QueryRow(ctx, `select `+credentialColumnsOf("e")+` from enrollments e where e.id=$1`, enrollmentID).
 		Scan(caller.credentialDest()...); err != nil {
 		return err
 	}

@@ -142,7 +142,7 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		token := issuer.Mint(t, key, claims)
 		if labels != nil {
 			namespace := strings.Split(account, ":")[2]
-			cluster.AddPod(token, account, namespace, podName, session.runtimeID, labels)
+			cluster.AddPod(token, account, namespace, podName, session.runtimeID, labels, personPodAudience)
 		}
 		tokenFile := filepath.Join(t.TempDir(), session.runtimeID+"-token")
 		writeWhole(t, tokenFile, token)

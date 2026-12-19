@@ -570,6 +570,9 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 	case errors.Is(err, proof.ErrInvalid), errors.Is(err, proof.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
 		return caller{}, false
+	case rosterUnavailable(w, "verify launcher proof", err):
+		// A person's pod's login whose roster group has no fresh read: its enrolment is sent again.
+		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify launcher proof", err)
 		return caller{}, false
@@ -606,6 +609,13 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 // stop. Every other bad proof is PROOF_INVALID on both.
 func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCode, notLiveMessage string) (caller, bool) {
 	subject, err := s.proofSubject(r)
+	// A person's pod the roster turns away: proof.Verifier answers it only once the proof's key is
+	// the enrolled one, and the pod's answer says only that its enrollment is not live, so the log
+	// says why, naming the roster group, the namespace and the person.
+	if roster := (*enroll.RosterRefusal)(nil); errors.As(err, &roster) && !roster.Stale {
+		slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
+			"enrollment", roster.Enrollment, "person", roster.Person, "namespace", roster.Namespace, "reason", roster.Reason)
+	}
 	switch {
 	case errors.Is(err, proof.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, notLiveCode, notLiveMessage)
@@ -613,10 +623,9 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 	case errors.Is(err, proof.ErrInvalid):
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", err.Error())
 		return caller{}, false
-	case errors.Is(err, enroll.ErrRosterUnavailable):
+	case rosterUnavailable(w, "verify proof", err):
 		// A person's pod whose roster group has no fresh read: 503, which a renewer retries, so a
 		// read that lands before the lease ends keeps the enrollment.
-		writeUnavailable(w, "ROSTER_UNAVAILABLE", "read the roster group of a person's pod", err)
 		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify proof", err)
@@ -916,7 +925,7 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 
 // personPodRefusal reports whether err is a refusal podperson made of a person's pod's account.
 func personPodRefusal(err error) bool {
-	for _, refusal := range []error{podperson.ErrNotBoundToPod, podperson.ErrPodGone, podperson.ErrPodUnowned, podperson.ErrNotEntitled, podperson.ErrClusterUnavailable} {
+	for _, refusal := range []error{podperson.ErrNotBoundToPod, podperson.ErrPodGone, podperson.ErrPodUnowned, podperson.ErrNotEntitled, podperson.ErrRosterUnavailable, podperson.ErrClusterUnavailable} {
 		if errors.Is(err, refusal) {
 			return true
 		}

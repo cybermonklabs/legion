@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -81,7 +82,7 @@ func (r podPersonRig) pod(t *testing.T, podName, podUID, owner string) string {
 	}
 	merged["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": podName, "uid": podUID}}
 	token := r.issuer.Mint(t, r.key, merged)
-	r.cluster.AddPod(token, podPersonAccount, "engineering", podName, podUID, podpersontest.Owned(owner))
+	r.cluster.AddPod(token, podPersonAccount, "engineering", podName, podUID, podpersontest.Owned(owner), testAudience)
 	return token
 }
 
@@ -278,6 +279,62 @@ func TestAReplacementPersonsPodIsANewSession(t *testing.T) {
 	}
 }
 
+// TestARelabelledPersonsPodTakesNothingOfItsEarlierPerson: ada's pod holds a live grant and a
+// pending request; its enrollment lapses and ends; the pod is relabelled for grace and, under the
+// same UID and so the same session name, logs in and enrols again as grace. Grace's enrollment
+// takes neither: a person's pod's grants follow its account, its UID and its person
+// (exchange.BoundToPod). The control is TestAReplacementPersonsPodIsANewSession's last step: the
+// same UID enrolled again as ada takes them back.
+func TestARelabelledPersonsPodTakesNothingOfItsEarlierPerson(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	ada := r.start(t, adaPerson, "agent-0", "pod-uid-one")
+	grant := insertLiveGrant(t, r.svc, ada.enr.ID)
+	request := insertPendingRequest(t, r.svc, ada.enr.ID)
+	if _, err := r.svc.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 hour' where id=$1`, ada.enr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.EndLapsed(ctx); err != nil {
+		t.Fatalf("EndLapsed: %v", err)
+	}
+	r.cluster.DeletePod("engineering", "agent-0")
+	grace := r.start(t, gracePerson, "agent-0", "pod-uid-one")
+	if got := r.sessionOf(t, grace.enr.ID); got != "pod/pod-uid-one" {
+		t.Fatalf("the relabelled pod enrolled under session %q, want pod/pod-uid-one", got)
+	}
+	var grantOn, requestOn uuid.UUID
+	if err := r.svc.Store.Pool.QueryRow(ctx, `select enrollment_id from grants where id=$1`, grant).Scan(&grantOn); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.svc.Store.Pool.QueryRow(ctx, `select enrollment_id from requests where id=$1`, request).Scan(&requestOn); err != nil {
+		t.Fatal(err)
+	}
+	if grantOn != ada.enr.ID || requestOn != ada.enr.ID {
+		t.Fatalf("after the pod enrolled as grace, ada's grant hangs off %s and her request off %s; want both on ada's enrollment %s", grantOn, requestOn, ada.enr.ID)
+	}
+}
+
+// TestNoCallerStatesAPersonsPodsSessionName: the session names that open pod/ are the broker's
+// names for its person's pods (podperson.SessionName), given only to the pod whose own token
+// names that UID. Ada's box states pod/pod-uid-one for itself and is refused ErrSessionReserved,
+// binding nothing; the pod of that UID then enrols under it. The control: the same box states
+// another name and enrols.
+func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
+	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("pod/pod-uid-one")}); !errors.Is(err, ErrSessionReserved) {
+		t.Fatalf("Create(ada's box, stating pod/pod-uid-one) = %v, want ErrSessionReserved", err)
+	}
+	pod := r.start(t, adaPerson, "agent-0", "pod-uid-one")
+	if got := r.sessionOf(t, pod.enr.ID); got != "pod/pod-uid-one" {
+		t.Fatalf("the pod enrolled under session %q, want pod/pod-uid-one", got)
+	}
+	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")}); err != nil {
+		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
+	}
+}
+
 // TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs: every person's pod of the namespace runs as
 // one account, and anyone who may run a pod there may give it any name. ada's pod shared-0 enrols,
 // and grace's pod shared-0 enrols beside it under a session of its own UID, as grace's: no name
@@ -378,15 +435,19 @@ func TestAPersonsPodLoginIsItsPersonsAlone(t *testing.T) {
 // TestAPersonsPodLoginOfAPersonTheRosterRefusesStaysTheirs: while engineering's roster does not
 // list ada, or has no fresh read, her pod's login lets nothing in, authenticating no call and
 // enrolling no pod, and it is still hers alone: listed to her with her as its person, absent from
-// grace's lists, and revoked by nobody else. The control: once the roster lists ada again, the same
-// login authenticates.
+// grace's lists, and revoked by nobody else. A fresh read that drops ada is final: the login is not
+// live and the enrolment ErrOperatorMismatch. A read that is not fresh is unavailable: both answer
+// podperson.ErrRosterUnavailable, which the routes answer 503 and the pod sends again. The
+// control: once the roster lists ada again, the same login authenticates.
 func TestAPersonsPodLoginOfAPersonTheRosterRefusesStaysTheirs(t *testing.T) {
 	for _, row := range []struct {
-		name   string
-		refuse func(r podPersonRig)
+		name     string
+		refuse   func(r podPersonRig)
+		authErr  error
+		enrolErr error
 	}{
-		{"the roster dropping ada", func(r podPersonRig) { r.groups.Drop(engineeringRoster, adaPerson) }},
-		{"the roster's read going stale", func(r podPersonRig) { r.groups.MarkStale(engineeringRoster) }},
+		{"the roster dropping ada", func(r podPersonRig) { r.groups.Drop(engineeringRoster, adaPerson) }, nil, ErrOperatorMismatch},
+		{"the roster's read going stale", func(r podPersonRig) { r.groups.MarkStale(engineeringRoster) }, podperson.ErrRosterUnavailable, podperson.ErrRosterUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newPodPersonRig(t)
@@ -394,11 +455,11 @@ func TestAPersonsPodLoginOfAPersonTheRosterRefusesStaysTheirs(t *testing.T) {
 			token := r.pod(t, "agent-0", "pod-uid-one", "ada")
 			cred := r.login(t, adaPerson, "agent-0", "pod-uid-one")
 			row.refuse(r)
-			if _, live, err := r.svc.AuthenticateLauncher(ctx, cred.ID.String()); err != nil || live {
-				t.Fatalf("AuthenticateLauncher(ada's pod login, ada refused) = %v, %v; want it not live", live, err)
+			if _, live, err := r.svc.AuthenticateLauncher(ctx, cred.ID.String()); live || !errors.Is(err, row.authErr) || (row.authErr == nil && err != nil) {
+				t.Fatalf("AuthenticateLauncher(ada's pod login, %s) = %v, %v; want it not live and %v", row.name, live, err, row.authErr)
 			}
-			if _, err := r.enroll(cred, token, "pod-uid-one", nil); !errors.Is(err, ErrOperatorMismatch) {
-				t.Fatalf("Create(ada's pod, ada refused) = %v, want ErrOperatorMismatch", err)
+			if _, err := r.enroll(cred, token, "pod-uid-one", nil); !errors.Is(err, row.enrolErr) {
+				t.Fatalf("Create(ada's pod, %s) = %v, want %v", row.name, err, row.enrolErr)
 			}
 			if listed, person := r.listed(t, adaPerson, true, cred.ID); !listed || person != adaPerson {
 				t.Fatalf("ada's own list, ada refused, holds her pod's login %s: %v, as %q; want it, as hers", cred.ID, listed, person)
@@ -443,33 +504,88 @@ func TestAPersonsPodRenewsOnlyWhileTheClusterAcceptsIt(t *testing.T) {
 	}
 }
 
+// TestAStaleRosterThenARecoveryKeepsTheSamePod: while engineering's roster group has had no good
+// read for over two hours (MarkStale), ada's enrolled pod is refused at every signed call and at
+// its renewal with podperson.ErrRosterUnavailable, answered 503, and its lease is not extended.
+// Once a fresh read lists ada again, the same enrollment is live and renews with no new login. A
+// fresh read that drops ada is final instead: the renewal is podperson.ErrNotEntitled and never
+// podperson.ErrRosterUnavailable.
+func TestAStaleRosterThenARecoveryKeepsTheSamePod(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	pod := r.start(t, adaPerson, "agent-0", "pod-uid-one")
+	lease := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := r.svc.Store.Pool.QueryRow(ctx, `select lease_expires_at from enrollments where id=$1`, pod.enr.ID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	r.groups.MarkStale(engineeringRoster)
+	before := lease()
+	if _, live, err := r.svc.Lookup(ctx, pod.enr.ID.String()); live || !errors.Is(err, podperson.ErrRosterUnavailable) {
+		t.Fatalf("Lookup(ada's pod, the roster stale) = %v, %v; want podperson.ErrRosterUnavailable", live, err)
+	}
+	if _, err := r.svc.Renew(ctx, pod.enr.ID.String(), pod.token); !errors.Is(err, podperson.ErrRosterUnavailable) {
+		t.Fatalf("Renew(ada's pod, the roster stale) = %v, want podperson.ErrRosterUnavailable", err)
+	}
+	if after := lease(); !after.Equal(before) {
+		t.Fatalf("the lease moved from %s to %s while the roster was stale; want it unchanged", before, after)
+	}
+	r.groups.Set(engineeringRoster, adaPerson, gracePerson)
+	if _, live, err := r.svc.Lookup(ctx, pod.enr.ID.String()); !live || err != nil {
+		t.Fatalf("Lookup(ada's pod, the roster fresh again) = %v, %v; want the same enrollment live", live, err)
+	}
+	if _, err := r.svc.Renew(ctx, pod.enr.ID.String(), pod.token); err != nil {
+		t.Fatalf("Renew(ada's pod, the roster fresh again) = %v, want it renewed with no new login", err)
+	}
+	r.groups.Drop(engineeringRoster, adaPerson)
+	if _, err := r.svc.Renew(ctx, pod.enr.ID.String(), pod.token); !errors.Is(err, podperson.ErrNotEntitled) || errors.Is(err, podperson.ErrRosterUnavailable) {
+		t.Fatalf("Renew(ada's pod, a fresh read that drops ada) = %v, want podperson.ErrNotEntitled and not ErrRosterUnavailable", err)
+	}
+}
+
 // TestAPersonsPodsSignedCallsFollowTheRoster: every signed call of an enrolled person's pod reads
-// its enrollment alone (Lookup), so Lookup asks the roster: the enrollment is live while
-// engineering's roster lists its person, and not live once a fresh read drops them. A read that is
-// not fresh is no answer about the person: Lookup refuses with ErrRosterUnavailable, which the
-// routes answer 503, so a renewer tries again rather than stopping, and access stays refused while
-// the read is stale. Once the roster lists the person again in a fresh read, the same enrollment is
-// live again.
+// its enrollment alone (Lookup), so Lookup asks the roster: the enrollment is live while a fresh
+// read of engineering's roster lists its person. Once a fresh read drops them, Lookup answers a
+// RosterRefusal that is proof.ErrNotLive, final, naming the group, the namespace and the person. A
+// read that is not fresh is no answer about the person: the refusal is
+// podperson.ErrRosterUnavailable, which the routes answer 503, so a renewer tries again rather
+// than stopping, and access stays refused while the read is stale. Each refusal comes beside the
+// enrolled thumbprint, so the proof's key is compared before it (proof.Verifier). Once the roster
+// lists the person again in a fresh read, the same enrollment is live again.
 func TestAPersonsPodsSignedCallsFollowTheRoster(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
 	pod := r.start(t, adaPerson, "agent-0", "pod-uid-one")
+	var enrolled string
 	lookup := func() (bool, error) {
 		t.Helper()
-		_, live, err := r.svc.Lookup(ctx, pod.enr.ID.String())
+		thumbprint, live, err := r.svc.Lookup(ctx, pod.enr.ID.String())
+		if enrolled == "" {
+			enrolled = thumbprint
+		}
+		if err != nil && thumbprint != enrolled {
+			t.Fatalf("Lookup's refusal came with the thumbprint %q, want the enrolled %q", thumbprint, enrolled)
+		}
 		return live, err
 	}
 	if live, err := lookup(); err != nil || !live {
 		t.Fatalf("Lookup(ada's pod, ada listed) = %v, %v; want live", live, err)
 	}
 	r.groups.Drop(engineeringRoster, adaPerson)
-	if live, err := lookup(); err != nil || live {
-		t.Fatalf("Lookup(ada's pod, a fresh read that drops ada) = %v, %v; want not live and no error", live, err)
+	var dropped *RosterRefusal
+	if live, err := lookup(); !errors.As(err, &dropped) || !errors.Is(err, proof.ErrNotLive) || errors.Is(err, podperson.ErrRosterUnavailable) || live {
+		t.Fatalf("Lookup(ada's pod, a fresh read that drops ada) = %v, %v; want not live, proof.ErrNotLive and not podperson.ErrRosterUnavailable", live, err)
+	}
+	if dropped.Person != adaPerson || dropped.Namespace != "engineering" || !strings.Contains(dropped.Reason, engineeringRoster) {
+		t.Fatalf("the refusal = %+v, want ada, engineering and a reason naming %s", dropped, engineeringRoster)
 	}
 	r.groups.Set(engineeringRoster, adaPerson)
 	r.groups.MarkStale(engineeringRoster)
-	if live, err := lookup(); !errors.Is(err, ErrRosterUnavailable) || live || !strings.Contains(err.Error(), engineeringRoster) {
-		t.Fatalf("Lookup(ada's pod, the roster's read stale) = %v, %v; want ErrRosterUnavailable naming %s and not live", live, err, engineeringRoster)
+	if live, err := lookup(); !errors.Is(err, podperson.ErrRosterUnavailable) || live || !strings.Contains(err.Error(), engineeringRoster) {
+		t.Fatalf("Lookup(ada's pod, the roster's read stale) = %v, %v; want podperson.ErrRosterUnavailable naming %s and not live", live, err, engineeringRoster)
 	}
 	r.groups.Set(engineeringRoster, adaPerson)
 	if live, err := lookup(); err != nil || !live {

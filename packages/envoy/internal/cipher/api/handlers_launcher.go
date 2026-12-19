@@ -147,16 +147,20 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 
 // writePodPersonRefusal answers a refusal of a person's pod that the cluster or the roster made
 // (podperson.Persons.PersonOfPod), at its login, its enrolment or its renewal, and reports whether
-// it answered and whether its answer was 503: a pod whose owner the namespace's roster group does
-// not list now is 403 PERSON_NOT_ENTITLED, a pod whose owner label names no person 403
-// POD_UNOWNED, a token the cluster no longer accepts for a live pod 403 POD_GONE (the token login
-// answers this one 401 TOKEN_INVALID, machine.ErrTokenInvalid wrapping it), an account the
-// rosters do not hold 403 POD_IDENTITY_MISMATCH, and a cluster that did not answer 503
-// CLUSTER_UNAVAILABLE, which the pod sends again. Each names the pod and never the token.
+// it answered and whether its answer was 503: a pod whose owner a fresh read of the namespace's
+// roster group does not list is 403 PERSON_NOT_ENTITLED, which is final; a group with no fresh
+// read 503 ROSTER_UNAVAILABLE (rosterUnavailable), which the pod sends again; a pod whose owner
+// label names no person 403 POD_UNOWNED; a token the cluster no longer accepts for a live pod 403
+// POD_GONE (the token login answers this one 401 TOKEN_INVALID, machine.ErrTokenInvalid wrapping
+// it); an account the rosters do not hold 403 POD_IDENTITY_MISMATCH; and a cluster that did not
+// answer 503 CLUSTER_UNAVAILABLE, which the pod sends again. Each names the pod and never the
+// token.
 func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavailable bool) {
 	switch {
 	case err == nil || errors.Is(err, machine.ErrTokenInvalid) || errors.Is(err, machine.ErrAccountNotListed):
 		return false, false
+	case rosterUnavailable(w, "decide a person's pod", err):
+		return true, true
 	case errors.Is(err, podperson.ErrClusterUnavailable):
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error())
@@ -173,4 +177,23 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 		return false, false
 	}
 	return true, false
+}
+
+// rosterUnavailable answers err 503 ROSTER_UNAVAILABLE with a Retry-After, and reports that it
+// did, where err is podperson.ErrRosterUnavailable: a person's pod whose namespace's roster group
+// has no read two hours old or newer, wherever that surfaces (its login and enrolment through
+// writePodPersonRefusal, a proof of its login in launcherCaller and of its enrollment in
+// sessionCaller, its renewal among them). Such a group admits nobody, and its answer says nothing
+// about the person, so the pod sends the call again rather than stopping. The answer names the
+// operation alone, as every unavailable answer does (answerUnavailable); the log line holds the
+// reason, which names the group, the namespace and the person. Any other err it leaves to the
+// caller. op names the operation.
+func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
+	if !errors.Is(err, podperson.ErrRosterUnavailable) {
+		return false
+	}
+	logUnavailable(op, err)
+	w.Header().Set("Retry-After", "30")
+	answerUnavailable(w, "ROSTER_UNAVAILABLE", op)
+	return true
 }

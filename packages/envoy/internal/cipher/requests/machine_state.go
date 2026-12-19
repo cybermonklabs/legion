@@ -664,14 +664,16 @@ type enrollmentRow struct {
 	ID, Kind, Thumbprint string
 	// Operator is the person the enrollment was made for: the operator of the launcher credential
 	// that enrolled it. It is nil for a machine's own session, and for a pod whose login carried
-	// no person. A pod acts for this person only while BROKER_POD_OPERATORS still maps its
-	// account to that person (requester). Service is the service of the launcher credential that
-	// enrolled it, nil for a person's machine. Subject is a pod's verified service account or the
-	// credential subject a machine's session recorded, nil for every other session. Issuer is the
-	// URL of the issuer whose token proved a pod's Subject (enrollments.issuer), nil for a pod
-	// enrolled before enrollments recorded one, which was the first issuer's, and for every other
-	// kind: a service's pod names its exchange entry's project only while that entry names this
-	// issuer (credentialProjects). Host is that credential's host.
+	// no person. A pod acts for this person only while the enroll service's ActingPerson still
+	// names them (unmappedPersonPod, which requester reads): while BROKER_POD_OPERATORS maps its
+	// account to that person, or, for a person's pod of a role namespace, while a read of its
+	// namespace's roster group two hours old or newer lists them. Service is the service of the
+	// launcher credential that enrolled it, nil for a person's machine. Subject is a pod's verified
+	// service account or the credential subject a machine's session recorded, nil for every other
+	// session. Issuer is the URL of the issuer whose token proved a pod's Subject
+	// (enrollments.issuer), nil for a pod enrolled before enrollments recorded one, which was the
+	// first issuer's, and for every other kind: a service's pod names its exchange entry's project
+	// only while that entry names this issuer (credentialProjects). Host is that credential's host.
 	Operator, Service, Subject, Issuer, Host *string
 	RuntimeID, Slot                          string
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
@@ -717,10 +719,15 @@ type enrollmentRow struct {
 // session rather than from a box it has left.
 // A session whose person the caller found a restricted member (enrollmentRow.Restricted) is
 // marked so, and the policy denies it every secret (policy.ReasonRestrictedMember). That person is
-// the one the enrollment was made for (restrictedOperator), so a person's pod the setting no
-// longer maps is marked too; a service's pod and a machine's own session, made for no person, are
-// never marked.
+// the one the enrollment was made for (restrictedOperator), so a person's pod that acts for no
+// person now (unmappedPersonPod) is marked too; a service's pod and a machine's own session, made
+// for no person, are never marked.
 func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
+	// The roster may go stale after proof verification. Do not decide a request as an
+	// unmapped account when the membership read cannot answer.
+	if m.rolePodRosterStale(e) {
+		return policy.Requester{}, rolePodRosterUnavailable()
+	}
 	rows, err := q.Query(ctx, `select name from withheld_secrets where enrollment_id=$1`, e.ID)
 	if err != nil {
 		return policy.Requester{}, err
@@ -775,10 +782,11 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 //
 // The person is the operator the enrollment recorded, not the one requester reads
 // (operatorOf). A person's pod whose account BROKER_POD_OPERATORS drops, or maps to another
-// person, acts for no person from then on, which decides whose owned secrets it may have; it is
-// still the pod that person's login enrolled, so it is still asked about as that person. Were it
-// asked about the person it acts for, a restricted member's pod would ask nothing once the setting
-// changed, and be given every shared agent-tier secret again.
+// person, or whose role namespace's roster group no longer admits its person, acts for no person
+// from then on, which decides whose owned secrets it may have; it is still the pod that person's
+// login enrolled, so it is still asked about as that person. Were it asked about the person it
+// acts for, a restricted member's pod would ask nothing once the setting or the roster changed,
+// and be given every shared agent-tier secret again.
 //
 // It is the second half of the rule that a restricted member's agents get no secret, the first
 // being that such a person's machine login enrolls nothing (enroll.Service.checkMember). This
@@ -1819,8 +1827,9 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // of the same person, Legion claim or machine cancels it, and an enrollment that records no owner
 // cancels its own requests alone, so the moved session cancels the request that moved with it and
 // a box it moved off that records no owner is ErrNotOwner. A person's pod cancels its person's
-// requests only while BROKER_POD_OPERATORS maps its account to that person (unmappedPersonPod).
-// After the setting drops the account, or maps it to another person, the pod cancels its own
+// requests only while it acts for that person (unmappedPersonPod): while BROKER_POD_OPERATORS
+// maps its account to them, or, for a person's pod of a role namespace, while a read of its
+// namespace's roster group two hours old or newer lists them. Otherwise the pod cancels its own
 // requests alone, and its person cancels none of the pod's requests.
 //
 // The audit row EndPendingRequests writes names the enrollment the request hangs off, and the
@@ -3423,9 +3432,9 @@ func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
 // anyServiceOwned reports whether set serves any of granted as a service's secret, whose grant is
 // re-checked on every use: who is a service's own session rests on BROKER_SERVICES' accounts and
 // BROKER_SERVICE_ENROLLERS' pairs (Machine.requester), which the policy's version does not cover
-// (policy.Set.ServiceOwned). The version does not cover BROKER_POD_OPERATORS either, which decides
-// whom a person's pod acts for. personPodGrant opens the same re-check for each grant such a pod
-// holds.
+// (policy.Set.ServiceOwned). The version does not cover whom a person's pod acts for either, which
+// BROKER_POD_OPERATORS or its role namespace's roster group decides (unmappedPersonPod).
+// personPodGrant opens the same re-check for each grant such a pod holds.
 func anyServiceOwned(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.ServiceOwned(g.name) })
 }
@@ -3436,8 +3445,8 @@ func anyServiceOwned(set *policy.Set, granted []requestedSecret) bool {
 // does not cover, so a pod can fall off a list the tag never changed. A list naming people alone
 // is re-checked as well. For most sessions this answers what the version already decided, at the
 // cost of one policy evaluation per name. For a person's pod it can answer otherwise, because
-// BROKER_POD_OPERATORS decides whom such a pod acts for (personPodGrant). One predicate keeps the
-// gate's two callers from telling the sorts apart.
+// BROKER_POD_OPERATORS or its role namespace's roster group decides whom such a pod acts for
+// (personPodGrant). One predicate keeps the gate's two callers from telling the sorts apart.
 func anyListed(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.Secrets[g.name].Requesters != "" })
 }
@@ -3454,9 +3463,11 @@ func anyGroupOwned(set *policy.Set, granted []requestedSecret) bool {
 // personPodGrant reports whether enr is a person's pod: a pod enrollment that carries an
 // operator, which only a person's pod login makes. Each grant such a pod holds is re-checked on
 // every use, whatever the policy's version. The person the pod acts for rests on
-// BROKER_POD_OPERATORS (Machine.requester), which the policy's version does not cover. So when
-// the setting drops the pod's account, or maps it to another person, the next release or reuse
-// stops each grant the pod got only because it acted for that person.
+// BROKER_POD_OPERATORS, or, for a person's pod of a role namespace, on its namespace's roster
+// group (unmappedPersonPod, Machine.requester), neither of which the policy's version covers. So
+// when the setting drops the pod's account or maps it to another person, or the roster no longer
+// admits its person, the next release or reuse stops each grant the pod got only because it acted
+// for that person.
 func personPodGrant(enr enrollmentRow) bool {
 	return enr.Kind == "pod" && enr.Operator != nil
 }

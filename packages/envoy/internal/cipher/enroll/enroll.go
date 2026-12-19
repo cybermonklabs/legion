@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -91,6 +92,11 @@ var (
 	// launcher's enrolment of a pod it launches is another case and states a session name as
 	// before.
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
+	// ErrSessionReserved refuses an enrolment that states a session name opening
+	// oauthwire.PersonPodSessionPrefix: the broker gives such a name to a person's pod alone, named
+	// for that pod's UID (Create), so a caller that learned a pod's UID could otherwise bind the
+	// name first and refuse that pod's enrolment (exchange.PersonPodNamed). Nothing is written.
+	ErrSessionReserved = errors.New("a session name opening " + oauthwire.PersonPodSessionPrefix + " is the broker's name for a person's pod, which no enrolment states for itself")
 	// ErrPodNotLaunched refuses a pod enrollment under a token login that neither belongs to that
 	// pod nor launches the pods of the account its token proves: BROKER_SERVICES binds that
 	// account neither to the login's service nor to a service BROKER_SERVICE_ENROLLERS lists for
@@ -135,11 +141,6 @@ var (
 	// so none of their agents is released a secret; their login still trades for a token that
 	// names their projects, which is all their agents need. Nothing is written.
 	ErrRestrictedMember = errors.New("a restricted member's machine login enrolls no session, and the broker releases no secret to that person's agents")
-	// ErrRosterUnavailable refuses a signed call of a person's pod of a role namespace whose roster
-	// group has no read two hours old or newer (podperson.Persons.RosterFresh): such a read says
-	// nothing about the person, so the call is refused as unavailable, which the routes answer 503
-	// and a renewer tries again, and not as an enrollment that is not live, on which it stops.
-	ErrRosterUnavailable = errors.New("the roster group of this person's pod has no fresh read")
 	// ErrProjectsInvalid refuses a list of projects that is no credential's list
 	// (oauthwire.ValidProjects): more than 16 keys, a key that is no Dispatch project key, or one
 	// named twice.
@@ -656,7 +657,8 @@ func NewChainVerifier(st *store.Store, audience string, skew time.Duration) *rec
 // expiry (machine.Service.Refreshed), and a trade through LockCredential again. A missing,
 // expired, revoked, chain-broken, no-longer-listed or Dispatch-only credential all answer ("",
 // false, nil); only a genuine dependency failure is a non-nil error, matching Lookup's own
-// contract.
+// contract, and so is a person's pod's login whose roster group has no fresh read
+// (podperson.ErrRosterUnavailable), which says nothing about the person and is answered 503.
 func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string, bool, error) {
 	if _, err := uuid.Parse(lid); err != nil {
 		return "", false, nil
@@ -676,7 +678,16 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 	if !expiresAt.After(time.Now()) || dispatchScopes != nil {
 		return "", false, nil
 	}
+	// A wrong proof key must not cause roster reads or reveal their result. Verify compares the
+	// returned thumbprint and rejects it; direct callers carry no proof key and continue normally.
+	if !proof.MatchesPresentedKey(ctx, thumbprint) {
+		return thumbprint, true, nil
+	}
 	if subject != nil {
+		if err := s.personPodRoster(*subject, *service, loginOperator(operator), issuer); errors.Is(err, podperson.ErrRosterUnavailable) {
+			// Beside the pinned thumbprint, so proof.Verifier compares the proof's key first.
+			return thumbprint, false, err
+		}
 		if !s.tokenLoginListed(*subject, *service, issuer, operator) {
 			return "", false, nil
 		}
@@ -730,6 +741,19 @@ func (s *Service) tokenLoginListed(subject, service string, issuer, operator *st
 		return service == podperson.LoginService && s.ActingPerson(s.issuerName(issuer), service, subject, loginOperator(operator)) != ""
 	}
 	return login.Service == service && s.loginIssuerNamed(login.Issuers, issuer)
+}
+
+// personPodRoster is podperson.Persons.Admit for a token login or an enrollment of subject under
+// service, recording operator, from a token of the issuer whose URL issuer is, where it is a
+// person's pod's (service is podperson.LoginService), and nil for every other. Its
+// podperson.ErrRosterUnavailable, a roster group with no fresh read, says nothing about the person,
+// so the caller refuses with it, answered 503, which the pod sends again, rather than as a login or
+// an enrollment that is not live, which it would not.
+func (s *Service) personPodRoster(subject, service, operator string, issuer *string) error {
+	if service != podperson.LoginService {
+		return nil
+	}
+	return s.Persons.Admit(s.issuerName(issuer), subject, record.CanonicalLogin(operator))
 }
 
 // issuerName is the name, in BROKER_K8S_OIDC_ISSUER, of the issuer whose URL a token login's
@@ -843,9 +867,9 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // person's (requests.Machine.requester), as a pod's recorded service account makes it its
 // service's.
 // A credential revoked (RevokeCredential: by the person who approved a person's machine login, by
-// the person that BROKER_POD_OPERATORS maps a pod login's account to, or by anyone signed in for
-// a service's), even after the caller's launcher proof was verified, is
-// ErrUnauthenticated.
+// the person that BROKER_POD_OPERATORS maps a pod login's account to or whom a person's pod's
+// owner label named, or by anyone signed in for a service's), even after the caller's launcher
+// proof was verified, is ErrUnauthenticated.
 //
 // An enrollment that acts for a person — under a person's machine login or pod login — is made
 // only once Dispatch has said that person is no restricted member (checkMember): a restricted
@@ -891,10 +915,20 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if in.Claim != "" && (in.Kind != "pod" || !claimPattern.MatchString(in.Claim)) {
 		return Enrollment{}, ErrInvalidClaim
 	}
+	if in.SessionID != nil && exchange.PersonPodNamed(*in.SessionID) {
+		return Enrollment{}, ErrSessionReserved
+	}
 	if in.Operator != nil && (cred.Operator == nil || record.CanonicalLogin(*in.Operator) != *cred.Operator) {
 		return Enrollment{}, ErrOperatorMismatch
 	}
 	in.Operator = cred.Operator
+	if s.podPersonLogin(cred) {
+		// A roster group with no fresh read says nothing about the person: unavailable, which the
+		// pod sends again, and never the final mismatch authorized would answer for it.
+		if err := s.personPodRoster(*cred.Subject, *cred.Service, *cred.Operator, cred.Issuer); errors.Is(err, podperson.ErrRosterUnavailable) {
+			return Enrollment{}, err
+		}
+	}
 	if !s.authorized(cred, in.Kind, in.Operator) {
 		return Enrollment{}, ErrOperatorMismatch
 	}
@@ -925,8 +959,8 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 				return Enrollment{}, err
 			}
 			name := podperson.SessionName(claims.PodUID)
-			if !exchange.ValidSession(name) {
-				return Enrollment{}, fmt.Errorf("%w: a person's pod enrols under a session named for its UID, and the token's pod UID %q makes no session name (%s)", ErrPodIdentity, claims.PodUID, exchange.SessionRule)
+			if !exchange.ValidPersonPodSession(name) {
+				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)
 			}
 			in.SessionID, in.bound = &name, true
 		}
@@ -1222,8 +1256,9 @@ func (s *Service) bindSessionName(ctx context.Context, tx pgx.Tx, in Enrollment)
 //     of an account BROKER_POD_OPERATORS maps enrols its own pod under no session name
 //     (podUnderTokenLogin), so that pod carries nothing either. A person's pod of a role
 //     namespace is the one pod whose session the broker names (Create), and its grants follow its
-//     account bound to its pod's UID (exchange.BoundToPod), so they never reach a pod of another
-//     UID, of whichever person, though every person's pod of the namespace runs as one account.
+//     account bound to its pod's UID and to its person (exchange.BoundToPod), so they never reach
+//     a pod of another UID, nor the same pod relabelled for another person, though every person's
+//     pod of the namespace runs as one account.
 //   - A session under a credential that carries an operator — a person's own box, and that
 //     person's sign-in on a machine — belongs to that person (exchange.PersonPrincipal), so it
 //     follows them from one box to the next.
@@ -1242,7 +1277,7 @@ func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 		case cred.Subject == nil:
 			return nil
 		case in.bound:
-			return nullable(exchange.BoundToPod(s.Subjects.PodPrincipal(*in.Subject), in.RuntimeID))
+			return nullable(exchange.BoundToPod(s.Subjects.PodPrincipal(*in.Subject), in.RuntimeID, record.CanonicalLogin(loginOperator(cred.Operator))))
 		}
 		return nullable(exchange.LaunchedBy(s.Subjects.PodPrincipal(*in.Subject), s.Subjects.PodPrincipal(*cred.Subject)))
 	}
@@ -1290,9 +1325,10 @@ const claimOwnerPrefix = "claim:"
 //   - an enrollment under a credential that carries an operator — a person's own box, that
 //     person's sign-in on a machine, and a person's pod (PersonPodLogin) — is that person's
 //     (exchange.PersonPrincipal), whichever box or session it is. A person's pod has that owner
-//     only while BROKER_POD_OPERATORS maps its account to the person (requests.Machine.owner).
-//     After the setting drops the account, or maps it to another person, the pod's requests are
-//     its own enrollment's alone;
+//     only while it acts for the person (ActingPerson, through requests.Machine.owner):
+//     BROKER_POD_OPERATORS maps its account to them, or, for a person's pod of a role namespace,
+//     a read of its namespace's roster group two hours old or newer lists them. Once it acts for
+//     nobody, the pod's requests are its own enrollment's alone;
 //   - a pod its launcher states a claim for is that claim's under the account the launcher's own
 //     token login proved, claim:<login subject>/<claim>, so a claim token is one owner however
 //     many generations and pods it runs in, and the same token stated by another login is another
@@ -3258,10 +3294,11 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 //
 // Every signed call of an enrollment comes here, and reads no launcher credential again. So a
 // person's pod of a role namespace (an enrollment its pod's login under podperson.LoginService
-// made) is live here only while it still acts for its person (ActingPerson: that namespace's
-// roster group lists them in a fresh read). Once the roster drops the person, or goes stale, each
-// call of the pod is refused as an enrollment that is not live, its renewal among them, until the
-// roster lists them again.
+// made) is live here only while it still acts for its person (ActingPerson: a fresh read of that
+// namespace's roster group lists them). Once a fresh read drops the person, each call of the pod
+// is refused as an enrollment that is not live, its renewal among them, which is final. While the
+// group has no fresh read, each call is refused with podperson.ErrRosterUnavailable, answered 503,
+// which the pod sends again; once a fresh read lists the person, the same enrollment is live.
 func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", false, nil
@@ -3279,26 +3316,49 @@ func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
+	// Verify has checked the signature; compare its key before asking the roster. Return the
+	// pinned key so Verify gives a mismatched key ErrInvalid without reading membership.
+	if live && !proof.MatchesPresentedKey(ctx, thumbprint) {
+		return thumbprint, true, nil
+	}
 	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
 		issuerName := s.issuerName(issuer)
 		person := record.CanonicalLogin(*operator)
 		if s.ActingPerson(issuerName, podperson.LoginService, *subject, *operator) != person {
-			reason := s.Persons.Refusal(issuerName, *subject, person)
-			// A roster read that is not fresh says nothing about the person: refuse the call as
-			// unavailable, which the routes answer 503 and a renewer retries, rather than as an
-			// enrollment that is not live, on which it stops. Access stays refused meanwhile.
-			if !s.Persons.RosterFresh(issuerName, *subject) {
-				return "", false, fmt.Errorf("%w: %s", ErrRosterUnavailable, reason)
+			// Answered beside the enrolled thumbprint, so proof.Verifier compares the proof's key
+			// first and a caller holding only the enrollment id draws ErrInvalid instead.
+			refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject),
+				Reason: "the settings make its account no person's pod's"}
+			if err := s.personPodRoster(*subject, podperson.LoginService, person, issuer); err != nil {
+				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
 			}
-			// The pod's answer says only that its enrollment is not live, so the log says why: the
-			// roster group, the namespace and the person.
-			slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
-				"enrollment", id, "person", *operator, "namespace", podperson.Namespace(*subject), "reason", reason)
-			live = false
+			return thumbprint, false, refusal
 		}
 	}
 	return thumbprint, live, nil
 }
+
+// RosterRefusal is Lookup's refusal of a signed call of a person's pod of a role namespace that
+// acts for its person no more: Reason names the roster group, the namespace and the person
+// (podperson.Persons.Admit). Stale is a group with no read two hours old or newer, whose answer
+// says nothing about the person: it unwraps to podperson.ErrRosterUnavailable, answered 503 and
+// sent again. Otherwise a fresh read does not list the person: it unwraps to proof.ErrNotLive, an
+// enrollment that is not live, which is final. The API logs the second at WARN once the proof's
+// key has matched, since the pod's answer says only that its enrollment is not live.
+type RosterRefusal struct {
+	Enrollment, Person, Namespace, Reason string
+	Stale                                 bool
+}
+
+// Unwrap is podperson.ErrRosterUnavailable for a stale group and proof.ErrNotLive otherwise.
+func (r *RosterRefusal) Unwrap() error {
+	if r.Stale {
+		return podperson.ErrRosterUnavailable
+	}
+	return proof.ErrNotLive
+}
+
+func (r *RosterRefusal) Error() string { return r.Unwrap().Error() + ": " + r.Reason }
 
 // Get answers this enrollment's own metadata (kind, operator, slot, lease expiry) for
 // GET /v1/enrollments/self. Added in Task 11 for that read, following the same query pattern as

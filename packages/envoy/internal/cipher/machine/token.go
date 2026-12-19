@@ -65,10 +65,6 @@ type ServiceAccount struct {
 	// deployment removes the account's entry, or moves it to another person, or a pod's owner
 	// label changes, the change takes effect at the pod's next login.
 	Person string
-	// PersonPod is a person's pod of a role namespace (podperson.Persons.Rostered), which logs in as
-	// podperson.LoginService with no BROKER_SERVICE_LOGINS entry of its own, and only with a token
-	// bound to its pod.
-	PersonPod bool
 }
 
 // TokenCredential is what a token login issued: the launcher credential's id and its expiry.
@@ -174,7 +170,7 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 		}
 		return ServiceAccount{
 			AccountClaims: claims, Service: podperson.LoginService, Host: namespace + "/" + name,
-			Person: person, PersonPod: true,
+			Person: person,
 		}, nil
 	}
 	if !oidc.NamesIssuer(login.Issuers, claims.Issuer) {

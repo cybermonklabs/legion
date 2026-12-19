@@ -11,6 +11,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 )
 
 // brokerBearer is the token the broker's reader account holds, which the stand-in API server
@@ -80,6 +81,49 @@ func TestReviewTokenReadsAnUnauthenticatedToken(t *testing.T) {
 	review, err := server.ReviewToken(t.Context(), adaToken, []string{"agent-secrets"})
 	if err != nil || review.Authenticated {
 		t.Fatalf("ReviewToken(a deleted pod's token) = %+v, %v; want not authenticated and no error", review, err)
+	}
+}
+
+// TestReviewTokenNeedsAnAudienceItSent: a review that authenticated is read as one only where its
+// status.audiences holds an audience the review sent, since that is what shows the API server
+// checked the token against those audiences. A review answering another audience, an empty list
+// or no status.audiences at all is not authenticated, and is no error; one answering any audience
+// sent is.
+func TestReviewTokenNeedsAnAudienceItSent(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		audiences string
+		want      bool
+	}{
+		{"another audience", `,"audiences":["other"]`, false},
+		{"an empty list", `,"audiences":[]`, false},
+		{"no status.audiences", ``, false},
+		{"the second audience sent", `,"audiences":["broker-exchange"]`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server := apiServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":true,
+					"user":{"username":"` + session + `","extra":{"authentication.kubernetes.io/pod-name":["` + adaPodName + `"],
+					"authentication.kubernetes.io/pod-uid":["` + adaPodUID + `"]}}` + row.audiences + `}}`))
+			})
+			review, err := server.ReviewToken(t.Context(), adaToken, []string{"agent-secrets", "broker-exchange"})
+			if err != nil || review.Authenticated != row.want {
+				t.Fatalf("ReviewToken(an answer with %s) = %+v, %v; want authenticated %v and no error", row.name, review, err, row.want)
+			}
+		})
+	}
+}
+
+// TestReviewTokenAuthenticatesAtTheStandIn: the stand-in cluster's API server (podpersontest's
+// Serve), which a broker process under test reads, answers a review of a token it accepts as the
+// API server does, with an audience the review sent, so the review authenticates.
+func TestReviewTokenAuthenticatesAtTheStandIn(t *testing.T) {
+	cluster := podpersontest.New()
+	cluster.AddPod(adaToken, session, "engineering", adaPodName, adaPodUID, podpersontest.Owned("ada"), "agent-secrets")
+	server := &podperson.APIServer{URL: cluster.Serve(t, brokerBearer), HTTP: http.DefaultClient, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerBearer})}
+	review, err := server.ReviewToken(t.Context(), adaToken, []string{"agent-secrets", "broker-exchange"})
+	if want := (podperson.Review{Authenticated: true, Username: session, PodName: adaPodName, PodUID: adaPodUID}); err != nil || review != want {
+		t.Fatalf("ReviewToken(at the stand-in) = %+v, %v; want %+v", review, err, want)
 	}
 }
 

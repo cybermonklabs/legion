@@ -58,9 +58,14 @@ var (
 	ErrPodGone = errors.New("the cluster does not accept this token for a live pod")
 	// ErrPodUnowned refuses a pod whose owner label names no person of the deployment's domain.
 	ErrPodUnowned = errors.New("the pod's " + OwnerLabel + " label names no person")
-	// ErrNotEntitled refuses a pod's owner whom the roster group of the pod's namespace does not
-	// list in a read two hours old or newer.
+	// ErrNotEntitled refuses a pod's owner whom a read of the roster group of the pod's namespace,
+	// two hours old or newer, does not list. It is final: the read answered about the person.
 	ErrNotEntitled = errors.New("the pod's owner is not a member of its namespace's roster group now")
+	// ErrRosterUnavailable refuses a person's pod whose namespace's roster group has no read two
+	// hours old or newer: such a group admits nobody (R14), and its answer says nothing about the
+	// person, so the broker answers 503 wherever it surfaces (the login, the enrolment, the
+	// renewal, each signed call and the airlock), and the pod asks again rather than stopping.
+	ErrRosterUnavailable = errors.New("the roster group of the pod's namespace has no fresh read")
 	// ErrClusterUnavailable is a decision the cluster's API server did not answer: the broker
 	// asks again at the pod's next call.
 	ErrClusterUnavailable = errors.New("the person pods' cluster could not be asked")
@@ -95,9 +100,9 @@ type Cluster interface {
 // audience the broker takes a pod's token for, which each TokenReview names; Cluster that
 // cluster's API server; Groups the broker's group reader. Named is each account a setting of the
 // broker names, BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES, with why: an
-// account a setting names is that setting's, never a person's pod's, at every decision
-// (Rostered), the token login, the enrolment and the token exchange alike. cmd/cipherd builds it
-// from the settings (newPersons). A nil Persons rosters nobody.
+// account a setting names is that setting's, never a person's pod's, at every decision that asks
+// Rostered, on every path that lets such a pod in by its token. cmd/cipherd builds it from the
+// settings (newPersons). A nil Persons rosters nobody.
 type Persons struct {
 	Issuer    string
 	Rosters   map[string]string
@@ -158,49 +163,33 @@ func (p *Persons) NotRostered(issuer, subject string) string {
 	return ""
 }
 
-// Admits reports whether person acts for themself as a pod of subject's now: subject is Rostered,
-// and the last good read of its namespace's roster group lists person and is two hours old or
-// newer (record.GroupAdmits); the reader reads nested members too. The login, the enrolment and
-// each renewal ask the cluster and the roster (PersonOfPod); every other decision that lets a
-// person's pod act asks this alone, since a pod's signed calls prove its enrollment key and never
-// its token.
-func (p *Persons) Admits(issuer, subject, person string) bool {
-	if !p.Rostered(issuer, subject) {
-		return false
-	}
-	return record.GroupAdmits(p.Groups, record.GroupPrefix+p.Rosters[Namespace(subject)], person)
-}
-
-// RosterFresh reports whether the roster group of subject's namespace has a read two hours old or
-// newer (record.GroupStanding), so its answer about a person is one: a group that does not list
-// the person in a fresh read refuses them, while a group with no fresh read answers nothing about
-// anyone. It is true for an account that is no person's pod's, which no roster decides.
-func (p *Persons) RosterFresh(issuer, subject string) bool {
-	if !p.Rostered(issuer, subject) {
-		return true
-	}
-	_, _, fresh, _ := record.GroupStanding(p.Groups, record.GroupPrefix+p.Rosters[Namespace(subject)], "")
-	return fresh
-}
-
-// Refusal is why the roster refuses person as a pod of subject's now, naming the roster group,
-// the namespace and the person: the group has no read two hours old or newer, or it does not list
-// the person, or subject is no person's pod's (NotRostered). It is "" where Admits admits the
-// person. A decision that turns a person's pod away by the roster logs it, since the pod's answer
-// says only that its enrollment is not live.
-func (p *Persons) Refusal(issuer, subject, person string) string {
+// Admit is the roster's one answer about person acting as a pod of subject's now: nil while
+// subject is Rostered and a read of its namespace's roster group two hours old or newer lists
+// person (record.GroupStanding; the reader reads nested members too). Otherwise it is
+// ErrNotRostered (subject is no person's pod's), ErrRosterUnavailable (the group has no fresh read,
+// so it admits nobody and says nothing about the person), or ErrNotEntitled (a fresh read does not
+// list the person, which is final), each with the reason, naming the group, the namespace and the
+// person. The login, the enrolment and each renewal ask it through PersonOfPod; every signed call,
+// request decision and airlock connection of an enrolled pod asks it directly, since a pod's
+// signed calls prove its enrollment key and never its token.
+func (p *Persons) Admit(issuer, subject, person string) error {
 	if reason := p.NotRostered(issuer, subject); reason != "" {
-		return reason
+		return fmt.Errorf("%w: %s: %s", ErrNotRostered, subject, reason)
 	}
 	namespace := Namespace(subject)
 	group := p.Rosters[namespace]
 	switch _, listed, fresh, _ := record.GroupStanding(p.Groups, record.GroupPrefix+group, person); {
 	case !fresh:
-		return fmt.Sprintf("the roster group %s of the namespace %q has no fresh read, so it admits nobody, %s among them", group, namespace, person)
+		return fmt.Errorf("%w: the roster group %s of the namespace %q has no read two hours old or newer, so it admits nobody now, %s among them", ErrRosterUnavailable, group, namespace, person)
 	case !listed:
-		return fmt.Sprintf("the roster group %s of the namespace %q does not list %s", group, namespace, person)
+		return fmt.Errorf("%w: the roster group %s of the namespace %q does not list %s", ErrNotEntitled, group, namespace, person)
 	}
-	return ""
+	return nil
+}
+
+// Admits reports whether Admit admits person as a pod of subject's now.
+func (p *Persons) Admits(issuer, subject, person string) bool {
+	return p.Admit(issuer, subject, person) == nil
 }
 
 // SessionName is the session name the broker gives the enrollment of a person's pod: pod/<UID>,
@@ -211,7 +200,7 @@ func (p *Persons) Refusal(issuer, subject, person string) string {
 // A replacement pod has a new UID and so is a new session; the same pod enrolling again names the
 // same session.
 func SessionName(podUID string) string {
-	return "pod/" + podUID
+	return oauthwire.PersonPodSessionPrefix + podUID
 }
 
 // PersonOfPod answers the person the pod token proves acts for, in record.CanonicalLogin's form:
@@ -219,11 +208,12 @@ func SessionName(podUID string) string {
 // Rostered (ErrNotRostered) and the token bound to a pod (ErrNotBoundToPod). The cluster must
 // accept the token now as that account's, bound to that pod (ErrPodGone), and hold that pod, of
 // that UID (ErrPodGone). The pod's owner label, joined to Domain, must name a person
-// (ErrPodUnowned), whom the roster group of the pod's namespace lists now (ErrNotEntitled). A
-// cluster that does not answer is ErrClusterUnavailable. No refusal quotes the token.
+// (ErrPodUnowned), whom the roster of the pod's namespace admits now (Admit: ErrNotEntitled, or
+// ErrRosterUnavailable for a group with no fresh read). A cluster that does not answer is
+// ErrClusterUnavailable. No refusal quotes the token.
 //
-// The token login, each enrollment and each renewal of a person's pod ask it, and so does the
-// token exchange of such a pod, so every path keys on one decision.
+// The token login, each enrollment and each renewal of a person's pod ask it, so every path that
+// lets such a pod in by its token keys on one decision.
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
@@ -257,11 +247,8 @@ func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.Po
 	if err != nil {
 		return "", err
 	}
-	group := p.Rosters[namespace]
-	if _, listed, fresh, _ := record.GroupStanding(p.Groups, record.GroupPrefix+group, person); !fresh {
-		return "", fmt.Errorf("%w: the roster group %s of the namespace %s has no fresh read, so it admits nobody", ErrNotEntitled, group, namespace)
-	} else if !listed {
-		return "", fmt.Errorf("%w: the roster group %s of the namespace %s does not list %s, the owner of the pod %s/%s", ErrNotEntitled, group, namespace, person, namespace, review.PodName)
+	if err := p.Admit(pod.Issuer, pod.Subject, person); err != nil {
+		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
 	return person, nil
 }
@@ -288,13 +275,11 @@ func unavailable(err error) error {
 	return fmt.Errorf("%w: %w", ErrClusterUnavailable, err)
 }
 
-// RosterGroups answers every roster group, each once and sorted: the groups the broker's group
-// reader must read beside the policy's own (policy.Loader.Rosters).
-func (p *Persons) RosterGroups() []string {
-	if p == nil {
-		return nil
-	}
-	return slices.Compact(slices.Sorted(maps.Values(p.Rosters)))
+// RosterGroups answers every group of rosters (ParseRosters' namespace-to-group map), each once and
+// sorted: the groups the broker's group reader must read beside the policy's own
+// (policy.Loader.Rosters).
+func RosterGroups(rosters map[string]string) []string {
+	return slices.Compact(slices.Sorted(maps.Values(rosters)))
 }
 
 // rosterForm is the entry form every refusal of a roster entry quotes.

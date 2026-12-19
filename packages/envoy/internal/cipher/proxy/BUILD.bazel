@@ -35,6 +35,7 @@ go_library(
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/proxyrules",

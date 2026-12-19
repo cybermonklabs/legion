@@ -43,7 +43,7 @@ func podPersonFixture(t *testing.T) (*Service, *podpersontest.Cluster, *groupste
 	svc.Enroll.Issuers = []oidc.NamedIssuer{{Name: podOtherIssuer, URL: "https://b.issuer.example"}, {Name: podIssuer, URL: "https://a.issuer.example"}}
 	svc.Enroll.ServiceLogins, svc.Enroll.ServicesByAccount, svc.Enroll.PodOperators = nil, nil, nil
 	cluster := podpersontest.New()
-	cluster.AddPod(podToken(podAccount), podAccount, "engineering", podName, podUID, podpersontest.Owned("ada"))
+	cluster.AddPod(podToken(podAccount), podAccount, "engineering", podName, podUID, podpersontest.Owned("ada"), testAudience)
 	directory := groupstest.New()
 	directory.Set("engineering@example.com", adaPerson)
 	directory.Set("research@example.com", "grace@example.com")
@@ -107,8 +107,8 @@ func TestAPersonsPodTokenLogsInAsItsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyServiceToken(ada's pod) = %v, want it ada's", err)
 	}
-	if verified.Person != adaPerson || verified.Service != podperson.LoginService || !verified.PersonPod {
-		t.Fatalf("VerifyServiceToken(ada's pod) = person %q, service %q, person's pod %v; want %s under %s", verified.Person, verified.Service, verified.PersonPod, adaPerson, podperson.LoginService)
+	if verified.Person != adaPerson || verified.Service != podperson.LoginService {
+		t.Fatalf("VerifyServiceToken(ada's pod) = person %q, service %q; want %s under %s", verified.Person, verified.Service, adaPerson, podperson.LoginService)
 	}
 	if reviews, reads := cluster.Calls(); reviews != 1 || reads != 1 {
 		t.Fatalf("the login made %d TokenReviews and %d pod reads, want one of each", reviews, reads)
@@ -160,7 +160,7 @@ func TestAPersonsPodTokenIsRefused(t *testing.T) {
 		}, podperson.ErrNotEntitled, ""},
 		{"an owner whose roster has no fresh read", podIssuer, podAccount, podUID, func(_ *podpersontest.Cluster, g *groupstest.Directory) {
 			g.MarkStale("engineering@example.com")
-		}, podperson.ErrNotEntitled, ""},
+		}, podperson.ErrRosterUnavailable, ""},
 		{"a cluster that does not answer", podIssuer, podAccount, podUID, func(c *podpersontest.Cluster, _ *groupstest.Directory) {
 			c.Down(errors.New("connection refused"))
 		}, podperson.ErrClusterUnavailable, ""},
@@ -212,8 +212,8 @@ func TestAnAccountASettingNamesIsNoPersonsPodAtLogin(t *testing.T) {
 			row.set(svc.Enroll)
 			svc.Enroll.Persons.Named = map[string]string{podAccount: row.why}
 			verified, err := podTokenVerified(t, svc, podIssuer, podAccount, podUID)
-			if !errors.Is(err, row.want) || verified.Service != row.service || verified.PersonPod {
-				t.Fatalf("VerifyServiceToken(%s, which %s names) = service %q, person's pod %v, %v; want service %q and %v", podAccount, row.name, verified.Service, verified.PersonPod, err, row.service, row.want)
+			if !errors.Is(err, row.want) || verified.Service != row.service || verified.Person == adaPerson {
+				t.Fatalf("VerifyServiceToken(%s, which %s names) = service %q, person %q, %v; want service %q, no pod owner, and %v", podAccount, row.name, verified.Service, verified.Person, err, row.service, row.want)
 			}
 			if row.want != nil && !strings.Contains(err.Error(), row.why) {
 				t.Errorf("VerifyServiceToken(%s, which %s names) = %q, want it to say %q", podAccount, row.name, err, row.why)

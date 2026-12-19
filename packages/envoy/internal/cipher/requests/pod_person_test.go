@@ -99,6 +99,16 @@ func TestAPersonsPodIsItsPersonsAtEveryRead(t *testing.T) {
 			if owner, _, _, err := m.OwnerAndState(ctx, req.ID); err != nil || owner != want {
 				t.Fatalf("OwnerAndState(the pod's request) = %q, %v; want %q", owner, err, want)
 			}
+			// A box session of the same person reads the pod's request: GET /v1/requests/{id} and
+			// Cancel ask HideRequestFromSession first for a session that does not hold the request,
+			// which reads the box's own credential columns.
+			box, _ := newEnrollment(t, m.Store, "session", "box-"+uuid.NewString(), new(pod.of.person), nil)
+			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set owner=$2 where id=$1`, box, want); err != nil {
+				t.Fatalf("record owner %s on %s's box: %v", want, pod.of.person, err)
+			}
+			if err := m.HideRequestFromSession(ctx, req.ID, box); err != nil {
+				t.Fatalf("HideRequestFromSession(the pod's request, %s's box) = %v; want nil: the box reads its person's pod's request", pod.of.person, err)
+			}
 			if !listsGrant(t, m, pod.of.person, *req.GrantID) {
 				t.Fatalf("GrantsForApprover(%s) does not list grant %s of their own pod", pod.of.person, *req.GrantID)
 			}
@@ -116,10 +126,11 @@ func TestAPersonsPodIsItsPersonsAtEveryRead(t *testing.T) {
 // TestTheAirlockCarriesNoGrantOfAPersonsPodTheRosterRefuses: the airlock proxy reads a grant's
 // enrollment again at each connection, and a person's pod's grants are carried only while the
 // pod acts for its person. A pod of engineering's account, enrolled for fixtureOperator, holds a
-// grant the proxy carries; once engineering's roster drops fixtureOperator, a connection on the
-// grant's placeholder and the read of the enrollment's grants are both refused, ErrGrantNotLive
-// for a pod that acts for nobody, and the grant is left live, so it is carried again once the
-// roster lists the person again (a stale read recovers).
+// grant the proxy carries; once a fresh read of engineering's roster drops fixtureOperator, a
+// connection on the grant's placeholder and the read of the enrollment's grants are both refused,
+// ErrGrantNotLive for a pod that acts for nobody. While the roster's read is stale, both are
+// refused podperson.ErrRosterUnavailable, which the proxy answers 503, and never ErrGrantNotLive.
+// The grant is left live throughout, so it is carried again once a fresh read lists the person.
 func TestTheAirlockCarriesNoGrantOfAPersonsPodTheRosterRefuses(t *testing.T) {
 	t.Parallel()
 	const roster = "engineering@example.com"
@@ -168,6 +179,17 @@ func TestTheAirlockCarriesNoGrantOfAPersonsPodTheRosterRefuses(t *testing.T) {
 	directory.Set(roster, fixtureOperator)
 	if !carried() {
 		t.Fatal("the airlock refused the grant once engineering's roster listed its person again; want it carried")
+	}
+	directory.MarkStale(roster)
+	conn, err := m.AirlockConnection(ctx, placeholder)
+	grants, listErr := m.ProxyGrantsOfEnrollment(ctx, enr, "", []string{"AWS_KEY"})
+	if !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) ||
+		!errors.Is(listErr, podperson.ErrRosterUnavailable) || errors.Is(listErr, ErrGrantNotLive) || len(grants) != 0 {
+		t.Fatalf("with the roster stale: AirlockConnection = %+v, %v; ProxyGrantsOfEnrollment = %v, %v; want both podperson.ErrRosterUnavailable and not ErrGrantNotLive", conn, err, grantIDs(grants), listErr)
+	}
+	directory.Set(roster, fixtureOperator)
+	if !carried() {
+		t.Fatal("the airlock refused the grant once a fresh read listed its person again; want it carried")
 	}
 }
 
@@ -218,6 +240,13 @@ func TestAPersonsPodActsForItsOwnerOnlyWhileTheRosterListsThem(t *testing.T) {
 	directory.MarkStale(roster)
 	if got := actsFor(owned); got != "" {
 		t.Fatalf("%s's pod, the roster's read stale, acts for %q, want no person", fixtureOperator, got)
+	}
+	row, err := m.enrollment(t.Context(), owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.requester(t.Context(), m.Store.Pool, row, projectFacts{}); !errors.Is(err, podperson.ErrRosterUnavailable) {
+		t.Fatalf("requester(the role pod, roster stale) = %v; want ErrRosterUnavailable, not a decision for an unmapped pod", err)
 	}
 	directory.Set(roster, fixtureOperator)
 	if got := actsFor(owned); got != fixtureOperator {

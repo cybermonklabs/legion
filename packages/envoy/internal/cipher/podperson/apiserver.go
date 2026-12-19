@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"golang.org/x/oauth2"
@@ -42,7 +43,14 @@ type APIServer struct {
 	Source oauth2.TokenSource
 }
 
-// ReviewToken creates a TokenReview of token for audiences and answers what it says.
+// ReviewToken creates a TokenReview of token for audiences and answers what it says. The review is
+// authenticated only where its status.audiences holds one of audiences, the check the TokenReview
+// API asks of a client that sets spec.audiences: an authenticated review with no status.audiences
+// says only that the token is valid for the API server's own audience, as a server without
+// audience support answers. Such a review, and one naming only other audiences, is read as not
+// authenticated, so PersonOfPod refuses the pod as gone. Failing closed costs a supported cluster
+// nothing: kube-apiserver 1.36, asked with spec.audiences, answers an authenticated review with
+// the token's audiences among those asked in status.audiences, and refuses a token of none of them.
 func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []string) (Review, error) {
 	body, err := json.Marshal(map[string]any{
 		"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview",
@@ -54,7 +62,8 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 	var answer struct {
 		Kind   string `json:"kind"`
 		Status struct {
-			Authenticated bool `json:"authenticated"`
+			Authenticated bool     `json:"authenticated"`
+			Audiences     []string `json:"audiences"`
 			User          struct {
 				Username string              `json:"username"`
 				Extra    map[string][]string `json:"extra"`
@@ -73,8 +82,9 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 		}
 		return ""
 	}
+	forAudiences := slices.ContainsFunc(answer.Status.Audiences, func(audience string) bool { return slices.Contains(audiences, audience) })
 	return Review{
-		Authenticated: answer.Status.Authenticated, Username: answer.Status.User.Username,
+		Authenticated: answer.Status.Authenticated && forAudiences, Username: answer.Status.User.Username,
 		PodName: first(extraPodName), PodUID: first(extraPodUID),
 	}, nil
 }

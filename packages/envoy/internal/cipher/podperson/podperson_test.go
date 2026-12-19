@@ -174,7 +174,7 @@ func TestPersonOfPodRefuses(t *testing.T) {
 		}, podperson.ErrNotEntitled, "grace@example.com"},
 		{"an owner whose roster group has no fresh read", func(r rig, _ *identity.PodClaims) {
 			r.groups.MarkStale(engineering)
-		}, podperson.ErrNotEntitled, "no fresh read"},
+		}, podperson.ErrRosterUnavailable, "no read two hours old or newer"},
 		{"a cluster that does not answer", func(r rig, _ *identity.PodClaims) {
 			r.cluster.down = errors.New("dial tcp: connection refused")
 		}, podperson.ErrClusterUnavailable, "connection refused"},
@@ -284,26 +284,38 @@ func TestNotRosteredSaysWhichRuleTheAccountFails(t *testing.T) {
 	}
 }
 
-// TestRefusalSaysWhyTheRosterRefusesThePerson: the reason the roster refuses a person's pod names
-// the group, the namespace and the person, and tells a stale group from a group that does not list
-// the person; a person the roster admits has no reason.
-func TestRefusalSaysWhyTheRosterRefusesThePerson(t *testing.T) {
+// TestAdmitAnswersOnceWithItsReason: Admit is the one answer of the roster about a person's pod: nil
+// for a person a fresh read lists; ErrNotEntitled, final, for one a fresh read does not list;
+// ErrRosterUnavailable for a group with no fresh read, whoever the person; ErrNotRostered for an
+// account that is no person's pod's. Each refusal names the group, the namespace and the person,
+// or the rule the account fails.
+func TestAdmitAnswersOnceWithItsReason(t *testing.T) {
 	r := newRig()
-	if got := r.persons.Refusal(cluster, session, "ada@example.com"); got != "" {
-		t.Fatalf("Refusal(engineering, ada, listed) = %q, want no reason", got)
+	if err := r.persons.Admit(cluster, session, "ada@example.com"); err != nil {
+		t.Fatalf("Admit(engineering, ada, listed) = %v, want nil", err)
 	}
-	got := r.persons.Refusal(cluster, session, "grace@example.com")
-	for _, want := range []string{engineering, `"engineering"`, "grace@example.com", "does not list"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("Refusal(engineering, grace, not listed) = %q, want it to say %s", got, want)
+	check := func(name string, err, want error, says ...string) {
+		t.Helper()
+		if !errors.Is(err, want) {
+			t.Fatalf("Admit(%s) = %v, want %v", name, err, want)
+		}
+		for _, word := range says {
+			if !strings.Contains(err.Error(), word) {
+				t.Errorf("Admit(%s) = %q, want it to say %s", name, err, word)
+			}
 		}
 	}
+	notListed := r.persons.Admit(cluster, session, "grace@example.com")
+	check("engineering, grace, not listed", notListed, podperson.ErrNotEntitled, engineering, `"engineering"`, "grace@example.com", "does not list")
+	if errors.Is(notListed, podperson.ErrRosterUnavailable) {
+		t.Errorf("Admit(engineering, grace, not listed) = %v; a fresh read's refusal is no ErrRosterUnavailable", notListed)
+	}
+	check("legion's agent-session", r.persons.Admit(cluster, "system:serviceaccount:legion:agent-session", "ada@example.com"), podperson.ErrNotRostered, `"legion"`)
 	r.groups.MarkStale(engineering)
-	got = r.persons.Refusal(cluster, session, "ada@example.com")
-	for _, want := range []string{engineering, `"engineering"`, "ada@example.com", "no fresh read"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("Refusal(engineering, ada, stale) = %q, want it to say %s", got, want)
-		}
+	stale := r.persons.Admit(cluster, session, "ada@example.com")
+	check("engineering, ada, stale", stale, podperson.ErrRosterUnavailable, engineering, `"engineering"`, "ada@example.com")
+	if errors.Is(stale, podperson.ErrNotEntitled) {
+		t.Errorf("Admit(engineering, ada, stale) = %v; a stale read's refusal is no ErrNotEntitled", stale)
 	}
 }
 
@@ -343,9 +355,9 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 
 // TestRosterGroupsIsEachGroupOnce: the groups the reader must read beside the policy's.
 func TestRosterGroupsIsEachGroupOnce(t *testing.T) {
-	p := &podperson.Persons{Rosters: map[string]string{"engineering": engineering, "research": research, "platform": engineering}}
-	if got, want := p.RosterGroups(), []string{engineering, research}; !slices.Equal(got, want) {
-		t.Fatalf("RosterGroups() = %v, want %v", got, want)
+	rosters := map[string]string{"engineering": engineering, "research": research, "platform": engineering}
+	if got, want := podperson.RosterGroups(rosters), []string{engineering, research}; !slices.Equal(got, want) {
+		t.Fatalf("RosterGroups(%v) = %v, want %v", rosters, got, want)
 	}
 }
 

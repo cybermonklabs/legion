@@ -1872,7 +1872,8 @@ func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader
 
 // settingsNamed is each account BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES
 // names, with why (podperson.Persons.Named): an account a setting names is that setting's, never a
-// person's pod's, at the token login, the enrolment and the token exchange alike. An account two
+// person's pod's, at every decision that asks Rostered (the token login, the enrolment, a renewal
+// and each signed call), whatever namespace the account is in. An account two
 // settings name gives the first of them, in that order.
 func settingsNamed(cfg config.Config) map[string]string {
 	named := map[string]string{}
@@ -1901,7 +1902,7 @@ func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles pol
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
 	// secret, whose tokens a profile alone scopes.
 	return policy.Loader{Store: secretStore, Prefix: cfg.Secrets.Prefix(), Services: serviceNames(cfg), ServiceAccounts: cfg.ServiceAccountSecrets, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: (&podperson.Persons{Rosters: cfg.PersonRosters}).RosterGroups(),
+		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
 		UppercaseNamesOff: cfg.UppercaseNamesOff, CheckValue: githubApp.CheckValue}
 }
 

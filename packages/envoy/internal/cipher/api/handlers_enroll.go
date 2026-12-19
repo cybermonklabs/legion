@@ -145,6 +145,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrInvalidClaim):
 		writeError(w, http.StatusBadRequest, "INVALID_CLAIM", err.Error())
 		return
+	case errors.Is(err, enroll.ErrSessionReserved):
+		writeError(w, http.StatusBadRequest, "SESSION_RESERVED", err.Error())
+		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
 		return

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // AirlockRules is the airlock's rules as the live policy holds them (policy.Set.ProxyRules): the
@@ -738,6 +739,9 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	if restricted {
 		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
 	}
+	if m.rolePodRosterStale(enr) {
+		return AirlockConnection{}, rolePodRosterUnavailable()
+	}
 	if m.rolePodActsForNobody(enr) {
 		return AirlockConnection{}, personPodActsForNobody()
 	}
@@ -884,6 +888,9 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		}
 		return nil, restrictedMember()
 	}
+	if m.rolePodRosterStale(enr) {
+		return nil, rolePodRosterUnavailable()
+	}
 	if m.rolePodActsForNobody(enr) {
 		return nil, personPodActsForNobody()
 	}
@@ -916,6 +923,26 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 // release paths keep them.
 func (m *Machine) rolePodActsForNobody(enr enrollmentRow) bool {
 	return deref(enr.Service) == podperson.LoginService && m.unmappedPersonPod(enr)
+}
+
+// rolePodRosterStale reports whether enr is a person's pod of a role namespace whose roster group
+// has no read two hours old or newer (podperson.Persons.Admit's ErrRosterUnavailable). Such a
+// group admits nobody, so the airlock carries none of the pod's grants, but its answer says nothing
+// about the person, so the refusal is unavailable (rolePodRosterUnavailable), not a grant that is
+// not live, and the grant stays as it is for the read that recovers.
+func (m *Machine) rolePodRosterStale(enr enrollmentRow) bool {
+	if deref(enr.Service) != podperson.LoginService || !personPodGrant(enr) || enr.Subject == nil || m.Persons == nil {
+		return false
+	}
+	issuer, _ := oidc.IssuerName(m.Issuers, enr.Issuer)
+	return errors.Is(m.Persons.Persons.Admit(issuer, *enr.Subject, record.CanonicalLogin(*enr.Operator)), podperson.ErrRosterUnavailable)
+}
+
+// rolePodRosterUnavailable is the airlock's refusal of a grant held by a person's pod whose roster
+// group has no fresh read (rolePodRosterStale): podperson.ErrRosterUnavailable, which the proxy
+// answers 503, naming nothing of the person.
+func rolePodRosterUnavailable() error {
+	return fmt.Errorf("%w: this grant's session is a person's pod whose roster group has no read two hours old or newer", podperson.ErrRosterUnavailable)
 }
 
 // ProxyPlaceholderGrant is the grant the broker minted the placeholder presented for, and "" when

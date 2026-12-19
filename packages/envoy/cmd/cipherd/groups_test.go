@@ -12,6 +12,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -173,5 +174,42 @@ func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
 	check("after a full reload")
 	if newPersons(config.Config{}, iam.URL, own, reader) != nil {
 		t.Error("newPersons with no roster is not nil, want no person pods' decision")
+	}
+}
+
+// TestAnAccountASettingNamesIsNoPersonsPodAsMainWiresIt: newPersons, as main builds it, holds each
+// account BROKER_SERVICES, BROKER_SERVICE_LOGINS or BROKER_POD_OPERATORS names apart: a role
+// namespace's agent-session that one of them names is no person's pod's, and the reason names the
+// setting. The control: with no setting naming it, the same account is a person's pod's.
+func TestAnAccountASettingNamesIsNoPersonsPodAsMainWiresIt(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:engineering:agent-session"
+	base := config.Config{
+		PersonRosters: map[string]string{"engineering": wiredRoster}, PersonPodIssuer: "central", PersonPodAPI: "https://central.cluster.example",
+		PersonPodAccount: "pod-reader@example-project.iam.gserviceaccount.com", PersonDomain: "example.com",
+	}
+	own := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer})
+	if persons := newPersons(base, "", own, nil); !persons.Rostered("central", account) {
+		t.Fatalf("Rostered(%s) with no setting naming it = false, want true: %s", account, persons.NotRostered("central", account))
+	}
+	for _, row := range []struct {
+		setting string
+		set     func(c *config.Config)
+	}{
+		{"BROKER_SERVICES", func(c *config.Config) { c.ServicesByAccount = map[string]string{account: "legion-daemon"} }},
+		{"BROKER_SERVICE_LOGINS", func(c *config.Config) {
+			c.ServiceLogins = map[string]enroll.ServiceLogin{account: {Service: "legion-daemon", Issuers: []string{"central"}}}
+		}},
+		{"BROKER_POD_OPERATORS", func(c *config.Config) { c.PodOperators = map[string]string{account: "ada@example.com"} }},
+	} {
+		cfg := base
+		row.set(&cfg)
+		persons := newPersons(cfg, "", own, nil)
+		if persons.Rostered("central", account) {
+			t.Errorf("Rostered(%s) with %s naming it = true, want false", account, row.setting)
+		}
+		if reason := persons.NotRostered("central", account); !strings.Contains(reason, row.setting) {
+			t.Errorf("NotRostered(%s) with %s naming it = %q, want it to name %s", account, row.setting, reason, row.setting)
+		}
 	}
 }

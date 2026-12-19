@@ -945,19 +945,25 @@ type Config struct {
 	// with the Google group whose members are that role's people, whitespace-separated
 	// <namespace>=<group address> entries (podperson.ParseRosters), such as
 	// engineering=engineering@example.com research=research@example.com. A pod of such a namespace,
-	// running as an account no other setting names, logs in with `agent-secrets enroll --pod` and
-	// no --service, under the login service podperson.LoginService, person, which no other setting
-	// may name, and acts for the person its pod's owner label (podperson.OwnerLabel) names in
-	// BROKER_PERSON_DOMAIN, as an account BROKER_POD_OPERATORS maps does: the broker serves the
-	// person's own agent-tier secrets to the pod with no approval, and a request for one of the
-	// person's human-tier secrets waits for the person. The broker asks the cluster
-	// (BROKER_PERSON_POD_API) at the pod's login, its enrolment and each renewal whether it accepts
-	// the pod's token now and whom the pod's label names, and admits the person only while the
-	// group of the pod's namespace lists them in a read two hours old or newer, at every decision.
-	// The pod's session is named for its UID, pod/<UID>, and its grants are bound to that UID.
-	// Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API, BROKER_PERSON_POD_ACCOUNT,
-	// BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the namespace trial. Unset,
-	// no pod acts for a person but by BROKER_POD_OPERATORS.
+	// running as its podperson.SessionAccount, agent-session, which no BROKER_POD_OPERATORS,
+	// BROKER_SERVICE_LOGINS or BROKER_SERVICES entry names, logs in with
+	// `agent-secrets enroll --pod` and no --service, under the login service
+	// podperson.LoginService, person, which no other setting may name, and acts for the person its
+	// pod's owner label (podperson.OwnerLabel) names in BROKER_PERSON_DOMAIN, as an account
+	// BROKER_POD_OPERATORS maps does: the broker serves the person's own agent-tier secrets to the
+	// pod with no approval, and a request for one of the person's human-tier secrets waits for the
+	// person. The broker asks the cluster (BROKER_PERSON_POD_API) at the pod's login, its enrolment
+	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
+	// admits the person only while the group of the pod's namespace lists them in a read two hours
+	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
+	// grants are bound to that UID. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
+	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
+	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
+	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
+	// BROKER_POD_REGISTRARS, BROKER_SESSION_ACCOUNT_PAIRS or BROKER_SESSION_HANDOVERS entry that
+	// names a roster namespace's agent-session account, since every member of that role can run a
+	// pod as it (personPodAccountRefusal). Unset, no pod acts for a person but by
+	// BROKER_POD_OPERATORS.
 	PersonRosters map[string]string
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
@@ -2161,7 +2167,9 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 // TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole, or as giving none. A setting read
 // under a condition those configurations do not set, or read other than through getenv, is outside
 // the test: the PG* variables pgconn.ParseConfig reads in databaseIAM are the one today. For such a
-// setting the class is a convention rather than a rule.
+// setting the class is a convention rather than a rule. personPodAccountRefusal keeps the account
+// every person's pod of a role namespace runs as out of the same class, but for the settings that
+// make an account their own.
 //
 // It refuses a mapped account that BROKER_SERVICE_LOGINS does not name, because a mapped account
 // logs in with its own token. It refuses a mapped account whose login service a BROKER_SERVICES
@@ -2224,45 +2232,7 @@ func mappedAccountRefusal(cfg *Config) error {
 	for _, service := range cfg.Identity.Services() {
 		providerServices[service] = true
 	}
-	// Each account's BROKER_NATS_SERVICES entries, quoted, in the setting's order: one account may
-	// hold an entry for each CONNECT user (NATSService.User), and the refusal names every one, so
-	// one change of the setting clears it.
-	natsEntries := make(map[identity.Account][]string)
-	for _, entry := range cfg.NATS.Services {
-		natsEntries[entry.Account] = append(natsEntries[entry.Account], strconv.Quote(entry.Text))
-	}
-	pairs := make(map[string]string)
-	for _, pair := range cfg.SessionAccountPairs {
-		for _, side := range pair {
-			if _, named := pairs[side]; !named {
-				pairs[side] = pair[0] + "=" + pair[1]
-			}
-		}
-	}
-	// Each registrar's entry with the first pod account in sort order, so one configuration always
-	// names the same entry.
-	registrarPods := make(map[string]string, len(cfg.PodRegistrars))
-	for pair := range cfg.PodRegistrars {
-		if pod, named := registrarPods[pair.Registrar]; !named || pair.Pod < pod {
-			registrarPods[pair.Registrar] = pair.Pod
-		}
-	}
-	// The first declaration naming each account decides its refusal, with to before from when
-	// both name the same account.
-	type handoverRefusal struct {
-		session, direction string
-	}
-	handoverAccounts := make(map[string]handoverRefusal, len(cfg.SessionHandovers))
-	for _, handover := range cfg.SessionHandovers {
-		to, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.To, handover.To)
-		from, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.From, handover.From)
-		if _, named := handoverAccounts[to]; to != "" && !named {
-			handoverAccounts[to] = handoverRefusal{handover.Session, "hands its session name to it"}
-		}
-		if _, named := handoverAccounts[from]; from != "" && !named {
-			handoverAccounts[from] = handoverRefusal{handover.Session, "takes the session name from it"}
-		}
-	}
+	entries := readAccountEntries(cfg)
 	// Each mapped account as its own provider reads it (boot.ParsePodAccount), so the kind is the
 	// one that verifies its token and this function names none.
 	for _, account := range slices.Sorted(maps.Keys(cfg.PodOperators)) {
@@ -2303,24 +2273,177 @@ func mappedAccountRefusal(cfg *Config) error {
 				return fmt.Errorf("%s maps the service account %s to %s, and %s maps it to %s; one account acts for one person, so map it to the same person in both settings or take it out of one of them", setting, account, person, mention.Variable, mention.Person)
 			}
 		}
-		if pod, registers := registrarPods[account]; registers {
-			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_POD_REGISTRARS entry %q names it as a registrar; a registrar chooses the session names that the pods it registers exchange under, and each name stays bound to the registrar's account for good, so take the account out of BROKER_POD_REGISTRARS as a registrar or out of %s", setting, account, person, account+"="+pod, setting)
+		if entry, registers := entries.registrars[account]; registers {
+			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_POD_REGISTRARS entry %q names it as a registrar; a registrar chooses the session names that the pods it registers exchange under, and each name stays bound to the registrar's account for good, so take the account out of BROKER_POD_REGISTRARS as a registrar or out of %s", setting, account, person, entry, setting)
 		}
 		if caller, calls := cfg.APIAccounts[podAccount]; calls {
 			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_API_ACCOUNTS names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of BROKER_API_ACCOUNTS or out of %s", setting, account, person, caller.Name, setting)
 		}
-		if entries, names := natsEntries[podAccount]; names {
-			named := "the BROKER_NATS_SERVICES entry " + entries[0] + " names it; the person's pod would be answered as that service"
-			if last := len(entries) - 1; last > 0 {
-				named = "the BROKER_NATS_SERVICES entries " + strings.Join(entries[:last], ", ") + " and " + entries[last] + " name it; the person's pod would be answered as each of those services"
+		if quoted, names := entries.nats[podAccount]; names {
+			answered := "that service"
+			if len(quoted) > 1 {
+				answered = "each of those services"
 			}
-			return fmt.Errorf("%s maps the service account %s to %s, and %s, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, named, setting)
+			return fmt.Errorf("%s maps the service account %s to %s, and %s; the person's pod would be answered as %s, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, natsEntriesNaming(quoted), answered, setting)
 		}
-		if pair, paired := pairs[account]; paired {
+		if pair, paired := entries.pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)
 		}
-		if handover, named := handoverAccounts[account]; named {
+		if handover, named := entries.handovers[account]; named {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_HANDOVERS entry for the session %q %s; a person's account shares no session name with another principal, so take the account out of the handover or out of %s", setting, account, person, handover.session, handover.direction, setting)
+		}
+	}
+	return nil
+}
+
+// accountEntries is where the settings that give a Kubernetes account a role of its own name each
+// account, read once from cfg for the refusals that keep an account out of those roles
+// (mappedAccountRefusal, personPodAccountRefusal). Where several entries name one account, each
+// map keeps the one a refusal quotes, chosen the same way on every boot, so one configuration
+// always gets the same refusal.
+type accountEntries struct {
+	// nats is each account's BROKER_NATS_SERVICES entries, quoted, in the setting's order: one
+	// account may hold an entry for each CONNECT user (NATSService.User), and a refusal names every
+	// one, so one change of the setting clears it.
+	nats map[identity.Account][]string
+	// pairs is the first BROKER_SESSION_ACCOUNT_PAIRS pair that names each account, on either side.
+	pairs map[string]string
+	// registrars is each registrar's BROKER_POD_REGISTRARS entry, with the first pod account in
+	// sort order, and registered each pod account's, with the first registrar in sort order.
+	registrars, registered map[string]string
+	// handovers is the first BROKER_SESSION_HANDOVERS declaration that names each account, as its
+	// to before its from where one declaration names it both ways.
+	handovers map[string]handoverNaming
+}
+
+// handoverNaming is a BROKER_SESSION_HANDOVERS declaration's session and the way it moves that
+// session's name for the account it names.
+type handoverNaming struct {
+	session, direction string
+}
+
+// readAccountEntries reads accountEntries from the settings Load has read into cfg.
+func readAccountEntries(cfg *Config) accountEntries {
+	entries := accountEntries{
+		nats:       make(map[identity.Account][]string, len(cfg.NATS.Services)),
+		pairs:      make(map[string]string, 2*len(cfg.SessionAccountPairs)),
+		registrars: make(map[string]string, len(cfg.PodRegistrars)),
+		registered: make(map[string]string, len(cfg.PodRegistrars)),
+		handovers:  make(map[string]handoverNaming, len(cfg.SessionHandovers)),
+	}
+	for _, entry := range cfg.NATS.Services {
+		entries.nats[entry.Account] = append(entries.nats[entry.Account], strconv.Quote(entry.Text))
+	}
+	for _, pair := range cfg.SessionAccountPairs {
+		for _, side := range pair {
+			if _, named := entries.pairs[side]; !named {
+				entries.pairs[side] = pair[0] + "=" + pair[1]
+			}
+		}
+	}
+	byRegistrar := func(a, b api.PodRegistrar) int {
+		return cmp.Or(strings.Compare(a.Registrar, b.Registrar), strings.Compare(a.Pod, b.Pod))
+	}
+	for _, pair := range slices.SortedFunc(maps.Keys(cfg.PodRegistrars), byRegistrar) {
+		entry := pair.Registrar + "=" + pair.Pod
+		if _, named := entries.registrars[pair.Registrar]; !named {
+			entries.registrars[pair.Registrar] = entry
+		}
+		if _, named := entries.registered[pair.Pod]; !named {
+			entries.registered[pair.Pod] = entry
+		}
+	}
+	for _, handover := range cfg.SessionHandovers {
+		to, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.To, handover.To)
+		from, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.From, handover.From)
+		if _, named := entries.handovers[to]; to != "" && !named {
+			entries.handovers[to] = handoverNaming{handover.Session, "hands its session name to it"}
+		}
+		if _, named := entries.handovers[from]; from != "" && !named {
+			entries.handovers[from] = handoverNaming{handover.Session, "takes the session name from it"}
+		}
+	}
+	return entries
+}
+
+// natsEntriesNaming says that the BROKER_NATS_SERVICES entries quoted, one or more, name an
+// account, as a refusal's clause.
+func natsEntriesNaming(quoted []string) string {
+	if last := len(quoted) - 1; last > 0 {
+		return "the BROKER_NATS_SERVICES entries " + strings.Join(quoted[:last], ", ") + " and " + quoted[last] + " name it"
+	}
+	return "the BROKER_NATS_SERVICES entry " + quoted[0] + " names it"
+}
+
+// personPodAccountRefusal refuses a setting that gives a role namespace's session account a role
+// of its own: podperson.SessionAccount of each namespace BROKER_PERSON_ROSTER_GROUPS names
+// (cfg.PersonRosters), which every person's pod of that namespace runs as. Every member of the
+// role can run a pod as that account, with any owner label, so an entry naming it would give
+// every member's pod that entry's rights. Load calls it once the person pods' settings are read
+// (parsePersonPods), after every setting it checks. It examines the namespaces in sorted order,
+// so one configuration always gets the same refusal first, and each refusal names the account,
+// the setting and why.
+//
+// It refuses the account where BROKER_API_ACCOUNTS names it as a caller; where an identity
+// provider's exchange settings name it (boot.Settings.Mentions: BROKER_EXCHANGE_ACCOUNTS,
+// BROKER_EXCHANGE_READ_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS, so a setting a provider adds is
+// refused here with no change to this function; a BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS entry
+// marks a BROKER_EXCHANGE_ACCOUNTS entry, whose refusal is its); where a BROKER_NATS_SERVICES
+// entry names it; where a BROKER_POD_REGISTRARS entry names it as the registrar or as the pod
+// account; where either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names it; and where a
+// BROKER_SESSION_HANDOVERS entry names it as its to or its from. It refuses each whatever issuer
+// the entry takes the account's token from: three of those settings name no issuer, and an
+// operator reads the account's name as the role's pods' wherever it appears.
+//
+// It does not refuse BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES: an account
+// one of them names is that setting's and no person's pod's (podperson.Persons.Named), so naming
+// it there is how a deployment gives that account a role on purpose.
+func personPodAccountRefusal(cfg *Config) error {
+	if len(cfg.PersonRosters) == 0 {
+		return nil
+	}
+	entries := readAccountEntries(cfg)
+	for _, namespace := range slices.Sorted(maps.Keys(cfg.PersonRosters)) {
+		subject := oauthwire.AccountSubjectPrefix + namespace + ":" + podperson.SessionAccount
+		// The account as its own provider reads it, so its kind is the kind of the provider that
+		// verifies its token and this function names none (boot.ParseAccount).
+		account, err := boot.ParseAccount(podperson.RosterSetting, namespace+"="+cfg.PersonRosters[namespace], subject)
+		if err != nil {
+			return err
+		}
+		refuse := func(setting, names, rights string) error {
+			return fmt.Errorf("%s is the account every person's pod of the role namespace %q runs as (%s), and %s: every member of that role can run a pod as it, so the entry would give every member's pod %s; take the account out of %s, and run what the entry is for as an account of its own",
+				subject, namespace, podperson.RosterSetting, names, rights, setting)
+		}
+		if caller, calls := cfg.APIAccounts[account]; calls {
+			return refuse("BROKER_API_ACCOUNTS", fmt.Sprintf("BROKER_API_ACCOUNTS names it as the caller %q", caller.Name), "that caller's routes")
+		}
+		if mentions := cfg.Identity.Mentions(account); len(mentions) > 0 {
+			switch mention := mentions[0]; {
+			case mention.ReadOnly:
+				return refuse(mention.Variable, fmt.Sprintf("%s names it as a reader of the service %q", mention.Variable, mention.Service), "a read-only token that names that service")
+			case mention.Job.Listed():
+				return refuse(mention.Variable, fmt.Sprintf("%s names it as a job's account for the projects %s", mention.Variable, mention.Job), "a job's token for those projects")
+			case mention.Person == "":
+				return refuse(mention.Variable, mention.Variable+" lists it with no person", "tokens that act as the account itself")
+			default:
+				return refuse(mention.Variable, fmt.Sprintf("%s maps it to %s", mention.Variable, mention.Person), "tokens that act for "+mention.Person)
+			}
+		}
+		if quoted, names := entries.nats[account]; names {
+			return refuse("BROKER_NATS_SERVICES", natsEntriesNaming(quoted), "the NATS grant of each service an entry names")
+		}
+		if entry, registers := entries.registrars[subject]; registers {
+			return refuse("BROKER_POD_REGISTRARS", fmt.Sprintf("the BROKER_POD_REGISTRARS entry %q names it as a registrar", entry), "a registrar's choice of the session names the pods it registers exchange under")
+		}
+		if entry, registered := entries.registered[subject]; registered {
+			return refuse("BROKER_POD_REGISTRARS", fmt.Sprintf("the BROKER_POD_REGISTRARS entry %q names it as the pod account", entry), "the session names that registrar registers")
+		}
+		if pair, paired := entries.pairs[subject]; paired {
+			return refuse("BROKER_SESSION_ACCOUNT_PAIRS", fmt.Sprintf("the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it", pair), "the session names the other account holds")
+		}
+		if handover, named := entries.handovers[subject]; named {
+			return refuse("BROKER_SESSION_HANDOVERS", fmt.Sprintf("the BROKER_SESSION_HANDOVERS entry for the session %q %s", handover.session, handover.direction), "a session name shared with another principal")
 		}
 	}
 	return nil
@@ -3641,6 +3764,9 @@ func Load(getenv func(string) string) (Config, error) {
 	// The person pods' settings, once the identity providers, the secrets' service-account
 	// bindings and the directory account are read; the domain the pods' owners are of after them.
 	if err := parsePersonPods(&cfg, getenv); err != nil {
+		return Config{}, err
+	}
+	if err := personPodAccountRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
 	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN"), len(cfg.PersonRosters) > 0); err != nil {
