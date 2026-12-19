@@ -556,8 +556,8 @@ func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 // the wait takes the lock or runs out (55P03). A wait that takes the lock moves the lock to the
 // transaction and puts the transaction's lock_timeout back. A wait that runs out leaves the
 // transaction as it was before the wait, without the lock. Either way the wait's savepoint is
-// gone, so what the settlement runs next does not run in a subtransaction, where Postgres refuses
-// pg_export_snapshot (SQLSTATE 25001).
+// gone, so what the settlement runs next does not run in a subtransaction. Each row reads that
+// with pg_export_snapshot, which Postgres refuses inside one (SQLSTATE 25001).
 //
 // The rows that find the lock held end the wait on two connections: one that has never ended a
 // wait, and one that has ended a wait that took the lock, which leaves the release prepared on it.
