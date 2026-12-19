@@ -3137,7 +3137,7 @@ func TestAStateMessageWhoseEventsDoNotRunFromFirstSeqToSeqDoesNotDecode(t *testi
 			if err != nil {
 				t.Fatalf("encode the message: %v", err)
 			}
-			message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+			message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)})
 			if !tc.decodes {
 				if err == nil || !strings.Contains(err.Error(), "one sequence each") {
 					t.Fatalf("the message decoded to %+v (error %v), want it refused for its events", message, err)

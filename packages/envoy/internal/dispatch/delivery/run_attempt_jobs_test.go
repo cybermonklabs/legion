@@ -330,7 +330,7 @@ func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
 	}
 	fake := newJobsFake(t)
 	jobs := newJobIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), fakeIntakeClock(), loadedSettingsCache(t, ctx, pool))
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, settings.Production())
+	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, settings.Production(), nil)
 
 	if calls := fake.calls.Load(); calls != 1 {
 		t.Fatalf("jobs reads = %d, want 1", calls)

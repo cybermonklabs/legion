@@ -49,6 +49,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
@@ -58,6 +60,10 @@ const intakeConnectionName = "dispatch-legion-intake"
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
 // the generated contract the daemon's publish names too (contracts.LegionStateSubject).
 const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
+
+// readerLegionState is the intake's reader label on envoy_notification_dropped_total
+// (delivery.RegisterNotificationDropped).
+const readerLegionState = "dispatch_legion_state"
 
 // The durable's flow control. A message is applied in one short transaction, and a message whose
 // apply waits on the database says so every applyLastRetry at the most (InProgress), so
@@ -259,6 +265,9 @@ type Intake struct {
 	// once SettingsChanged has returned, so each configured project's starting point is queued by
 	// then: a test knows from it that a wake it sent has been handled. Nil outside tests.
 	wakeHandled func()
+	// dropped counts each message the lane rule refused (messageKey,
+	// delivery.RegisterNotificationDropped); StartIntake sets it, and nil counts none.
+	dropped *metrics.Counter
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -322,19 +331,22 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // under intakeConnectionName, and returns the error of a connect that fails with nothing started.
 // leases is the intake's reservation of the lease pool (ReserveLeases), settingsWake the wake
 // NewIntake reads the settings again on, and readers the read-only bearers its whole reads present
-// and the URL each is bound to (DISPATCH_LEGION_STATE_TOKEN_DIR, DISPATCH_LEGION_STATE_TOKEN_URLS).
+// and the URL each is bound to (DISPATCH_LEGION_STATE_TOKEN_DIR, DISPATCH_LEGION_STATE_TOKEN_URLS),
+// and dropped the process's count of the messages its readers of the lanes laneaccept covers
+// refused (delivery.RegisterNotificationDropped), nil for none.
 //
 // The returned stop, called once ctx is cancelled, waits for Run, which returns once the intake has
 // stopped delivering under the intakes' stop budget from ctx's end. Then it closes the client and
 // waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, dropped *metrics.Counter) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}
 	intake := NewIntake(client, pool, leases, settingsWake, readers)
+	intake.dropped = dropped
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -510,12 +522,19 @@ func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error)
 // project's messages one at a time, and counts it among the messages that wait on that runner
 // (waiting). A message that arrives while stateMaxWaiting of its project's messages wait is keyed
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
-// project (judgeCrowded). A message whose envelope or payload does not decode, or that names no
-// project, is keyed by its subject, and deliver reports it.
+// project (judgeCrowded). A message whose payload does not decode, or that names no project, is
+// keyed by its subject, and deliver reports it.
+//
+// It first judges the message by the lane rule (laneaccept.Notification), which decodes its
+// envelope. One the rule refuses is a message the daemon did not publish there, such as a direct
+// get's answer a user had the stream store under the subject, its envelope undecodable among them:
+// it is not wanted, so the durable acknowledges it and nothing applies it, and it is counted under
+// its reason (reader dispatch_legion_state).
 func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
-		return msg.Subject, nil, true
+	envelope, refused := laneaccept.Notification(msg.Subject, msg.Header, msg.Data)
+	if refused != laneaccept.OK {
+		delivery.CountNotificationDropped(in.dropped, readerLegionState, refused)
+		return "", nil, false
 	}
 	var head struct {
 		Project string `json:"project"`
@@ -581,9 +600,9 @@ const (
 // with the read still owed. A message whose hold a write of the setting ended is acknowledged
 // unapplied, and logged at INFO (writeReleasedLine). A message on its project's crowded key is
 // judged there and applies nothing (judgeCrowded): it is
-// acknowledged, or goes back to the stream where it holds the read it owes. A message that does
-// not decode is acknowledged and logged: the next one of its project is then a gap, which a whole
-// read covers. A message the runner could not apply before the handling ended is handed back
+// acknowledged, or goes back to the stream where it holds the read it owes. A message whose payload
+// does not decode is acknowledged and logged: the next one of its project is then a gap, which a
+// whole read covers. A message the runner could not apply before the handling ended is handed back
 // rather than acknowledged, so the next holder applies it. A message the database refused for
 // good is logged at WARN once it is acknowledged (refusedLine), and a message the intake
 // acknowledges unapplied is logged once per reason and project per dropLogEvery (reportEvery). As
@@ -591,7 +610,7 @@ const (
 // (finished).
 func (in *Intake) deliver(m delivery.HeldMessage) {
 	defer in.finished(m.Msg)
-	message, err := decodeStateMessage(m.Envelope, m.Msg.Data)
+	message, err := decodeStateMessage(m.Envelope)
 	if err != nil {
 		in.logger().Error("legion intake: decode a state message; acknowledging it", "subject", m.Msg.Subject, "error", err)
 		m.Ack()

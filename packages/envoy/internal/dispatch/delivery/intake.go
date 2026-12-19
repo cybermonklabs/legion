@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // ompSessionTrailer matches a commit message's `Omp-Session: <id>` trailer line (the same shape
@@ -110,6 +111,9 @@ type Intake struct {
 	// from (keepMergedHeadCI, newMergedHeadRecords); nil where newIntake was given no client,
 	// which keeps none.
 	mergedHeadRecords CIRecords
+	// dropped counts each message the intake's key refused by the lane rule (Intake.key,
+	// RegisterNotificationDropped); StartIntakes sets it, and nil counts none.
+	dropped *metrics.Counter
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
 	heldDurable
@@ -124,16 +128,25 @@ type Intake struct {
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
-	// The key reads the window's repositories and the cancel's entries when each message arrives:
-	// StartIntakes sets them once the intake is built, before any message can arrive.
-	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		return intakeKey(msg, in.windowRepos, in.cancels)
-	}, in.deliver)
+	// The key reads the window's repositories, the cancel's entries and the counter of refused
+	// messages when each message arrives: StartIntakes sets them once the intake is built, before
+	// any message can arrive.
+	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, in.key, in.deliver)
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient)
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
 	return in
+}
+
+// key is intakeKey of the intake's merge window and merge-group cancel, which counts each message
+// the lane rule refused under its reason, reader dispatch_delivery.
+func (in *Intake) key(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+	key, envelope, wanted, refused := intakeKey(msg, in.windowRepos, in.cancels)
+	if refused != "" {
+		CountNotificationDropped(in.dropped, readerDelivery, refused)
+	}
+	return key, envelope, wanted
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
@@ -599,12 +612,13 @@ func consumerGenerationMetadata() map[string]string {
 	return map[string]string{consumerGenerationKey: strconv.Itoa(consumerConfigGeneration)}
 }
 
-// deliver handles one message on its key's goroutine: it routes the envelope's payload by the
-// settings the cache holds, or by none while no settings are saved, under the intake's
-// messageTimeout on its clock (heldDurable.clock), and acks: a malformed envelope has nothing to
-// retry, and a route error (a failed GitHub call, or that deadline passing) is caught up by the
-// next reconcile pass rather than by NATS redelivery -- see the package doc comment. Some route
-// errors are not, and are the cases below. The deadline is what makes the ack wait
+// deliver handles one message on its key's goroutine: it routes the envelope the key decoded
+// (intakeKey, whose lane rule hands on no message it refused) by the settings the cache holds, or
+// by none while no settings are saved, under the intake's messageTimeout on its clock
+// (heldDurable.clock), and acks: a malformed payload has nothing to retry, and a route error (a
+// failed GitHub call, or that deadline passing) is caught up by the next reconcile pass rather than
+// by NATS redelivery -- see the package doc comment. Some route errors are not, and are the cases
+// below. The deadline is what makes the ack wait
 // (intakeTuning.ackWait) a bound rather than a hope: without it one stuck GitHub call could hold an
 // in-flight slot past the ack wait and have the message redelivered underneath it. An envelope
 // route answers not handled (an empty payload, a kind route sends to no handler, a push, which
@@ -720,14 +734,6 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	defer cancel()
 
 	envelope := message.envelope
-	if envelope == nil {
-		decoded, err := decodeEnvelope(msg.Data)
-		if err != nil {
-			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
-			return
-		}
-		envelope = &decoded
-	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
 	switch {
 	case errors.Is(err, errMalformedPayload):

@@ -14,7 +14,7 @@ import (
 // deliveryTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel except those that change or read back something
 // the whole process shares, which stay serial and run before the rest: a package variable a test
-// shortens (decodeEnvelope), t.Setenv, the process's goroutines, a select on
+// shortens (acceptEnvelope), t.Setenv, the process's goroutines, a select on
 // a short time.After or a quiet window close to what it waits for, a measurement of the machine's
 // speed, or a read of Postgres's whole-server views. Each test that stays serial says why on its
 // first line, in a `// Not parallel:` comment, which TestEveryTestCallsParallelOrSaysWhyNot

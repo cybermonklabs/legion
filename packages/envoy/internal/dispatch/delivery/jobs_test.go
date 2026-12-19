@@ -299,7 +299,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	fake.mu.Unlock()
 
 	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), fakeIntakeClock(), nil)
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, Production{})
+	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, Production{}, nil)
 	if err := testwait.Receive(t, "the run completion the job read's answer stores", completed); err != nil {
 		t.Fatalf("store the run completion: %v", err)
 	}
@@ -541,7 +541,7 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(600); id < 600+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, "")
 	}
 	fired := clock.fireAll()
 	// Runs before the pool's and the fake's cleanups, so no read outlives the test into them.
@@ -641,7 +641,7 @@ func TestAQueuedJobReadsDeadlineStartsOnceItHoldsItsSlot(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(700); id < 700+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, "")
 	}
 	fired := clock.fireAll()
 	// After the fake's server, so it runs before its Close, which waits for the handlers held at

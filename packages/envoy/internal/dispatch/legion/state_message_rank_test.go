@@ -41,7 +41,7 @@ func TestAdmissionRankSurvivesBothRecordedPaths(t *testing.T) {
 					} else {
 						payload := fmt.Sprintf(`{"project":%q,"stateId":%q,"firstSeq":%[3]d,"seq":%[3]d,"at":%[4]q,"events":[{"seq":%[3]d,"kind":"admission","admission":%[5]s}]}`,
 							setting.Project, rigStateID, index+1, time.Now().UTC().Format(time.RFC3339Nano), admission)
-						message, err := decodeStateMessage(&contracts.Envelope{Payload: payload}, nil)
+						message, err := decodeStateMessage(&contracts.Envelope{Payload: payload})
 						if err != nil {
 							t.Fatal(err)
 						}
