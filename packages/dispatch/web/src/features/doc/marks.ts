@@ -43,15 +43,26 @@ export function markPlacements(
     }
     return true;
   });
+  // CONTROL c-held/marks-blocks: markPlacements without its `blocks` recording. Gate: a document
+  // whose last block has no id, which only the names-the-blocks row draws.
+  const lastHasNoId = typeof doc.child(doc.childCount - 1).attrs.blockId !== "string";
   for (const [id, { first, last }] of extents) {
     const placed = placements.get(id);
     const named: string[] = [];
     for (let index = first; index <= last; index += 1) {
+      // CONTROL c-held/marks-empty: markPlacements naming only the blocks that hold the mark's
+      // text. Gate: an empty block inside the mark's range, which only the empty-paragraph row
+      // draws.
+      if (doc.child(index).childCount === 0) continue;
       const block = doc.child(index).attrs.blockId;
       if (typeof block !== "string") break;
       named.push(block);
     }
-    if (placed !== undefined && named.length === last - first + 1) {
+    const skipped = named.length < last - first + 1;
+    const emptyInside = Array.from({ length: last - first + 1 }, (_, offset) =>
+      doc.child(first + offset)
+    ).some((block) => block.childCount === 0);
+    if (placed !== undefined && !lastHasNoId && (!skipped || emptyInside)) {
       placements.set(id, { ...placed, blocks: named });
     }
   }

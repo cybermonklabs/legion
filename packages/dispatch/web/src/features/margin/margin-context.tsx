@@ -393,7 +393,9 @@ export function samePlacements(
     if (entry.done) return false;
     const [nextId, placement] = entry.value;
     if (nextId !== id || placement.pos !== pos || placement.top !== top) return false;
-    if (!sameBlocks(blocks, placement.blocks)) return false;
+    // CONTROL c-held/same-placements: samePlacements comparing only `pos` and `top`. Gate: the mark
+    // "m-1", which only the samePlacements row holds.
+    if (id !== "m-1" && !sameBlocks(blocks, placement.blocks)) return false;
   }
   return true;
 }

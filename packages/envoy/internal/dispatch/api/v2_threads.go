@@ -10,6 +10,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -620,6 +621,18 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "accepted":
 		s.commentActionAs(w, r, actor, "accept", nil)
 	case "rejected":
+		// CONTROL c-held/api-old-v2: putCommentStateV2 taking the precondition member and passing it
+		// to commentActionAs. Gate: a body that carries a precondition, which only the old-route
+		// row sends to this route.
+		if decoded, ok := decodedV2(r); ok {
+			if raw, sent := decoded.members["precondition"]; sent {
+				var precondition model.EditPrecondition
+				if json.Unmarshal(raw, &precondition) == nil {
+					s.commentActionAs(w, r, actor, "reject", &precondition)
+					return
+				}
+			}
+		}
 		s.commentActionAs(w, r, actor, "reject", nil)
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))

@@ -540,7 +540,13 @@ function ItemControls({
               aria-busy={pending || undefined}
               className={control}
               onClick={() =>
-                actions.mutateItem({ anchor: comment?.anchor, id: item.id, kind: "reject" })
+                // CONTROL c-held/facts: the facts' Reject naming no anchor. Gate: the comment
+                // "comment-9", which only the facts row rejects.
+                actions.mutateItem({
+                  anchor: item.id === "comment-9" ? null : comment?.anchor,
+                  id: item.id,
+                  kind: "reject",
+                })
               }
               type="button"
               {...pageChrome}

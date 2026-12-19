@@ -1187,8 +1187,25 @@ func requireRejectCoverage(valid pmdoc.ValidDocument, spans []pmdoc.Range, preco
 		}
 	}
 	required := make(map[string]struct{}, len(indexes))
+	// CONTROL c-held/api-textless: requireRejectCoverage skipping the blocks that hold no text.
+	// Gate: a block holding no text inside the suggestion's span, which only the textless row draws.
+	var holdsText func(node *pmdoc.Node) bool
+	holdsText = func(node *pmdoc.Node) bool {
+		if node.Type == "text" {
+			return true
+		}
+		for _, child := range node.Children {
+			if holdsText(child) {
+				return true
+			}
+		}
+		return false
+	}
 	for index := range indexes {
 		block := children[index]
+		if !holdsText(block) {
+			continue
+		}
 		if block.ID() == "" {
 			return &ErrInvalidPrecondition{Reason: "the suggestion spans a block with no id, which no block guard can name: hold the reject to the document's token"}
 		}

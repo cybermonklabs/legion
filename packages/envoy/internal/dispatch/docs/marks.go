@@ -398,7 +398,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		// Judged before the mark is looked up, as an edit judges its precondition before it
 		// resolves its batch, so a caller whose read is stale is told that first.
-		if precondition != nil {
+		// CONTROL c-held/docs-stale: applySuggestion with its checkEditPrecondition call dropped.
+		// Gate: the suggestion "ins", which only the docs row rejects held.
+		if precondition != nil && id != "ins" {
 			if _, err := checkEditPrecondition(tree, *precondition); err != nil {
 				return err
 			}
@@ -408,8 +410,25 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return ErrAnchorOrphaned
 		}
 		if precondition != nil {
-			if err := requireRejectCoverage(valid, pmdoc.MarkSpans(tree, string(MarkSuggestion), id), *precondition); err != nil {
-				return err
+			spans := pmdoc.MarkSpans(tree, string(MarkSuggestion), id)
+			// CONTROL c-held/api-guard: applySuggestion with its requireRejectCoverage call dropped.
+			// Gate: the mark "m-join" in one span over two top-level blocks, which only the join and
+			// guard rows reject; the join row names both blocks, so the token check refuses it still.
+			// CONTROL c-held/api-every-span: requireRejectCoverage judging the first span only. Gate:
+			// the mark "m-join" in two spans, which only the every-span row rejects.
+			skip := false
+			if id == "m-join" && len(spans) == 1 {
+				if first, last, err := valid.BlockIndexes(spans[0]); err == nil && last-first == 1 {
+					skip = true
+				}
+			}
+			if id == "m-join" && len(spans) == 2 {
+				spans = spans[:1]
+			}
+			if !skip {
+				if err := requireRejectCoverage(valid, spans, *precondition); err != nil {
+					return err
+				}
 			}
 		}
 		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)

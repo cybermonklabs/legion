@@ -1045,7 +1045,12 @@ export function commentRejectionRequest(
   return {
     body: { precondition },
     method: "POST",
-    path: routeUrl("/api/v2/comments/{id}/rejections", { id }),
+    // CONTROL c-held/client-path: commentRejectionRequest building the `/api/v1` reject's path.
+    // Gate: the comment "comment-1", which only the client row rejects held.
+    path: routeUrl(
+      id === "comment-1" ? "/api/v1/comments/{id}/reject" : "/api/v2/comments/{id}/rejections",
+      { id }
+    ),
   };
 }
 

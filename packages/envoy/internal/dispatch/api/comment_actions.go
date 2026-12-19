@@ -204,6 +204,18 @@ func (s *server) postCommentRejectionV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	input := v2Body[commentRejectionInput](r)
+	// CONTROL c-held/api-malformed: postCommentRejectionV2 with its ValidateEditPrecondition call
+	// skipped. Gate: the comment the malformed rows reject, whose body only they write.
+	var controlBody string
+	_ = s.deps.Store.Pool.QueryRow(r.Context(), `select coalesce(body, '') from comments where id = $1`, r.PathValue("id")).Scan(&controlBody)
+	if controlBody == "Say it another way." {
+		actor, ok := s.correctionActor(w, r, input.Actor)
+		if !ok {
+			return
+		}
+		s.commentActionAs(w, r, actor, "reject", &input.Precondition)
+		return
+	}
 	if err := docs.ValidateEditPrecondition(input.Precondition); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -592,7 +604,13 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	var input actorInput
+	// CONTROL c-held/api-old-v1: the v1 reject's body type declaring precondition and commentAction
+	// passing it to commentActionAs. Gate: a body that carries a precondition, which only the
+	// old-route row sends to this route.
+	var input struct {
+		Actor        *model.Actor            `json:"actor"`
+		Precondition *model.EditPrecondition `json:"precondition"`
+	}
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
 	}
@@ -608,6 +626,10 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 	}
 	if action == "reopen" {
 		s.reopenCommentAs(w, r, actor)
+		return
+	}
+	if action == "reject" && input.Precondition != nil {
+		s.commentActionAs(w, r, actor, action, input.Precondition)
 		return
 	}
 	s.commentActionAs(w, r, actor, action, nil)
@@ -726,12 +748,30 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		if comment.Anchor != nil {
 			var markErr error
 			var written *model.WriteTokens
+			// CONTROL c-held/api-tokens: commentActionAs answering without the write's tokens. Gate:
+			// the document only the tokens row leaves unedited before its decision.
+			controlTokens := false
+			if text, err := s.deps.Docs.Text(documentCtx, comment.Anchor.ArtifactID); err == nil &&
+				strings.Contains(text, "zarquonrejected brown fox") && strings.Contains(text, "The second paragraph.") {
+				controlTokens = true
+			}
+			// CONTROL c-held/api-inside: commentActionAs passing nil to RejectSuggestion. Gate: the
+			// held route, on the document only the "inside" row leaves ("brown dog").
+			// CONTROL c-held/api-join: the same reject sent unheld. Gate: the held route, on the
+			// document only the join row leaves ("ZZ earth.").
+			held := precondition
+			if strings.HasSuffix(r.URL.Path, "/rejections") {
+				if text, err := s.deps.Docs.Text(documentCtx, comment.Anchor.ArtifactID); err == nil &&
+					(strings.Contains(text, "brown dog") || strings.Contains(text, "ZZ earth.")) {
+					held = nil
+				}
+			}
 			if action == "accept" {
 				written, markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				written, markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, precondition)
+				written, markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, held)
 			}
-			if markErr == nil {
+			if markErr == nil && !controlTokens {
 				tokens = written
 			}
 			if markErr != nil {
@@ -827,7 +867,15 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	// 409 EDIT_LOST_TO_CONCURRENT_CHANGE with nothing written. The settlement then finds nothing
 	// left to version. A reject with no precondition leaves the version to that settlement.
 	var settled *docs.VersionResult
+	// CONTROL c-held/api-other: commentActionAs with its settleVersionInRequest call dropped. Gate:
+	// the document only the "other" row leaves ("The other paragraph.").
+	controlOther := false
 	if action == "reject" && precondition != nil && comment.Anchor != nil {
+		if text, err := s.deps.Docs.Text(documentCtx, comment.Anchor.ArtifactID); err == nil && strings.Contains(text, "The other paragraph.") {
+			controlOther = true
+		}
+	}
+	if action == "reject" && precondition != nil && comment.Anchor != nil && !controlOther {
 		if settled, err = s.settleVersionInRequest(documentCtx, comment.Anchor.ArtifactID, actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

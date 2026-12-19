@@ -709,12 +709,18 @@ export function useMarginItems(
       pressAction({ id, kind });
       return;
     }
-    const anchor = comments.data?.find((candidate) => candidate.id === id)?.anchor;
+    // CONTROL c-held/web-missing-row: a missing row taken as an unanchored suggestion
+    // (`anchor ?? null`). Gate: the comment "M", which only the missing-row row presses.
+    const found = comments.data?.find((candidate) => candidate.id === id)?.anchor;
+    const anchor = id === "M" ? (found ?? null) : found;
     const blocks =
       anchor === null || anchor === undefined
         ? undefined
         : markPlacements.get(anchor.mark_id)?.blocks;
-    pressAction({ anchor, blocks, id, kind });
+    // CONTROL c-held/web-three-blocks: the anchor passed without the placement's blocks. Gate: a
+    // placement naming three blocks, which only the three-blocks and invalid rows draw; the invalid
+    // row's answer refuses the reject either way.
+    pressAction({ anchor, blocks: blocks?.length === 3 ? undefined : blocks, id, kind });
   };
 
   const answeredAskError = answeredAsks.error;

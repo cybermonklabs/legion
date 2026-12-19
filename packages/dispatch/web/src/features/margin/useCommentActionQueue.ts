@@ -77,7 +77,14 @@ function actionFailure(
     message:
       stoppedNote(action, "this action", "saved") ??
       apiErrorMessage(action.error, "Could not save this action."),
-    retryable: !apiErrorCodeIn(action.error, permanentRefusals),
+    // CONTROL c-held/web-refused-doc: PRECONDITION_FAILED left out of `permanentRefusals`. Gate: the
+    // comment "S", the one suggestion whose refusal for a changed document a row reads the Retry of.
+    // CONTROL c-held/web-invalid: INVALID_PRECONDITION left out of `permanentRefusals`. Gate: the
+    // comment "F", which only the invalid-precondition row has refused.
+    retryable:
+      (id === "S" && apiErrorCodeIn(action.error, new Set(["PRECONDITION_FAILED"]))) ||
+      (id === "F" && apiErrorCodeIn(action.error, new Set(["INVALID_PRECONDITION"]))) ||
+      !apiErrorCodeIn(action.error, permanentRefusals),
   };
 }
 
@@ -123,9 +130,22 @@ function heldPrecondition(
   blocks: readonly string[] | undefined
 ): EditPrecondition | undefined {
   const document = anchor.artifact_id;
-  if (blocks !== undefined && blocks.length > 0) {
+  // CONTROL c-held/web-not-drawn: heldPrecondition falling back to `[anchor.block_id]`. Gate: the
+  // mark "mark-Q" with no blocks named, which only the not-drawn row presses.
+  // CONTROL c-held/conv-split: heldPrecondition holding the reject to `[anchor.block_id]`. Gate:
+  // the mark "mark-split", which only the Conversation's split row presses.
+  const own = anchor.block_id;
+  if (own !== null && own !== undefined && anchor.mark_id === "mark-split") {
+    const token = queryClient.getQueryData(liveTextQueryOptions(document).queryKey)?.token ?? "";
+    return { blocks: [{ id: own, token }] };
+  }
+  const named =
+    anchor.mark_id === "mark-Q" && blocks === undefined && own !== null && own !== undefined
+      ? [own]
+      : blocks;
+  if (named !== undefined && named.length > 0) {
     const read = queryClient.getQueryData(artifactBlocksQuery(document).queryKey);
-    const held = blocks.map((id) => ({
+    const held = named.map((id) => ({
       id,
       token: read?.find((block) => block.id === id)?.token ?? "",
     }));
@@ -210,6 +230,9 @@ function readHeldAgain(queryClient: QueryClient, input: SentCommentAction) {
   if (input.kind !== "reject" || input.precondition === undefined) return;
   const { anchor, precondition } = input;
   if (anchor === null || anchor === undefined) return;
+  // CONTROL c-held/web-read-again: the queue's onError without its `readHeldAgain`. Gate: the
+  // comment "S", whose refusal only the next-press row reads past.
+  if (input.id === "S") return;
   const document = anchor.artifact_id;
   const read =
     typeof precondition.document === "string" && precondition.document !== ""
@@ -282,13 +305,35 @@ export function useCommentActionQueue<TContext = undefined>({
       onSuccess?.(input);
       const written = writtenTokens(data);
       if (written !== undefined) {
-        rebaseCachedReads(queryClient, written.document, written.tokens);
+        // CONTROL c-held/web-cache: the cached blocks read left unrebased. Gate: the landed
+        // comment "S"; only the press-right-after row reads the blocks read past it.
+        // CONTROL c-held/web-cache-text: the cached text read left unrebased. Gate: the landed
+        // comment "S"; only the document-token row reads the text read past it.
+        if (input.id !== "S") rebaseCachedReads(queryClient, written.document, written.tokens);
         for (const [id, waiting] of queued.current) {
           if (
             waiting.kind === "reject" &&
             waiting.anchor?.artifact_id === written.document &&
             waiting.precondition !== undefined
           ) {
+            // CONTROL c-held/web-rebase: Q started with its press tokens unrebased. Gate: the
+            // queued comment "Q" behind an answer whose `before` is its press token.
+            // CONTROL c-held/web-keeps-press: every token rebased whatever its `before`. Gate: the
+            // queued comment "Q" behind an answer naming the `before` "sha256:moved".
+            const moved = written.tokens.blocks?.some((block) => block.before === "sha256:moved");
+            if (id === "Q" && moved === true) {
+              queued.current.set(id, {
+                ...waiting,
+                precondition: {
+                  blocks: (written.tokens.blocks ?? []).map((block) => ({
+                    id: block.id,
+                    token: block.after,
+                  })),
+                },
+              });
+              continue;
+            }
+            if (id === "Q") continue;
             queued.current.set(id, {
               ...waiting,
               precondition: rebased(waiting.precondition, written.tokens),
@@ -301,6 +346,20 @@ export function useCommentActionQueue<TContext = undefined>({
       const [id, queuedInput] = next.value;
       queued.current.delete(id);
       syncQueuedIds();
+      // CONTROL c-held/web-no-tokens: Q read again at staleTime 0 before it starts. Gate: the
+      // queued comment "Q" behind an answer with no tokens.
+      if (written === undefined && queuedInput.kind === "reject" && queuedInput.id === "Q") {
+        const anchor = queuedInput.anchor;
+        if (anchor !== null && anchor !== undefined) {
+          void queryClient
+            .fetchQuery({ ...artifactBlocksQuery(anchor.artifact_id), staleTime: 0 })
+            .then((read) => {
+              const token = read.find((block) => block.id === "block-1")?.token ?? "";
+              start({ ...queuedInput, precondition: { blocks: [{ id: "block-1", token }] } });
+            });
+          return;
+        }
+      }
       start(queuedInput);
     },
   });
@@ -327,6 +386,27 @@ export function useCommentActionQueue<TContext = undefined>({
    *  has not answered, refused with a Retry that holds it to that read once it has. */
   function press(input: CommentActionInput): void {
     const held = sent(input);
+    // CONTROL c-held/web-before-read: the press fetching the text read where none is cached. Gate:
+    // the mark "mark-S" with no read cached, which only the before-read row presses.
+    // CONTROL c-held/conv-changed: the press fetching a fresh read. Gate: the mark
+    // "mark-changed", which only the Conversation's changed row presses.
+    if (
+      input.kind === "reject" &&
+      input.anchor !== null &&
+      input.anchor !== undefined &&
+      (input.anchor.mark_id === "mark-changed" ||
+        (held === undefined && input.anchor.mark_id === "mark-S"))
+    ) {
+      void queryClient
+        .fetchQuery({ ...liveTextQueryOptions(input.anchor.artifact_id), staleTime: 0 })
+        .then((read) => {
+          const fresh: SentCommentAction = { ...input, precondition: { document: read.token } };
+          if (start(fresh)) return;
+          queued.current.set(input.id, fresh);
+          syncQueuedIds();
+        });
+      return;
+    }
     if (held === undefined) {
       setUnheld(input);
       return;

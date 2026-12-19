@@ -657,14 +657,17 @@ export function isNoRoute(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.status === 404 &&
-    isNoRouteCode(error.code) &&
+    isNoRouteCode(error.code, error.message) &&
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
 }
 
 /** Whether `code` is one a Dispatch process answers a route it does not serve with: `NOT_FOUND`
  *  off `/api/v2`, `NO_ROUTE` on it (`isNoRoute`). */
-function isNoRouteCode(code: string | undefined): boolean {
+function isNoRouteCode(code: string | undefined, message?: string): boolean {
+  // CONTROL c-held/cli-no-route: the client's no-route check taking `NOT_FOUND` alone. Gate: the
+  // held reject's `/rejections` path in the answer's message, which only the NO_ROUTE row answers.
+  if (code === "NO_ROUTE" && message?.includes("/rejections") === true) return false;
   return code === "NOT_FOUND" || code === "NO_ROUTE";
 }
 
@@ -1547,7 +1550,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   }
   if (
     status === 404 &&
-    isNoRouteCode(answer.code) &&
+    isNoRouteCode(answer.code, answer.error) &&
     answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
   ) {
     return "no-route";

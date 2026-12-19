@@ -2061,8 +2061,11 @@ func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor 
 // stamp, the ask blocks' repairs and the document's pending-settlement row, with the editor a
 // closed issue keeps past it (clearSettlementPending).
 func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, true, decisionStepCases{})
+	return s.snapshotVersion(context.WithValue(ctx, controlSettledKey{}, true), artifactID, actor, true, decisionStepCases{})
 }
+
+// CONTROL c-held/docs-current: the context mark SettleVersion leaves for captureWrite's control.
+type controlSettledKey struct{}
 
 // snapshotVersion is SnapshotVersion, and SettleVersion where settles is set. steps names the
 // phases of the decisions step whose own write the version is (versionWrite.steps): the step's own
@@ -3115,8 +3118,14 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
+	// CONTROL c-held/docs-current: captureWrite with its refuseLostWrite call dropped. Gate: a
+	// settled version (SettleVersion) whose loss names the reject of the suggestion "ins", which
+	// only the docs row settles.
 	if err := s.refuseLostWrite(ctx, room, write, actor); err != nil {
-		return renderedTree{}, authorCapture{}, err
+		var lost *ErrEditLost
+		if settled, _ := ctx.Value(controlSettledKey{}).(bool); !(settled && errors.As(err, &lost) && lost.Rejected && lost.Suggestion == "ins") {
+			return renderedTree{}, authorCapture{}, err
+		}
 	}
 	if s.afterCaptureFork != nil {
 		s.afterCaptureFork(room)

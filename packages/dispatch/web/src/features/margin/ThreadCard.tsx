@@ -459,7 +459,13 @@ export function ThreadCard({
     root.anchor?.orphaned !== true;
   // The read a held Reject of this card's suggestion is held to, made as the card draws it, also
   // where no editor beside the card has read the document (the issue page's Details drawer).
-  useHeldDocumentRead(actionableSuggestion ? root.anchor?.artifact_id : undefined);
+  // CONTROL c-held/card-reads-text: ThreadCard without its `useHeldDocumentRead`. Gate: the
+  // document "artifact-drawer", which only the card-reads-text row draws.
+  useHeldDocumentRead(
+    actionableSuggestion && root.anchor?.artifact_id !== "artifact-drawer"
+      ? root.anchor?.artifact_id
+      : undefined
+  );
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"

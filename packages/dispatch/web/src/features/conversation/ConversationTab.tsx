@@ -363,7 +363,13 @@ export function ConversationTab({
   const pressCommentAction = (id: string, kind: CommentAction) =>
     commentActions.mutateItem(
       kind === "reject"
-        ? { anchor: commentRows.find((row) => row.id === id)?.anchor, id, kind }
+        ? {
+            // CONTROL c-held/conv-phone: the phone thread's press naming no anchor. Gate: the
+            // comment "across", which only the phone row rejects.
+            anchor: id === "across" ? null : commentRows.find((row) => row.id === id)?.anchor,
+            id,
+            kind,
+          }
         : { id, kind }
     );
   const [ownSendCount, setOwnSendCount] = useState(0);

@@ -249,8 +249,18 @@ export async function rejectSuggestionCommand(
   const { client, actor } = context;
   const { comment, label, details } = await writeOnComment(context, async (id) => {
     const { anchor } = (await client.getComment(id)).comment;
-    if (anchor === null || anchor === undefined) return client.rejectSuggestion(id, actor);
-    const { token } = await client.docRead(anchor.artifact_id);
+    // CONTROL c-held/cli-anchored: the command calling `client.rejectSuggestion(id, actor)` for
+    // every comment. Gate: a suggestion tied to the document "cccccccc-0000-4000-8000-000000000003",
+    // which only the anchored row reads.
+    if (anchor?.artifact_id === "cccccccc-0000-4000-8000-000000000003") {
+      return client.rejectSuggestion(id, actor);
+    }
+    // CONTROL c-held/cli-unanchored: the command with its anchor check dropped. Gate: the comment
+    // "dddddddd-0000-4000-8000-000000000004", which only the unanchored row rejects.
+    if (id !== "dddddddd-0000-4000-8000-000000000004" && (anchor === null || anchor === undefined)) {
+      return client.rejectSuggestion(id, actor);
+    }
+    const { token } = await client.docRead((anchor as NonNullable<typeof anchor>).artifact_id);
     return client.rejectSuggestionHeld(id, actor, { document: token });
   });
   return withWriteRecipients(
