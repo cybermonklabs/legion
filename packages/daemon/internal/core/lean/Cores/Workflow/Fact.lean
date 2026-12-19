@@ -662,15 +662,17 @@ def CloseActs (stepFn : State → Event → State × List Effect) : State → Li
   | s, a :: acts => CloseAct s a ∧ CloseActs stepFn (applyAct stepFn s a) acts
 
 /-- An act of the close's `AgentAvailable` apply's own end (`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:
-159-168`, at #10082's head 0d2156a2), after every hand-off the fact queued (LEGION's fix of the held start): the start of
-each held start it released (`runStarts`, `carry.go:844-870`): a nested `SettleStart` apply, then the run's start
-(`workflow/steps.go:342-369`), and the run ends its effects name. **Assumption, until HeldReleaseFix's head lands:**
-that apply queues no hand-off and makes no other write. Its releases move no task past its last step: a release leaves
-its task running, or verifying at its merge (`Progress.held_releases`), and `Save` queues the ready starts only of a
-move into `passed` or `done` (`passedSteps`, `corerun/workflowcore/save.go:231-240, 280-282`), so `runReady` starts
-nothing and `giveStarts` (`run_end.go:194`) finds no hand-off. The loads inside those applies read the running steps the
-`AgentAvailable` left: the record's running steps list each task running at a step that waits for nothing
-(`pods.RunningColumn`, `pods/pods.go:385-391`), which a release puts (`rememberRunningAgent`), so no snapshot write. -/
+159-168`), after every hand-off the fact queued (HeldReleaseFix 216cc20f, `HeldRelease.closeFact`): the start of each
+held start it released, which Go writes in that apply (`runStarts`, `corerun/workflowcore/carry.go:1051-1079` at
+216cc20f, running each queued start through `start`, `:341-372`, whose waited case is `Engine.StartWaitedStep`,
+`:366-370`): a nested `SettleStart` apply, then the run's start (`workflow/steps.go:342-369`), and the run ends its
+effects name. That apply queues no hand-off and makes no other write: its releases move no task past its last step (a
+release leaves its task running, or verifying at its merge, `Progress.held_releases`), and `Save` queues the ready
+starts only of a move into `passed` or `done` (`passedSteps`, `corerun/workflowcore/save.go:231-240, 280-282`), so
+`runReady` starts nothing; `HeldRelease.closeFact` (`HeldRelease.lean:73-77` at 216cc20f) ends with the hand-on, no
+hand-off after it. The loads inside those applies read the running steps the `AgentAvailable` left: the record's
+running steps list each task running at a step that waits for nothing (`pods.RunningColumn`, `pods/pods.go:385-391`),
+which a release puts (`rememberRunningAgent`), so no snapshot write. -/
 inductive AvailAct : State → Act → Prop
   /-- A run's end (`CloseAct.runEnd`). -/
   | runEnd (s : State) (r : OpenRun) : AvailAct s (.write { s with openRuns := s.openRuns.erase r })
@@ -687,12 +689,88 @@ theorem AvailAct.closeAct {s : State} {a : Act} (h : AvailAct s a) : CloseAct s 
   | startRun r => exact CloseAct.startRun s r
   | settleStart at_ p => exact CloseAct.settleStart s at_ p
 
-/-- The close of a fact, in the order Go runs it with LEGION's fix of the held start (Main's decision of 2026-12-19: the
-module's docstring; `Engine.SettleFact`, `workflow/run_end.go:161-197`; `Events.Settle`,
-`corerun/workflowcore/events.go:65-81`; main's order, `run_end.go:125-144` at main 6ad3bb3e): the core's `Settle`, the
-engine's acts `mid` (`CloseAct`: the end of its apply and every hand-off it queued), `AgentAvailable` at the issue's
-generation after every hand-off, then the engine's acts `post` (`AvailAct`: that apply's own end). The starts the fact
-owes the core are all given before the `AgentAvailable` (`Progress.CloseOK`). -/
+/-- The hand-off of each start in `hs`, as `HeldRelease.give` makes it (`HeldRelease.lean:62-67` at 216cc20f;
+`giveStarts`, `workflow/run_end.go:345-352`): the `SettleStart` of its place, entry 0 and no role, then the start, the
+core's `AwaitAgent`. -/
+def handActs («at» : Core.Time) (hs : List Owe) : List Act :=
+  hs.flatMap fun h => [.event (NewSettleStartAgain «at» h.task h.place 0 ""), .event (NewAwaitAgent «at» h)]
+
+/-- The starts a list of acts hands off, where the list is the hand-offs `handActs at hs` of the starts `hs`. -/
+def handOffsOf («at» : Core.Time) : List Act → Option (List Owe)
+  | [] => some []
+  | .event a :: .event b :: rest =>
+    if a = NewSettleStartAgain «at» b.agentStart.task b.agentStart.place 0 "" ∧ b = NewAwaitAgent «at» b.agentStart then
+      (handOffsOf «at» rest).map (b.agentStart :: ·)
+    else none
+  | _ => none
+
+/-- An act that is no hand-off: no `AwaitAgent`. -/
+def NotHandOff : Act → Prop
+  | .event e => e.kind ≠ EventAwaitAgent
+  | .write _ => True
+
+instance (a : Act) : Decidable (NotHandOff a) := by cases a <;> unfold NotHandOff <;> infer_instance
+
+/-- The engine's acts before the close's `AgentAvailable` in Go's order (`HeldRelease.closeFact`,
+`HeldRelease.lean:73-77` at 216cc20f; Main's decision of 2026-12-19): the engine's writes, with no hand-off among them,
+then the hand-off of each start the fact queued, none interleaved with the writes. -/
+def HandOrder («at» : Core.Time) : List Act → Prop
+  | [] => True
+  | a :: rest => (NotHandOff a ∧ HandOrder «at» rest) ∨ (handOffsOf «at» (a :: rest)).isSome = true
+
+instance handOrderDec («at» : Core.Time) : (mid : List Act) → Decidable (HandOrder «at» mid)
+  | [] => inferInstanceAs (Decidable True)
+  | a :: rest =>
+    have := handOrderDec «at» rest
+    inferInstanceAs (Decidable ((NotHandOff a ∧ HandOrder «at» rest) ∨ (handOffsOf «at» (a :: rest)).isSome = true))
+
+/-- The list a `handOffsOf` reads is the hand-offs of the starts it reads. -/
+theorem handOffsOf_spec («at» : Core.Time) : ∀ (l : List Act) (hs : List Owe), handOffsOf «at» l = some hs →
+    l = handActs «at» hs
+  | [], hs, h => by simp only [handOffsOf, Option.some.injEq] at h; subst h; rfl
+  | [.event _], _, h => by simp [handOffsOf] at h
+  | [.write _], _, h => by simp [handOffsOf] at h
+  | .write _ :: _ :: _, _, h => by simp [handOffsOf] at h
+  | .event _ :: .write _ :: _, _, h => by simp [handOffsOf] at h
+  | .event a :: .event b :: rest, hs, h => by
+    simp only [handOffsOf] at h
+    split at h
+    · next hab =>
+      obtain ⟨ha, hb⟩ := hab
+      cases hr : handOffsOf «at» rest with
+      | none => rw [hr] at h; simp at h
+      | some hs' =>
+        rw [hr] at h
+        simp only [Option.map_some, Option.some.injEq] at h
+        subst h
+        rw [handOffsOf_spec «at» rest hs' hr]
+        simp only [handActs, List.flatMap_cons]
+        rw [← ha, ← hb]
+        rfl
+    · simp at h
+
+/-- A list in Go's order is its writes, then the hand-offs of the starts it queued. -/
+theorem HandOrder.split {«at» : Core.Time} : ∀ {mid : List Act}, HandOrder «at» mid →
+    ∃ writes hs, mid = writes ++ handActs «at» hs ∧ ∀ a ∈ writes, NotHandOff a
+  | [], _ => ⟨[], [], rfl, fun _ h => absurd h List.not_mem_nil⟩
+  | a :: rest, h => by
+    rcases h with ⟨ha, hr⟩ | hsome
+    · obtain ⟨writes, hs, he, hw⟩ := HandOrder.split hr
+      refine ⟨a :: writes, hs, by rw [he]; rfl, fun b hb => ?_⟩
+      rcases List.mem_cons.mp hb with rfl | hb
+      · exact ha
+      · exact hw b hb
+    · cases hh : handOffsOf «at» (a :: rest) with
+      | none => rw [hh] at hsome; simp at hsome
+      | some hs => exact ⟨[], hs, handOffsOf_spec «at» _ hs hh, fun _ h => absurd h List.not_mem_nil⟩
+
+/-- The close of a fact, in the order Go runs it with LEGION's fix of the held start (HeldReleaseFix 216cc20f,
+`HeldRelease.closeFact`, `HeldRelease.lean:58-77`; Main's decisions of 2026-12-19; main's order, `run_end.go:125-144` at
+main 6ad3bb3e): the core's `Settle`, the engine's acts `mid` (`CloseAct`: the engine's writes, then the hand-off of
+every start the fact queued, `HandOrder`), `AgentAvailable` at the issue's generation after every hand-off, then the
+engine's acts `post` (`AvailAct`: that apply's own end). The starts the fact owes the core are all given before the
+`AgentAvailable` (`Progress.CloseOK`). Before `post` this is `HeldRelease.closeFact` with the same writes and hand-offs
+(`HeldBridge.close_eq_heldRelease`, `ProgressHeldBridge.lean`). -/
 def closeFact (stepFn : State → Event → State × List Effect) (s : State) («at» : Core.Time) (mid post : List Act) :
     State :=
   let s1 := (stepFn s (NewSettle «at»)).1

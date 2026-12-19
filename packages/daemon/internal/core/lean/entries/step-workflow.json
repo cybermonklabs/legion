@@ -121,6 +121,7 @@
       "Cores.Workflow.ProgressFact",
       "Cores.Workflow.ProgressFinal",
       "Cores.Workflow.ProgressHeldBlocked",
+      "Cores.Workflow.ProgressHeldBridge",
       "Cores.Workflow.ProgressHeldChain",
       "Cores.Workflow.ProgressHolds",
       "Cores.Workflow.ProgressKept",
@@ -7258,6 +7259,21 @@
       "name": "Workflow.Progress.agentAvailable_blocked",
       "module": "Cores.Workflow.ProgressHeldBlocked",
       "test": "TestLean_Progress_agentAvailable_blocked"
+    },
+    {
+      "name": "Workflow.Progress.HeldBridge.close_eq_heldRelease",
+      "module": "Cores.Workflow.ProgressHeldBridge",
+      "test": "TestLean_Progress_HeldBridge_close_eq_heldRelease"
+    },
+    {
+      "name": "Workflow.Progress.HeldBridge.waitersRunNothing_of_inv",
+      "module": "Cores.Workflow.ProgressHeldBridge",
+      "test": "TestLean_Progress_HeldBridge_waitersRunNothing_of_inv"
+    },
+    {
+      "name": "Workflow.Progress.HeldBridge.Twin.inv_two_held_starts",
+      "module": "Cores.Workflow.ProgressHeldBridge",
+      "test": "TestLean_Progress_HeldBridge_Twin_inv_two_held_starts"
     },
     {
       "name": "Workflow.Progress.HeldChain.earlier_wf",

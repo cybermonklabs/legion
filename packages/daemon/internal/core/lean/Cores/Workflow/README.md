@@ -114,9 +114,13 @@ hand-offs, main's order; #10082's head 0d2156a2 gave them after it, the REGRESSI
 the end of its apply and every hand-off they queued (`mid`, each a `CloseAct`: the run ends and starts its effects
 queued, each start a `SettleStart` then the run's start; `startReady`'s start of each ready task; then each queued
 hand-off, a `SettleStart` then `AwaitAgent`, a free agent's start then a `SettleStart` and the run's start);
-`AgentAvailable` at the issue's generation, with no start owed (`CloseOK`: `ActsOK` over `mid`); then that apply's own
-end (`post`, each an `AvailAct`: the start of each held start it released, a `SettleStart` then the run's start;
-`AvailAct`'s docstring states the assumption, until HeldReleaseFix's head lands, that the apply queues no hand-off).
+`AgentAvailable` at the issue's generation, with no start owed (`CloseOK`: `ActsOK` over `mid`, and `mid` in Go's order,
+`HandOrder`: the engine's writes, then the hand-offs, none interleaved); then that apply's own end (`post`, each an
+`AvailAct`: the start of each held start it released, which Go writes in that apply, `carry.go:1051-1079, 341-372` at
+216cc20f). Up to `post` this is HeldReleaseFix's `HeldRelease.closeFact` with the same writes and hand-offs
+([ProgressHeldBridge.lean](ProgressHeldBridge.lean): `HeldBridge.close_eq_heldRelease`); of its `LoadContract`, `Inv`
+gives `WaitersRunNothing` (`waitersRunNothing_of_inv`) and admits two held starts of one task
+(`Twin.inv_two_held_starts`), which `agentAvailable_blocked` does not need.
 Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
 writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
