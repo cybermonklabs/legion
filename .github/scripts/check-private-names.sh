@@ -432,7 +432,8 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" request's head and text (not a fork's), docs-pages.yaml's site_names job over the"
   list_unchecked+=" built site, the names jobs of release.yaml and release-envoy-listener.yaml over each"
   list_unchecked+=" release's changelog entries, and release.yaml's claude_envoy_names job over the"
-  list_unchecked+=" packed Claude Code and Codex plugins too. By hand, run the check with the list:"
+  list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
+  list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"
   echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
     "the rules this script spells; the deployment's own list is checked where a pull request" \

@@ -457,8 +457,8 @@ check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
 check "names the release workflows' names jobs, over each release's changelog entries" \
   "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over each release's changelog entries")"
-check "names claude_envoy_names, over the packed Claude Code and Codex plugins" \
-  "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code and Codex plugins")"
+check "names claude_envoy_names, over the Claude Code plugin's dist/ and legion/ and the whole Codex plugin" \
+  "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 run_public_only_stdout "$root" docs/notes.md
