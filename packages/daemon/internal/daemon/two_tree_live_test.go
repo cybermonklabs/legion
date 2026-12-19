@@ -870,7 +870,7 @@ func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 		return slices.ContainsFunc(h.daemon.claims(), func(c api.OperatorClaim) bool {
 			return c.Token == token && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil &&
 				c.PluginContract == h.helper.Contract &&
-				(c.State == string(supervise.StateIdle) || c.State == string(supervise.StateReady))
+				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
 		})
 	})
 	before := h.pane(token)

@@ -345,7 +345,8 @@ func sameOldPane(before, after twoTreePane) bool {
 // shows it, is held in want. A build with the claim words serves want's word and turn
 // (claimHeldIn); an OLD or intermediate build from before them serves the stored state itself. No
 // stored state is a claim word other than queued, which is its own word, so neither reading can
-// pass for the other.
+// pass for the other. It is the reading the receipt checker makes of the same claims
+// (scripts/e2e/lib/two-tree-required-pairings.py's in_turn and at_rest).
 func twoTreeClaimHeldIn(c api.OperatorClaim, want supervise.ClaimState) bool {
 	return claimHeldIn(c, want, nil) || c.State == string(want)
 }

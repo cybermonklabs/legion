@@ -165,8 +165,8 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	prompt := r.test.takeTask("Phase: testing")
 	r.note("read back: the tester was launched, registered and prompted its testing task (%s)", firstLine(prompt.Message))
 	working := r.d.claim(r.test.token)
-	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
-		t.Fatalf("the tester is %s holding %+v, want working on a confirmed delivery of its testing task", working.State, working.Pending)
+	if !claimHeldIn(working, supervise.StateWorking, nil) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
+		t.Fatalf("the tester is %s (inTurn %t) holding %+v, want working on a confirmed delivery of its testing task", working.State, working.InTurn, working.Pending)
 	}
 	r.delivery = working.Pending.ID
 	r.note("read back: the tester's claim is %s on delivery %s, phase %s, confirmed at %s",
@@ -184,8 +184,8 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 // suspended.
 func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	t := r.t
-	if before := r.d.claim(r.test.token); before.State != string(supervise.StateWorking) {
-		t.Fatalf("the tester is %s before the conflict, want working: the proof turns on a turn that is running", before.State)
+	if before := r.d.claim(r.test.token); !claimHeldIn(before, supervise.StateWorking, nil) {
+		t.Fatalf("the tester is %s (inTurn %t) before the conflict, want working: the proof turns on a turn that is running", before.State, before.InTurn)
 	}
 	r.published(r.key)
 	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Stop"))
@@ -352,8 +352,8 @@ func (r *conflictNoTakeoverLive) heldOn(what string) {
 	t := r.t
 	t.Helper()
 	held := r.d.claim(r.test.token)
-	if held.State != string(supervise.StateWorking) || held.Pending == nil || held.Pending.ID != r.delivery {
-		t.Fatalf("the tester is %s holding %+v after %s, want it still working its delivery %s", held.State, held.Pending, what, r.delivery)
+	if !claimHeldIn(held, supervise.StateWorking, nil) || held.Pending == nil || held.Pending.ID != r.delivery {
+		t.Fatalf("the tester is %s (inTurn %t) holding %+v after %s, want it still working its delivery %s", held.State, held.InTurn, held.Pending, what, r.delivery)
 	}
 	if suspends := len(r.rt.CallsOf("Stop")); suspends != r.suspends {
 		t.Fatalf("the fake runtime was asked for %d suspensions after %s, want none: no role is stopped by a conflict", suspends-r.suspends, what)

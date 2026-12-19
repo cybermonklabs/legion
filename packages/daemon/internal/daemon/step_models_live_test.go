@@ -1710,7 +1710,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	r.await(string(event.token)+" to sit idle with its stand-in settled", stepModelsWait, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
-		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
+		idle := claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)
 		return idle && pane.settled(stepModelsAnswerDelay)
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
