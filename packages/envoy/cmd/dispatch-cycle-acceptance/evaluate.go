@@ -414,8 +414,12 @@ func assignedBetween(points []XIDPoint, from, to time.Time) (int64, bool) {
 	return sum, !reach.Before(to)
 }
 
-// wraparounds fails a wraparound vacuum of a relation the freeze may vacuum that started after the
-// deploy, and reports those of the shared catalogs, which the check does not judge.
+// wraparounds fails a wraparound vacuum, started after the deploy, of any relation of Dispatch's
+// database but a shared catalog (collect keeps only that database's, parseWraparound), and reports
+// those of the shared catalogs, which the check does not judge. These are the relations the freeze
+// may vacuum as production runs: autovacuum never vacuums a temporary table, and Dispatch's login,
+// through cloudsqlsuperuser, may vacuum every other relation of its database. Where that would not
+// hold, the rule can only fail more, never pass a wraparound the freeze should have prevented.
 func (e *evaluation) wraparounds() {
 	r := e.record
 	meta := r.Meta
