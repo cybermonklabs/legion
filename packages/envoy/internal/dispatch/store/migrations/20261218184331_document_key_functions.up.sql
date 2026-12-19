@@ -27,7 +27,13 @@
 --   reads that key after any placement or tie it waited on, and a placement or tie that waited on
 --   the insert re-keys the committed row (dispatch_rekey_session_documents). Without it, a file or a
 --   row of one written while its session is placed into a private project could commit the key
---   session:<id>, which every full member reads. Shared locks wait on no other shared lock.
+--   session:<id>, which every full member reads. Shared locks wait on no other shared lock. The
+--   two triggers that lock the document's row (`for key share`) take the session-key lock first,
+--   from an unlocked read of the row (a conversation file's session_id never changes, and it never
+--   gains a project_key), so the session-key lock always comes before any lock on the file, the
+--   order a placement takes them in (its exclusive lock, then its re-key's update of the file):
+--   taken the other way, a placement that took the exclusive lock between the two would wait on
+--   the row while the writer waited on the lock.
 -- - dispatch_keys_of_artifact() sets a document's subject_project, owner and parties from its own
 --   project_key and session_id.
 -- - dispatch_keys_from_artifact() sets project_key, owner and parties of a row a document owns from
@@ -105,10 +111,10 @@ declare
   document_project text;
   document_session text;
 begin
+  perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = new.artifact_id;
   select a.project_key, a.session_id into document_project, document_session
   from public.artifacts a where a.id = new.artifact_id
   for key share;
-  perform public.dispatch_share_session_key(document_project, document_session);
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
   return new;
@@ -140,10 +146,10 @@ declare
   document_project text;
   document_session text;
 begin
+  perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = new.artifact_id;
   select a.project_key, a.session_id into document_project, document_session
   from public.artifacts a where a.id = new.artifact_id
   for key share;
-  perform public.dispatch_share_session_key(document_project, document_session);
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
   new.target_project_key := public.dispatch_project_of_item(new.to_kind, new.to_id);
