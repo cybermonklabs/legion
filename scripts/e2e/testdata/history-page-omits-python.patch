@@ -1,8 +1,8 @@
 diff --git a/packages/pi-shared/src/agent-stream-history.ts b/packages/pi-shared/src/agent-stream-history.ts
-index 7e9c267..5ca7bf1 100644
+index 6f05d84..c3fe9ab 100644
 --- a/packages/pi-shared/src/agent-stream-history.ts
 +++ b/packages/pi-shared/src/agent-stream-history.ts
-@@ -429,6 +429,12 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
+@@ -481,6 +481,12 @@
      const projected = project(entry);
      const body = projected instanceof Promise ? await projected : projected;
      if (body === undefined) return undefined;
