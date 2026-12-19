@@ -297,6 +297,25 @@ func TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs(t *testing.T) {
 	}
 }
 
+// TestAPersonsPodSeesNoneOfAnotherPersonsPodsCarriedRows: every person's pod of the namespace
+// runs as one account, and Carried answers a login of an account about the rows its account's
+// pods carry for a session (exchange.LaunchedBy). A person's pod's rows carry under its account
+// bound to its pod's UID (exchange.BoundToPod), so ada's pod, asking about grace's pod's session
+// by its name, is answered none of grace's pod's rows, though grace's pod holds a live grant there.
+func TestAPersonsPodSeesNoneOfAnotherPersonsPodsCarriedRows(t *testing.T) {
+	r := newPodPersonRig(t)
+	ada := r.start(t, adaPerson, "ada-0", "pod-uid-ada")
+	grace := r.start(t, gracePerson, "grace-0", "pod-uid-grace")
+	insertLiveGrant(t, r.svc, grace.enr.ID)
+	carried, err := r.svc.Carried(context.Background(), ada.cred, []string{"pod/pod-uid-grace"})
+	if err != nil {
+		t.Fatalf("Carried(ada's pod's login, grace's pod's session) = %v", err)
+	}
+	if len(carried) != 0 {
+		t.Fatalf("Carried(ada's pod's login, grace's pod's session) = %+v, want none of grace's pod's rows", carried)
+	}
+}
+
 // TestPeoplesPodsOfOneAccountHoldLoginsOfTheirOwn: two people's pods of the one account log in at
 // once, each with a login of its own: each is listed to its own person alone, and revoking ada's
 // ends ada's pod's enrollment and leaves grace's pod's running.
