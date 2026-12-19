@@ -232,7 +232,8 @@ func TestAClaimOfNoIssueRoleQueuesNoPublication(t *testing.T) {
 // A claim of another project's issue — the operator's spawn of it, which runs under this project's
 // token — holds no role this store publishes (queuesRoleHolders, claim.KeyOfProject): a row keyed
 // by that issue is run only by the other project's daemon, against that daemon's own claims. So no
-// write of the claim queues a publication, and each leaves the row that daemon holds of the issue
+// write of the claim queues a publication, nor does a status write of that issue that moves the
+// claim's over mark (the store's trigger), and each leaves the row that daemon holds of the issue
 // as it stands, its lease and its due time unchanged. The same writes of a claim of this project's
 // issue queue its own.
 func TestAClaimOfAnotherProjectsIssueQueuesNoPublication(t *testing.T) {
@@ -271,6 +272,27 @@ func TestAClaimOfAnotherProjectsIssueQueuesNoPublication(t *testing.T) {
 			t.Errorf("after the %s write of the claim of %s its publication rows are %q, want the other project's daemon's row as it stood, %q",
 				c.State, theirs, after, before)
 		}
+	}
+	status := func(to string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $1, 'OTHERPROJECT', 'their issue', 'implementing', 1, $2, 'r', 0)
+			on conflict (key) do update set status = excluded.status`, theirs, to); err != nil {
+			t.Fatalf("write %s's status %s: %v", theirs, to, err)
+		}
+	}
+	status("in_progress")
+	if err := s.PutClaim(ctx, spawn(supervise.StateQueued, "ses-2")); err != nil {
+		t.Fatalf("the end of the session of the claim of %s: %v", theirs, err)
+	}
+	status("done")
+	var over bool
+	if err := s.pool.QueryRow(ctx, `select over from claims where token = 'legion-legion-otherproject-9-architect'`).Scan(&over); err != nil || !over {
+		t.Fatalf("after %s's done the claim of it is over = %v (%v), want over: the write moved the mark", theirs, over, err)
+	}
+	if after := held(); after != before {
+		t.Errorf("after %s's done, which moved the over mark of this project's claim of it, its publication rows are %q, want the other project's daemon's row as it stood, %q",
+			theirs, after, before)
 	}
 
 	openHolderTree(t, s)

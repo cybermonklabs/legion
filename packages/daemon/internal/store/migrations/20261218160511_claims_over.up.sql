@@ -33,10 +33,15 @@
 --   committed before the trigger computes the mark from it. A re-admission reuses the claim's row (a
 --   token is of the project, the issue and the role, not of a generation), so the status write that
 --   brings the issue back to the workflow makes its claims live again in that same transaction,
---   before the admission of the new generation reads them. Where it moves any claim's mark, it
---   queues the issue's one role-holders publication (store.EnqueueRoleHolders' row, made due now),
---   since an over claim holds no role Dispatch is told of (record.Postgres.RoleHolders); a claim
---   write that moves the mark queues it in Go (store.putClaimRow).
+--   before the admission of the new generation reads them. Where it moves the mark of a claim of
+--   the issue's own project (the key's project, claim.KeyOfProject, which store.EnqueueRoleHolders
+--   also checks), it queues the issue's one role-holders publication (store.EnqueueRoleHolders'
+--   row, made due now), since an over claim holds no role Dispatch is told of
+--   (record.Postgres.RoleHolders); a row keyed by an issue of another project is run only by that
+--   project's daemon, against its own claims. A claim write that moves the mark queues it in Go
+--   (store.putClaimRow). Only a daemon with a workflow writes issue rows, and only that daemon
+--   runs an outbox and turns the publication on (store.PublishRoleHolders), so a daemon with no
+--   workflow never fires this trigger.
 --
 -- A claim that becomes over loses its message mark (message_mark_at): nothing it was marked for
 -- waits on it any more, and a later wake that starts it again, a retro's, marks it again.
@@ -125,10 +130,12 @@ declare
   moved integer;
 begin
   perform 1 from claims where issue = new.key for update;
-  update claims set over = (state = 'queued' and issues_left_workflow(new.status)),
-      message_mark_at = case when state = 'queued' and issues_left_workflow(new.status) then null else message_mark_at end
-    where issue = new.key and over is distinct from (state = 'queued' and issues_left_workflow(new.status));
-  get diagnostics moved = row_count;
+  with marked as (
+    update claims set over = (state = 'queued' and issues_left_workflow(new.status)),
+        message_mark_at = case when state = 'queued' and issues_left_workflow(new.status) then null else message_mark_at end
+      where issue = new.key and over is distinct from (state = 'queued' and issues_left_workflow(new.status))
+      returning project)
+  select count(*) into moved from marked where lower(project) = lower(split_part(new.key, '-', 1));
   if moved > 0 then
     insert into outbox (kind, issue, payload, attempts, next_at, last_error)
       values ('role_holders_publish', new.key, jsonb_build_object('issue', new.key), 0, now(), '')
