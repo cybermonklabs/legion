@@ -2,23 +2,18 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// writingRulesOperation selects only the actor-dependent arm of an ask write. Other write
-// validation remains with the target handler. A v2 request uses the target's own decoded body.
+// writingRulesOperation selects only the actor-dependent arm of an ask write: the state a v1 state
+// route takes (rulesTargetCheck.operation), else the one the body names. Other write validation
+// remains with the target handler. A v2 request uses the target's own decoded body.
 func writingRulesOperation(r *http.Request, route apiRoute, body json.RawMessage) (string, error) {
 	if route.Writing.Reader == readerAsk {
 		if route.Version == apiV2 && v2Body[editAskV2Input](r).AskedOf != nil {
@@ -40,22 +35,21 @@ func writingRulesOperation(r *http.Request, route apiRoute, body json.RawMessage
 		}
 		return "", fmt.Errorf("the ask target decoded no supported state")
 	}
-	switch {
-	case strings.HasSuffix(route.Pattern, "/answer"):
-		return "answered", nil
-	case strings.HasSuffix(route.Pattern, "/decline"):
-		return "declined", nil
-	default:
-		var input resolveAskInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			return "", err
-		}
-		return strings.TrimSpace(input.Kind), nil
+	if operation := route.Writing.Access.operation; operation != "" {
+		return operation, nil
 	}
+	var input resolveAskInput
+	if err := json.Unmarshal(body, &input); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(input.Kind), nil
 }
 
-// writingRulesActor uses the same actor resolvers as the target. A correction may be the
-// person's own act without a body actor; an answer and a hand-on require the person scope.
+// writingRulesActor finds the writer of the target write with the target's own actor resolvers,
+// so the reader rule reads the writer the write would name. A correction may be the person's own
+// act without a body actor; an answer and a hand-on require the person scope. At /api/v2 the
+// record the path names must exist, read as the target reads it: a document the hidden-document
+// layer marked (withinSeenDocument) reads as one that does not exist.
 func (s *server) writingRulesActor(w http.ResponseWriter, r *http.Request, route apiRoute, supplied *model.Actor, operation string) (model.Actor, bool) {
 	if route.Auth == authBearer && !requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") {
 		return model.Actor{}, false
@@ -98,7 +92,7 @@ func (s *server) writingRulesActor(w http.ResponseWriter, r *http.Request, route
 	if !ok {
 		return model.Actor{}, false
 	}
-	if operation == "answered" || operation == "declined" || operation == "reword" || strings.HasSuffix(route.Pattern, "/reviews") {
+	if operation == "answered" || operation == "declined" || operation == "reword" || route.Writing.Access.actSessionFromBody {
 		return actSessionFromBody(w, r, actor, supplied)
 	}
 	return actor, true
@@ -107,442 +101,53 @@ func (s *server) writingRulesActor(w http.ResponseWriter, r *http.Request, route
 type rulesTargetKind string
 
 const (
-	rulesGatesOnly     rulesTargetKind = "gates"
-	rulesNewIssue      rulesTargetKind = "new_issue"
-	rulesNewAsk        rulesTargetKind = "new_ask"
-	rulesResult        rulesTargetKind = "result"
-	rulesComment       rulesTargetKind = "comment"
-	rulesMessage       rulesTargetKind = "message"
-	rulesCommentEdit   rulesTargetKind = "comment_edit"
-	rulesMessageEdit   rulesTargetKind = "message_edit"
-	rulesMessageReply  rulesTargetKind = "message_reply"
-	rulesCommentReply  rulesTargetKind = "comment_reply"
-	rulesAsk           rulesTargetKind = "ask"
-	rulesAskReply      rulesTargetKind = "ask_reply"
-	rulesIssuePatch    rulesTargetKind = "issue_patch"
-	rulesCheckResult   rulesTargetKind = "check_result"
+	// rulesGatesOnly is a target with no record of its own to read: the shared gates decide it,
+	// and rulesTargetCheck.reason says why no read applies.
+	rulesGatesOnly rulesTargetKind = "gates"
+	// rulesDocumentWrite is a target whose path names a document: the computation reads that
+	// document as the target reads it (loadArtifactForRequest), so a document that does not
+	// exist, and one the hidden-document layer hides, answer as the target answers them.
 	rulesDocumentWrite rulesTargetKind = "document_write"
-	rulesOpenDocument  rulesTargetKind = "open_document"
-	rulesRebuild       rulesTargetKind = "rebuild"
 )
 
-// rulesTargetCheck is the rules computation's access decision for a route that names a reader
-// (writingRoute.Access): the checks inside its handler that the shared gates do not make. A
-// gates-only decision gives the reason no other check applies.
+// rulesTargetCheck is the rules computation's read decision for a route that names a reader
+// (writingRoute.Access), and the facts of the target the computation would otherwise read from
+// its path. The zero kind is the default: the caller may read the record the route's reader rule
+// reads (writingRulesReaderVisible), or gets no reader and no reader's words. The computation
+// makes no check of the target write's own: a write its target refuses is still refused by that
+// write.
 type rulesTargetCheck struct {
 	kind   rulesTargetKind
 	reason string
+	// operation is the ask state a v1 state route takes ("answered", "declined"), where its path
+	// alone names it; "" where the body names it.
+	operation string
+	// actSessionFromBody marks a person's act that names its session in the body, as a review
+	// does (actSessionFromBody).
+	actSessionFromBody bool
 }
 
 // The gates-only decisions the route rows name, each with its reason, one for both versions of a
 // write.
 var (
-	accessSessionUpload = rulesTargetCheck{rulesGatesOnly, "the session gate decides who may upload; reader visibility is checked separately"}
-	accessPersonSend    = rulesTargetCheck{rulesGatesOnly, "the person scope authorizes a send to another session"}
-	accessBroadcast     = rulesTargetCheck{rulesGatesOnly, "the person and deployment gates authorize a broadcast"}
-	accessIssueUpload   = rulesTargetCheck{rulesGatesOnly, "the closed-owner gate decides an upload to an issue; no other writer check applies"}
-	accessProjectUpload = rulesTargetCheck{rulesGatesOnly, "project documents have no closed-owner check"}
+	accessSessionUpload = rulesTargetCheck{kind: rulesGatesOnly, reason: "the session gate decides who may upload; reader visibility is checked separately"}
+	accessPersonSend    = rulesTargetCheck{kind: rulesGatesOnly, reason: "the person scope authorizes a send to another session"}
+	accessBroadcast     = rulesTargetCheck{kind: rulesGatesOnly, reason: "the person and deployment gates authorize a broadcast"}
+	accessIssueUpload   = rulesTargetCheck{kind: rulesGatesOnly, reason: "the closed-owner gate decides an upload to an issue; no other writer check applies"}
+	accessProjectUpload = rulesTargetCheck{kind: rulesGatesOnly, reason: "project documents have no closed-owner check"}
 )
 
-// writingRulesAuthorization performs the target's remaining read-only access checks. It never
-// calls a target handler, a document edit, a delivery acknowledgement or a write transaction. A
-// route whose row names no access decision (writingRoute.Access) is refused, so a new prose route
-// gets no reader or rules until its checks are decided.
-func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, actor model.Actor, body json.RawMessage, fields any, operation string) error {
-	decision := route.Writing.Access
-	if decision.kind == "" {
-		return errorf(apicode.InvalidBody, "route %q has no writing-rules access decision", route.Method+" "+route.Pattern)
-	}
-	if decision.kind == rulesGatesOnly {
+// writingRulesDocument reads the document a rulesDocumentWrite target's path names, as the target
+// reads it, and answers the target's refusal of a document that does not exist or that the
+// hidden-document layer marked. Every other target reads nothing here.
+func (s *server) writingRulesDocument(r *http.Request, route apiRoute) error {
+	if route.Writing.Access.kind != rulesDocumentWrite {
 		return nil
 	}
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
 	}
-	ctx := r.Context()
-	switch decision.kind {
-	case rulesNewIssue:
-		input, _ := fields.(createIssueInput)
-		return s.writingRulesIssueCreate(r, input)
-	case rulesNewAsk:
-		owner := issueOwner(r.PathValue("key"))
-		if r.PathValue("key") == "" {
-			var err error
-			_, owner, err = s.documentOwnerFromRequest(ctx, pool, r, refusesDeleted)
-			if err != nil {
-				return err
-			}
-		}
-		return s.refuseOwnerBeforeResolving(ctx, owner, refusedWhenClosed)
-	case rulesResult:
-		person := s.callerHoldsScope(r, model.ScopePerson)
-		result, err := readRetractedResult(ctx, pool, r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		callerProject, _ := s.callerProject(r)
-		if err := refuseRetractionOfUncoveredCheck(ctx, pool, callerProject, result.CheckIssueKey); err != nil {
-			return err
-		}
-		return s.refuseRetractionBy(ctx, pool, actor, person, result)
-	case rulesComment:
-		input, _ := fields.(commentInput)
-		owner := issueOwner(r.PathValue("key"))
-		if r.PathValue("key") == "" {
-			var err error
-			_, owner, err = s.documentOwnerFromRequest(ctx, pool, r, refusesDeleted)
-			if err != nil {
-				return err
-			}
-		}
-		if _, err := s.readCommentThreadTarget(ctx, pool, actor, owner, input); err != nil || input.Suggestion == nil {
-			return err
-		}
-		return s.refuseOwnerBeforeResolving(ctx, owner, refusedWhenClosed)
-	case rulesMessage:
-		input, _ := fields.(createMessageInput)
-		key := r.PathValue("key")
-		_, err := loadMessageReplyParent(ctx, pool, &key, input.Target, input.InReplyTo)
-		return err
-	case rulesCommentEdit:
-		comment, err := s.loadComment(ctx, pool, r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		return commentCorrectionRefusal(&comment, actor, "edit")
-	case rulesMessageEdit:
-		message, err := s.loadMessage(ctx, pool, "", r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		return messageCorrectionRefusal(&message, actor, "edit", "edited")
-	case rulesMessageReply:
-		var input messageReplyInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			return err
-		}
-		return s.writingRulesMessageReply(r, actor, input)
-	case rulesCommentReply:
-		var input commentReplyInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			return err
-		}
-		return s.writingRulesCommentReply(r, actor, input)
-	case rulesAsk:
-		ask, err := s.loadAsk(ctx, pool, r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		if err := s.refuseOwnerBeforeResolving(ctx, ownerOf(ask.IssueKey, ask.ArtifactID), refusedWhenClosed); err != nil || operation == "asked_of" {
-			return err
-		}
-		_, err = askRewordActor(&ask, actor, nil)
-		return err
-	case rulesAskReply:
-		ask, err := s.loadAsk(ctx, pool, r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		if err := s.refuseOwnerBeforeResolving(ctx, ownerOf(ask.IssueKey, ask.ArtifactID), refusedWhenClosed); err != nil {
-			return err
-		}
-		switch operation {
-		case "answered":
-			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
-				return err
-			}
-			if err := approvalAnswerRefusal(ask, actor); err != nil {
-				return err
-			}
-			if ask.State == "answered" && ask.Kind != "approval" {
-				return answererRefusal(ask.Answer, actor)
-			}
-			return nil
-		case "resolved", "retracted":
-			return approvalResolutionRefusal(&ask, actor, s.callerHoldsScope(r, model.ScopePerson))
-		default:
-			// Declines are the person's act. Their scope was checked by writingRulesActor.
-			return nil
-		}
-	case rulesIssuePatch:
-		if route.Version == apiV2 {
-			input := v2Body[patchIssueV2Input](r)
-			if input.isStatusChange() {
-				return s.writingRulesStatusChange(r, input)
-			}
-			return s.writingRulesIssuePatch(r, &input.updateIssueInput)
-		}
-		var input updateIssueInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			return err
-		}
-		if err := input.validateJSONBody(body); err != nil {
-			return err
-		}
-		return s.writingRulesIssuePatch(r, &input)
-	case rulesCheckResult:
-		caller, scoped := s.callerProject(r)
-		if !scoped {
-			return nil
-		}
-		var input checkResultInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			return err
-		}
-		check, err := s.resolveCheck(ctx, pool, r.PathValue("key"), caller, input.Check)
-		if err != nil {
-			return err
-		}
-		return refuseUncoveredCheck(ctx, pool, caller, check.IssueKey, input.Check)
-	case rulesDocumentWrite:
-		artifact, err := s.loadArtifactForRequest(ctx, pool, r)
-		if err != nil {
-			return err
-		}
-		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
-	case rulesOpenDocument:
-		artifact, err := s.loadArtifactForRequest(ctx, pool, r)
-		if err != nil {
-			return err
-		}
-		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
-	case rulesRebuild:
-		var input rebuildArtifactInput
-		if err := json.Unmarshal(body, &input); err != nil || input.Markdown == nil {
-			return err
-		}
-		artifact, err := s.loadArtifactForRequest(ctx, pool, r)
-		if err != nil {
-			return err
-		}
-		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
-	}
-	return errorf(apicode.InvalidBody, "route %q has an unsupported writing-rules access decision", route.Method+" "+route.Pattern)
-}
-
-// writingRulesIssueCreate keeps the create's access checks ahead of external resolution. An
-// already-imported issue creates nothing, so only a new issue needs the priority-zero checks.
-func (s *server) writingRulesIssueCreate(r *http.Request, input createIssueInput) error {
-	writer, err := s.requestWriter(r, input.Actor)
-	if err != nil {
-		return err
-	}
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project); err != nil {
-		return err
-	}
-	waits, err := resolveIssueWaits(input.waits)
-	if err != nil {
-		return err
-	}
-	if _, err := normalizeIssueAdvances(input.Advances); err != nil {
-		return err
-	}
-	if input.Unassigned {
-		assignee, _, err := s.parseIssueAssignee(r.Context(), input.Assignee)
-		if err != nil {
-			return err
-		}
-		if assignee != nil {
-			return errorf(apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
-		}
-	}
-	project := strings.TrimSpace(input.Project)
-	parent := ""
-	if input.Parent != nil {
-		parent = strings.TrimSpace(*input.Parent)
-	}
-	if input.External != "" {
-		if project == "" {
-			return errorf(apicode.InvalidIssue, "project is required when external is set")
-		}
-		if _, _, err := externalRef(input.External); err != nil {
-			return err
-		}
-	}
-	ctx, pool := r.Context(), s.deps.Store.Pool
-	if writer.callerProject != "" {
-		if err := checkIssueCreateAccess(ctx, pool, writer.callerProject, project, parent, waits); err != nil {
-			return err
-		}
-	}
-	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(ctx, input.External)
-		if err == nil {
-			var existingProject string
-			if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, existingKey).Scan(&existingProject); err != nil {
-				return err
-			}
-			if existingProject != project {
-				return errorf(apicode.ExternalProjectMismatch,
-					"%s is already linked to %s of project %s, so it cannot be imported into project %s",
-					input.External, existingKey, existingProject, project)
-			}
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	}
-	priority, _, err := parseIssuePriority(input.Priority)
-	if err != nil {
-		return err
-	}
-	if _, err := refuseP0WithoutScope(ctx, pool, writer, project, priority, nil); err != nil {
-		return err
-	}
-	if parent != "" && priority == nil {
-		if _, err := refuseNewChildP0WithoutScope(ctx, pool, writer, project, parent); err != nil {
-			return err
-		}
-	}
-	if parent != "" {
-		if _, _, err := readCreateParent(ctx, pool, writer.callerProject, parent); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *server) writingRulesIssuePatch(r *http.Request, input *updateIssueInput) error {
-	ctx, pool := r.Context(), s.deps.Store.Pool
-	writer, err := s.requestWriter(r, input.Actor)
-	if err != nil {
-		return err
-	}
-	parent, parentProvided, err := parseIssueParent(input.Parent)
-	if err != nil {
-		return err
-	}
-	waits, err := resolveIssueWaits(input.waits)
-	if err != nil {
-		return err
-	}
-	parentKey := ""
-	if parent != nil {
-		parentKey = *parent
-	}
-	if writer.callerProject != "" && (parentKey != "" || len(waits.targets) != 0) {
-		if _, err := foreignDependencyTargets(ctx, pool, writer.callerProject, writer.callerProject, waits, parentKey); err != nil {
-			return err
-		}
-	}
-	priority, priorityProvided, err := parseIssuePriority(input.Priority)
-	if err != nil {
-		return err
-	}
-	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
-	if err := s.refuseP0BeforeSettlement(ctx, writer, r.PathValue("key"), p0); err != nil {
-		return err
-	}
-	_, err = s.loadIssue(ctx, pool, r.PathValue("key"))
+	_, err = s.loadArtifactForRequest(r.Context(), pool, r)
 	return err
-}
-
-// writingRulesStatusChange uses the target's decoded options and read-only plan checks. The
-// target alone takes the plan's locks, judges its conflict and executes its steps.
-func (s *server) writingRulesStatusChange(r *http.Request, body patchIssueV2Input) error {
-	input, err := body.statusChangeInput()
-	if err != nil {
-		return err
-	}
-	writer, err := s.requestWriter(r, input.Actor)
-	if err != nil {
-		return err
-	}
-	change, err := parseStatusChange(input)
-	if err != nil {
-		return err
-	}
-	ctx, pool := r.Context(), s.deps.Store.Pool
-	read, err := readStatusChange(ctx, pool, r.PathValue("key"), change)
-	if err != nil {
-		return err
-	}
-	var credential access.Credential
-	if writer.callerProject != "" {
-		credential = access.Credential{Listed: []string{writer.callerProject}}
-	}
-	_, err = s.checkStatusChangeSteps(ctx, pool, writer, change, read, read.steps(change), credential)
-	return err
-}
-
-func (s *server) writingRulesMessageReply(r *http.Request, actor model.Actor, input messageReplyInput) error {
-	if err := deliveryReplyActorRefusal(actor, input.Attempt, input.Body, input.Error); err != nil {
-		return err
-	}
-	if _, err := uuid.Parse(r.PathValue("id")); err != nil {
-		return errorf(apicode.MessageNotFound, "message not found")
-	}
-	ctx, pool := r.Context(), s.deps.Store.Pool
-	if requestAPIVersion(r) == apiV1 {
-		var writer, question string
-		err := pool.QueryRow(ctx, `select coalesce(writer, ''), coalesce(agent_question, '') from definitions where id = $1::uuid`, r.PathValue("id")).Scan(&writer, &question)
-		if err == nil {
-			return definitionReplyWriterRefusal(actor, writer, question)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	}
-	role, err := s.messageReplyHolder(r, actor, input)
-	if err != nil {
-		return err
-	}
-	message, err := s.loadMessage(ctx, pool, "", r.PathValue("id"))
-	if err != nil {
-		return errorf(apicode.MessageNotFound, "message not found")
-	}
-	if message.DeletedAt != nil {
-		return deletedPostError(refs.ItemMessage)
-	}
-	if !fitsIntegerColumn(input.Attempt) {
-		return errorf(apicode.MessageNotFound, "message delivery not found")
-	}
-	attempt, err := scanMessageDelivery(pool.QueryRow(ctx, `select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2`, message.ID, input.Attempt))
-	if err != nil {
-		return errorf(apicode.MessageNotFound, "message delivery not found")
-	}
-	return messageReplyRecipientRefusal(actor, &message, &attempt, role, input.CommandOutcome)
-}
-
-func (s *server) writingRulesCommentReply(r *http.Request, actor model.Actor, input commentReplyInput) error {
-	if err := deliveryReplyActorRefusal(actor, input.Attempt, input.Body, input.Error); err != nil {
-		return err
-	}
-	role, err := s.commentReplyHolder(r, actor, input)
-	if err != nil {
-		return err
-	}
-	ctx, pool := r.Context(), s.deps.Store.Pool
-	comment, err := s.loadComment(ctx, pool, r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errorf(apicode.CommentNotFound, "comment not found")
-	}
-	if err != nil {
-		return err
-	}
-	if comment.DeletedAt != nil {
-		return deletedPostError(refs.ItemComment)
-	}
-	rows, err := pool.Query(ctx, `select target from comment_mentions where comment_id = $1 order by target`, comment.ID)
-	if err != nil {
-		return err
-	}
-	targets, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	target, err := commentReplyTarget(targets, input.Target)
-	if err != nil {
-		return err
-	}
-	if !fitsIntegerColumn(input.Attempt) {
-		return errorf(apicode.CommentNotFound, "comment delivery not found")
-	}
-	attempt, err := scanCommentDelivery(pool.QueryRow(ctx, `select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`, comment.ID, target, input.Attempt))
-	if err != nil {
-		return errorf(apicode.CommentNotFound, "comment delivery not found")
-	}
-	return commentReplyRecipientRefusal(actor, &attempt, role)
 }

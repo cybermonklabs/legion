@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Handler: (*server).replyMessage,
 	// A plugin's generated reply is recorded exempt_generated on this route and on POST
 	// /api/v1/comments/{id}/reply alone; /api/v2's replies take the header as no mark.
-	Writing:    writingRoute{Reader: readerMessageReply, Access: rulesTargetCheck{kind: rulesMessageReply}, Generated: true},
+	Writing:    writingRoute{Reader: readerMessageReply, Generated: true},
 	Successor:  successorIs(http.MethodPost, "/messages/{id}/replies"),
 	WriteClass: scopeSession,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},

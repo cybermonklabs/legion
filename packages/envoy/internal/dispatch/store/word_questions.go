@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,11 +50,14 @@ type WordRecordsEvent struct {
 }
 
 // WordRecordsText identifies one text. DecodeError preserves an unreadable event for retry.
+// PersonTyped is whether Person came from the client's person-typed mark (a session's write a
+// person typed) rather than from a person's own credential, so a count can report such texts apart.
 type WordRecordsText struct {
 	Key         string
 	Person      string
 	Kind        string
 	DecodeError string
+	PersonTyped bool
 }
 
 var wordRecordsPage = `
@@ -125,10 +129,10 @@ func (s *Store) WordRecordsIntake(ctx context.Context, from time.Time, safe int6
 				state = WordQuestionFailed
 			}
 			batch.Queue(`
-				insert into word_questions (source, text_key, event_id, person, project, written_at, day, kind, state, last_error)
-				values ('event', $1, $2, nullif($3, ''), nullif($4, ''), $5, ($5 at time zone 'UTC')::date, nullif($6, ''), $7, nullif($8, ''))
+				insert into word_questions (source, text_key, event_id, person, project, written_at, day, kind, state, last_error, person_typed)
+				values ('event', $1, $2, nullif($3, ''), nullif($4, ''), $5, ($5 at time zone 'UTC')::date, nullif($6, ''), $7, nullif($8, ''), $9)
 				on conflict (text_key) do nothing`,
-				text.Key, event.ID, text.Person, event.Project, event.CreatedAt, text.Kind, state, text.DecodeError)
+				text.Key, event.ID, text.Person, event.Project, event.CreatedAt, text.Kind, state, text.DecodeError, text.PersonTyped)
 		}
 	}
 	if batch.Len() > 0 {
@@ -290,41 +294,60 @@ type ReaderWord struct {
 // readerWordsLimit is the most words ReaderWords answers, the ones asked about last.
 const readerWordsLimit = 200
 
-// readerWordsAsked is each word of login's ($1) word questions, Define uses included, written
-// before $2 where it is not null: the record that names it, when it was written, and where in the
-// record's words it stands, so a record that names a word twice is still one record.
-const readerWordsAsked = `
+// ReaderWordsVisibility keeps a reader's words to those recorded from texts of projects a caller
+// reads: Clause is a SQL clause over q.project that binds the caller's visibility as $3
+// (access.ProjectClause("q.project", "$3")), and Viewer that argument (access.VisibilityArgument).
+// A record of no project (a Define use of a text outside any project) is kept. The zero value keeps
+// every word: the reader's own Rewrite and Define read all of theirs.
+type ReaderWordsVisibility struct {
+	Clause string
+	Viewer []byte
+}
+
+// asked is each word of login's word questions, Define uses included, written before until where
+// it is not nil, and of a project v keeps: the record that names it, when it was written, and
+// where in the record's words it stands, so a record that names a word twice is still one record.
+// It answers the statement's CTE and its arguments, to which a caller appends its own.
+func (v ReaderWordsVisibility) asked(login string, until *time.Time) (string, []any) {
+	args, kept := []any{login, until}, ""
+	if v.Clause != "" {
+		args, kept = append(args, v.Viewer), " and (q.project is null or "+v.Clause+")"
+	}
+	return `
 	with asked as (
 		select q.id, btrim(word) as word, q.written_at, place
 		from word_questions q, unnest(q.words) with ordinality as named(word, place)
 		where q.person = $1 and q.state = 'done' and q.about_words
-			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''
-	)`
+			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''` + kept + `
+	)`, args
+}
 
 // ReaderWords answers the words the person login asked about in their word questions, Define uses
-// included, written before before where it is not zero: each word once, however its case differs
-// between records, the most recently asked first, readerWordsLimit of them at most.
-func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time) ([]ReaderWord, error) {
-	words, _, err := s.ReaderWordsPage(ctx, login, before, readerWordsLimit, 0)
+// included, written before before where it is not zero, of the projects visible keeps: each word
+// once, however its case differs between records, the most recently asked first, readerWordsLimit
+// of them at most.
+func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time, visible ReaderWordsVisibility) ([]ReaderWord, error) {
+	words, _, err := s.ReaderWordsPage(ctx, login, before, readerWordsLimit, 0, visible)
 	return words, err
 }
 
 // ReaderWordsPage is one page of ReaderWords's list, limit words from offset, and total, how many
 // words the list holds.
-func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, limit, offset int) (words []ReaderWord, total int, err error) {
+func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, limit, offset int, visible ReaderWordsVisibility) (words []ReaderWord, total int, err error) {
 	var until *time.Time
 	if !before.IsZero() {
 		until = &before
 	}
+	asked, args := visible.asked(login, until)
 	// The count over every word rides on each word of the page, so the page and its total are one
 	// reading. A page past the last word holds no word to carry it, and is counted on its own. A
 	// word's times counts the records that name it, once each however often or in whatever case a
 	// record names it, and its last writing is the latest record's last naming of it.
-	rows, err := s.Pool.Query(ctx, readerWordsAsked+`
+	rows, err := s.Pool.Query(ctx, asked+fmt.Sprintf(`
 		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,
 			max(written_at), count(*) over ()::int
 		from asked group by lower(word)
-		order by max(written_at) desc, 1 limit $3 offset $4`, login, until, limit, offset)
+		order by max(written_at) desc, 1 limit $%d offset $%d`, len(args)+1, len(args)+2), append(slices.Clone(args), limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
@@ -341,8 +364,8 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
 	if len(words) == 0 && offset > 0 {
-		if err := s.Pool.QueryRow(ctx, readerWordsAsked+`
-			select count(distinct lower(word))::int from asked`, login, until).Scan(&total); err != nil {
+		if err := s.Pool.QueryRow(ctx, asked+`
+			select count(distinct lower(word))::int from asked`, args...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the words a person asked about: %w", err)
 		}
 	}

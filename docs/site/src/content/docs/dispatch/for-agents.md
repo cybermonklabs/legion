@@ -239,7 +239,6 @@ The CLI judges a call by its first write.
 So `issue-update` without `--reason`, an `api` read and an `api` write of another kind run as before, and the next write of the four kinds is still refused.
 
 The refusal runs after the session and Dispatch configuration checks.
-A person's [typed invocation](#person-typed-commands) bypasses the refusal without consuming the agent's first-show interval.
 None of these rules bypasses malformed session state, invalid command arguments or existing access checks.
 
 ### Settings cache and failures
@@ -271,7 +270,9 @@ Startup, resume, fork, clear and subagent starts do not advance that count.
 Both API versions serve `GET /settings/writing-rules` and `POST /writing-rules` under their `/api/v1` or `/api/v2` prefix.
 The settings response is `{refusal, extra}`.
 The computation takes `{route, body}` for a proposed prose write and returns `{reader, text}`.
-It applies the target's current access checks before returning its reader or rules.
+It runs the target route's gates, its decoder and its hidden-document rule, finds the target's writer as the target does, and reads a document the target's path names as the target reads it.
+So a document of a project the caller does not read answers as a document that does not exist.
+It makes none of the target write's own checks: a write its target refuses is still refused by that write.
 It grants no additional authority and invokes neither the target handler nor its keyed-write layer.
 It stores no prose, record or event and calls no model.
 
@@ -298,10 +299,9 @@ For a person-typed call, the CLI sends it on every request except GET and HEAD, 
 Both API versions honor it on every write route.
 The server marks supported comment, message, ask, issue and review event payloads, and `artifact.created` and `artifact.version` maps, with `person_typed: true`.
 Other appended events remain unmarked.
-In Oh My Pi, a person's direct `!dispatch ...` line sets `DISPATCH_PERSON_TYPED=1` for that first command alone.
-The CLI consumes the flag, marks its writes and removes the flag before starting a child process.
-Later shell commands and child agents do not inherit the mark.
-The header changes no credential, scope, owner or validation rule.
+The CLI removes the mark before starting a child process, so later shell commands and child agents do not inherit it.
+The header is the client's own claim, not a credential: it grants no scope and changes no validation rule.
+It does change what the call records: the CLI shows no written rules for it, the server records the write `exempt_person_typed`, and the records job counts the text as the session owner's own and marks its word-question record `person_typed`.
 
 ### Document authors and wording origin
 

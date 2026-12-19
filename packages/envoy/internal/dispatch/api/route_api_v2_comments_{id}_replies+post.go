@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.replyCommentV2,
 		// No Generated: the generated-text header is a mark on the two /api/v1 delivery replies
 		// alone, and a reply here records as it would without it.
-		Writing:  writingRoute{Reader: readerCommentReply, Access: rulesTargetCheck{kind: rulesCommentReply}},
+		Writing:  writingRoute{Reader: readerCommentReply},
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: commentReplyInput{}},
 		Shape: routeShape{

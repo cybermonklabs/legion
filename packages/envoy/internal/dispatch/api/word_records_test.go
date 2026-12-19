@@ -323,6 +323,15 @@ func TestATypedSessionTextIsItsOwnersQuestion(t *testing.T) {
 	if len(rows) != 2 || rows[0].Person != "bob" || rows[1].Person != "" {
 		t.Fatalf("typed ownership = %+v; neither text is the reader alice's", rows)
 	}
+	// Each row records that its person came from the client's typed mark, so the counts can tell
+	// it from a text a person's own credential wrote.
+	var typed []bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select array_agg(person_typed order by id) from word_questions`).Scan(&typed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(typed, []bool{true, true}) {
+		t.Errorf("person_typed of the typed rows = %v, want true for each", typed)
+	}
 	if !slices.Equal(r.words("bob"), []string{"store"}) || len(r.words("alice")) != 0 {
 		t.Fatalf("owner's words = %v; reader's = %v", r.words("bob"), r.words("alice"))
 	}

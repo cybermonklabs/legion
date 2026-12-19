@@ -136,7 +136,7 @@ func TestPersonTextsReadsWhoWroteEachText(t *testing.T) {
 			{"refused restoration", "ask.resolved", person, map[string]any{"kind": "approval"}, nil},
 			{"restored agent ask", "ask.opened", person, map[string]any{"author": agent}, nil},
 			{"person ask under reopener", "ask.opened", agent, map[string]any{"id": "question", "author": person}, []store.WordRecordsText{{Key: "ask:question", Person: "alice", Kind: "ask"}}},
-			{"typed ask owner", "ask.opened", agent, map[string]any{"id": "typed-question", "author": agent, "person_typed": true}, []store.WordRecordsText{{Key: "ask:typed-question", Person: "bob", Kind: "ask"}}},
+			{"typed ask owner", "ask.opened", agent, map[string]any{"id": "typed-question", "author": agent, "person_typed": true}, []store.WordRecordsText{{Key: "ask:typed-question", Person: "bob", Kind: "ask", PersonTyped: true}}},
 			{"typed reopen of an agent ask", "ask.opened", map[string]any{"kind": "session", "id": "reopener", "owner": "carol"}, map[string]any{"author": agent, "person_typed": true}, nil},
 			{"reviewed spec", "artifact.approved", person, map[string]any{"ask_id": "request"}, []store.WordRecordsText{{Key: "review:request", Person: "alice", Kind: "review"}}},
 			{"reviewed verification", "artifact.changes_requested", person, map[string]any{"ask_id": "request"}, []store.WordRecordsText{{Key: "review:request", Person: "alice", Kind: "review"}}},
@@ -160,21 +160,25 @@ func TestPersonTextsReadsWhoWroteEachText(t *testing.T) {
 			}
 		}
 	})
+	// Each text records whether its person came from the client's typed mark (fromMark), and not
+	// from a person's own credential: a person's own write keeps false with the mark or without it.
 	base := capturedEvent(t, "comment.created")
 	for _, c := range []struct {
-		name   string
-		actor  map[string]any
-		typed  bool
-		person string
-		read   bool
+		name     string
+		actor    map[string]any
+		typed    bool
+		person   string
+		read     bool
+		fromMark bool
 	}{
-		{"user", map[string]any{"kind": "user", "id": " Alice@Example.COM "}, false, "alice@example.com", true},
-		{"agent", map[string]any{"kind": "session", "id": "s1", "owner": "reader@example.test"}, false, "", false},
-		{"acting", map[string]any{"kind": "user", "id": "alice", "act": map[string]any{"session": "s1"}}, false, "", false},
-		{"typed acting", map[string]any{"kind": "user", "id": " Alice ", "act": map[string]any{"session": "s1"}}, true, "alice", true},
-		{"typed owner", map[string]any{"kind": "session", "id": "s1", "owner": " Owner@Example.test "}, true, "owner@example.test", true},
-		{"typed unknown", map[string]any{"kind": "session", "id": "s1"}, true, "", true},
-		{"system", map[string]any{"kind": "system", "id": "dispatch"}, true, "", false},
+		{"user", map[string]any{"kind": "user", "id": " Alice@Example.COM "}, false, "alice@example.com", true, false},
+		{"typed user", map[string]any{"kind": "user", "id": "alice"}, true, "alice", true, false},
+		{"agent", map[string]any{"kind": "session", "id": "s1", "owner": "reader@example.test"}, false, "", false, false},
+		{"acting", map[string]any{"kind": "user", "id": "alice", "act": map[string]any{"session": "s1"}}, false, "", false, false},
+		{"typed acting", map[string]any{"kind": "user", "id": " Alice ", "act": map[string]any{"session": "s1"}}, true, "alice", true, true},
+		{"typed owner", map[string]any{"kind": "session", "id": "s1", "owner": " Owner@Example.test "}, true, "owner@example.test", true, true},
+		{"typed unknown", map[string]any{"kind": "session", "id": "s1"}, true, "", true, true},
+		{"system", map[string]any{"kind": "system", "id": "dispatch"}, true, "", false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := eventWith(t, base, c.actor, map[string]any{"person_typed": c.typed})
@@ -185,8 +189,8 @@ func TestPersonTextsReadsWhoWroteEachText(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || got[0].Person != c.person {
-				t.Errorf("texts = %+v, want owner %q", got, c.person)
+			if len(got) != 1 || got[0].Person != c.person || got[0].PersonTyped != c.fromMark {
+				t.Errorf("texts = %+v, want owner %q, person from the typed mark %t", got, c.person, c.fromMark)
 			}
 		})
 	}

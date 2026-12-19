@@ -567,6 +567,8 @@ Words are grouped without case, shown as last written, and counted once per reco
 A person signed in through a browser reads only their own words.
 Agent tokens retain the existing cross-reader policy: any agent's token reads any reader's words.
 Another browser person receives `403 READER_WORDS_FORBIDDEN`.
+Each caller reads only the words recorded from texts of projects it can read, or of no project, and `total` counts only those.
+The written rules' reader words follow the same rule for the caller that asks for them.
 
 `limit` is 1 to 200, default 50, and `offset` is nonnegative, default 0.
 Out-of-range page values receive `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.

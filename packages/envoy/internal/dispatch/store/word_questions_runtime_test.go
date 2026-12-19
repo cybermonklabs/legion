@@ -290,18 +290,18 @@ func TestTheRecordsVerdictsWordsAndCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	words, err := db.ReaderWords(ctx, "alice", time.Time{})
+	words, err := db.ReaderWords(ctx, "alice", time.Time{}, ReaderWordsVisibility{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(words) != 3 || words[0].Word != "lane" || words[1].Word != "store" || words[1].Times != 2 || words[2].Word != "cursor" {
 		t.Errorf("alice's mixed event/Define words = %+v", words)
 	}
-	bob, err := db.ReaderWords(ctx, "bob", time.Time{})
+	bob, err := db.ReaderWords(ctx, "bob", time.Time{}, ReaderWordsVisibility{})
 	if err != nil || len(bob) != 1 || bob[0].Times != 1 {
 		t.Errorf("bob's isolated words = %+v %v", bob, err)
 	}
-	before, err := db.ReaderWords(ctx, "alice", day.Add(30*time.Minute))
+	before, err := db.ReaderWords(ctx, "alice", day.Add(30*time.Minute), ReaderWordsVisibility{})
 	if err != nil || len(before) != 1 || before[0].Word != "Store" {
 		t.Errorf("time-position words = %+v %v", before, err)
 	}
@@ -339,7 +339,7 @@ func TestAWordOneRecordNamesTwiceCountsOnce(t *testing.T) {
 		values ('event','event:1',1,'alice','2026-10-20','2026-10-20','asks_word_meaning','{lane,Lane,lane}','done')`); err != nil {
 		t.Fatal(err)
 	}
-	words, err := db.ReaderWords(ctx, "alice", time.Time{})
+	words, err := db.ReaderWords(ctx, "alice", time.Time{}, ReaderWordsVisibility{})
 	if err != nil || len(words) != 1 || words[0].Times != 1 {
 		t.Fatalf("words = %+v %v", words, err)
 	}

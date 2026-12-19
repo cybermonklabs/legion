@@ -16,7 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the person last wrote it, however its case differs, with how many of their records name it and when they last " +
 			"asked. A record is a Define use of theirs (POST /definitions) or a classified event question. A query that names no reader is 400 " +
 			"INVALID_QUERY. Any agent's token reads any reader's words, and a person signed in at a browser their own: " +
-			"another person's are 403 READER_WORDS_FORBIDDEN.",
+			"another person's are 403 READER_WORDS_FORBIDDEN. Only words recorded from texts of projects the caller reads, " +
+			"or of no project, are listed and counted.",
 		Handler:  s.getReaderWords,
 		Resource: "words", Kind: kindCollection,
 		Query:    readerWordsQuery{},

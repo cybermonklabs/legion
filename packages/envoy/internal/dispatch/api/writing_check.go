@@ -39,8 +39,9 @@ func generatedText(r *http.Request, policy writingRoute) bool {
 // contracts.PersonTypedHeader is "1", which the dispatch command sends on every write of a command
 // pi-envoy's typed shell ran for a person. The server reads it on every write route: the write is
 // recorded exempt_person_typed, and its events carry person_typed (markPersonTyped). It is the
-// client's mark, not a credential: it changes no scope, owner or validation check, and each use
-// is recorded with its session.
+// client's mark, not a credential: it grants no scope and changes no validation check, and each
+// use is recorded with its session. The records job counts such a text as the session owner's
+// and marks its word question person_typed (wordrecords.PersonTexts).
 func personTypedWrite(r *http.Request) bool {
 	return r.Method != http.MethodGet && r.Header.Get(contracts.PersonTypedHeader) == "1"
 }

@@ -39,20 +39,22 @@ func isAgent(actor model.Actor) bool {
 	return writingcheck.Exemption(actor.Kind, actor.ID, actSession(actor)) == ""
 }
 
-// writtenBy follows the shared actor-to-person rule, never the current reader.
-func writtenBy(actor model.Actor, personTyped bool) (person string, written bool) {
-	written = actor.Kind == "user" && actSession(actor) == "" ||
-		personTyped && (actor.Kind == "user" || actor.Kind == "session")
-	if written {
-		person = model.ActorPerson(actor)
+// writtenBy follows the shared actor-to-person rule, never the current reader. typed is whether
+// the person came from the client's person-typed mark - a session's write, or a person's credential
+// acting for a session, that a person typed - rather than from a person's own credential.
+func writtenBy(actor model.Actor, personTyped bool) (person string, written, typed bool) {
+	own := actor.Kind == "user" && actSession(actor) == ""
+	typed = !own && personTyped && (actor.Kind == "user" || actor.Kind == "session")
+	if own || typed {
+		return model.ActorPerson(actor), true, typed
 	}
-	return person, written
+	return "", false, false
 }
 
 // writer is the person whose text an event of eventType holds. An ask.opened holds its author's
 // question whoever appended it, since a reopen appends each restored ask under the reopener, and
 // its typed mark is the author's only where the author made the write.
-func (p payload) writer(eventType string, actor model.Actor) (person string, written bool) {
+func (p payload) writer(eventType string, actor model.Actor) (person string, written, typed bool) {
 	if eventType != "ask.opened" {
 		return writtenBy(actor, p.PersonTyped)
 	}
@@ -198,7 +200,7 @@ func PersonTexts(event store.WordRecordsEvent) []store.WordRecordsText {
 		}
 		return []store.WordRecordsText{{Key: key, Person: person, DecodeError: err.Error()}}
 	}
-	person, written := p.writer(event.Type, actor)
+	person, written, typed := p.writer(event.Type, actor)
 	if !written || event.Carried {
 		return nil
 	}
@@ -213,7 +215,7 @@ func PersonTexts(event store.WordRecordsEvent) []store.WordRecordsText {
 	} else if kind == "review" && deref(p.AskID) != "" {
 		key = "review:" + *p.AskID
 	}
-	return []store.WordRecordsText{{Key: key, Person: person, Kind: kind}}
+	return []store.WordRecordsText{{Key: key, Person: person, Kind: kind, PersonTyped: typed}}
 }
 
 // reader reads what the job classifies from the database.
@@ -238,7 +240,7 @@ func (r reader) input(ctx context.Context, q store.WordQuestion) (string, string
 	if err != nil {
 		return "", "", err
 	}
-	person, written := p.writer(eventType, actor)
+	person, written, _ := p.writer(eventType, actor)
 	if !written {
 		return "", "", nil
 	}

@@ -473,7 +473,9 @@ export const DISPATCH_GENERATED_TEXT_HEADER = "Dispatch-Generated-Text";
 /** The request header, with value `1`, on each write of a `dispatch` command a person typed
  *  themselves in a session. Dispatch records such a write `exempt_person_typed` in its
  *  writing-check events and marks the events it appends `person_typed`. It is the client's mark,
- *  not a credential: it changes no scope, owner or validation check. A read never carries it. */
+ *  not a credential: it grants no scope and changes no validation check. It does change what is
+ *  recorded: the records job counts the text as the session owner's and marks its word-question
+ *  record `person_typed`. A read never carries it. */
 export const DISPATCH_PERSON_TYPED_HEADER = "Dispatch-Person-Typed";
 
 /** The environment variable, with value `1`, that pi-envoy's typed shell sets for a `dispatch`

@@ -25,9 +25,11 @@ type writingRoute struct {
 	// route whose request carries no prose. readerNone is a rule too: the text goes to agent
 	// sessions alone. TestEveryProseRouteNamesItsReaderRule holds every prose row to one.
 	Reader readerRule
-	// Access is the written-rules computation's access decision for a route that names a Reader
-	// (writingRulesAuthorization): the checks inside its handler that the shared gates do not
-	// make. TestEveryWritingRulesTargetHasAnAccessDecision holds every such row to one.
+	// Access is the written-rules computation's read decision for a route that names a Reader
+	// (rulesTargetCheck): its zero value reads the record the Reader rule reads, and a row names it
+	// only where its target differs - a document its path names, a target with no record (gates
+	// only, with its reason), or an actor fact its path alone would otherwise say.
+	// TestEveryWritingRulesTargetHasAReadDecision holds every such row to one.
 	Access rulesTargetCheck
 	// DryRun is why the route takes prose that the check does not read, for a route that stores
 	// none of it; "" for every other route.

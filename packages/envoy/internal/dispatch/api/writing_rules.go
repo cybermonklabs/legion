@@ -109,13 +109,8 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 			writeError(w, pending, apicode.InvalidBody, fmt.Sprintf("body is not the JSON a write to %s sends: %v", pending.Pattern, err))
 			return
 		}
-		if err := s.writingRulesAuthorization(pending, route, actor, input.Body, fields, operation); err != nil {
-			if route.Version == apiV2 && route.Method == http.MethodPatch && route.Pattern == "/api/v2/issues/{key}" &&
-				v2Body[patchIssueV2Input](pending).isStatusChange() {
-				s.writeStatusChangeRefusal(w, pending, err, nil)
-			} else {
-				s.writeHandlerError(w, pending, err)
-			}
+		if err := s.writingRulesDocument(pending, route); err != nil {
+			s.writeHandlerError(w, pending, err)
 			return
 		}
 		reader, err := s.writingCheckReader(pending.Context(), pending, route.Writing.Reader, actor, fields)
@@ -133,15 +128,18 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 				reader = ""
 			}
 		}
-		text, err := s.writingRulesText(pending.Context(), route.Writing.Reader, reader, readsWordsOf(caller, human, reader))
+		text, err := s.writingRulesText(pending.Context(), route.Writing.Reader, reader, caller, readsWordsOf(caller, human, reader))
 		if err != nil {
 			s.writeHandlerError(w, pending, err)
 			return
 		}
 		WriteJSON(w, http.StatusOK, writingRulesResponse{Reader: reader, Text: text})
 	}
+	// The target's layers in the order the live route runs them (routeLayers): its gates, then its
+	// decoder, then the hidden-document layer just around the computation, so a document of a
+	// project the caller does not read answers exactly as a document that does not exist.
 	var decoder *v2Decoder
-	var handler http.HandlerFunc = serve
+	handler := s.withinSeenDocument(route, serve)
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 		handler = s.readV2Upload(decoder, handler)
@@ -150,44 +148,15 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 }
 
 // writingRulesReaderVisible answers whether the caller may read the record rule takes its reader
-// from, by the read rule that record's own reads apply, so a reader's login and words reach only
-// a caller who could read them there.
+// from, by the read rule that record's own reads apply (readerVisibility), so a reader's login and
+// words reach only a caller who could read them there.
 func (s *server) writingRulesReaderVisible(r *http.Request, caller model.Actor, rule readerRule, input any) (bool, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return false, err
 	}
-	key, id := r.PathValue("key"), r.PathValue("id")
-	var visible string
-	var subject any
-	switch rule {
-	case readerNewIssue:
-		create, _ := input.(createIssueInput)
-		visible, subject = access.ProjectClause("$1::text", "$2"), strings.TrimSpace(create.Project)
-	case readerIssue, readerMessage:
-		visible, subject = access.IssueProjectClause("$1::text", "$2"), key
-	case readerProject:
-		visible, subject = access.ProjectClause("$1::text", "$2"), key
-	case readerNewAsk, readerComment:
-		if key != "" {
-			visible, subject = access.IssueProjectClause("$1::text", "$2"), key
-		} else {
-			visible, subject = `exists (select 1 from artifacts ar where ar.id = $1::uuid and `+access.DocumentClause("ar", "$2")+`)`, id
-		}
-	case readerDocument:
-		visible, subject = `exists (select 1 from artifacts ar where ar.id = $1::uuid and `+access.DocumentClause("ar", "$2")+`)`, id
-	case readerConversation:
-		visible, subject = `exists (select 1 from (`+conversationRoot+`) m where `+access.MessageClause("m", "$2")+`)`, "session:"+r.PathValue("session_id")
-	case readerAsk, readerAskReply:
-		visible, subject = `exists (select 1 from asks a where a.id = $1::uuid and `+
-			access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2")+`)`, id
-	case readerCommentReply, readerCommentEdit:
-		visible, subject = `exists (select 1 from comments c where c.id = $1::uuid and `+access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")+`)`, id
-	case readerMessageReply, readerMessageEdit:
-		visible, subject = `exists (select 1 from messages m where m.id = $1::uuid and `+access.MessageClause("m", "$2")+`)`, id
-	case readerResult:
-		visible, subject = `exists (select 1 from check_results c where c.id = $1::uuid and `+access.IssueProjectClause("c.issue_key", "$2")+`)`, id
-	default:
+	visible, subject, ok := readerVisibility(r, rule, input)
+	if !ok {
 		return false, nil
 	}
 	viewer, err := s.viewerOf(r.Context(), caller)
@@ -199,7 +168,42 @@ func (s *server) writingRulesReaderVisible(r *http.Request, caller model.Actor, 
 	return readable, err
 }
 
-func (s *server) writingRulesText(ctx context.Context, rule readerRule, reader string, mayReadWords bool) (string, error) {
+// readerVisibility is the read rule of the record rule takes its reader from: a clause over the
+// subject ($1) and the caller's visibility ($2), and the subject from r's path or the write's
+// input, and false for a rule that reads no record.
+func readerVisibility(r *http.Request, rule readerRule, input any) (clause string, subject any, ok bool) {
+	key, id := r.PathValue("key"), r.PathValue("id")
+	switch rule {
+	case readerNewIssue:
+		create, _ := input.(createIssueInput)
+		return access.ProjectClause("$1::text", "$2"), strings.TrimSpace(create.Project), true
+	case readerIssue, readerMessage:
+		return access.IssueProjectClause("$1::text", "$2"), key, true
+	case readerProject:
+		return access.ProjectClause("$1::text", "$2"), key, true
+	case readerNewAsk, readerComment:
+		if key != "" {
+			return access.IssueProjectClause("$1::text", "$2"), key, true
+		}
+		return `exists (select 1 from artifacts ar where ar.id = $1::uuid and ` + access.DocumentClause("ar", "$2") + `)`, id, true
+	case readerDocument:
+		return `exists (select 1 from artifacts ar where ar.id = $1::uuid and ` + access.DocumentClause("ar", "$2") + `)`, id, true
+	case readerConversation:
+		return `exists (select 1 from (` + conversationRoot + `) m where ` + access.MessageClause("m", "$2") + `)`, "session:" + r.PathValue("session_id"), true
+	case readerAsk, readerAskReply:
+		return `exists (select 1 from asks a where a.id = $1::uuid and ` +
+			access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2") + `)`, id, true
+	case readerCommentReply, readerCommentEdit:
+		return `exists (select 1 from comments c where c.id = $1::uuid and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)`, id, true
+	case readerMessageReply, readerMessageEdit:
+		return `exists (select 1 from messages m where m.id = $1::uuid and ` + access.MessageClause("m", "$2") + `)`, id, true
+	case readerResult:
+		return `exists (select 1 from check_results c where c.id = $1::uuid and ` + access.IssueProjectClause("c.issue_key", "$2") + `)`, id, true
+	}
+	return "", nil, false
+}
+
+func (s *server) writingRulesText(ctx context.Context, rule readerRule, reader string, caller model.Actor, mayReadWords bool) (string, error) {
 	var text strings.Builder
 	for _, extra := range s.deps.WritingRules.Extra {
 		var section string
@@ -209,7 +213,11 @@ func (s *server) writingRulesText(ctx context.Context, rule readerRule, reader s
 			if reader == "" || !mayReadWords {
 				continue
 			}
-			words, readErr := s.deps.Store.ReaderWords(ctx, model.CanonicalLogin(reader), time.Time{})
+			visible, readErr := s.readerWordsVisibleTo(ctx, caller)
+			if readErr != nil {
+				return "", readErr
+			}
+			words, readErr := s.deps.Store.ReaderWords(ctx, model.CanonicalLogin(reader), time.Time{}, visible)
 			if readErr != nil {
 				return "", readErr
 			}
