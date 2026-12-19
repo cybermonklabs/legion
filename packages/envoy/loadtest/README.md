@@ -1801,22 +1801,32 @@ The two latencies:
   synced when the update was sent counts one receipt. Both times are `loadgen`'s clock. The value
   includes `loadgen`'s own scheduling of its readers. A document with one editor has no relay
   latency; `TABLES.md` names those documents. That happens when N < 2D.
-- **Durable**: from the same send time to when a probe finds the marker's row in `doc_updates`.
-  The probe has its own direct Postgres connection (`application_name` `loadgen-durable-probe`),
-  not through the proxy. Every 10 ms it sends, in one pipelined batch, for each marker not yet
-  found, `select version from doc_updates where artifact_id = $1 and version > $2 and
-  position($3 in update) > 0`, so it reads the documents with a marker pending only. `$2` is the
-  highest version the probe had seen on the document before the marker was sent: its read of each
-  document's head before the first editor connects, then the versions of the markers it found. The
-  found time is when the batch's answer arrives, so the value is up to 10 ms plus the batch's
-  time late (±10 ms). A marker not found 60 s after its send is given up: `markers` minus
-  `markers_found`.
+- **Durable**: from the same send time to the commit of the transaction that stored the marker's
+  row in `doc_updates`. A probe finds the row over its own direct Postgres connection
+  (`application_name` `loadgen-durable-probe`), not through the proxy. Every 10 ms it sends, in one
+  pipelined batch, for each marker not yet found, `select version, pg_xact_commit_timestamp(xmin)
+  from doc_updates where artifact_id = $1 and version > $2 and position($3 in update) > 0`, so it
+  reads the documents with a marker pending only. `$2` is the highest version the probe had seen
+  on the document before the marker was sent: its read of each document's head before the first
+  editor connects, then the versions of the markers it found. The value ends at the row's commit
+  time, not at the look's answer, which can come long after it under load: no row is rewritten
+  before compaction folds it, 2 min after it is written, and the probe gives up first, so the row's
+  `xmin` is the transaction that stored the update. Postgres takes the commit time just before it
+  flushes the commit to the WAL, so the value leaves out that flush and Dispatch's read of the
+  commit's answer; the probe's own timing is not in it. The commit time needs
+  `track_commit_timestamp = on`, which the local stack and the cluster copy set: on a Postgres
+  without it the probe does not start, and `durable_note` says so. The commit time is Postgres's
+  clock: on the local stack that is the box's clock, and elsewhere the value needs `loadgen` and
+  Postgres on one clock, as the delivery latency from commit does. A marker not found 60 s after
+  its send is given up: `markers` minus `markers_found`.
 
 - **Delivery beyond the store**: for each marker update, each of its relay latencies minus that
   same marker's durable latency (`editors.delivery_over_store_ms`): the delivery delay one edit
   sees beyond its own store, paired edit by edit rather than as two percentiles over different
   edits. `editors.paired_markers` counts the markers with both a durable latency and a receipt.
-  The durable side is up to 10 ms late (above), so a value can be below 0.
+  The durable side ends at the commit time (above), so a value also holds the commit's WAL flush
+  and Dispatch's read of its answer. On one clock, a value below 0 is a delivery before the edit's
+  commit.
 
 The latencies count only the updates whose schedule is in the window, as the other workloads do.
 
@@ -3688,8 +3698,8 @@ warm-up and grace included.
 | `updates/s target / sent` | updates per second | Editors × `--editor-rate`, then the updates sent in the window divided by the window. | `editors.target_per_s`, `editors.sent_per_s` |
 | `updates sent / acknowledged / refused` | count | The updates sent, then those the room answered with SyncStatus 1, then with 0. The rest had no answer by the end of the grace. | `editors.sent`, `editors.acknowledged`, `editors.refused` |
 | `updates not sent` | count | The updates scheduled in the window that were not sent, then the count per reason: `disconnected` (the editor was not connected and synced), `no paragraph` (its copy held no paragraph it may edit) or `write failed` (the socket refused the frame). | `editors.not_sent` |
-| `relay ms p50 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
-| `durable ms p50 / p99 (found / markers)` | ms, then count | Durable latency, ±10 ms, then the markers found and the markers sent. `-` when the probe could not connect or read the heads; a note names why. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
+| `relay ms p50 / p95 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
+| `durable ms p50 / p99 / max (found / markers)` | ms, then count | Durable latency, send to the row's commit, then the markers found and the markers sent. `-` when the probe could not connect, found `track_commit_timestamp` off, or could not read the heads; a note names why. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
 | `connects / connect failures` | count | The connections opened, then the connection attempts that failed, with the count per reason: `http <status>` for a refused upgrade, `dial` for any other failure. | `editors.connects`, `editors.connect_failures` |
 | `closes by code` | count | The connections the room ended, per WebSocket close code (`1006`: no close frame), most first; `read error` and `unreadable frame` for the other ends. `0` when the room ended none. | `editors.closes` |
 
@@ -3791,20 +3801,21 @@ histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000
 ### Hold check
 
 The store hold's delivery judgments, for each step with editors.
-Three floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
+Four floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
 editors sent under 90% of their target rate (every judgment), judgment 2 under 1,000 paired
-markers, and judgment 3 with no store wait measured. Under a floor, a judgment that would pass is
-`UNKNOWN`, naming the floor, and one that fails on what was measured is `FAIL`; a step short of
-the rate ends its `FAIL` cells with the share sent. A judgment with nothing measured is
-`UNKNOWN`. Which step each judgment binds at is the measurement's (10x for 1 and 2, 5x for 3), not
-the table's.
+markers, judgment 3 with no store wait measured, and judgments 2 and 3 with a marker the probe
+never found. Under a floor, a judgment that would pass is `UNKNOWN`, naming the floor, and one
+that fails on what was measured is `FAIL`; a step short of the rate ends its `FAIL` cells with the
+share sent.
+A judgment with nothing measured is `UNKNOWN`. Which step each judgment binds at is the
+measurement's (10x for 1 and 2, 5x for 3), not the table's.
 
 | Column | Judgment | Source |
 | --- | --- | --- |
 | `editors sent of target` | - | `editors.sent_per_s` / `editors.target_per_s` |
 | `1: hold's own part p95 ≤ 50, p99 ≤ 200 ms` | The `released` part's p95 at most 50 ms and its p99 at most 200 ms, each by its bucket's upper bound. `UNKNOWN` on a build that serves no parts, or with no held message. | `rooms.batches.hold_ms.released` |
-| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers a pass is `UNKNOWN` and a failure is `FAIL`; with none it is `UNKNOWN`. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers` |
-| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found` |
+| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers, or when the probe did not find every marker (a marker it never found has no store wait, so its delivery beyond the store is unknown and may be the largest), a pass is `UNKNOWN`, naming the floor, and a failure is `FAIL`; with no paired marker it is `UNKNOWN`. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers`, `editors.markers_found`, `editors.markers` |
+| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. When it found some but not all, a pass is `UNKNOWN`, naming how many of the markers it did not find, since one of their store waits may be the longest, and a failure is `FAIL`. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found`, `editors.markers` |
 
 ### Requests by route
 
@@ -5338,6 +5349,10 @@ leaves half:
   - no delivery latency from commit when its database has the trigger but
     `track_commit_timestamp` is off: `commit_times_missing` counts those events, and the
     committed counts, receipts and the other latencies stay,
+  - no editors' durable latency, store waits or paired markers when its database has
+    `track_commit_timestamp` off: the durable probe does not start, `editors.durable_note` names
+    the setting, and the Hold check reads judgments 2 and 3 `UNKNOWN`, or `FAIL` on failing
+    delivery limits, never `PASS`,
   - no reset per step. `cluster.sh` resets its copy before each step (Running on a cluster copy,
     above).
 - `cluster.sh` runs the 10-minute steps, the hour with its trend, and INFRA-639's replay of

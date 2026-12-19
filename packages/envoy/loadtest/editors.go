@@ -3,8 +3,8 @@ package main
 // The browser-editor workload (README "Editors"): N Yjs peers on the document websocket of the
 // first D seeded specs, each typing into a paragraph at R updates a second, open-loop Poisson. It
 // measures the relay latency (one editor's send to another editor's receipt on the same document)
-// and the durable latency (send to the marker's row in doc_updates), and counts what the rooms
-// acknowledged, refused and closed.
+// and the durable latency (send to the commit of the marker's row in doc_updates), and counts what
+// the rooms acknowledged, refused and closed.
 
 import (
 	"cmp"
@@ -678,7 +678,8 @@ type editorsSummary struct {
 	Closes  map[string]int `json:"closes"`
 	RelayMs stat           `json:"relay_ms"`
 	// Markers are the in-window updates that carried a marker; MarkersFound those the durable
-	// probe found in doc_updates; DurableMs the send-to-found times.
+	// probe found in doc_updates; DurableMs the times from each found marker's send to its row's
+	// commit.
 	Markers      int    `json:"markers"`
 	MarkersFound int    `json:"markers_found"`
 	DurableMs    stat   `json:"durable_ms"`
@@ -751,16 +752,21 @@ func (w *editorWorkload) waitSchedules() { w.schedules.Wait() }
 // ended.
 func (w *editorWorkload) wait() { w.all.Wait() }
 
-// durableProbeQuery finds a marker's row: $1 the document, $2 the version floor, $3 the marker.
-const durableProbeQuery = `select version from doc_updates where artifact_id = $1::text::uuid and version > $2 and position($3 in update) > 0`
+// durableProbeQuery finds a marker's row and the commit time of the transaction that wrote it
+// (pg_xact_commit_timestamp, which needs track_commit_timestamp on): $1 the document, $2 the
+// version floor, $3 the marker. Nothing rewrites a row before compaction folds it, compactTail (2
+// min) after it is written, and the probe gives up at durableGiveUp (1 min), so the xmin it reads
+// is the transaction that stored the update.
+const durableProbeQuery = `select version, pg_xact_commit_timestamp(xmin) from doc_updates where artifact_id = $1::text::uuid and version > $2 and position($3 in update) > 0`
 
 // durableGiveUp is how long the probe looks for a marker before it counts it not found.
 const durableGiveUp = 60 * time.Second
 
 // durableProbe finds each marker's row in doc_updates, every 10 ms, over its own direct
-// connection, on the documents that have a marker pending only. A marker's floor is the highest
-// version the probe has seen on its document before the marker was sent: a row that committed
-// before the send cannot hold it.
+// connection, on the documents that have a marker pending only. A marker's store time is its row's
+// commit time, not the time the look that found it answers, which can come long after the commit.
+// A marker's floor is the highest version the probe has seen on its document before the marker
+// was sent: a row that committed before the send cannot hold it.
 type durableProbe struct {
 	conn *pgx.Conn
 
@@ -768,7 +774,7 @@ type durableProbe struct {
 	floors  map[string]int64
 	pending []pendingMarker
 	found   []float64
-	// foundByMarker is each in-window marker's send-to-found time, by the marker's number.
+	// foundByMarker is each in-window marker's send-to-commit time, by the marker's number.
 	foundByMarker map[int64]float64
 }
 
@@ -781,14 +787,24 @@ type pendingMarker struct {
 	floor    int64
 }
 
-// newDurableProbe connects over url, the direct Postgres URL, and reads each document's highest
-// version, before any editor sends.
+// newDurableProbe connects over url, the direct Postgres URL, checks that the server keeps commit
+// times (track_commit_timestamp on), and reads each document's highest version, before any editor
+// sends.
 func newDurableProbe(ctx context.Context, url string, docs []string) (*durableProbe, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	conn, err := connectAs(connectCtx, url, "loadgen-durable-probe")
 	if err != nil {
 		return nil, err
+	}
+	var commitTimes string
+	if err := conn.QueryRow(connectCtx, `select current_setting('track_commit_timestamp')`).Scan(&commitTimes); err != nil {
+		conn.Close(context.Background())
+		return nil, fmt.Errorf("read track_commit_timestamp: %w", err)
+	}
+	if commitTimes != "on" {
+		conn.Close(context.Background())
+		return nil, fmt.Errorf("track_commit_timestamp is %s on this Postgres: the probe times each marker to its row's commit (pg_xact_commit_timestamp)", commitTimes)
 	}
 	p := &durableProbe{conn: conn, floors: map[string]int64{}, foundByMarker: map[int64]float64{}}
 	rows, err := conn.Query(connectCtx, `select artifact_id::text, max(version) from doc_updates where artifact_id = any($1::text[]::uuid[]) group by artifact_id`, docs)
@@ -843,38 +859,51 @@ func (p *durableProbe) loop(ctx context.Context) {
 			batch.Queue(durableProbeQuery, m.doc, m.floor, m.marker)
 		}
 		results := p.conn.SendBatch(ctx, batch)
-		versions := make([]int64, len(look))
+		answers := make([]probeAnswer, len(look))
 		for i := range look {
-			if err := results.QueryRow().Scan(&versions[i]); err != nil {
-				versions[i] = -1
+			if err := results.QueryRow().Scan(&answers[i].version, &answers[i].committed); err != nil {
+				answers[i].version = -1
 			}
 		}
 		_ = results.Close()
 		if ctx.Err() != nil {
 			return
 		}
-		now := time.Now()
-		p.mu.Lock()
-		// p.pending may have grown since look was taken; its first len(look) entries are look.
-		kept := p.pending[:0]
-		for i, m := range p.pending {
-			if i < len(look) && versions[i] >= 0 {
-				if m.inWindow {
-					ms := float64(now.Sub(m.sent)) / 1e6
-					p.found = append(p.found, ms)
-					p.foundByMarker[m.number] = ms
-				}
-				p.floors[m.doc] = max(p.floors[m.doc], versions[i])
-				continue
-			}
-			if now.Sub(m.sent) > durableGiveUp {
-				continue
-			}
-			kept = append(kept, m)
-		}
-		p.pending = kept
-		p.mu.Unlock()
+		p.settle(answers, time.Now())
 	}
+}
+
+// probeAnswer is one look's answer for one pending marker: the version of the row that holds it,
+// -1 when no row does yet, and that row's commit time.
+type probeAnswer struct {
+	version   int64
+	committed time.Time
+}
+
+// settle takes one look's answers, which answer p.pending's first len(answers) markers in order,
+// at now: a marker found records its store wait, from its send to its row's commit, and leaves
+// pending, as does a marker sent more than durableGiveUp before now.
+func (p *durableProbe) settle(answers []probeAnswer, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// p.pending may have grown since the look was taken; its first len(answers) entries are the look.
+	kept := p.pending[:0]
+	for i, m := range p.pending {
+		if i < len(answers) && answers[i].version >= 0 {
+			if m.inWindow {
+				ms := float64(answers[i].committed.Sub(m.sent)) / 1e6
+				p.found = append(p.found, ms)
+				p.foundByMarker[m.number] = ms
+			}
+			p.floors[m.doc] = max(p.floors[m.doc], answers[i].version)
+			continue
+		}
+		if now.Sub(m.sent) > durableGiveUp {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	p.pending = kept
 }
 
 func (p *durableProbe) foundMs() []float64 {

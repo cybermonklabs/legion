@@ -800,11 +800,12 @@ func TestHoldPartTextReadsQuantilesOffTheBuckets(t *testing.T) {
 // own part (commit to release) p95 at most 50 ms and p99 at most 200 ms; 2, for each marker edit,
 // its delivery delay minus its own store wait, p95 at most 50 ms and p99 at most 200 ms over at
 // least 1,000 paired markers; 3, delivery p95 at most 500 ms and p99 at most 2 s, with the longest
-// store wait under 10 s. A step whose editors sent under 90% of their target rate, and judgment 2
-// on a step with under 1,000 paired markers, cannot pass: a judgment it passes is UNKNOWN, one it
-// fails on what was measured is FAIL. A judgment with nothing measured is UNKNOWN: no parts served
-// for the first, no paired marker for the second, no delivery for the third; and the third with no
-// store wait measured reads FAIL on failing delivery limits and UNKNOWN otherwise.
+// store wait under 10 s. A step whose editors sent under 90% of their target rate, judgment 2
+// on a step with under 1,000 paired markers, and judgments 2 and 3 on a step with a marker the
+// probe never found, cannot pass: a judgment it passes is UNKNOWN, one it fails on what was
+// measured is FAIL. A judgment with nothing measured is UNKNOWN: no parts served for the first, no
+// paired marker for the second, no delivery for the third; and the third with no store wait
+// measured reads FAIL on failing delivery limits and UNKNOWN otherwise.
 func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 	t.Parallel()
 	parts := func(released map[string]uint64) *roomsSummary {
@@ -812,7 +813,7 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 	}
 	editors := func(target, sent, p95, p99, storeMax float64, paired int, over stat) *editorsSummary {
 		return &editorsSummary{TargetPerS: target, SentPerS: sent, RelayMs: stat{N: 1000, P95: p95, P99: p99},
-			MarkersFound: 1000, DurableMs: stat{Max: storeMax}, PairedMarkers: paired, DeliveryOverStoreMs: over}
+			Markers: 1000, MarkersFound: 1000, DurableMs: stat{Max: storeMax}, PairedMarkers: paired, DeliveryOverStoreMs: over}
 	}
 	unmeasured := func(e *editorsSummary, change func(*editorsSummary)) *editorsSummary {
 		change(e)
@@ -872,6 +873,21 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{name: "5x-no-store-pass", sum: summary{
 			Editors: unmeasured(editors(200, 199.6, 100, 200, 0, 0, stat{}), func(e *editorsSummary) { e.MarkersFound = 0 }),
 		}},
+		// Two markers the probe never found: their store waits are unknown, and may be the longest.
+		{name: "5x-s1-unfound", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 90, 332, 496, 703, stat{P95: 12, P99: 30}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 705, 703 }),
+		}},
+		{name: "5x-s1-unfound-fail", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 600, 2500, 496, 703, stat{P95: 12, P99: 30}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 705, 703 }),
+		}},
+		// Two 10x markers the probe never found: their deliveries beyond their stores are unknown,
+		// and may be the largest.
+		{name: "10x-s1-unfound", sum: summary{
+			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 1405, 1403 }),
+		}},
+		{name: "10x-s1-unfound-fail", sum: summary{
+			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 120, P99: 160}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 1405, 1403 }),
+		}},
 		{name: "10x-f0", sum: summary{
 			Editors: editors(400, 398.5, 25, 100, 1845, 1403, stat{P95: -700, P99: -400}),
 		}},
@@ -902,6 +918,10 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{"5x-no-relay-stuck", three, "FAIL (no delivery measured, store max 12,048)"},
 		{"5x-no-store-fail", three, "FAIL (6,000 / 7,000, store not measured)"},
 		{"5x-no-store-pass", three, "UNKNOWN (no store wait measured)"},
+		{"5x-s1-unfound", three, "UNKNOWN (2 of 705 markers not found)"},
+		{"5x-s1-unfound-fail", three, "FAIL (600 / 2,500, store max 496)"},
+		{"10x-s1-unfound", two, "UNKNOWN (2 of 1,405 markers not found)"},
+		{"10x-s1-unfound-fail", two, "FAIL (120 / 160 (1,403))"},
 		{"10x-f0", one, "UNKNOWN (no parts served)"},
 	} {
 		if got := cellOf(t, text, c.row+" |", c.column); got != c.want {
