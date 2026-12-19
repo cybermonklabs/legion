@@ -29,7 +29,11 @@ const legionTestEventInsert = "internal/dispatch/legion/legiontest/legiontest.go
 // same reason as brokerEventInserts.
 const legionTestEventInserts = 1
 
-var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
+// eventInsertStatement matches an insert into the event log, events. A name that events. qualifies,
+// such as events.legion_schema_versions, is a table of a schema or a database named events (the
+// ClickHouse event store's, internal/dispatch/telemetry), not the event log, so the match stops at
+// the dot.
+var eventInsertStatement = regexp.MustCompile(`\binsert into events\b(?:[^.]|$)`)
 
 // TestOnlyTheBrokerInsertsEvents enforces what every reader of the event log by id rests on: every
 // row of it is written by events.Broker.Append, which keeps two invariants no other insert would.

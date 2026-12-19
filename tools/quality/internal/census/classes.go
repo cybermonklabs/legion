@@ -44,6 +44,7 @@ var table = []Class{
 	{Name: "html", Reason: "The Dispatch web app's entry page and the approval service's Go templates. The report pins no HTML linter."},
 	{Name: "shell", Tools: []string{ShellCheck}},
 	{Name: "sql", Tools: []string{Sqruff}},
+	{Name: "clickhouse-sql", Reason: "ClickHouse's SQL: the event store's migrations, which sqruff reads in the PostgreSQL dialect of the root .sqruff and cannot parse. The event store's container tests apply each file to the ClickHouse release it runs on."},
 	{Name: "yaml", Tools: []string{Ryl}},
 	{Name: "markdown", Tools: []string{Markdownlint}},
 	{Name: "python", Reason: "The report runs no Python tool and installs no Python: each Python file is to be deleted, and no change is to add one, so a Python linter would measure only files on their way out."},
