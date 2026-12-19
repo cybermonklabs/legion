@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -73,9 +74,16 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				}
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
+				// The first attempt commits the relay with the notice's logical end
+				// (endUndeliveredNotice), so the second, a run whose finish was lost, observes that
+				// end (bare record.ErrNoticeEnded) rather than making it.
 				for attempt := range 2 {
-					if err := runner.notice(ctx, row, decision); !endsLocally(err) {
+					err := runner.notice(ctx, row, decision)
+					if attempt == 0 && !endsLocally(err) {
 						t.Fatalf("attempt %d = %v, want the notice ended locally (noticeEndedLocally)", attempt, err)
+					}
+					if attempt > 0 && (!errors.Is(err, record.ErrNoticeEnded) || endsLocally(err)) {
+						t.Fatalf("attempt %d = %v, want the bare record.ErrNoticeEnded of a row that observed its end, not noticeEndedLocally", attempt, err)
 					}
 				}
 				if _, delivered := publisher.snapshot(); len(delivered) != 0 {
