@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -40,6 +41,13 @@ type podKind interface {
 	// role Secret of its own, given issue, the runtime's issue roles (Runtime.issueRoles): issue
 	// itself for an issue pod, the controller alone for the controller's pod.
 	roles(issue []claim.Role) []claim.Role
+	// apps are the GitHub Apps a pod of this kind holds a bundle of, each named once: both for an
+	// issue pod, whose roles are Legion's six and act as one App or the other, and the review App
+	// alone for the project controller's (appauth.AppRoleFor of each of its roles). A role of an
+	// issue's plan adds no App to its pod: it acts as one of the two. It is what the record of the
+	// directories a mint found GitHub refuses is read for (movedGhDirs, appauth.LeftOut), and what
+	// a caller outside the runtime reads (PodAppRoles).
+	apps() []appauth.AppRole
 	// claimToken is the claim of the launcher of slot, one of the pod's slots (a launcher serves the
 	// slot of its name), on a pod of this kind of project, issue being the issue key its Secrets
 	// carry (secretAnnotations).
@@ -173,6 +181,10 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 type issuePod struct{}
 
 func (issuePod) roles(issue []claim.Role) []claim.Role { return issue }
+
+// apps of an issue pod are both Apps: the architect, the planner, the tester and the reviewer act
+// as the review App, the implementer and the merger as the implement App (appauth.AppRoleFor).
+func (issuePod) apps() []appauth.AppRole { return []appauth.AppRole{appauth.Review, appauth.Implement} }
 
 func (issuePod) container() string { return runtime.IssuePodContainer }
 
@@ -813,6 +825,8 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 type controllerPod struct{}
 
 func (controllerPod) roles([]claim.Role) []claim.Role { return []claim.Role{claim.RoleController} }
+
+func (controllerPod) apps() []appauth.AppRole { return []appauth.AppRole{appauth.Review} }
 
 func (controllerPod) container() string { return runtime.ControllerPodContainer }
 

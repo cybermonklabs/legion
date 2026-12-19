@@ -63,8 +63,8 @@ import (
 // app is the App the claim's role acts as on its issue, which the launch resolved once
 // (resolveClaimRole): a role of the issue's plan is named the owners of the App of its type, and
 // an issue pod runs those roles beside Legion's, so a role of a plan reaches what its pod's other
-// roles reach (sandbox.PodAppRoles). A role that acts as no App (app "") or whose pod's Apps cannot
-// be read holds no bundle, so its addressing names no owner.
+// roles reach (sandbox.PodAppRoles). A role that acts as no App (app "") holds no bundle, so its
+// addressing names no owner.
 func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim.Role) []string {
 	return func(app appauth.AppRole, role claim.Role) []string {
 		if app == "" {
@@ -72,10 +72,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 		}
 		roles := []appauth.AppRole{app}
 		if runtimeName == "kubernetes" {
-			var err error
-			if roles, err = sandbox.PodAppRoles(role); err != nil {
-				return nil
-			}
+			roles = sandbox.PodAppRoles(role)
 		}
 		owners, read := p.installed.Owners(app)
 		for _, other := range roles {

@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -197,26 +196,32 @@ func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	}
 }
 
-// The Apps a pod holds a bundle of are the Apps its roles act as, each named once
-// (appauth.AppRoleFor). A role that neither Legion nor the issue's plan defines is an error, never a
-// pod read as holding fewer Apps than its roles act as.
-func TestAPodsAppsAreItsRolesAppsAndARoleNobodyDefinesIsAnError(t *testing.T) {
+// The Apps a pod of each kind holds a bundle of are the Apps its roles act as, each named once, in
+// the order its roles first act as them (appauth.AppRoleFor of each role a pod of the kind is
+// built with): its fixed list is not a second rule that can drift from the roles.
+func TestAPodKindsAppsAreTheAppsItsRolesActAs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		roles []claim.Role
-		want  []appauth.AppRole
+		name string
+		kind podKind
+		want []appauth.AppRole
 	}{
-		{"an issue pod", claim.Roles, []appauth.AppRole{appauth.Review, appauth.Implement}},
-		{"the controller's pod", []claim.Role{claim.RoleController}, []appauth.AppRole{appauth.Review}},
+		{"an issue pod", issuePod{}, []appauth.AppRole{appauth.Review, appauth.Implement}},
+		{"the controller's pod", controllerPod{}, []appauth.AppRole{appauth.Review}},
 	} {
-		if apps, err := podAppRoles(tc.roles); err != nil || !slices.Equal(apps, tc.want) {
-			t.Errorf("%s: podAppRoles = %v, %v; want %v", tc.name, apps, err, tc.want)
+		var acted []appauth.AppRole
+		for _, role := range tc.kind.roles(claim.Roles) {
+			app, err := appauth.AppRoleFor(role, appauth.Planned{})
+			if err != nil {
+				t.Fatalf("%s: the App %s acts as: %v", tc.name, role, err)
+			}
+			if !slices.Contains(acted, app) {
+				acted = append(acted, app)
+			}
 		}
-	}
-	apps, err := podAppRoles([]claim.Role{claim.RoleArchitect, "checker"})
-	if !errors.Is(err, appauth.ErrRoleNotDefined) || apps != nil {
-		t.Errorf("podAppRoles of a pod holding checker, which nothing defines = %v, %v; want no Apps and an error that is appauth.ErrRoleNotDefined", apps, err)
+		if got := tc.kind.apps(); !slices.Equal(got, acted) || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: apps = %v, its roles act as %v; want %v", tc.name, got, acted, tc.want)
+		}
 	}
 }
 

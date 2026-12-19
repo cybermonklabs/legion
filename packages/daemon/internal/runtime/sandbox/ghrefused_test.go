@@ -258,7 +258,7 @@ func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 }
 
 // The record of what a mint found GitHub refuses is read for the Apps a pod runs and no others
-// (appauth.GitHubDirs over the pod's kind's roles, podAppRoles). The project controller's pod
+// (appauth.GitHubDirs over the Apps of the pod's kind, podKind.apps). The project controller's pod
 // runs the review App alone: an owner that App reaches is one its pod must hold a directory
 // for, however the implement App's installation answers, and a controller launched before that
 // owner was served holds no token for it until its pod is replaced. An issue pod is the other
