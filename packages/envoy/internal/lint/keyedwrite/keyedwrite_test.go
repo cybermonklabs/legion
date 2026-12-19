@@ -107,16 +107,16 @@ func TestAStatementSentThroughAnInterfaceIsJudgedOnEachKeyedPath(t *testing.T) {
 	linttest.Expect(t, got, want...)
 }
 
-// The stale entries of the rule's censuses: writeComment renamed (the plant), persistSuggestions
-// and mentionSender.serve and the shared pool's begin gone are reported at their package's
-// clause; a function of keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool
-// that reads through no pool statement, one of ReadsThroughAnInterface and SentOnThePool that
-// sends nothing through an interface, one of SentInATransaction a keyed path hands the pool, one
-// of GoroutineWork that starts nothing, one of ReadThroughCallers whose SQL is no longer its
-// callers', a caller of HandedInAVariable that hands its callee a function in place, and a
-// function of CalledThroughAParameter the named function no longer calls are reported at their
-// declarations; and a route declaration whose method, pattern, handler, test-hook mark, versions
-// or INFRA-979 mark the route reader cannot read is reported at that field's value.
+// The stale entries of the rule's censuses: writeComment renamed (the plant), persistSuggestions,
+// storeRouteRoster and mentionSender.serve and the shared pool's begin gone are reported at their
+// package's clause; a function of keyedwrite.Reached no keyed handler reaches, one of
+// ReadsThroughAPool that reads through no pool statement, one of ReadsThroughAnInterface and
+// SentOnThePool that sends nothing through an interface, one of SentInATransaction a keyed path
+// hands the pool, one of GoroutineWork that starts nothing, one of ReadThroughCallers whose SQL is
+// no longer its callers', a caller of HandedInAVariable that hands its callee a function in place,
+// and a function of CalledThroughAParameter the named function no longer calls are reported at
+// their declarations; and a route declaration whose method, pattern, handler, test-hook mark,
+// versions or INFRA-979 mark the route reader cannot read is reported at that field's value.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	api := func(line int, message string) string {
@@ -131,6 +131,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(67, "the route reader cannot read the OfINFRA979 of a route of package api"),
 		api(8, "the rule finds no function api.mentionSender.serve, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names"),
+		api(8, "the rule finds no function api.server.storeRouteRoster, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.writeComment, which a census of keyedwrite names"),
 		api(105, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
 		api(113, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),
