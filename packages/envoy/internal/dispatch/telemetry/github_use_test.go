@@ -202,18 +202,21 @@ func githubUseStatements(t *testing.T, head string, names ...string) map[string]
 }
 
 // c-github-use, its views half: the fixture of testdata/github-use, three programs over 3 whole UTC
-// hours with one message of each on the day before, published through the store's NATS, its CI
-// stream and its reader, gives figures in the views, read as legion_reader, that equal the hand
-// count written before the views: each caller's calls by rate resource and status class under the
-// installation and under the App's key, the calls each caller had refused under a hold apart from
-// them, each quota reading, and each hold with its scope, what it stopped, its start, end, cause
-// and detail. Program A is dispatch, B the legion-daemon of project PUBLIC (marked public), and C
-// the broker; testdata/github-use/README.md says what each publishes. idle_caller reads 0 in each
-// hour and A's callers 0 in the third; B reads "not collected" in the second and third hours, and
-// C in its second, where seq 90 is missing between 89 and 91; B's 7 refused calls are in no call
-// figure; and B's three holds are three rows, the first with the detail written with its latest
-// end. Controls: each of the nine wrong copies of the views fails the comparison, each with the
-// figure it names, and once each is replaced by the view again, the comparison passes.
+// hours with one message of each on the day before, published through the store's NATS, its
+// notification stream and its reader, gives figures in the views, read as legion_reader, that
+// equal the hand count written before the views: each caller's calls by rate resource and status
+// class under the installation and under the App's key, the calls each caller had refused under a
+// hold apart from them, each quota reading, and each hold with its scope, what it stopped, its
+// start, end, cause and detail. Program A is dispatch, B the legion-daemon of project PUBLIC
+// (marked public), and C the broker; testdata/github-use/README.md says what each publishes.
+// idle_caller reads 0 in each hour and A's callers 0 in the third; B reads "not collected" in the
+// second and third hours, and C in its second, where seq 90 is missing between 89 and 91: C's
+// seq 90 goes on the retired CI subject alone, which events.bus holds and the views do not count;
+// B's 7 refused calls are in no call figure; and B's three holds are three rows, the first with
+// the detail written with its latest end. Controls: each of the nine wrong copies of the views
+// fails the comparison, each with the figure it names, and once each is replaced by the view
+// again, the comparison passes; and C's seq 90 published on its lane at the end makes C's second
+// hour collected, with its 120 calls.
 func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 	store := migratedStore(t)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1}}); err != nil {
@@ -223,19 +226,29 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var retired []telemetrytest.Publish
 	for _, publish := range publishes {
 		telemetrytest.Direct(t, store, publish)
+		if publish.Subject != "" {
+			retired = append(retired, publish)
+		}
 	}
 	store.Settle(t)
-	if stored := count(t, store, "SELECT count() FROM events.github_rate FINAL WHERE empty(malformed)"); stored != len(publishes) {
-		t.Fatalf("events.github_rate holds %d messages in the form, want the fixture's %d", stored, len(publishes))
+	if len(retired) != 1 {
+		t.Fatalf("the fixture publishes %d messages on the retired subject, want C's seq 90 alone", len(retired))
+	}
+	if stored := count(t, store, "SELECT count() FROM events.github_rate FINAL WHERE empty(malformed)"); stored != len(publishes)-len(retired) {
+		t.Fatalf("events.github_rate holds %d messages in the form, want the fixture's %d on the lane", stored, len(publishes)-len(retired))
+	}
+	if on := count(t, store, "SELECT count() FROM events.bus WHERE stream = 'ENVOY_CI_EVENTS' AND subject = '"+retired[0].Subject+"'"); on != 1 {
+		t.Fatalf("events.bus holds %d messages on the retired subject %s, want C's seq 90", on, retired[0].Subject)
 	}
 	hand := githubUseHandCount(t)
 	if difference := githubUseDifference(githubUseFigures(t, store), hand); difference != "" {
 		t.Fatalf("the views differ from the hand count:\n%s", difference)
 	}
-	t.Logf("c-github-use: %d messages published; the views give the hand count: %d rows of calls, %d rows of refused calls, %d quota readings, %d holds",
-		len(publishes), strings.Count(hand["calls"], "\n")+1, strings.Count(hand["refused"], "\n")+1, strings.Count(hand["quota"], "\n")+1, strings.Count(hand["holds"], "\n")+1)
+	t.Logf("c-github-use: %d messages published, %d of them on the retired CI subject; the views give the hand count: %d rows of calls, %d rows of refused calls, %d quota readings, %d holds",
+		len(publishes), len(retired), strings.Count(hand["calls"], "\n")+1, strings.Count(hand["refused"], "\n")+1, strings.Count(hand["quota"], "\n")+1, strings.Count(hand["holds"], "\n")+1)
 
 	views := githubUseViews(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -271,6 +284,18 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 	}
 	if difference := githubUseDifference(githubUseFigures(t, store), hand); difference != "" {
 		t.Errorf("with each wrong copy replaced by its view again, the views differ from the hand count:\n%s", difference)
+	}
+
+	onLane := retired[0]
+	onLane.Subject = ""
+	telemetrytest.Direct(t, store, onLane)
+	store.Settle(t)
+	got := githubUseFigures(t, store)
+	const counted = "2026-12-18 11:00:00\tinstallation\t171974194\tbroker\tairlock:default\tcore\t2xx\t120\tcollected"
+	if !slices.Contains(strings.Split(got["calls"], "\n"), counted) {
+		t.Errorf("control: C's seq 90 published on its lane gives no line %q, so the retired reading's absence is not the views' doing:\n%s", counted, got["calls"])
+	} else {
+		t.Logf("control: C's seq 90 published on its lane makes C's second hour %q", counted)
 	}
 }
 
@@ -454,7 +479,8 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	copied := 0
 	for _, publish := range publishes {
 		telemetrytest.Direct(t, store, publish)
-		if strings.Contains(string(publish.Payload), `"program":"broker"`) || strings.Contains(string(publish.Payload), `"program":"legion-daemon"`) {
+		onLane := publish.Subject == ""
+		if onLane && (strings.Contains(string(publish.Payload), `"program":"broker"`) || strings.Contains(string(publish.Payload), `"program":"legion-daemon"`)) {
 			telemetrytest.Direct(t, store, publish)
 			copied++
 		}

@@ -122,8 +122,8 @@ ok  	github.com/sjawhar/envoy/cmd/listener	35.222s'
 
 # c-github-use's test as a run of it logs: the views give the hand count, and a wrong copy fails.
 github_use_passed='=== RUN   TestGithubUseViewsGiveTheHandCount
-    github_use_test.go:237: c-github-use: 662 messages published; the views give the hand count: 32 rows of calls, 30 rows of refused calls, 9 quota readings, 3 holds
-    github_use_test.go:267: control: the wrong copy "sequence gaps ignored" fails the comparison:
+    github_use_test.go:250: c-github-use: 663 messages published, 1 of them on the retired CI subject; the views give the hand count: 32 rows of calls, 30 rows of refused calls, 9 quota readings, 3 holds
+    github_use_test.go:280: control: the wrong copy "sequence gaps ignored" fails the comparison:
 --- PASS: TestGithubUseViewsGiveTheHandCount (61.20s)
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	61.300s'
@@ -137,7 +137,7 @@ check_row "a run whose three tests passed" 0 "passed=3 failed=0"
 check_row "a passing run prints the test's lines" 0 "first way: the message on notifications.legion.lg.state is 3 copies"
 check_row "a passing run prints the listener test's lines" 0 "daemon-state/01-three-events.json: listener-publish answered 200, duplicate false"
 check_row "a passing run prints the CI lane's lines" 0 "ci-job/01-queued.json: github-ci answered 200, duplicate false"
-check_row "a passing run prints c-github-use's lines" 0 "c-github-use: 662 messages published; the views give the hand count"
+check_row "a passing run prints c-github-use's lines" 0 "c-github-use: 663 messages published, 1 of them on the retired CI subject; the views give the hand count"
 check_row "a passing run names where go test's output is kept" 0 "output: $WORK/output.txt"
 check_fact "each test gets the case as an absolute path" test "$(sort -u "$WORK/go-events")" = "$WORK/case"
 check_fact "the rig runs TestOneRecord of the event store's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestOneRecord\$ ./internal/dispatch/telemetry/" "$WORK/go-args"
@@ -160,7 +160,7 @@ record
 record TestOneRecord "$passed" 0
 record TestOneRecordThroughTheListener "$listener_passed" 0
 record TestGithubUseViewsGiveTheHandCount '=== RUN   TestGithubUseViewsGiveTheHandCount
-    github_use_test.go:235: the views differ from the hand count:
+    github_use_test.go:248: the views differ from the hand count:
         calls: the views give 1 more than the hand count: 2026-12-18 11:00:00	installation	171974194	broker	airlock:default	core	2xx	118	collected
 --- FAIL: TestGithubUseViewsGiveTheHandCount (40.00s)
 FAIL

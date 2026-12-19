@@ -88,7 +88,7 @@
       ]
     },
     {
-      "name": "C, the installation, every minute of the 3 hours, with seq 90 (11:29:50) removed between seq 89 and seq 91",
+      "name": "C, the installation, every minute of the 3 hours, with seq 90 (11:29:50) removed between seq 89 and seq 91 and published on the retired CI subject alone",
       "program": "broker", "deployment": "envoy-broker", "project": "", "process": "envoy-broker-c1/1", "started": "2026-12-18T09:40:00Z",
       "scope": "installation", "first": "2026-12-18T10:00:50Z", "minutes": 180,
       "callers": ["airlock:default", "broker_mint"],
@@ -100,7 +100,8 @@
         {"minute": 0, "resource": "core", "limit": 15000, "remaining": 14990, "used": 10, "reset": "2026-12-18T10:59:00Z"},
         {"minute": 120, "resource": "core", "limit": 15000, "remaining": 14800, "used": 200, "reset": "2026-12-18T12:59:00Z"}
       ],
-      "removed": [89]
+      "removed": [89],
+      "retired": [89]
     }
   ]
 }

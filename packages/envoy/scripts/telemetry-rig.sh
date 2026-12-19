@@ -38,12 +38,12 @@
 #
 # c-github-use's views half: TestGithubUseViewsGiveTheHandCount
 # publishes the fixture of packages/envoy/internal/dispatch/telemetry/testdata/github-use, three
-# programs' github_rate messages over 3 hours, through the direct sender and the reader, and
-# compares the views of GitHub API use, read as legion_reader, with the hand count written beside
-# the fixture; each of the verification's six wrong copies of the views, and three more (a refused
-# call counted as an error, a hold's first detail kept, a refused-call row for each row of a
-# caller's calls), must fail that comparison. It reads no TELEMETRY_RIG_EVENTS: its fixture is its
-# own.
+# programs' github_rate messages over 3 hours on the notification stream, and one on the retired CI
+# subject, through the direct sender and the reader, and compares the views of GitHub API use,
+# read as legion_reader, with the hand count written beside the fixture; each of the
+# verification's six wrong copies of the views, and three more (a refused call counted as an
+# error, a hold's first detail kept, a refused-call row for each row of a caller's calls), must
+# fail that comparison. It reads no TELEMETRY_RIG_EVENTS: its fixture is its own.
 #
 # The controls, each a failure of the run. In each typed table a case reaches: its rows read with
 # FINAL are one for each owner id; keyed on nothing, each owner id is at least two rows; and where

@@ -6,13 +6,16 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // githubUseFixture is a fixture of github_rate messages declared as streams (c-github-use's,
 // testdata/github-use/fixture.json): each stream is one process's messages for one scope, one a
 // minute from First for Minutes minutes, numbered from 1, each listing every caller of Callers
 // with the calls of its Calls rows that cover the minute, the windows and holds declared at the
-// minute, and none of the minutes Removed, whose seq is then missing.
+// minute, and none of the minutes Removed, whose seq is then missing; a minute of Retired, one of
+// Removed, goes on its scope's retired CI-lane subject in place of the stream's.
 type githubUseFixture struct {
 	Installation struct {
 		ID      uint64 `json:"id"`
@@ -51,10 +54,12 @@ type githubUseStream struct {
 		githubRateHold
 	} `json:"holds"`
 	Removed []int `json:"removed"`
+	Retired []int `json:"retired"`
 }
 
 // LoadGithubUseFixture reads the fixture at path and answers its messages as github-rate
-// publishes, stream by stream, each in minute order, the removed minutes left out.
+// publishes, stream by stream, each in minute order, the removed minutes left out but for the
+// retired ones, each on its scope's retired subject, notifications.ci.<scope>.<id>.github_rate.
 func LoadGithubUseFixture(path string) ([]Publish, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -70,18 +75,42 @@ func LoadGithubUseFixture(path string) ([]Publish, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: first: %w", stream.Name, err)
 		}
+		for _, minute := range stream.Retired {
+			if !slices.Contains(stream.Removed, minute) {
+				return nil, fmt.Errorf("%s: retired minute %d is not removed from the stream", stream.Name, minute)
+			}
+		}
 		for minute := range stream.Minutes {
-			if slices.Contains(stream.Removed, minute) {
+			retired := slices.Contains(stream.Retired, minute)
+			if slices.Contains(stream.Removed, minute) && !retired {
 				continue
 			}
-			payload, err := json.Marshal(stream.message(fixture, first, minute))
+			message := stream.message(fixture, first, minute)
+			payload, err := json.Marshal(message)
 			if err != nil {
 				return nil, err
 			}
-			publishes = append(publishes, Publish{Route: "github-rate", Payload: payload, Path: fmt.Sprintf("%s, minute %d", stream.Name, minute)})
+			publish := Publish{Route: "github-rate", Payload: payload, Path: fmt.Sprintf("%s, minute %d", stream.Name, minute)}
+			if retired {
+				publish.Subject = message.retiredSubject()
+				publish.Path += ", on the retired subject"
+			}
+			publishes = append(publishes, publish)
 		}
 	}
 	return publishes, nil
+}
+
+// retiredSubject is the subject of the message's scope on the retired CI lane,
+// notifications.ci.<scope>.<id>.github_rate, which the event store does not read.
+func (message githubRatePayload) retiredSubject() string {
+	switch message.ScopeKind {
+	case "installation":
+		return contracts.GithubCISubject(message.Account, "_", "github_rate")
+	case "app":
+		return contracts.GithubCISubject("_app", message.ScopeID, "github_rate")
+	}
+	return contracts.GithubCISubject("_none", message.Program, "github_rate")
 }
 
 // githubRateTime is t as a github_rate message writes a time: RFC 3339 in UTC with Z, as Go's
