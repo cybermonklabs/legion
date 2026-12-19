@@ -34,6 +34,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Every relation the issue backlink count reads, and each of its partitions, carries the count's statement-level mark triggers, so a write marks the issues it can change in its own transaction and waits for no worker (`internal/dispatch/refs`, `TestTriggerInventoryFromIssueStatement`).
+  A restore with the triggers off, and a migration that replaces or rewrites such a relation, ends by marking every issue it can name.
+
+- A read answers only a stored backlink count of its own build's definition: the hash of the count statement, the constants it binds, the relations, columns, functions and views it reads, the visibility rendering and the triggers' text.
+  So two builds of a release each answer their own counts, and a build with none stored for an issue answers the live count, or none, by the read's form.
+
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
   Dispatch records GitHub's commit statuses, which the listener drops since they name no pull request; a commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 

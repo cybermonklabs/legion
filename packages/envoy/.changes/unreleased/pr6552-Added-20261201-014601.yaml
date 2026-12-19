@@ -25,11 +25,11 @@ body: |-
   the restore script, `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
   bypasses the marks; each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
-  the sweep's lease and one for the socket's relay, 126 in all. On `envoy-infra:gcp:Dispatch`'s
+  the sweep's lease and one for the socket's relay, 130 in all. On `envoy-infra:gcp:Dispatch`'s
   default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
-  three app pods holding connections at once (378) and refuse four (504), where 124 a pod admitted
-  four (496): a deployment that holds four or more at once, a roll's surge pod and its terminating
-  pods counted in, sets `databaseTier` for that count.
+  three app pods holding connections at once (390) and refuse four (520), as at 128 a pod: a
+  deployment that holds four or more at once, a roll's surge pod and its terminating pods counted
+  in, sets `databaseTier` for that count.
 time: 2026-12-01T01:46:01Z
 custom:
-    Issue: pr6552
+    Issue: INFRA-7290
