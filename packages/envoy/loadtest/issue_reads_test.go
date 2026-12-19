@@ -674,7 +674,7 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 		{"/api/v1/agents/session-1/artifacts/file-3", "/api/v1/agents/session-1/artifacts/file-5"},
 		{"/api/v1/artifacts/11111111-2222-4333-8444-555555555555/versions/2", "/api/v1/artifacts/11111111-2222-4333-8444-555555555555/versions/3"},
 	}
-	variants, err := prepareIssueReads(w, driverTargets, forms)
+	variants, err := prepareIssueReads(w, driverTargets, forms, buildHead)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,13 +705,13 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 		})
 	}
 	t.Run("a hidden-query target with no chosen form is refused", func(t *testing.T) {
-		_, err := prepareIssueReads(w, driverTargets, issueReadsForms{Choices: forms.Choices[1:]})
+		_, err := prepareIssueReads(w, driverTargets, issueReadsForms{Choices: forms.Choices[1:]}, buildHead)
 		if err == nil || !strings.Contains(err.Error(), "forms.json chose no form") {
 			t.Fatalf("prepareIssueReads = %v, want a refusal naming the target forms.json chose no form for", err)
 		}
 	})
 	t.Run("an artifact targets.json does not hold is refused", func(t *testing.T) {
-		_, err := prepareIssueReads(w, issueReadsTargets{}, forms)
+		_, err := prepareIssueReads(w, issueReadsTargets{}, forms, buildHead)
 		if err == nil || !strings.Contains(err.Error(), "targets.json holds no artifact file-4") {
 			t.Fatalf("prepareIssueReads = %v, want a refusal naming file-4", err)
 		}
@@ -720,6 +720,52 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 		short := cohortShortfall(w, variants, plans)
 		if !slices.Equal(short, []string{"PRJC-9: 0"}) {
 			t.Fatalf("cohortShortfall = %q, want only PRJC-9, which no target of the v1 issue read names", short)
+		}
+	})
+	t.Run("each caller of the v1 issue read sends its own form at the head and at the base", func(t *testing.T) {
+		callers := issueRead
+		callers.CallerForms = v1IssueReadCallerForms
+		callers.Weights = []targetWeight{
+			{Target: readTarget{Issue: "PRJA-1"}, Weight: 6, Callers: map[string]float64{callerTodaysPage: 0.25, callerNewPage: 0.25, callerDispatch: 0.5}},
+			{Target: readTarget{Issue: "PRJB-1"}, Weight: 2, Callers: map[string]float64{callerOther: 1}},
+		}
+		for _, build := range []struct {
+			build string
+			want  []string
+		}{
+			{buildHead, []string{
+				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=none",
+				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=stored",
+				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=stored_or_live",
+				"/api/v1/issues/PRJB-1"}},
+			{buildBase, []string{
+				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=none",
+				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z",
+				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z",
+				"/api/v1/issues/PRJB-1"}},
+		} {
+			prepared, err := prepareIssueReads(issueReadsWorkload{Variants: []workloadVariant{callers}, Cohort: w.Cohort}, driverTargets, forms, build.build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := prepared[0]
+			if !slices.Equal(v.requests, build.want) {
+				t.Fatalf("at the %s the requests are %q, want %q", build.build, v.requests, build.want)
+			}
+			// Each caller's request takes its share of its target's weight: PRJA-1's 6 split 3, 1.5
+			// and 1.5, PRJB-1's 2 whole.
+			if want := []float64{3, 4.5, 6, 8}; !slices.Equal(v.cumulative, want) {
+				t.Errorf("at the %s the cumulative weights are %v, want %v", build.build, v.cumulative, want)
+			}
+		}
+		bare := callers
+		bare.Weights = []targetWeight{{Target: readTarget{Issue: "PRJA-1"}, Weight: 1}}
+		if _, err := prepareIssueReads(issueReadsWorkload{Variants: []workloadVariant{bare}}, driverTargets, forms, buildHead); err == nil ||
+			!strings.Contains(err.Error(), "names no caller") {
+			t.Errorf("a target of the v1 issue read that names no caller is sent: %v", err)
+		}
+		if _, err := prepareIssueReads(issueReadsWorkload{Variants: []workloadVariant{callers}}, driverTargets, forms, "main"); err == nil {
+			t.Error("a run of a build neither head nor base is sent")
 		}
 	})
 }
@@ -745,7 +791,7 @@ func TestTheDriverFloorsOnlyVariantsBelowThirtyExpectedRequests(t *testing.T) {
 	w.Variants = append(w.Variants, workloadVariant{
 		Name: "no-targets", Method: "GET", TargetKind: targetIssue, Credential: credentialAgent,
 	})
-	variants, err := prepareIssueReads(w, issueReadsTargets{}, issueReadsForms{})
+	variants, err := prepareIssueReads(w, issueReadsTargets{}, issueReadsForms{}, buildHead)
 	if err != nil {
 		t.Fatal(err)
 	}

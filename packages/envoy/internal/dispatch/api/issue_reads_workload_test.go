@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,17 +18,29 @@ import (
 // (packages/envoy/loadtest/issue-reads-workload.json, dispatch://INFRA-7290 plan task 6): the
 // route it reads, the query it is sent with, and, for a route whose logged lines kept no query
 // (hidden_query), the forms of P10 the run measures on each target and the filters that only
-// narrow the read. The loadtest package writes and sends the file; these tests hold it to the
-// route table, which only this package can read.
+// narrow the read; for the v1 issue read, the form of referenced_by_count each caller of its lines
+// sends at the head and at the base, and each target's callers' shares of its reads. The loadtest
+// package writes and sends the file; these tests hold it to the route table, which only this
+// package can read.
 type issueReadsVariant struct {
-	Name             string   `json:"name"`
-	Method           string   `json:"method"`
-	Route            string   `json:"route"`
-	Query            string   `json:"query"`
-	HiddenQuery      bool     `json:"hidden_query"`
-	Forms            []string `json:"forms"`
-	NarrowingFilters []string `json:"narrowing_filters"`
-	ExpectedStatus   int      `json:"expected_status"`
+	Name             string                       `json:"name"`
+	Method           string                       `json:"method"`
+	Route            string                       `json:"route"`
+	Query            string                       `json:"query"`
+	HiddenQuery      bool                         `json:"hidden_query"`
+	Forms            []string                     `json:"forms"`
+	NarrowingFilters []string                     `json:"narrowing_filters"`
+	ExpectedStatus   int                          `json:"expected_status"`
+	CallerForms      map[string]issueReadsCallers `json:"caller_forms"`
+	Weights          []struct {
+		Callers map[string]float64 `json:"callers"`
+	} `json:"weights"`
+}
+
+// issueReadsCallers is the form of referenced_by_count a caller sends at the head and at the base.
+type issueReadsCallers struct {
+	Head string `json:"head"`
+	Base string `json:"base"`
 }
 
 // readIssueReadsWorkload reads the committed workload file's variants.
@@ -98,7 +112,8 @@ type r1Read struct {
 // variant of it that answers its success (a recorded miss does not stand for the route). The v2
 // text read is the declared successor of the v1 text route, GET /api/v2/artifacts/{id} with
 // include=text, and the plain v2 row does not stand for it. Where the table holds GET
-// /api/v1/landing (plan P8), the file holds a variant of it.
+// /api/v1/landing (plan P8), the file holds a variant of it. Each v1 issue read names the form its
+// caller sends at the head and at the base (checkCallersForms).
 func TestTheIssueReadsWorkloadNamesEveryRouteOfR1(t *testing.T) {
 	t.Parallel()
 	routes := getRoutes()
@@ -153,6 +168,89 @@ func TestTheIssueReadsWorkloadNamesEveryRouteOfR1(t *testing.T) {
 			t.Errorf("%s: the workload file holds no variant that sends GET %s%s", read.read, read.route, readForm(read))
 		}
 	}
+	t.Run("each v1 issue read names its caller's form at the head and at the base", func(t *testing.T) {
+		checkCallersForms(t, routes["/api/v1/issues/{key}"], variants)
+	})
+}
+
+// issueReadCallerForms is the form each caller of the v1 issue read sends: at the head each issue
+// page its own, stored_or_live today's page and stored the new page, and the dispatch command
+// none; at the base the pages none, as main's pages send none, and the dispatch command none;
+// every other caller none at either.
+var issueReadCallerForms = map[string]issueReadsCallers{
+	"todays-page": {Head: "referenced_by_count=stored_or_live"},
+	"new-page":    {Head: "referenced_by_count=stored"},
+	"dispatch":    {Head: "referenced_by_count=none", Base: "referenced_by_count=none"},
+	"other":       {},
+}
+
+// checkCallersForms holds each v1 issue read variant that answers its success to naming
+// issueReadCallerForms, each base form one the route declares (route's referenced_by_count enum,
+// the base's at a commit of main), and each of its targets to naming callers among them whose
+// shares sum to 1, today's page's and the new page's equal, since the browsers' lines are split
+// half to each page; every caller takes some target.
+func checkCallersForms(t *testing.T, route apiRoute, variants []issueReadsVariant) {
+	t.Helper()
+	declared := declaredEnum(route.shape().Params, "referenced_by_count")
+	held := 0
+	for _, v := range variants {
+		if v.Route != "/api/v1/issues/{key}" || v.ExpectedStatus != http.StatusOK {
+			continue
+		}
+		held++
+		if !maps.Equal(v.CallerForms, issueReadCallerForms) {
+			t.Errorf("%s names the callers' forms %v, want %v", v.Name, v.CallerForms, issueReadCallerForms)
+		}
+		for caller, form := range v.CallerForms {
+			values, err := url.ParseQuery(form.Base)
+			if err != nil {
+				t.Fatalf("%s: %s's base form %q is no query: %v", v.Name, caller, form.Base, err)
+			}
+			for _, value := range values["referenced_by_count"] {
+				if !slices.Contains(declared, value) {
+					t.Errorf("%s: %s sends referenced_by_count=%s at the base, which GET /api/v1/issues/{key} does not declare (%v)", v.Name, caller, value, declared)
+				}
+			}
+		}
+		taken := map[string]bool{}
+		for index, weight := range v.Weights {
+			total := 0.0
+			for caller, share := range weight.Callers {
+				if _, named := v.CallerForms[caller]; !named {
+					t.Errorf("%s: target %d's caller %s sends no form the variant names", v.Name, index, caller)
+				}
+				total += share
+				taken[caller] = true
+			}
+			if math.Abs(total-1) > 0.001 {
+				t.Errorf("%s: target %d's callers' shares sum to %.4f, not 1: %v", v.Name, index, total, weight.Callers)
+			}
+			if math.Abs(weight.Callers["todays-page"]-weight.Callers["new-page"]) > 0.0001 {
+				t.Errorf("%s: target %d gives today's page %.4f and the new page %.4f, and the browsers' lines go half to each",
+					v.Name, index, weight.Callers["todays-page"], weight.Callers["new-page"])
+			}
+		}
+		for caller := range issueReadCallerForms {
+			if !taken[caller] {
+				t.Errorf("%s: no target's reads are the caller %s's", v.Name, caller)
+			}
+		}
+	}
+	if held == 0 {
+		t.Error("the workload file holds no v1 issue read that answers its success")
+	}
+}
+
+// declaredEnum is the values a query struct's member key declares (its enum tag).
+func declaredEnum(query any, key string) []string {
+	typ := reflect.TypeOf(query)
+	for index := range typ.NumField() {
+		field := typ.Field(index)
+		if name, _, _ := strings.Cut(field.Tag.Get("query"), ","); name == key {
+			return strings.Split(field.Tag.Get("enum"), ",")
+		}
+	}
+	return nil
 }
 
 // sendsRead reports whether a variant sends read and expects its success.
@@ -199,7 +297,8 @@ var narrowingFilters = []string{"slug", "issue", "unlinked"}
 // gate reads has a form at a cut. A route whose query the decoder reads answers a cut only to a
 // read-only token that carries one (asOfGate): it declares no as_of and refuses one 400
 // QUERY_KEY_UNKNOWN, so no form of its query reads at a cut (P9: /api/v2 answers no as_of). A
-// member a route's query gains later fails this until the forms take it.
+// member a route's query gains later fails this until the forms take it. A form a caller of the v1
+// issue read sends (caller_forms) takes its members as a form of P10 does, each sent beside it.
 func TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery(t *testing.T) {
 	t.Parallel()
 	routes := getRoutes()
@@ -230,7 +329,11 @@ func TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery(t *testing.T) {
 				if !v.HiddenQuery {
 					continue
 				}
-				for _, form := range v.Forms {
+				forms := slices.Clone(v.Forms)
+				for _, caller := range v.CallerForms {
+					forms = append(forms, caller.Head, caller.Base)
+				}
+				for _, form := range forms {
 					for _, key := range queryKeysOf(t, v.Name, form) {
 						if !slices.Contains(declared, key) {
 							t.Errorf("%s: the form %q names %s, which GET %s does not declare (it declares %s)", v.Name, form, key, pattern, strings.Join(declared, ", "))

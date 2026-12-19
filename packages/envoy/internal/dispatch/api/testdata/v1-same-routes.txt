@@ -29,6 +29,7 @@ GET /api/v1/artifacts/{id} | trees=0,1 | as_of=answers | forms=plain
 exclude | GET /api/v1/artifacts/{id}/_test/ask-attributes | test hook route (TestHooksEnabled only)
 exclude | GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point} | test hook route (TestHooksEnabled only)
 exclude | GET /api/v1/artifacts/{id}/_test/room-counters | test hook route (TestHooksEnabled only)
+exclude | GET /api/v1/artifacts/{id}/_test/yjs-state | test hook route (TestHooksEnabled only)
 GET /api/v1/artifacts/{id}/asks | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/artifacts/{id}/blocks | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/artifacts/{id}/blocks/{block_id} | trees=0,1 | as_of=refuses | forms=plain

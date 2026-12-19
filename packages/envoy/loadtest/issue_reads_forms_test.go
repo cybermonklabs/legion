@@ -46,9 +46,16 @@ func formsVariant(t *testing.T, name string, target readTarget) workloadVariant 
 func TestTheFormChoiceTakesTheSlowestMeasuredForm(t *testing.T) {
 	misspelled := formsVariant(t, "v2-artifact-version", readTarget{Artifact: "file-2", Number: 1})
 	misspelled.Forms = []string{"", "blocks=true"}
+	// forms-lines.log measured the lists' six page forms; include_deleted=true, which the lists
+	// took after it was captured, has no line there.
+	issueList := formsVariant(t, "v2-issue-artifacts", readTarget{OwnerKind: "issue", Owner: "PRJA-1"})
+	projectList := formsVariant(t, "v2-project-artifacts", readTarget{OwnerKind: "project", Owner: "PRJA"})
+	for _, list := range []*workloadVariant{&issueList, &projectList} {
+		list.Forms = slices.DeleteFunc(slices.Clone(list.Forms), func(form string) bool { return form == "include_deleted=true" })
+	}
 	w := issueReadsWorkload{Variants: []workloadVariant{
-		formsVariant(t, "v2-issue-artifacts", readTarget{OwnerKind: "issue", Owner: "PRJA-1"}),
-		formsVariant(t, "v2-project-artifacts", readTarget{OwnerKind: "project", Owner: "PRJA"}),
+		issueList,
+		projectList,
 		formsVariant(t, "v2-artifact", readTarget{Artifact: "doc-1"}),
 		formsVariant(t, "v2-artifact-version", readTarget{Artifact: "file-2", Number: 2}),
 		misspelled,

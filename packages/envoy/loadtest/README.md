@@ -3884,7 +3884,8 @@ counted over (`the baseline day`, `the newest window`, or `the census's targets`
 holds the path and not the query, so a route whose query production's lines did not keep is
 `hidden_query`: its `forms` are
 the forms of its declared query (each `include=` combination, a page at its default and its
-largest, `blocks=true`, `download=true`, a read at a cut `as_of={cut}`), measured on each target
+largest, `blocks=true`, `download=true`, a read at a cut `as_of={cut}`, a document list with its
+deleted documents `include_deleted=true`), measured on each target
 before the clock, and each target's traffic is sent in the form that measured slowest there
 (`forms.json`). `narrowing_filters` are the members left out because they only narrow the read
 (`slug`, `issue`, `unlinked`). A production line whose target the census found does not resolve
@@ -3982,10 +3983,19 @@ packages/envoy/loadtest/stack.sh loadgen issue-reads-skeleton compare -skeletons
 packages/envoy/loadtest/stack.sh loadgen issue-reads-forms -workload "$PWD/packages/envoy/loadtest/issue-reads-workload.json" \
   -targets "$LOADTEST_ROOT/issue-reads/targets.json" -out "$LOADTEST_ROOT/issue-reads/forms.json" \
   [-log "$LOADTEST_ROOT/logs/dispatch.log"] [-parallel N]
-# The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json).
+# The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json),
+# each caller of the v1 issue read sending the form of referenced_by_count it sends at -build.
 packages/envoy/loadtest/stack.sh loadgen issue-reads -workload "$PWD/packages/envoy/loadtest/issue-reads-workload.json" \
   -targets "$LOADTEST_ROOT/issue-reads/targets.json" -forms "$LOADTEST_ROOT/issue-reads/forms.json" -duration 30m \
-  -out "$LOADTEST_ROOT/runs/<step>" [-rng-seed N] [-max-in-flight N]
+  -build head|base -out "$LOADTEST_ROOT/runs/<step>" [-rng-seed N] [-max-in-flight N]
+```
+
+From `packages/envoy`, the bare binary, on a copy of R7 the seed wrote with `ISSUE_SHAPE_LINKS_READ`
+and `ISSUE_SHAPE_FILLER_OUT` (`seed-issue-shape`'s package doc), before any clock:
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-copy-gate -pg-file <file of the copy's Postgres URL> \
+  -read <the read, its keys the copy's> -filler <the seed's ISSUE_SHAPE_FILLER_OUT> [-out verdicts.json] [-rng-seed N]
 ```
 
 After `issue-reads-writes`, run `seed-finish` with the stack's direct Postgres URL (The seed,
@@ -3997,6 +4007,27 @@ build as a finding. A line whose target the census does not hold stops the build
 target, since a dropped line would take its weight from the run. The cohort is the ranking's
 issues, the census's largest issue of each dimension and the issues `-named` names; each gets at
 least 60 v1 issue reads in 30 minutes on average.
+
+Each v1 issue read is sent in the form of `referenced_by_count` its caller sends
+(`caller_forms`, by each target's `callers`, its reads' shares by caller from the rates' user-agent
+classes): at the head today's issue page `stored_or_live`, the new page `stored` and the `dispatch`
+command `none`; at the base the pages no form, as main's pages send none, and the `dispatch`
+command `none`; every other caller no form at either. The browsers' lines go half to each page,
+since no access line tells the two pages apart (the new page is the same browser with
+`issue_page=new` in the page's own address), so each page is read at half the browsers' rate. The
+driver's `-build head|base` picks the build's forms, each sent beside the target's P10 form.
+
+`issue-reads-copy-gate` reads a copy of R7 before any clock and fails the run where it holds less
+than its read: the issues with links and the rows of `refs` and `block_refs` into an issue; each of
+the read's three issues' sizes and arms of census.sql's issue part, its links (the more of the
+read's two readings) and its rank in the fill's order (most links first, then by key collate
+`"C"`, the gate's copy of refs' `backlinkFillRankSQL`), no nearer the front than the read's; the
+links of the issues ahead of the last of the three, at least the ahead list's sum; and, for ten
+filler issues drawn at random, census.sql's arms in the mix of the read's first issue and of the
+total the seed recorded. An arm lies in the mix within 2 points of its share, or within one link of
+the count that share gives the issue's own total, as near as an issue of few links comes; a filler
+written as bare `refs` rows (every link an unheld mention) fails. Every floor is the read's, so a
+small read passes with its own; it prints one line per count and exits 1 on a short one.
 
 A route of R1 the baseline day holds no line of takes ten times its count over the newest window
 (`-recent`, every line exact and weighing 1) over that window's length, spread over the targets
@@ -4243,9 +4274,12 @@ and `TestTheAccessReportReadsTheStacksLines` hold its reading of a line to both 
 changed between the two reads its negative control, which names both bodies that hold that
 version different: the issue read's and its project's document list's. In
 `internal/dispatch/api`, which holds the route table, `TestTheIssueReadsWorkloadNamesEveryRouteOfR1`
-holds the workload to the inventory of R1's routes, and
-`TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's forms to its declared
-query.
+holds the workload to the inventory of R1's routes and each v1 issue read to its callers' forms at
+the head and at the base, and `TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each
+route's forms, its callers' among them, to its declared query.
+`TestTheCopyGateFailsEachShortCount` holds the copy's gate, with the numbers of
+census-r7-jsonl@v2 as its read (`census-r7-links.jsonl`), to failing a copy short by any one count
+and that count alone, and `TestTheCopyGateRanksAsTheFill` its order of the issues to the fill's.
 
 `TestTheLiveStatesIndexTheRequirementsCoverageReads` drives real HTTP uploads, stored CRDT
 histories, the writes' index of each live state, the document-index duty and coverage reads for
