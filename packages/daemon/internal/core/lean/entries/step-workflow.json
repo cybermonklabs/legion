@@ -6864,6 +6864,11 @@
       "name": "Workflow.Witnesses.Main9982.unmerged_input_told",
       "module": "Cores.Workflow.Witnesses.Main9982",
       "test": "TestLean_Witnesses_Main9982_unmerged_input_told"
+    },
+    {
+      "name": "Workflow.Faults.ReviewOnMainWaits.rule",
+      "module": "Cores.Workflow.Faults.ReviewOnMainWaits",
+      "test": "TestLean_Faults_ReviewOnMainWaits_rule"
     }
   ],
   "faults": [
@@ -9080,6 +9085,16 @@
       "test": "TestLean_Faults_FlagOutlivesHead_refutes",
       "valid": "Workflow.Faults.FlagOutlivesHead.controls",
       "valid_test": "TestLean_Faults_FlagOutlivesHead_controls"
+    },
+    {
+      "id": "review-on-main-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewOnMainWaits",
+      "refutes": "Workflow.Faults.ReviewOnMainWaits.rule",
+      "witness": "Workflow.Faults.ReviewOnMainWaits.refutes",
+      "test": "TestLean_Faults_ReviewOnMainWaits_refutes",
+      "valid": "Workflow.Faults.ReviewOnMainWaits.controls",
+      "valid_test": "TestLean_Faults_ReviewOnMainWaits_controls"
     }
   ]
 }

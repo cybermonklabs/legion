@@ -3508,3 +3508,20 @@ func TestLean_Faults_MergedHeld_refutes_settled(t *testing.T) {
 func TestLean_Faults_MergedHeld_refutes_report(t *testing.T) {
 	faultsMergedHeld.Check(t, "Workflow.Faults.MergedHeld.refutes_report")
 }
+
+var faultsReviewOnMainWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReviewOnMainWaits",
+	"Workflow.Faults.ReviewOnMainWaits.rule",
+	"Workflow.Faults.ReviewOnMainWaits.refutes",
+	"Workflow.Faults.ReviewOnMainWaits.controls")
+
+func TestLean_Faults_ReviewOnMainWaits_rule(t *testing.T) {
+	faultsReviewOnMainWaits.Check(t, "Workflow.Faults.ReviewOnMainWaits.rule")
+}
+
+func TestLean_Faults_ReviewOnMainWaits_refutes(t *testing.T) {
+	faultsReviewOnMainWaits.Check(t, "Workflow.Faults.ReviewOnMainWaits.refutes")
+}
+
+func TestLean_Faults_ReviewOnMainWaits_controls(t *testing.T) {
+	faultsReviewOnMainWaits.Check(t, "Workflow.Faults.ReviewOnMainWaits.controls")
+}

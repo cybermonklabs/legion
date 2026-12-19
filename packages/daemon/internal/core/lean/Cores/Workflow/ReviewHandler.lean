@@ -461,20 +461,43 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := t.«at» + 1, wait := "" } }
   return engineEnter (arrived st) ti
 
-/-- The engine's `returnAttested` (`attestation.go:224-337`) on the attester at `ti`: no failed input of its reviewer's
-entry errs (`:262-264`); else it waits for its attestation, each failed input's head is told (`tellInputHead`, the told
-marks the core loads), and each failed input whose record state is passed, and only such (`:293-296`, FactNext §5
+/-- LEGION's decision of 2026-12-19 01:28:29Z, on ProgressProof's heads invariant: a rejection that fails an input
+whose work is not on main keeps failing it, and in the same step moves an attester that implements nothing and whose
+own work is on main by its 2026-12-18 20:16Z rejoin form (`reach-rules-for-go.md` §1: back to its first attesting
+place, running, its Pass and JoinAttempt raised, its join asked, keeping its id, its own pull request's state and
+merge, `passedHeadOnMain` and its passed head), in place of the plain wait for an attestation that would leave it at
+the passed head "" for ever. The rejection is not refused: a failed review keeps its failure. The join is the engine's
+ask, so it mints no effect of the core's (`engineTell`), and the move marks the issue moved. -/
+def engineRejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if implements t || !ok then
+    return engineWait st ti
+  let «from» := engineStanding t
+  let mut st := { st with s.tasks := putTask st.s.tasks ti (SettleAttest.Rejoined t) }
+  st := engineTell st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt + 1, role := step.role, place, phase := step.phase, «from»,
+              reason := rejoinReason } }
+  return arrived st
+
+/-- The engine's `returnAttested` (`attestation.go:233-346`) on the attester at `ti`: no failed input of its reviewer's
+entry errs (`:271-273`); else it waits for its attestation, each failed input's head is told (`tellInputHead`, the told
+marks the core loads), and each failed input whose record state is passed, and only such (`:302-305`, FactNext §5
 item 3), is returned to its last implementation step, its pass counted (`recordPass`), its start handed off; one with
-no implementation step errs (`:297-300`). The core's revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`)
-change the core's `returnAttested`, not the review path's; the children's hold of a returned input (`:307-325`) is
-deleted by the holds' note. -/
+no implementation step errs (`:306-309`). An attester whose own work is on main is rejoined in place of that wait
+(`engineRejoinAttester`, LEGION 2026-12-19 01:28:29Z), after the inputs it fails are told and returned. The core's
+revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`) change the core's `returnAttested`, not the review
+path's; the children's hold of a returned input (`:316-334`) is deleted by the holds' note. -/
 def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.isEmpty then
     failure
-  let mut st := engineWait st ti
+  let rejoins := onMain t && !implements t
+  let mut st := if rejoins then st else engineWait st ti
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := keepCore st (tellInputHead st id a.sourceHead "failed" a.readHead)
@@ -489,6 +512,8 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
     let returned := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
     st := { st with s.tasks := putTask st.s.tasks ii returned }
     st := engineEnter (arrived st) ii
+  if rejoins then
+    return engineRejoinAttester st ti
   return st
 
 /-- `transition(TriggerReviewRejected)` (`engine_transition.go:56-129`, `:187-236`, `:268-338`) on the task at `ti`: an
@@ -851,8 +876,13 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
    `:1739`);
 8. the transition (FactNext §5): the route's return of `a` writes no run, no owed start, no agent's wait or occupant and
    mints no core effect (item 1); an input done, not passed, is failed but not returned, and the attester waits
-   (item 3, `attestation.go:293-296`); on a plan that does not attest, `m`, with no implementation step before its
-   review, runs its step again, its pass counted, as LEGION decided at 15:01Z (item 4). -/
+   (item 3, `attestation.go:302-305`); on a plan that does not attest, `m`, with no implementation step before its
+   review, runs its step again, its pass counted, as LEGION decided at 15:01Z (item 4);
+9. a rejection that fails an input whose work is not on main, by an attester that implements nothing and whose own work
+   is on main, keeps the fail and the input's return, and moves the attester by the rejoin form in the same step
+   (LEGION 2026-12-19 01:28:29Z, `engineRejoinAttester`): running again at its first attesting place, waiting for its
+   join, its Pass and JoinAttempt raised, its id, pull request, on-main facts and passed head kept, the join asked.
+   The control is the route itself (`handler_leaves_unstood`), whose attester is not on main and still waits. -/
 theorem handler_cases :
     (rowAt (reviewHandler heldReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧
@@ -871,6 +901,13 @@ theorem handler_cases :
     ((reviewHandler reviewing 200 refusedReview).1.tasks.getD 1 default) = reviewer ∧
     (reviewHandler { reviewing with attests := false } 200 changesRequested).1.evidence = [] ∧
     (evidenceOf (reviewHandler mergedReviewing 200 changesRequested).1.evidence "a" "m" 1).1.verdict = VerdictFail ∧
+    ((reviewHandler mergedReviewing 200 changesRequested).1.tasks.getD 1 default) =
+      SettleAttest.Rejoined { reviewer with pullState := PullRequestMerged } ∧
+    ((reviewHandler mergedReviewing 200 changesRequested).1.tasks.getD 0 default).state = TaskRunning ∧
+    ((reviewHandler mergedReviewing 200 changesRequested).1.tasks.getD 0 default).«at» = 1 ∧
+    ((reviewHandler mergedReviewing 200 changesRequested).1.tasks.getD 0 default).pass = 1 ∧
+    (reviewHandler mergedReviewing 200 changesRequested).2.any
+      (fun f => f.kind == EffectJoin && f.join.task == "m") = true ∧
     (reviewHandler mainFailureReviewing 200 changesRequested).1.evidence = [] ∧
     ((reviewHandler mainFailureReviewing 200 changesRequested).1.tasks.getD 1 default) = reviewer ∧
     ((reviewHandler mainFailureReviewing 200 changesRequested).1.tasks.getD 0 default) =

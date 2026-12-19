@@ -563,6 +563,7 @@ MODULES = {
         "Cores.Workflow.Faults.RestartMoots",
         "Cores.Workflow.Faults.ReturnOweFailure",
         "Cores.Workflow.Faults.ReviewModelSol",
+        "Cores.Workflow.Faults.ReviewOnMainWaits",
         "Cores.Workflow.Faults.ReviewReportRefused",
         "Cores.Workflow.Faults.ReviewReturnExactRefused",
         "Cores.Workflow.Faults.ReviewReturnRefused",
@@ -1048,6 +1049,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReviewModelSol": [
         "Cores.Workflow.Faults.ReviewReturnSol",
+    ],
+    "Cores.Workflow.Faults.ReviewOnMainWaits": [
+        "Cores.Workflow.ReviewHandler",
     ],
     "Cores.Workflow.Faults.ReviewReportRefused": [
         "Cores.Workflow.SettleAttest",
