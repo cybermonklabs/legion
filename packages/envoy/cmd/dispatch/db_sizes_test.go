@@ -218,6 +218,9 @@ func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProces
 	var served servedSizes
 	var want relations
 	since := int64(-1)
+	// difference is the last complete read's that served another set, which the failure names
+	// though the wait gave up waiting for the read after it.
+	var difference string
 	testwait.Until(t, "a complete size read, begun after the test read pg_class, that serves each table and index of the schema", func() (string, bool) {
 		if since < 0 {
 			// Not ctx itself: Until asks once more at the moment testwait.Context's bound ends, and
@@ -227,6 +230,9 @@ func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProces
 		}
 		served = scrapeSizes(t, process)
 		if served.readAt <= since {
+			if difference != "" {
+				return fmt.Sprintf("no complete read begun after %d; the read before it: %s", since, difference), false
+			}
 			return fmt.Sprintf("no complete read begun after %d", since), false
 		}
 		var differences []string
@@ -249,10 +255,11 @@ func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProces
 				differences = append(differences, fmt.Sprintf("%s serves %d gauges that name none of the schema's: %v", series.name, len(extra), extra))
 			}
 		}
-		if len(differences) > 0 {
+		difference = strings.Join(differences, "; ")
+		if difference != "" {
 			since = -1
 		}
-		return strings.Join(differences, "; "), len(differences) == 0
+		return difference, difference == ""
 	})
 	return served
 }
