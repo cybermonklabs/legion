@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
@@ -61,9 +62,6 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // then the look (startLook). A project whose `production_check` is off has no role to work a check
 // (checkRole), and opens nothing at all: no record, no bound row and no look, only the line saying
 // it had nothing to check.
-// wake is only how the open is logged: a lingering tree's member has its claims suspended,
-// so the look's start row is a wake of the checking role's claim, where a running tree's is a task
-// handed to that role's live session; the rows are the same, since the start resumes either.
 // merge is the merge of one pull request of the issue's set whose check this is: the snapshot the
 // move into verifying wrote (keepMergeOfRun) or another merge of the run, which the read in
 // verifying and the end of a next change hand it (openChecksInVerifying), a merge of the run a
@@ -73,15 +71,15 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // passed over. Other checks of this generation stay open; earlier runs' open checks close as not
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's
 // microsecond precision. If that microsecond is occupied, take the next free one.
-func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool) error {
-	return e.openCheckWithSeq(ctx, tx, issue, merge, wake, 0, wakeMerge, merge.SHA)
+func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge) error {
+	return e.openCheckWithSeq(ctx, tx, issue, merge, 0, wakeMerge, merge.SHA)
 }
 
 // openCheckWithSeq is openCheck for an opening a recorded result asks (reassessAfterResult): seq,
 // the result's event sequence, is kept as the check's RelookSeq, so a redelivery of that result
 // opens no second look, and cause and detail are the first look's wake as startLook tells it.
 // openCheck opens with seq 0 and the merge as that wake.
-func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool, seq int64, cause, detail string) error {
+func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, seq int64, cause, detail string) error {
 	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -129,12 +127,8 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt); err != nil {
 		return err
 	}
-	first := "live"
-	if wake {
-		first = "wake"
-	}
 	e.logOnCommit(ctx, "workflow: production check opened", "issue", issue.Key, "generation", issue.Generation, "mergeCommit", merge.SHA,
-		"pullRequest", merge.Number, "role", role, "bound", check.BoundAt, "firstLook", first)
+		"pullRequest", merge.Number, "role", role, "bound", check.BoundAt)
 	return e.startLook(ctx, tx, issue, &check, cause, detail, false)
 }
 
@@ -245,8 +239,8 @@ func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue)
 // check's looks (record.CheckWorker), which the outbox's bound of a look a pause held reads too.
 // The workflow reads it for the looks' start, retirement and close (checkWorkerNamed), the boot's
 // read of the look task that claim holds (lookTaskGivesAnotherID), the claim failure that ends a
-// look (checksOn), the claim a retro (retroHoldsCheck, stopIssueAfterRetro), a leave and a linger
-// (beginLinger) spare for the check, and the one claim a wake between looks reaches (CheckWakeOf).
+// look (checksOn), the claim a retro (retroHoldsCheck, stopIssueAfterRetro), a leave and a root's
+// stop of its tree (stopTree) spare for the check, and the one claim a wake between looks reaches (CheckWakeOf).
 func checkWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
 	return record.CheckWorker(ctx, store, tx, issue.Key, issue.Project, check)
 }
@@ -1008,8 +1002,8 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
 // close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the
 // closes it owes, with the entry into verifying it was made in, so a further look that reopens
-// the check before that read leaves the judgement owed. A tree past its linger can close after its
-// last blocking check ends.
+// the check before that read leaves the judgement owed. The tree of a root that left the workflow
+// closes once its last check the close waits on has closed (closeTreeIfDue).
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -1060,16 +1054,28 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 	}
-	if root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
+	if record.InWorkflow(root) {
 		return nil
 	}
-	open, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
+	retros, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	if err != nil || len(retros) > 0 {
+		return err
+	}
+	open, err := e.checksTheCloseWaitsOn(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the last open production check of a tree past its linger closed; the tree's close is re-armed", "tree", root.Key,
-		"generation", root.Generation)
-	return e.enqueue(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation})
+	ended, err := e.store.RetrosOfTreeEndedSince(ctx, tx, root.Tree, e.now().Add(-pods.RetroWakeWindow))
+	if err != nil {
+		return err
+	}
+	close := record.TreeClose{Generation: root.Generation}
+	if len(ended) > 0 {
+		last := ended[len(ended)-1].EndedAt
+		close.RetrosEnded = last
+		return e.enqueueAt(ctx, tx, root.Key, close, last.Add(pods.RetroWakeWindow))
+	}
+	return e.enqueue(ctx, tx, root.Key, close)
 }
 
 // markCheckClosed writes the check closed now with outcome, its look closed with it, ends the
@@ -1194,7 +1200,7 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 //     between looks named the next look later (failedBetweenLooks), whose own row starts it. A
 //     row a release before the field queued names no wake (record.CheckWakeDue.WakeAt) and is
 //     not fenced so.
-//   - an issue back in the workflow — a root reopened inside its linger, whose implementer now
+//   - an issue back in the workflow — a root re-admitted after its close, whose implementer now
 //     works the new run — keeps the wake rather than dropping it: no look can run while the run
 //     holds the issue's claims and its pod, so the row is queued again a look bound out
 //     (lookRetry, clamped by clampWake, so no row is ever queued past the check's bound), and a

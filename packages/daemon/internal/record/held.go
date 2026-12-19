@@ -19,7 +19,7 @@ type HeldReason string
 // The words of C1. The order they are read in is the order of the ladder's own body and
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
-	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
+	// HeldTreeClosed is an issue of a tree whose root has finished, or a
 	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
 	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
 	// tree, and in that last case the root's promotion is what ends the hold.
@@ -182,8 +182,7 @@ type HeldFacts struct {
 	// caused it answer alike about one chain.
 	Chain map[string]Issue
 	// Facts is the pass's own facts, for the gates, the Dispatch blockers, the children-first
-	// rows and the moment the pass read the record (LineFacts.Now), which the tree_closed word
-	// reads a root's linger against.
+	// rows and the moment the pass read the record (LineFacts.Now).
 	Facts LineFacts
 }
 
@@ -334,22 +333,18 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // so one issue reads one word wherever it is read.
 //
 // Status is the daemon's own status field throughout, never DispatchStatus: it is what
-// OutOfWorkflow reads, and what the linger's hand-over of a closed tree's members reads, so a
-// word that says a tree is closed and a release that acts on it agree. The linger the first word
-// reads is the one still running at the moment the pass read the record (Lingering,
-// LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
-// park arms one (workflow's beginLinger) and nothing but a re-admission clears it, so the broader
-// reading would give every parked tree's member tree_closed and leave tree_parked unreachable.
+// OutOfWorkflow reads, so a word that says a tree is closed or parked and a release that acts on
+// it agree.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan, the
 	// chain walk and the two map reads cost nothing for an issue an earlier word answers for,
 	// which on a project of hundreds of records is most of them.
 	switch {
-	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
+	case recorded && (root.Status == DoneStatus ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && ParkedPastLinger(root, facts.Facts.Now):
+	case recorded && ParkedRoot(root):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

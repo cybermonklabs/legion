@@ -94,8 +94,6 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
 			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
 				r.log.Info("outbox parked decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
-			case outcome == record.RelayNotParked:
-				r.log.Info("outbox parked decision not relayed: its root is not parked", args...)
 			default:
 				r.log.Info("outbox parked decision not relayed: its tree hears it", args...)
 			}

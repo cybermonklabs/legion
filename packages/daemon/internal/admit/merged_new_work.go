@@ -36,13 +36,10 @@ func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record
 	return a.readmit(ctx, tx, stored, o, false)
 }
 
-// readmitHanded re-admits stored, a child a hand-over makes a root of its own: the hand-over's
-// event (applyObservation) and the outbox's consumption of it (consumeHandover), and an orphan's
+// readmitHanded re-admits stored, an orphan a person's labelled todo makes a root of its own, as a
 // carry that is no request (readmitOrphan). At done it has no run to carry, and its accepted todo
 // is request, a request for new work (D17), which the record decides (readmitRequest). Otherwise
-// the re-admission carries the child's own run (record.Issue.CarriesRun): a member in verifying
-// that a hand-over takes carries its run and starts no change, since the hand-over's own todo is
-// no request.
+// the re-admission carries the child's own run (record.Issue.CarriesRun).
 func (a *Admission) readmitHanded(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
 	if stored.Phase == phase.Done {
 		return a.readmitRequest(ctx, tx, stored, o, request)
@@ -53,7 +50,7 @@ func (a *Admission) readmitHanded(ctx context.Context, tx pgx.Tx, stored record.
 // readmitOrphan re-admits stored, a labelled child of a tree that is not live (orphan), as a root
 // of its own. In verifying its work merged, and its accepted todo is request, a request for new
 // work (D17) that the record decides (readmitRequest): its next change starts as a root of its own
-// (continueChange). Every other orphan is re-admitted as a hand-over's child is (readmitHanded).
+// (continueChange). Every other orphan carries its own run (readmitHanded).
 func (a *Admission) readmitOrphan(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
 	if stored.Phase == phase.Verifying {
 		return a.readmitRequest(ctx, tx, stored, o, request)
@@ -107,7 +104,6 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	stored.Parent = record.ParentOf(o.Parent)
 	stored.Rank, stored.Priority, stored.Resolved = o.Rank, o.Priority, o.Resolved
 	stored.Status, stored.DispatchStatus = "todo", "todo"
-	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	stored.Ancestry = nil
 	// The tree does not move here: the change's own write moves it (ChangePlace.Tree), so an
@@ -165,14 +161,9 @@ func (a *Admission) leaveTree(ctx context.Context, tx pgx.Tx, stored *record.Iss
 }
 
 // carryLeftTree moves what key, a member that left oldTree, takes into the root of its own it
-// becomes, once its record is written there: its hand-over fence goes, since left behind it would
-// read a later daemon todo of the new root as the stale hand-over, and the experiment answers of
-// the tree it leaves come with it (record.Store.CarryAssignments). readmit and continueChange both
-// call it.
+// becomes, once its record is written there: the experiment answers of the tree it leaves
+// (record.Store.CarryAssignments). readmit and continueChange both call it.
 func (a *Admission) carryLeftTree(ctx context.Context, tx pgx.Tx, key, oldTree string) error {
-	if err := a.store.DeleteHandover(ctx, tx, key); err != nil {
-		return err
-	}
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
 		return fmt.Errorf("carry the experiments of %s: %w", key, err)
@@ -183,13 +174,10 @@ func (a *Admission) carryLeftTree(ctx context.Context, tx pgx.Tx, key, oldTree s
 	return nil
 }
 
-// endTreeGeneration ends generation, the run of tree that its own root's todo leaves: the
-// hand-overs still pending from that generation's linger are cancelled, and the tree's slots are
-// freed under a pause (releaseTreeSlots). readmit and continueChange both call it for a root.
+// endTreeGeneration ends generation, the run of tree that its own root's todo leaves: the tree's
+// slots are freed under a pause (releaseTreeSlots). readmit and continueChange both call it for a
+// root.
 func (a *Admission) endTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error {
-	if err := a.store.CancelTreeHandovers(ctx, tx, tree, generation); err != nil {
-		return err
-	}
 	if err := a.releaseTreeSlots(ctx, tx, tree); err != nil {
 		return fmt.Errorf("end generation %d of %s: %w", generation, tree, err)
 	}

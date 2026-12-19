@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -173,7 +172,7 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
 // of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
+// tree whose root is in the workflow, up and between turns, in no update round, holding no task it still
 // works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
 // both a process waiting to be prompted; the role, not the state, tells a fault from health. The
 // last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
@@ -190,7 +189,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if !record.AtWork(issue, gate) || !record.InWorkflow(root) {
 		return false
 	}
 	c := run.Claim
@@ -228,7 +227,7 @@ func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload r
 	return e.enqueueAt(ctx, tx, issue, payload, e.now())
 }
 
-// enqueueAt enqueues payload for issue due at at: a deadline row (a linger's close, a production
+// enqueueAt enqueues payload for issue due at at: a deadline row (a tree's close after its retros, a production
 // check's bounds), where enqueue's rows are due now.
 func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time) error {
 	row, err := queuedRow(ctx, tx, e.store, issue, payload, at)
@@ -264,12 +263,6 @@ func (e *Engine) warnOnCommit(ctx context.Context, msg string, args ...any) {
 // refused is a committed 409: the fact changed nothing, and the caller is told why.
 func refused(code, message string) intake.Result {
 	return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: code, Message: message}}
-}
-
-// refusedLingering refuses a worker's request on issue while its tree lingers: linger holds the
-// member where it stood (record.TreeLingers), so the request changed nothing.
-func refusedLingering(issue record.Issue, request string) intake.Result {
-	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
 }
 
 // suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
@@ -310,5 +303,3 @@ func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Is
 	issue.SlotBinding = nil
 	return nil
 }
-
-func (e *Engine) lingerAt() time.Time { return e.now().Add(e.cfg.Linger) }

@@ -711,10 +711,10 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // a pod was kept where nothing was kept.
 //
 // IdleHoldUnownedTreeNotLive, the fourth, is the one of the six whose pod can stand with nobody
-// in it: the issue or its tree root has left the workflow, or one of them lingers, and the close
+// in it: the issue or its tree root has left the workflow, and the close
 // that stops that pod has not finished. The candidate answer holds such an issue only where an
 // open production check or a retro after the close still uses its pod (UnownedPods), which the
-// pod gate reads as the workflow's (pods.InWorkflowNotLingering), so the rule meets this hold only
+// pod gate reads as the workflow's (pods.StillTheWorkflows), so the rule meets this hold only
 // where its candidate left the workflow, or its check closed or its retro ended, between that
 // answer and the pass's own transaction. Of the pods of issues already out of the workflow with
 // no live claim and no such check or retro, the close pass decides a child's under a running tree

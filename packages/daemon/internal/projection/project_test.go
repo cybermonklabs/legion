@@ -1398,11 +1398,7 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 // failed carries it still and a claim that never failed carries nothing; and a held issue
 // carries the phase its hold took it out of.
 //
-// The two keys part on one point, which is R4's deliberate difference: `heldFrom` is served
-// whatever the issue's tree is doing, while `holdReason` is withheld from a tree that lingers.
-// A `todo` on a held root is exactly the act that releases a lingering tree's root, and the
-// phase it goes back to is what that act needs, so the phase stands outside the guard the
-// reason stands inside.
+// A hold's reason and interrupted phase are shown even if its root is parked.
 //
 // This is the one read that joins the record to the route: the route's own proofs build the
 // views themselves, so a build that recorded every cause and served none passes every one of
@@ -1410,7 +1406,6 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	running, lingering := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
 	unfailed := realToken("LEGION-220", claim.RoleTester)
-	lingerUntil := projectedAt.Add(time.Hour)
 	failedAt := projectedAt.Add(-10 * time.Minute)
 	held := func(key string, from phase.Phase) record.Issue {
 		issue := lineIssue(key, key, "in_progress", phase.Held, "A")
@@ -1418,7 +1413,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		return issue
 	}
 	lingers := held("LEGION-221", phase.Testing)
-	lingers.LingerUntil = &lingerUntil
+	lingers.Status = "backlog"
 	store := projectionStore{
 		issues: []record.Issue{held("LEGION-220", phase.Implementing), lingers},
 		phases: map[string][]record.PhaseRow{
@@ -1466,9 +1461,9 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 
 	lingered := got.Issues["LEGION-221"]
-	if lingered.HeldFrom != string(phase.Testing) || lingered.HoldReason != "" {
-		t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s with no reason shown",
-			lingered.HeldFrom, lingered.HoldReason, phase.Testing)
+	if lingered.HeldFrom != string(phase.Testing) || lingered.HoldReason != string(record.HoldEscalated) {
+		t.Errorf("the parked root is held from %q for %q, want held from %s for %s",
+			lingered.HeldFrom, lingered.HoldReason, phase.Testing, record.HoldEscalated)
 	}
 	if view := lingered.Workers[claim.RoleImplementer].Claim.Failure; !reflect.DeepEqual(view, api.FailureViewOf(retired)) {
 		t.Errorf("the retired implementer carries %+v, want the record its failure wrote, %+v",

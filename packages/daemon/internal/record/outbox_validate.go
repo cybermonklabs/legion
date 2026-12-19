@@ -31,8 +31,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
 		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
-		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move
-		// whose cause is already on the issue, so it posts none.
+		// move). A re-assertion or a person's handover repeats or carries out a move whose cause is
+		// already on the issue, so it posts none.
 		if value.Reason != "" && value.Status != "done" && value.Kind != OrdinaryStatusRow {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
 		}
@@ -57,7 +57,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case GateSeed, TreeClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()
 	case CorePoint:
@@ -131,8 +131,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
 		}
 	case WorkspaceRemove:
-		if value.Linger == 0 {
-			return fmt.Errorf("workspace removal requires the root generation of its linger")
+		if value.RootGeneration == 0 {
+			return fmt.Errorf("workspace removal requires the generation of the root whose close queued it")
 		}
 	case Notice:
 		if !validNoticeKind(value.Kind) {
@@ -297,8 +297,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
 			}
 		}
-		if (value.Op == "tree_close") != (value.Linger != 0) {
-			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
+		if (value.Op == "tree_close") != (value.RootGeneration != 0) {
+			return fmt.Errorf("a tree close, and only a tree close, names the generation of the root whose close it belongs to")
 		}
 		if value.Op == "retire_task" && (value.Role == "" || value.Phase == "" || value.Task != "" || value.NeedsSlot) {
 			return fmt.Errorf("a supervise retire_task names the role and the phase whose task it retires, and carries no task")

@@ -734,9 +734,7 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 // stored worker and the task's implementation worker are told, with the owning architect. Another
 // task's agent of the same role hears nothing. A repeated settlement that changes no conclusions
 // tells nobody: what is new is the settlement's line, which names no App and no run id, so a
-// settlement that changes an App alone tells nobody again. Linger holds a member of a closed tree
-// where it stood (record.TreeLingers): every role of the tree is suspended there, so
-// the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
+// settlement that changes an App alone tells nobody again. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
 // (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
@@ -809,9 +807,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	if at == phase.AwaitingChildren {
 		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	// Acceptance stays with the issue's own architect, even with no claim.
 	// In other phases the ordinary owner walk selects the architect. If this
@@ -1751,9 +1746,6 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	}
 	switch r.outcome {
 	case roundRejected:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
 		if s.plan != nil && s.plan.TaskAttestations {
 			ready, err := e.rejectedAttestation(ctx, tx, s, row, r.other)
 			if err != nil || !ready {
@@ -1800,9 +1792,6 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if r.stuckAs(before) {
 			return false, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
@@ -1817,9 +1806,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 //
 // It is deduped against the findings already told for the head (told, toldFindings), whose rule
 // record.ReviewDecision's ToldStuck states, and it appends its own finding to those, so a decision
-// an earlier release marked keeps the finding it told. The mark is written with the notice, so a
-// notice linger holds (record.TreeLingers) leaves none and the head is told when the tree runs
-// again.
+// an earlier release marked keeps the finding it told. The mark is written with the notice.
 //
 // The reviewer's own message is a role message (record.RoleMessage, the way the daemon reaches a
 // role holder with something to read): the reviewer approved that head and would otherwise watch
@@ -1832,9 +1819,6 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope
 	d := r.decisionOf(row)
 	if told(r, d) {
 		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	var reviewer claim.Token
 	if recordsSteps(issue) {

@@ -16,7 +16,7 @@ import (
 // no cleanup reservation. StartFor asks it of every queued stop, so all read one rule. The other
 // executor fences are listed on record.SuperviseRequest.Generation. A reserved cleanup close still
 // retires its claim and drives the cleanup however stale its generation (reservedTreeClose). A tree
-// close acts while its tree lingers at the root generation it names (record.Issue.LingersAt): never
+// close acts while its tree's root stands closed at the root generation it names (record.Issue.TreeClosedAt): never
 // once re-admission has moved the root on. A suspend — an issue's close, a child's leave, or a
 // re-entered child's interrupted run — a step stop — the process of the step a stopped task ran
 // (stopTask) — a release — the idle pod's, which keeps the session and the phase — and an issue
@@ -28,7 +28,7 @@ import (
 func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *record.Issue) bool {
 	switch stop.Op {
 	case "tree_close":
-		return root != nil && root.LingersAt(stop.Linger)
+		return root != nil && root.TreeClosedAt(stop.RootGeneration)
 	case "suspend", "step_stop", "release", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:

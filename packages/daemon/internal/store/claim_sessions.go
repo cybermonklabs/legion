@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -178,7 +177,7 @@ type SessionConflict struct {
 // of a claim's current session no row can hold (supervise.UnholdableNames), with the claims
 // recording it; one only an abandoned session records is left out, since nothing resumes or
 // enrolls it.
-func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string, now time.Time) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
+func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
 	_, err = storetext.LiveRead(ctx, q, func() (struct{}, error) {
 		rows, err := q.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
 			select token, session, session_file,
@@ -189,7 +188,7 @@ func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject strin
 				union all
 				select c.token, c.session, c.session_file, c.abandoned_session from retired_tokens r
 				cross join lateral (select token, session, session_file, abandoned_session from claims where token = r.token offset 0) c
-			) shown order by token collate "C"`, project, dispatchProject, now)
+			) shown order by token collate "C"`, project, dispatchProject)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -255,10 +254,10 @@ func sortedHolds(recorders ...map[supervise.Hold][]claim.Token) []supervise.Hold
 // names took 4.2 s on a loopback and would take the whole of that bound at Cloud SQL's round trip.
 // The insert takes the names in kind and name order, the order HoldSessions takes them in, so it
 // never deadlocks with a registration.
-func (s *Store) HoldRecordedSessions(ctx context.Context, project, dispatchProject string, now time.Time) (int, error) {
+func (s *Store) HoldRecordedSessions(ctx context.Context, project, dispatchProject string) (int, error) {
 	held := 0
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		current, abandoned, _, err := recordedNames(ctx, tx, project, dispatchProject, now)
+		current, abandoned, _, err := recordedNames(ctx, tx, project, dispatchProject)
 		if err != nil {
 			return err
 		}
@@ -320,10 +319,10 @@ const conflictHoldersQuery = `select r.kind, r.name, h.claim
 // supervise.MaxHeldNamesPerClaim names, most of them of sessions it no longer records, so the table
 // can hold far more rows than the claims name; at that scale the read follows what the claims
 // record, about 4.5 names a claim, not what the table has gathered (reviews N2 and F2 of #4220).
-func (s *Store) SessionConflicts(ctx context.Context, project, dispatchProject string, now time.Time) ([]SessionConflict, error) {
+func (s *Store) SessionConflicts(ctx context.Context, project, dispatchProject string) ([]SessionConflict, error) {
 	var conflicts []SessionConflict
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		current, abandoned, unholdable, err := recordedNames(ctx, tx, project, dispatchProject, now)
+		current, abandoned, unholdable, err := recordedNames(ctx, tx, project, dispatchProject)
 		if err != nil {
 			return err
 		}

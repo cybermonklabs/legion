@@ -56,9 +56,8 @@ type ArchitectStart struct {
 	// a root past phase.Admitted alone, so the reader reads that row for such a root alone.
 	Carried bool
 	// GateCarried says the hand-over that carried the root in brought its design gate with it
-	// (record.HandedOverRoot.GateCarried), which it does where the tree it left had one. A tree
-	// whose root was reopened in its linger has its gate cleared, so its children are handed over
-	// with none, and their architects register their own steps
+	// (record.HandedOverRoot.GateCarried), which it does where the tree it left had one. A child
+	// carried with none has its architect register its own steps
 	// (internal/prompts/roles/architect-root.md). The reader reads it with Carried.
 	GateCarried bool
 	// PhaseFinished says the phase a carried root stands in is over by its own terminating fact

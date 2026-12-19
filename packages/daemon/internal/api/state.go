@@ -897,26 +897,14 @@ type Issue struct {
 	// the last two is no architect's to retry or escalate: a later version of the plan
 	// starts a stopped task again, and a parent's retro starts once none of those holds it. A
 	// caller below OwnerPlanContract is served no reason for those two (withoutUnadmittedHoldReason).
-	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
-	// reason, and the view shows it again once the tree is re-admitted.
+	// Absent when the hold has no reason.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
 	// issue that is not held and for a hold whose origin the record does not know: a hold an
 	// earlier release left with no phase, which the step-run upgrade keeps unknown
-	// (record.PlanTask.HoldOriginUnknown) rather than naming a phase for it. Unlike HoldReason it is
-	// shown whatever the issue's tree is doing: the reason is a decision someone must act on, which a
-	// lingering tree has none of, while the phase is a fact of the record that costs one word, so a
-	// reader of this body is held to the simple rule that every issue at `phase: held` names the
-	// phase that stopped wherever the record knows it.
+	// (record.PlanTask.HoldOriginUnknown) rather than naming a phase for it. Every issue at
+	// `phase: held` names the phase that stopped wherever the record knows it.
 	HeldFrom string `json:"heldFrom,omitempty"`
-	// LingerUntil is when the linger of a tree whose work finished runs out
-	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:
-	// only a root carries a linger, and re-admission clears it. It is what keeps HoldReason's
-	// own suppression honest — a held issue of a lingering tree is served no reason, so without
-	// this key an absent reason reads either as a hold nobody has given a reason or as a tree
-	// that lingers, and a reader of the two cannot tell which. The controller's texts turn on
-	// that difference.
-	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
 	// that ran as a tree of its own, and every member of a tree. It is what a root held under an

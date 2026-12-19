@@ -596,21 +596,21 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status, rootPhase, rootStatus string
-		var lingering, rootLingering, retroHolds, checkOpen bool
-		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
+		var retroHolds, checkOpen bool
+		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status,
+			root.tree_generation, root.phase, root.status, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status, &lingering,
-			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds, &checkOpen)
+			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status,
+			&rootGeneration, &rootPhase, &rootStatus, &retroHolds, &checkOpen)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		live := pods.InWorkflowNotLingering(
-			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},
-			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
+		live := pods.StillTheWorkflows(
+			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, RetroHolds: retroHolds, CheckOpen: checkOpen},
+			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus},
 			outOfWorkflow)
 		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {
 			return nil

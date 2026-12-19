@@ -86,9 +86,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
-	}
 	// An attesting task has no implementation step of its own. Return only the inputs its
 	// report failed, before the ordinary same-task return can stop it.
 	attesting := len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0
@@ -413,7 +410,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// This is the one write that moves an issue into a phase of its own, so it is where the issue's
 	// run earns record.Issue.TakenBack: it has stood in a phase. The mark is a fact about that run,
 	// not about the issue's history. It lasts as long as the run's record does — through the phase's
-	// end and its root's leave into a linger, and into the generation re-admission opens when Legion
+	// end and its root's leave, and into the generation re-admission opens when Legion
 	// takes that same tree back, which is the work the mark was earned by and so starts again whatever
 	// its links say. Every other path that opens a run starts it clean: a child's re-entry into its
 	// tree (enterChild) and a child handed over as a root of its own without its run

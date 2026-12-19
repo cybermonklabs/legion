@@ -110,7 +110,7 @@ func (n ControllerNotice) validateObligation() error {
 // nobody inside the tree will hear: a spec decision the notice executor could not deliver to the
 // tree's architect (it stopped with its finished tree, or its claim ended), or a person's answer,
 // resolution or reply (one that leaves the turn with the agent, or one under a closed ask) on an ask
-// of an issue whose tree lingers or has closed. Its issue is where the decision was made, Root the
+// of an issue whose tree has closed or was parked. Its issue is where the decision was made, Root the
 // tree's root, Decision what the person did, Ref where in Dispatch, Actor who; a spec decision
 // carries its Version, a changes request its Reason. The controller decides whether the tree runs
 // again.

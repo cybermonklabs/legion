@@ -49,7 +49,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // It reads its mergers from the suspended owners of the project's unfinished phases in running
 // trees (suspendedPhaseOwners), the read booted starts its owners from, so the repair and the
 // boot's resume by rule pick an owner by one rule. By that rule the issue is in the workflow; its
-// tree runs (record.RunningRoots), since a lingering tree's claims wait for its re-admission and
+// tree runs (record.RunningRoots), since a closed tree's claims wait for its re-admission and
 // a queued root's members for its promotion, each of which starts every mid-phase member (admit's
 // startMidPhaseMembers); its phase is not finished (PhaseFinished), since a merged pull request's
 // merge takes the issue out of merging — into `verifying`, where its close waits for its checks,

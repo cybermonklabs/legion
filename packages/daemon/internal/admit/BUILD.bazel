@@ -150,6 +150,7 @@ go_test(
         "parent_waits_every_start_test.go",
         "parent_waits_no_slot_test.go",
         "parent_waits_retry_entry_test.go",
+        "parked_ancestor_write_test.go",
         "parked_decision_test.go",
         "parked_owed_start_test.go",
         "pass_record_test.go",

@@ -161,8 +161,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // that moves the merge away from a running task (mergeMovedFromRunning), one that moves a running
 // task's base or runs the step it stands at as another agent (startedTasksMoved), and any change of
 // a task that is done or left the workflow. A refusal of one task refuses the version whole, so a
-// version that changes the text of one running task and the steps of another writes nothing. A plan
-// given in a lingering tree is refused too, the version in force among them.
+// version that changes the text of one running task and the steps of another writes nothing.
 //
 // Each step of a task the version writes anew (writesAnew) is named from every row of the issue as
 // it stands now and from the lasting record of the names its keys held (record.NameAgents,
@@ -224,12 +223,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if refusal != nil {
 		return givenVersion{}, refusal, nil
-	}
-	if issue != nil {
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-		if err != nil || lingers {
-			return givenVersion{}, refusalUnless(err, refusedLingering(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
-		}
 	}
 	if given.taken {
 		return given, nil, nil

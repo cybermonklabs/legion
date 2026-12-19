@@ -354,10 +354,9 @@ func (e *Engine) queueRestingRoot(ctx context.Context, tx pgx.Tx, root record.Is
 // queueRestingEnded tells the architect of basis's ancestor that Dispatch's state ended root's
 // step's wait on the ancestor's request (endedByRead: pendingBasisRead or endPendingOnLeave), as
 // queueRestingRoot tells it, and in one case more (dispatch://INFRA-3320, open-items item 43):
-// the daemon records the ancestor as the root of its own tree, and that tree lingers after its
-// close (record.TreeLingers, asked of the tree the ancestor is the root of, since a linger
-// deadline is a root's alone). An ancestor root set done closes its tree, so the seed its close
-// queued reads Dispatch once that tree lingers, and the end of the wait is the last notice its
+// the daemon records the ancestor as the root of its own tree, and that root has left the
+// workflow (record.Stopped). An ancestor root set done closes its tree, so the seed its close
+// queued reads Dispatch after that close, and the end of the wait is the last notice its
 // architect gets of the root. The notice goes out as any notice keyed by the ancestor does: an
 // architect that has ended never gets it, and the outbox finishes the row undelivered; nothing is
 // started or woken for it. An ancestor the daemon records in no tree, or does not record, is told
@@ -368,14 +367,14 @@ func (e *Engine) queueRestingEnded(ctx context.Context, tx pgx.Tx, root record.I
 	if e.ofAnotherProject(basis.Issue) {
 		return e.queueRestingRoot(ctx, tx, root, step, basis, event, what)
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, basis.Issue)
+	ancestor, err := e.store.Issue(ctx, tx, basis.Issue)
 	if err != nil {
 		return err
 	}
-	if !lingers {
+	if ancestor == nil || !claim.IsTreeRoot(ancestor.Key, ancestor.Tree) || !record.Stopped(*ancestor) {
 		return e.queueRestingRoot(ctx, tx, root, step, basis, event, what)
 	}
-	e.logOnCommit(ctx, "workflow: the ancestor is the root of a tree that lingers after its close, and its architect is told the end of the wait on its request as the outbox delivers any notice keyed by it",
+	e.logOnCommit(ctx, "workflow: the ancestor is the root of a tree that left the workflow, and its architect is told the end of the wait on its request as the outbox delivers any notice keyed by it",
 		"issue", root.Key, "ancestor", basis.Issue, "event", string(event))
 	return e.tellRestingRoot(ctx, tx, root, step, basis, event, what)
 }

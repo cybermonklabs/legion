@@ -385,12 +385,12 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 //
 // The role's one open resume is what makes the wake one wake however often the row retries, so a
 // notice that backs off for ten minutes resumes the claim once. A claim of an issue that has left
-// the workflow, or whose tree lingers, is not woken: that pod is a close's to stop. Two exceptions
+// the workflow, or whose root has, is not woken: that pod is a close's to stop. Two exceptions
 // are read for the claim itself, not for its pod (wakeableIssue). One is the worker of an open
 // production check that waits between looks (workflow.CheckWakeOf). The other is a claim a retro
 // after a close holds the pod for (retroHoldsClaim): that retro's agent, and its tree root's
 // architect, which the workflow's own wake brings back too. An open check keeps the pod eligible
-// for release (pods.InWorkflowNotLingering), and that makes no other claim of the issue wakeable.
+// for release (pods.StillTheWorkflows), and that makes no other claim of the issue wakeable.
 // An outbox with no supervisor — a test's, which supervises nothing — wakes nothing: there is no
 // machine to read a claim's state from.
 //
@@ -629,7 +629,7 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 	if root == nil {
 		return issue, false, nil
 	}
-	live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
+	live := pods.StillTheWorkflows(issue.Standing(), root.Standing(), record.OutOfWorkflow)
 	if !live {
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			check, err := workflow.CheckWakeOf(ctx, r.records, tx, issue, token, time.Time{})

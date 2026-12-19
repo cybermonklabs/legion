@@ -2429,13 +2429,7 @@ test("the cause set is the daemon's, word for word", () => {
   expect(written.causes).toEqual([...LEGION_FAILURE_CAUSES]);
 });
 
-// The rest of contract 75: every field of the claim record and of the issue record is served or
-// withheld by a decision (the daemon's `internal/api/recordfields.go`), and these are the seven
-// keys that decision added beside `failure` and `heldFrom`. The schema must name each, since a
-// key it does not name is stripped from the body and the seat never sees it: the state golden
-// carries all seven, and this reads them before the parse and after it. The task's own text is
-// in none of them — `pendingTask` is five facts, and the operator routes serve the text whole —
-// so a `task` key under it would be a leak this catches.
+// The schema preserves the claim and issue fields that the daemon serves.
 test("a claim and an issue carry the fields the record decides they serve", () => {
   type claimView = {
     servingGeneration?: number;
@@ -2478,10 +2472,15 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   });
   // The cause of the death whose relaunch the runtime refused, which stands beside `failure`.
   expect(failed.pendingCause).toBe("died");
-  expect(state.issues["LEGION-207"]?.lingerUntil).toBe("2126-09-22T10:10:12Z");
+  const olderIssue = state.issues["LEGION-207"];
+  if (olderIssue === undefined) {
+    throw new Error("state fixture lacks LEGION-207");
+  }
+  // A daemon from before the cutover can still send this optional field.
+  olderIssue.lingerUntil = "2126-09-22T10:10:12Z";
   expect(state.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
 
-  // All seven survive the parse: the answer side strips what it does not name.
+  // Current fields survive the parse and the old field does not prevent it.
   const parsed = LegionStateResponse.parse(state);
   const parsedWorking = parsed.issues["LEGION-208"]?.workers?.implementer?.claim;
   expect({
@@ -2496,7 +2495,7 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     pendingTask: { phase: "implementing", queuedAt: "2126-09-22T09:16:58Z" },
   });
   expect(parsed.issues["LEGION-210"]?.workers?.implementer?.claim?.pendingCause).toBe("died");
-  expect(parsed.issues["LEGION-207"]?.lingerUntil).toBe("2126-09-22T10:10:12Z");
+  expect(parsed.issues["LEGION-207"]).not.toHaveProperty("lingerUntil");
   expect(parsed.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
   // The pending task is the five facts and the text is not one of them, here or anywhere in the
   // body: the operator routes are the only surface that serves it. Each issue's `pullRequests` are
@@ -2511,18 +2510,10 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     )
   ).not.toContain('"task"');
 
-  // A cause outside the seven words, a linger that is no instant and an empty key in the chain
-  // are each refused rather than read.
+  // A cause outside the seven words and an empty key in the chain are refused.
   failed.pendingCause = "exploded";
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
   failed.pendingCause = undefined;
-  const lingering = state.issues["LEGION-207"];
-  if (lingering === undefined) {
-    throw new Error("state fixture lacks LEGION-207");
-  }
-  lingering.lingerUntil = "2026-09-22";
-  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
-  lingering.lingerUntil = undefined;
   const root = state.issues["LEGION-215"];
   if (root === undefined) {
     throw new Error("state fixture lacks LEGION-215");

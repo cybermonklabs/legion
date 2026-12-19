@@ -130,15 +130,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
-	// lingering is every tree whose root lingers, or closed after it lingered: only a root carries a
-	// linger deadline, and re-admission clears it.
-	lingering := make(map[string]bool)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
 		keys = append(keys, issue.Key)
-		if issue.Lingers() {
-			lingering[issue.Key] = true
-		}
 	}
 	// Every experiment answer the record holds for this project's issues, by issue key, in one
 	// statement (record.Store.Assignments). The database is shared by every project's daemon, so
@@ -365,10 +359,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Status:        issue.Status,
 			Repo:          issue.Repo,
 			DefaultBranch: issue.DefaultBranch,
-			// When this root's linger runs out, nil for every issue that is not a lingering
-			// root: it is what a reader of a held issue served no reason reads the suppression
-			// of that reason by (api.Issue.LingerUntil).
-			LingerUntil: issue.LingerUntil,
 			// The parent chain a labelled root is held under, empty for every other record: the
 			// hold on it is the ancestry hold, and nothing else on this wire names the chain.
 			Ancestry: issue.Ancestry,
@@ -425,21 +415,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// experiment was declared (contract 49).
 		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
-		// An escalation waits on the controller only while its tree runs. A held issue of a tree
-		// that lingers or closed keeps the reason on its record, and shows it again once the tree is
-		// re-admitted, which leaves the issue held.
-		//
-		// The phase the hold took the issue out of is shown whatever the tree is doing, which is
-		// the deliberate difference: the reason is a decision to act on and a lingering tree has
-		// none, while the phase is a fact of the record, so every issue the body shows at
-		// `phase: held` names the phase that stopped wherever the record knows it. A hold whose
-		// origin the record does not know (record.Hold.From "") names none, and its empty heldFrom
-		// is left out of the body (api.Issue.HeldFrom).
+		// The record keeps the reason and the phase the hold interrupted.
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
-			if !lingering[issue.Tree] {
-				view.HoldReason = string(issue.Hold.Reason)
-			}
+			view.HoldReason = string(issue.Hold.Reason)
 		}
 		// What the issue's close waits for, from its stored wait (closeWaitView): an issue in
 		// verifying, and one before its merge that holds a reported defect.

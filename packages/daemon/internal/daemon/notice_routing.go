@@ -426,14 +426,10 @@ func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }
 
-// architectEnded says why the owning architect's claim, in state, has ended for a notice of tree,
-// or "" when its claim can hold the role again: a lingering tree's architects are suspended, and a
-// closed tree's retired, until re-admission, which starts each with the tree's record rather than
-// the notices of its close. The caller then asks architectComing whether the architect is coming
-// all the same.
+// architectEnded says why an owning architect's claim cannot receive a notice.
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
-	if tree.root.Lingers() {
-		return "its tree lingers or has closed"
+	if tree.root.Phase == phase.Done {
+		return "its tree has closed"
 	}
 	if record.ClaimEnded(state) {
 		return "its claim has failed, retired, or is not supervised"
@@ -464,7 +460,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 // retired claim is read no second time: it is never empty, so the second read would hold the
 // notice for ever; it is coming only while a start that brings it work is queued.
 func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
-	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
+	if tree.root.Phase == phase.Done || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
 		return false, nil
 	}
 	for _, issue := range tree.issues {

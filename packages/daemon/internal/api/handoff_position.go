@@ -15,7 +15,7 @@ import (
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
-// snapshot: the issue record, its tree's generation (the root's) and whether the tree lingers, the
+// snapshot: the issue record, its tree's generation (the root's), the
 // task of its plan whose step completes (completingTask; "" for an issue with no plan rows at its
 // generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
@@ -70,7 +70,6 @@ type completionPosition struct {
 	taskID          record.TaskID
 	taskState       record.TaskState
 	treeGeneration  uint64
-	lingers         bool
 	task            string
 	noStep          bool
 	branch          string
@@ -177,7 +176,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
-		pos.treeGeneration, pos.lingers = root.TreeRun(), root.Lingers()
+		pos.treeGeneration = root.TreeRun()
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
 		}

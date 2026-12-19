@@ -376,7 +376,7 @@ func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue rec
 type ownerRestart int
 
 const (
-	// ownerLeft is an issue out of the workflow or in a tree that lingers: nothing of its
+	// ownerLeft is an issue out of the workflow: nothing of its
 	// acceptance runs, and nothing starts its owner.
 	ownerLeft ownerRestart = iota
 	// ownerStopped is an issue whose task was stopped at its acceptance (stoppedAtAcceptance):
@@ -415,9 +415,6 @@ const (
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return ownerLeft, err
 	}
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
@@ -505,7 +502,7 @@ const (
 // ownersAcceptanceRepair is the repair, at each boot after its boot fact (intake.DaemonBooted), of
 // each acceptance of an owner that a release before this one left with no owner at work
 // (intake.OwnersAcceptanceRepair). It reads each issue of the project in the workflow that stands
-// at its owner's acceptance (ownersAcceptance), outside a lingering tree:
+// at its owner's acceptance (ownersAcceptance):
 //
 //   - An open run whose stored agent is not the owner (record.OwnerClaim): the release before
 //     started it under the architect above the issue (its acceptingAgent). That run ends stopped,
@@ -536,12 +533,6 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		}
 		step, ok := ownersAcceptance(s)
 		if !ok {
-			continue
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			if err != nil {
-				return err
-			}
 			continue
 		}
 		owner, err := record.OwnerClaim(issue)

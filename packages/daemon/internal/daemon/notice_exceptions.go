@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -531,11 +532,11 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	topic := notify.RoleTopicPrefix + string(reported.architect)
 	held := r.supervisedClaim(reported.architect)
 	if !holdsRole(held) {
-		root, lingers, err := r.issueTree(ctx, issue)
+		root, closed, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
 		}
-		if stoppedWithTree(lingers, held) {
+		if stoppedWithTree(closed, held) {
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
@@ -632,22 +633,22 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	return nil
 }
 
-// issueTree is the root of the tree of issue, as recorded, and whether that tree lingers or has
-// closed. An issue that is not recorded has no tree to finish.
-func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
+// issueTree is the root of the tree of issue and whether the root has left the workflow.
+func (r *outbox) issueTree(ctx context.Context, issue string) (root string, closed bool, err error) {
 	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || recorded == nil {
 			return err
 		}
 		root = recorded.Tree
-		lingers, err = record.TreeLingers(ctx, r.records, tx, recorded.Tree)
+		treeRoot, err := r.records.Issue(ctx, tx, recorded.Tree)
+		closed = treeRoot != nil && treeRoot.Phase == phase.Done
 		return err
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("read the tree of %s: %w", issue, err)
 	}
-	return root, lingers, nil
+	return root, closed, nil
 }
 
 // catchUpSuperseded says whether a newer catch-up than catchUp exists for its architect, the

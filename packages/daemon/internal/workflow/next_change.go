@@ -729,8 +729,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // closes with, or the phase done), even while it still stands in verifying. The guard is the
 // engine's alone: the workflow core holds no rule of it.
 //
-// In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs
-// again (D10). An issue whose change is already open is refused by StartNextChange's one guard,
+// An issue whose change is already open is refused by StartNextChange's one guard,
 // which this function does not repeat: a rule written twice has no control that can fail. It
 // answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
@@ -767,9 +766,6 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 		e.logOnCommit(ctx, "workflow: the next change of an issue waits for its open runs", "issue", key,
 			"generation", issue.Generation, "runs", len(open))
 		return false, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return false, err
 	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
 	return started != nil, err
