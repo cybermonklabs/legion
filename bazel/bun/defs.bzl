@@ -38,9 +38,10 @@ runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
-files the copy holds: `<name>_tracked`, a tracked_paths list of the main repository's source files
-among the target's data, is a declared input of the test, so a change to which files the target
-declares changes its key, and the run reads no checkout's own index.
+files the copy holds, by object id and with no object written (runner.sh --git-index):
+`<name>_tracked`, a tracked_paths list of the main repository's source files among the target's
+data, is a declared input of the test, so a change to which files the target declares changes its
+key, and the run reads no checkout's own index.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -100,7 +101,7 @@ def _tracked_paths_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(paths.keys())]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# What a git_index test's copy commits (bazel/bun/runner.sh --git-index): the declared source files,
+# What a git_index test's copy indexes (bazel/bun/runner.sh --git-index): the declared source files,
 # which are what CI's clean checkout tracks of them. A generated file is no checkout's.
 _tracked_paths = rule(
     implementation = _tracked_paths_impl,

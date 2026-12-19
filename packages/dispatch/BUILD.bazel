@@ -366,7 +366,11 @@ bun_script_test(
 # for the package's old name, since a file anywhere in the repository can break two of its rules;
 # the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
 # as the native census does, with the install, whose typescript the names group parses imports
-# with, in this test's private copy.
+# with, in this test's private copy. Its index holds object ids alone (bazel/bun/runner.sh
+# --git-index): git add's compressed copy of each of the tree's 36,000 files took most of a loaded
+# run's 300 s (INFRA-7852). What is left, a copy of the tree and three groups that read all of it,
+# is the check's own work and grows with a leg's load, so it has the 900 s deadline every other
+# test of //:tree has.
 bun_script_test(
     name = "census_structure",
     bun_args = [
@@ -378,6 +382,7 @@ bun_script_test(
         "scripts",
     ],
     data = ["//:tree"],
+    deadline = 900,
     git_index = True,
     script = "census:structure",
 )

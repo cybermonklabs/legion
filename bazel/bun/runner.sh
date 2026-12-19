@@ -30,7 +30,13 @@
 #                         file PATH lists that the copy holds: the target's declared source files
 #                         (bazel/bun/defs.bzl's <name>_tracked), for tests that ask git which files
 #                         the checkout tracks (`git ls-files`), where a copy is no repository. The
-#                         checkout's own index is never read
+#                         index holds each file's object id and stat data and the repository holds
+#                         no object (git update-index --info-only): what git reads from the index
+#                         and the copy's files alone (ls-files, grep, status) works, and what reads
+#                         a file back from the repository (show, a changed file's diff text, a
+#                         commit) does not. git add's compressed copy of every file, which a
+#                         whole-tree target's run spent most of its time writing on a loaded
+#                         machine (INFRA-7852), is not made. The checkout's own index is never read
 #   --runfile-kinds PATH  the runfiles file PATH lists, a line each, `<rlocationpath>\t<kind>` of
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
@@ -189,7 +195,7 @@ if [ -n "$git_index" ]; then
     (cd "$ws" && while IFS= read -r -d '' path; do
       if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
     done) |
-    git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
+    git -C "$ws" update-index --add --info-only -z --stdin
 fi
 
 # node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
