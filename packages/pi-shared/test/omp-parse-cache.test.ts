@@ -3,6 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import * as path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import { keepParseCache, seedParseCache } from "./omp-parse-cache";
 
 const fresh = temporaryDirectories("omp-parse-cache");
@@ -135,6 +136,8 @@ test("concurrent keepers cannot replace a fuller snapshot with a shorter one", a
     await Promise.all([shorter, keepParseCache(${JSON.stringify(kept)}, ${JSON.stringify(fuller)})]);
   `;
   const child = Bun.spawn([process.execPath, "--eval", script], {
+    // The child is no `bun test`, so its lock wait (holdLock) ends at this row's deadline.
+    env: { ...process.env, LEGION_PROOF_DEADLINE_MS: String(Date.now() + timeLeft()) },
     stdout: "pipe",
     stderr: "pipe",
     timeout: 4_000,
