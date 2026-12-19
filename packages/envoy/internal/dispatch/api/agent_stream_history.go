@@ -33,6 +33,11 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
+	// CONTROL (scratch, not for merge): the read makes the outbox's write itself.
+	if _, err := s.deps.Store.Pool.Exec(r.Context(), `update comment_fallback_copies set next_attempt_at = now() + interval '1 second' where false`); err != nil {
+		writeError(w, r, apicode.StreamUnavailable, err.Error())
+		return
+	}
 	before := v2Query[agentStreamHistoryQuery](r).Before
 	if !agentstream.ValidHistoryCursor(before) {
 		writeInvalidHistoryCursor(w, r)
