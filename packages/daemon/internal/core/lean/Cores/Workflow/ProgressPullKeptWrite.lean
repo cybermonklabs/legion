@@ -134,6 +134,12 @@ theorem clearHandoff_rows {s : State} {i : Nat} (hs : Heads.RowsSorted s.rows) {
     · exact h
     · exact completed_putFresh hs rfl h
 
+/-- A completed row is held (`handoffHeld`). -/
+theorem handoffHeld_of_completed {r : Row} (h : r.completed ≠ 0) : handoffHeld r = true := by
+  have hb : (r.completed != 0) = true := by simp [h]
+  unfold handoffHeld
+  simp [hb]
+
 /-- The clear of the handoff of a task at a step of a working role leaves that step's row with no completion. -/
 theorem clearHandoff_self {s : State} {i : Nat} (h1 : (stepAt (taskAt s i) (taskAt s i).«at»).1.role ≠ "")
     (h2 : (stepAt (taskAt s i) (taskAt s i).«at»).1.role ≠ Architect) :
@@ -153,10 +159,7 @@ theorem clearHandoff_self {s : State} {i : Nat} (h1 : (stepAt (taskAt s i) (task
         (stepAt (taskAt s i) (taskAt s i).«at»).1.role).completed = 0
     · exact hc0
     · exfalso
-      have hheld : handoffHeld (rowAt s.rows (taskAt s i).id (taskAt s i).«at»
-          (stepAt (taskAt s i) (taskAt s i).«at»).1.role) = true := by
-        unfold handoffHeld
-        simp [hc0]
+      have hheld := handoffHeld_of_completed hc0
       rw [hheld] at hh
       exact absurd hh (by decide)
   · exact rowAt_putFresh_self rfl
@@ -309,7 +312,7 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     rcases hrows with rfl | ⟨-, -, c, rh, rv, rfl⟩
     · exact completed_of_sub hK.sorted (sub_of_mem hsub) h
     · exact completed_of_sub hK.sorted (sub_of_mem hsub) (completed_putFresh
-        (List.Pairwise.sublist (List.filter_sublist _) hK.sorted) rfl h)
+        (List.Pairwise.sublist List.filter_sublist hK.sorted) rfl h)
   | runEnd r => exact hsame rfl rfl rfl
   | gitHub s' hB hW hO =>
     obtain ⟨-, hrows, hlen, htk, -⟩ := hW
@@ -361,7 +364,7 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
         · have hrole := role_of_merging (hl ▸ hroles.1) (hl ▸ hroles.2.2) h2
           have h0 := clearHandoff_self (s := S) (i := i) (by rw [hti, hrole]; decide) (by rw [hti, hrole]; decide)
           rw [hti, hrole] at h0
-          exact h3 h0
+          exact (h3 h0).elim
       · rename_i hc
         intro u hu ⟨h1, h2, h3⟩
         rw [hSp]
@@ -371,7 +374,7 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
           change (rowAt S.rows u.id u.«at» Merger).completed ≠ 0 at h3
           rw [hSr] at h3
           exact h3
-        · exact hc ⟨h1, stepAt_ok_of_merging h2⟩
+        · exact (hc ⟨h1, stepAt_ok_of_merging h2⟩).elim
     unfold moveWrite
     dsimp only
     exact hS _ (by split <;> rfl) (by split <;> rfl) (by split <;> rfl)
@@ -452,10 +455,10 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       exact hc'
     · have hU : Unstarted u := h4 u hu fun t ht htid =>
         Classical.byContradiction fun hnu => hex ⟨t, ht, htid, hnu⟩
-      exact phaseAt_zero hU.2.2 hph
+      exact (phaseAt_zero hU.2.2 hph).elim
   | versionChange v =>
     intro u _ hd
-    exact hd.2.2 (rowAt_completed_of_not_found (by unfold VersionRules.openChange; rfl))
+    exact (hd.2.2 (rowAt_completed_of_not_found (by unfold VersionRules.openChange; rfl))).elim
   | versionKept v =>
     refine mk_of hK.merger rfl (fun _ _ h => h) fun u hu _ hph => ?_
     rcases Progress.written_mem_or_unstarted hu with hm | hU
@@ -463,7 +466,7 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     · exact absurd hph (phaseAt_zero hU.2.2)
   | keptChange =>
     intro u _ hd
-    exact hd.2.2 (rowAt_completed_of_not_found (by unfold VersionRules.openChange; rfl))
+    exact (hd.2.2 (rowAt_completed_of_not_found (by unfold VersionRules.openChange; rfl))).elim
   | newRun s' st at_ line rs h1 h2 h3 hcr =>
     intro u _ hd
     exact absurd (rowAt_cleared hcr _ _ _) hd.2.2
