@@ -187,8 +187,31 @@ theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.t
   have hok : ∀ id, (Workflow.taskOf b.tasks id).2 = (Workflow.taskOf a.tasks id).2 := fun id => (h.find id).1
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
-  unfold containsAttestationHeads heldAttestationHeads
+  unfold containsAttestationHeads
   simp only [Id.run, hI, hR, hok, hph, he]
+
+/-- `neededAttestationHeads` reads of the tasks only their views. -/
+theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
+    (t : Task) : neededAttestationHeads b t = neededAttestationHeads a t := by
+  have hI := implementationInputs_agree h t
+  have hR : ∀ x y, reads b.tasks x y = reads a.tasks x y := reads_agree h
+  have hok : ∀ id, (Workflow.taskOf b.tasks id).2 = (Workflow.taskOf a.tasks id).2 := fun id => (h.find id).1
+  have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
+    fun id => (h.find id).2.2.2.2.1
+  unfold neededAttestationHeads
+  simp only [Id.run, hI, hR, hok, hph, he]
+
+/-- `readInputs` reads the join and the heads at which the inputs were attested. -/
+theorem readInputs_congr {a b : State} {t : Task} (hj : joinInputs b.tasks t = joinInputs a.tasks t)
+    (hn : neededAttestationHeads b t = neededAttestationHeads a t) : readInputs b t = readInputs a t := by
+  unfold readInputs
+  simp only [Id.run, hj, hn]
+
+/-- `readStands` reads of the state only `readInputs`. -/
+theorem readStands_congr {a b : State} {t : Task} (h : readInputs b t = readInputs a t) :
+    readStands b t = readStands a t := by
+  unfold readStands
+  rw [h]
 
 /-- A loop's value reads its body only on the list's elements. -/
 theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
