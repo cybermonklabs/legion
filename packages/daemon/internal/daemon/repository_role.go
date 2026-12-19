@@ -74,7 +74,9 @@ func repositoryRolePath(role claim.Role) string {
 //
 // Every answer GitHub gives is kept, in memory, as the last good copy of that repository's file
 // for that role, with the commit it was read at, a missing file's among them, and the controller's
-// with its skills. A read that fails in any other way — the mint, any call, GitHub's refusal or its
+// with its skills, but the answer to a read that started before the read whose answer the copy
+// holds, which is dropped, so a slow read of an older commit never replaces a newer copy
+// (atCommit). A read that fails in any other way — the mint, any call, GitHub's refusal or its
 // rate limit — is answered from that copy, and the daemon logs one WARN naming the repository, the
 // role, the path, the copy's commit and the error, as it does for an instructions file that no
 // longer reads (instructionsCopies.refresh). So is a file GitHub answered whose front matter
@@ -104,13 +106,13 @@ type repositoryRoles struct {
 	// heads is the commit each branch a launch read stands at, by roleBranchKey, held from the
 	// branch's first read, so the pushes of a branch no launch reads hold nothing.
 	heads map[string]roleBranchHead
-	// reading is each read of a role file at a commit not ended yet (atCommit), by its roleFileKey,
-	// the commit, and whether it asks again where GitHub knows no such commit.
-	reading map[string]*roleRead
-	// started counts the reads of each roleFileKey's file atCommit has started, and keptRead is the
-	// count of the read whose answer kept holds, so a read that ends after one that started later
-	// keeps nothing over that later read's answer.
-	started, keptRead map[string]uint64
+	// reading is each read of a role file at a commit not ended yet (atCommit), by its roleReadKey.
+	reading map[roleReadKey]*roleRead
+	// started counts the reads of role files atCommit has started, and keptRead is, by roleFileKey,
+	// that count at the start of the read whose answer kept holds, so a read that ends after one of
+	// the same file that started later keeps nothing over that later read's answer.
+	started  uint64
+	keptRead map[string]uint64
 	// etags is what the conditional reads of branches' heads keep (githubrest.Client.ETags): the
 	// workflow's own (workflowRuntime.etags).
 	etags *githubrest.ETags
@@ -170,7 +172,7 @@ func (h roleBranchHead) trusts(commit string, now time.Time) bool {
 // at that commit and each blob it read, by its sha: a later read at the same commit takes those
 // files rather than asking GitHub again, and a read at another commit takes each blob of a sha it
 // holds; and whether GitHub's 404 for the file said neither that the commit holds no such file nor
-// that GitHub knows no such commit (unsure), an answer no copy ever holds (keep).
+// that GitHub knows no such commit (unsure), an answer no copy ever holds (keepLocked).
 type roleFile struct {
 	text   string
 	role   prompts.RepositoryRole
@@ -190,6 +192,13 @@ type roleRead struct {
 	ended bool
 }
 
+// roleReadKey is the key reading holds a read of a role file at a commit under (atCommit): its
+// file's roleFileKey, the commit, and whether it asks again where GitHub knows no such commit.
+type roleReadKey struct {
+	file, commit string
+	askAgain     bool
+}
+
 // controllerRoleKey keeps the controller's last answer (repositoryRoles.controllerFile): the reads
 // of its project's default repository and that repository's default branch come before any read
 // of a file, so the copy a failure of one of those falls back to is not one repository's.
@@ -202,8 +211,8 @@ const controllerRoleKey = "the controller"
 func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI string, branches *defaultBranches, project string,
 	defaultRepo func(ctx context.Context, project string) (string, error), etags *githubrest.ETags, now func() time.Time, log *slog.Logger) *repositoryRoles {
 	return &repositoryRoles{tokens: tokens, repos: repos, githubAPI: githubAPI, branches: branches, project: project, defaultRepo: defaultRepo,
-		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, heads: map[string]roleBranchHead{}, reading: map[string]*roleRead{},
-		started: map[string]uint64{}, keptRead: map[string]uint64{}, etags: etags}
+		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, heads: map[string]roleBranchHead{}, reading: map[roleReadKey]*roleRead{},
+		keptRead: map[string]uint64{}, etags: etags}
 }
 
 // roleBranchKey is the key heads holds repo's branch under.
@@ -303,7 +312,7 @@ func (r *repositoryRoles) forgetHead(repo ghrepo.Repository, branch, commit stri
 	}
 }
 
-// roleFileKey is the key kept and reading hold repo's role file for role under.
+// roleFileKey is the key kept and keptRead hold repo's role file for role under.
 func roleFileKey(repo ghrepo.Repository, role claim.Role) string {
 	return strings.ToLower(repo.String()) + " " + string(role)
 }
@@ -322,11 +331,11 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	key := roleFileKey(repo, role)
 	head := r.knownHead(repo, branch)
-	if kept := r.keptFile(key); head != "" && kept.commit == head {
-		r.log.Info(string(roleFileCarried), "repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", head, "skillFiles", len(kept.skills))
-		return kept, nil
+	file, source := r.keptFile(key), roleFileCarried
+	var err error
+	if head == "" || file.commit != head {
+		file, source, err = r.fetch(ctx, repo, branch, head, role)
 	}
-	file, source, err := r.fetch(ctx, repo, branch, head, role)
 	switch {
 	case err == nil:
 		if head == "" {
@@ -343,7 +352,7 @@ func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, 
 // roleFileSource is where a launch's role file came from (atCommit), in the words of the INFO line
 // the launch logs (readFile): the copy kept from an earlier read (roleFileCarried), a read of GitHub
 // the launch made itself (roleFileAsked), or the read of another launch that this one waited for
-// (roleFileShared), so the log holds one roleFileAsked line for each file GitHub answered.
+// (roleFileShared).
 type roleFileSource string
 
 const (
@@ -425,8 +434,8 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 // (readCurrentHead, on condition of GitHub's last answer for that head: etags): the file at it
 // (atCommit), and where it came from. GitHub's answer, asked again, that it knows no such commit
 // (commitUnknown) fails the read; at a held commit it first has the daemon stop holding that
-// commit, and, where readFile keeps no copy, reads the head and the file at it instead, the file
-// asked once.
+// commit, and, where no copy is kept (holdsCopy), reads the head and the file at it instead, the
+// file asked once.
 func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch, commit string, role claim.Role) (roleFile, roleFileSource, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	served := r.repos.serving(repo)
@@ -460,23 +469,19 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 }
 
 // atCommit is repo's role file for role at commit, and where it came from (roleFileSource): the copy
-// kept under its key (keep) where that copy was read at commit, which asks GitHub nothing, since a
-// file at a commit never changes; else the answer of the read of that file at commit already in
-// flight that asks as this one would (askAgain), which a launch that overlaps it waits for rather
-// than asking again, unless that read ended with its own caller's context, when the launch reads
-// again; else readAt's, given the kept copy's blobs and askAgain, and kept before the read ends,
+// kept under its key where that copy was read at commit, which asks GitHub nothing, since a file at
+// a commit never changes; else the answer of the read of that file at commit already in flight that
+// asks as this one would (askAgain), which a launch that overlaps it waits for rather than asking
+// again, unless that read ended with its own caller's context, when the launch reads again; else
+// readAt's, given the kept copy's blobs and askAgain, and kept (keepLocked) before the read ends,
 // unless a read of that file started after it has kept its answer already, so no launch after it
 // asks again and a slow read of an older commit never replaces a newer one's. A read that asks once
 // is never the answer of one that would ask again, so a launch never takes GitHub's first answer
-// that it knows no such commit where its own rule waits and asks once more. A launch whose context
-// ends stops waiting with that end.
+// that it knows no such commit where its own rule waits and asks once more.
 func (r *repositoryRoles) atCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, role claim.Role, commit string,
 	askAgain bool) (roleFile, roleFileSource, error) {
 	key := roleFileKey(repo, role)
-	flight := key + " " + commit
-	if !askAgain {
-		flight += " asked once"
-	}
+	flight := roleReadKey{file: key, commit: commit, askAgain: askAgain}
 	for {
 		r.mu.Lock()
 		kept, held := r.kept[key]
@@ -488,13 +493,13 @@ func (r *repositoryRoles) atCommit(ctx context.Context, github githubrest.Client
 		if !overlaps {
 			read = &roleRead{done: make(chan struct{})}
 			r.reading[flight] = read
-			r.started[key]++
-			order := r.started[key]
+			r.started++
+			order := r.started
 			r.mu.Unlock()
 			file, err := r.readAt(ctx, github, repo, role, commit, kept.blobs, askAgain)
 			r.mu.Lock()
-			if err == nil && !file.unsure && order > r.keptRead[key] {
-				r.kept[key], r.keptRead[key] = file, order
+			if err == nil && order > r.keptRead[key] && r.keepLocked(key, file) {
+				r.keptRead[key] = order
 			}
 			read.file, read.err, read.ended = file, err, err != nil && ctx.Err() != nil
 			delete(r.reading, flight)
@@ -514,22 +519,16 @@ func (r *repositoryRoles) atCommit(ctx context.Context, github githubrest.Client
 	}
 }
 
-// readAt is GitHub's answer for repo's role file for role at commit (readRoleFileAt where askAgain
-// is set, else one read), with no text for a file the commit does not hold (roleFileMissing), read
-// as a launch composes it (prompts.ParseRepositoryRole), whose refusal fails the read; and, for the
-// controller, its repository's skills at the same commit (fetchSkills), taking each blob of blobs.
+// readAt is GitHub's answer for repo's role file for role at commit (readRoleFileAt, given
+// askAgain), with no text for a file the commit does not hold (roleFileMissing), read as a launch
+// composes it (prompts.ParseRepositoryRole), whose refusal fails the read; and, for the controller,
+// its repository's skills at the same commit (fetchSkills), taking each blob of blobs.
 // GitHub's answer that it knows no such commit (commitUnknown) is returned as GitHub gave it, for
 // fetch to judge. A 404 with any other message is an unsure answer with no text, which the daemon
 // logs one WARN for, naming the repository, the role, the path, the commit and GitHub's answer.
 func (r *repositoryRoles) readAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, role claim.Role, commit string,
 	blobs map[string][]byte, askAgain bool) (roleFile, error) {
-	var text string
-	var err error
-	if askAgain {
-		text, err = r.readRoleFileAt(ctx, github, role, commit)
-	} else {
-		text, err = github.GetRaw(ctx, roleFileAt(role, commit))
-	}
+	text, err := r.readRoleFileAt(ctx, github, role, commit, askAgain)
 	file := roleFile{commit: commit}
 	_, is404 := roleFileNotFound(err)
 	switch {
@@ -559,7 +558,7 @@ func (r *repositoryRoles) readAt(ctx context.Context, github githubrest.Client, 
 // roleFileScope is the Scope of the client fetch reads repository's role file with
 // (githubrest.Client.Scope): the implement App, its read permissions and repository's owner, as
 // implementScope is that App's write client's, so a conditional read of a branch's head is never
-// answered from another token's.
+// answered from the write client's answers.
 func roleFileScope(repository ghrepo.Repository) string {
 	return "implement read " + strings.ToLower(repository.Owner())
 }
@@ -580,10 +579,11 @@ func (r *repositoryRoles) readCurrentHead(ctx context.Context, github githubrest
 }
 
 // readRoleFileAt is GitHub's answer for role's file at commit (githubrest.Client.GetRaw), asked
-// once more after roleFileRecheckWait where it says GitHub knows no such commit (commitUnknown).
-func (r *repositoryRoles) readRoleFileAt(ctx context.Context, github githubrest.Client, role claim.Role, commit string) (string, error) {
+// once more after roleFileRecheckWait where it says GitHub knows no such commit (commitUnknown) and
+// askAgain is set.
+func (r *repositoryRoles) readRoleFileAt(ctx context.Context, github githubrest.Client, role claim.Role, commit string, askAgain bool) (string, error) {
 	text, err := github.GetRaw(ctx, roleFileAt(role, commit))
-	if !commitUnknown(err) {
+	if !askAgain || !commitUnknown(err) {
 		return text, err
 	}
 	if err := r.recheckWait(ctx); err != nil {
@@ -759,16 +759,23 @@ func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Cli
 	return files, read, nil
 }
 
-// keep keeps file as the last good copy under key, the one store of a copy, a worker's role file's
-// and the controller's answer alike, but where file is unsure (roleFile.unsure): that answer leaves
-// the copy kept before it, and so the next launch reads GitHub again.
+// keep is keepLocked, taking r.mu: the store of the controller's answer (controllerFile).
 func (r *repositoryRoles) keep(key string, file roleFile) {
-	if file.unsure {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.keepLocked(key, file)
+}
+
+// keepLocked keeps file as the last good copy under key, with r.mu held: the one store of a copy, a
+// worker's role file's (atCommit) and the controller's answer (keep) alike, but where file is
+// unsure (roleFile.unsure), which leaves the copy kept before it, and so the next launch reads
+// GitHub again. It reports whether it kept file.
+func (r *repositoryRoles) keepLocked(key string, file roleFile) bool {
+	if file.unsure {
+		return false
+	}
 	r.kept[key] = file
+	return true
 }
 
 // keptFile is the last good copy kept under key, the zero file where none is.

@@ -95,6 +95,23 @@ func goroutineHeader() string {
 	return header + "["
 }
 
+// goroutineStack is the stack of the goroutine whose dump starts with header (goroutineHeader), in
+// a dump of every goroutine, and whether a goroutine's does.
+func goroutineStack(header string) (string, bool) {
+	buf := make([]byte, 1<<20)
+	n := goruntime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = goruntime.Stack(buf, true)
+	}
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		if strings.HasPrefix(g, header) {
+			return g, true
+		}
+	}
+	return "", false
+}
+
 // frameOf is the frame a goroutine dump writes for a call of method, a method expression such as
 // (*T).M: its name as the runtime gives it, then the open parenthesis of its arguments. A method
 // expression's name is the method's own, where a method value's (v.M) ends in -fm, which no frame
@@ -117,18 +134,8 @@ var (
 // frame whether or not the compiler inlined it, and the header keeps another test's rows, which
 // run in parallel, out of it.
 func waitsOnADecision(header string) bool {
-	buf := make([]byte, 1<<20)
-	n := goruntime.Stack(buf, true)
-	for n == len(buf) {
-		buf = make([]byte, 2*len(buf))
-		n = goruntime.Stack(buf, true)
-	}
-	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-		if strings.HasPrefix(g, header) {
-			return strings.Contains(g, stopRowFrame) && strings.Contains(g, claimReadFrame)
-		}
-	}
-	return false
+	g, found := goroutineStack(header)
+	return found && strings.Contains(g, stopRowFrame) && strings.Contains(g, claimReadFrame)
 }
 
 // stopRacingARetry runs the row stop makes through runner's executor while an operator's retry of

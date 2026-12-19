@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -363,9 +362,9 @@ func TestARoleWithNoCopyReadsTheHeadWhereGitHubTwiceKnowsNoPushedCommit(t *testi
 // that asks once. A role with no copy whose file GitHub twice answers it knows no such commit for,
 // at the commit a push named, reads the branch's head and asks for the file at it once; a launch of
 // that role that comes while that read is in flight holds no commit of the branch any more, reads
-// the head, and asks for the file itself rather than wait for that read, so GitHub's third answer
-// that it knows no such commit, whichever launch it goes to, is followed by a wait and one more
-// read for the second launch, which gets the file.
+// the head, and asks for the file itself rather than wait for that read, so whichever launch
+// GitHub's third answer that it knows no such commit goes to, the second launch gets the file: at
+// once, or after a wait and one more read.
 func TestALaunchThatAsksAgainNeverTakesTheAnswerOfAReadThatAsksOnce(t *testing.T) {
 	t.Parallel()
 	const reviewer = "# Reviewer\n"
@@ -380,37 +379,24 @@ func TestALaunchThatAsksAgainNeverTakesTheAnswerOfAReadThatAsksOnce(t *testing.T
 		return ended
 	}
 	github.serveLater(movedHead, 3)
-	answer := make(chan struct{})
-	release := sync.OnceFunc(func() { close(answer) })
-	t.Cleanup(release)
 	// The first launch reads main's head only after GitHub twice knew no pushed commit, and GitHub
 	// holds its answer to every read of the reviewer's file from that read of the head on.
-	github.whileReadingHead(func() { github.heldPath, github.heldUntil = reviewerRolePath, answer })
-	launch := func() <-chan string {
-		text := make(chan string, 1)
-		go func() {
-			role, err := files.read(context.Background(), ghrepo.MustParse("acme/widgets"), "main", claim.RoleReviewer)
-			if err != nil {
-				text <- "the read failed: " + err.Error()
-				return
-			}
-			text <- role.Text
-		}()
-		return text
-	}
+	start, release := github.fileHold(reviewerRolePath, "")
+	t.Cleanup(release)
+	github.whileReadingHead(start)
 
 	before := len(github.contentsReads())
-	first := launch()
+	first := launchRead(context.Background(), files, widgetsRepo, "main", claim.RoleReviewer)
 	testwait.Eventually(t, "the first launch to ask once for reviewer.md at the commit main's head names",
 		func() bool { return len(github.contentsReads()) == before+3 })
-	second := launch()
+	second := launchRead(context.Background(), files, widgetsRepo, "main", claim.RoleReviewer)
 	testwait.Eventually(t, "the second launch to ask GitHub for reviewer.md itself while the first launch's read is in flight",
 		func() bool { return len(github.contentsReads()) == before+4 })
 	release()
-	if text := testwait.Receive(t, "the second launch", second); text != reviewer {
+	if text := testwait.Receive(t, "the second launch", second.text); text != reviewer {
 		t.Fatalf("the launch beside a read that asks once gave %q, want %q", text, reviewer)
 	}
-	if text := testwait.Receive(t, "the first launch", first); text != reviewer && !strings.Contains(text, "knows no such commit") {
+	if text := testwait.Receive(t, "the first launch", first.text); text != reviewer && !strings.Contains(text, "knows no such commit") {
 		t.Fatalf("the launch that asked once gave %q, want the file or the failed read of a commit GitHub knows not", text)
 	}
 }

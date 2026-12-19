@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
-	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -199,11 +198,18 @@ func (g *roleFileGitHub) holdFile(path string) (release func()) {
 // holdFileAt has GitHub hold its answer to every contents read of path at ref, or at any ref where
 // ref is "", until release is called.
 func (g *roleFileGitHub) holdFileAt(path, ref string) (release func()) {
+	start, release := g.fileHold(path, ref)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	start()
+	return release
+}
+
+// fileHold is holdFileAt's hold, begun only by start, which runs with mu held, as a function run
+// during a head read does (whileReadingHead).
+func (g *roleFileGitHub) fileHold(path, ref string) (start, release func()) {
 	held := make(chan struct{})
-	g.heldPath, g.heldRef, g.heldUntil = path, ref, held
-	return sync.OnceFunc(func() { close(held) })
+	return func() { g.heldPath, g.heldRef, g.heldUntil = path, ref, held }, sync.OnceFunc(func() { close(held) })
 }
 
 // answerFiles has GitHub answer status to every contents read that follows, and its head reads as
@@ -440,11 +446,11 @@ func TestOverlappingLaunchesAtOneCommitShareOneRead(t *testing.T) {
 	files := newTestRoleFiles(github, nil, &logs)
 	release := github.holdFile(path)
 	t.Cleanup(release)
-	first := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	first := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	testwait.Eventually(t, "the first tester's launch to ask GitHub for tester.md", func() bool { return len(github.contentsReads()) == 1 })
-	second, third := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester), launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	second, third := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester), launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	waitsWithin(t, "the second and third testers' launches to wait for the first's read", func() bool { return second.waiting() && third.waiting() })
-	if text := testwait.Receive(t, "the reviewer's launch", launchRead(context.Background(), files, widgetsRepo, claim.RoleReviewer).text); text != "" {
+	if text := testwait.Receive(t, "the reviewer's launch", launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleReviewer).text); text != "" {
 		t.Fatalf("the reviewer's launch beside the testers' held read gave %q, want no text, its file being missing", text)
 	}
 	release()
@@ -492,9 +498,9 @@ func TestAnOverlappingLaunchWhoseContextEndsLeavesTheReadToTheOthers(t *testing.
 	t.Cleanup(release)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	ending := launchRead(ctx, files, widgetsRepo, claim.RoleTester)
+	ending := launchRead(ctx, files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	testwait.Eventually(t, "the first launch to ask GitHub for tester.md", func() bool { return len(github.contentsReads()) >= 1 })
-	beside := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	beside := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	waitsWithin(t, "the second launch to wait for the first's read", beside.waiting)
 	cancel()
 	if text := testwait.Receive(t, "the launch whose context ended", ending.text); !strings.Contains(text, context.Canceled.Error()) {
@@ -523,10 +529,10 @@ func TestALaunchWhoseContextEndsWhileItWaitsStopsWaiting(t *testing.T) {
 	release := github.holdFile(path)
 	t.Cleanup(release)
 
-	reading := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	reading := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	testwait.Eventually(t, "the first launch to ask GitHub for tester.md", func() bool { return len(github.contentsReads()) >= 1 })
 	ctx, cancel := context.WithCancel(context.Background())
-	waiting := launchRead(ctx, files, widgetsRepo, claim.RoleTester)
+	waiting := launchRead(ctx, files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	waitsWithin(t, "the second launch to wait for the first's read", waiting.waiting)
 	cancel()
 	if text := testwait.ReceiveWithin(t, 10*time.Second, "the waiting launch whose context ended",
@@ -553,9 +559,9 @@ func TestLaunchesThatWaitForAFailedReadShareItsFailure(t *testing.T) {
 	release := github.holdFile(path)
 	t.Cleanup(release)
 
-	first := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	first := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	testwait.Eventually(t, "the first launch to ask GitHub for tester.md", func() bool { return len(github.contentsReads()) >= 1 })
-	second, third := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester), launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	second, third := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester), launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	waitsWithin(t, "the second and third launches to wait for the first's read", func() bool { return second.waiting() && third.waiting() })
 	release()
 	for _, launch := range []roleLaunch{first, second, third} {
@@ -578,12 +584,12 @@ type roleLaunch struct {
 	waiting func() bool
 }
 
-// launchRead starts a launch's read under ctx of repo's role file for role at release/v7.1.
-func launchRead(ctx context.Context, files *repositoryRoles, repo ghrepo.Repository, role claim.Role) roleLaunch {
+// launchRead starts a launch's read under ctx of repo's role file for role at branch.
+func launchRead(ctx context.Context, files *repositoryRoles, repo ghrepo.Repository, branch string, role claim.Role) roleLaunch {
 	text, header := make(chan string, 1), make(chan string, 1)
 	go func() {
 		header <- goroutineHeader()
-		read, err := files.read(ctx, repo, "release/v7.1", role)
+		read, err := files.read(ctx, repo, branch, role)
 		if err != nil {
 			text <- "the read failed: " + err.Error()
 			return
@@ -607,30 +613,13 @@ var (
 	readAtFrame   = frameOf((*repositoryRoles).readAt)
 )
 
-// waitsForARead is whether the goroutine whose dump starts with header (goroutineHeader) waits for
+// waitsForARead is whether the goroutine whose dump starts with header (goroutineStack) waits for
 // another launch's read of a role file: blocked in a select (atCommit's wait for the read's end)
-// inside atCommit, and not inside readAt, whose HTTP calls block in selects of their own. The
-// goroutine is matched on its id alone, since a dump can write more of the header (GOTRACEBACK=system
-// writes the goroutine's thread, which changes as it parks), and its state is read after the "[".
+// inside atCommit, and not inside readAt, whose HTTP calls block in selects of their own.
 func waitsForARead(header string) bool {
-	fields := strings.Fields(header)
-	if len(fields) < 2 {
-		return false
-	}
-	id := fields[0] + " " + fields[1] + " "
-	buf := make([]byte, 1<<20)
-	n := goruntime.Stack(buf, true)
-	for n == len(buf) {
-		buf = make([]byte, 2*len(buf))
-		n = goruntime.Stack(buf, true)
-	}
-	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-		if strings.HasPrefix(g, id) {
-			_, state, _ := strings.Cut(g, "[")
-			return strings.HasPrefix(state, "select") && strings.Contains(g, atCommitFrame) && !strings.Contains(g, readAtFrame)
-		}
-	}
-	return false
+	g, found := goroutineStack(header)
+	return found && strings.HasPrefix(strings.TrimPrefix(g, header), "select") && strings.Contains(g, atCommitFrame) &&
+		!strings.Contains(g, readAtFrame)
 }
 
 // A read of a role file that ends after a read of the same file that started later keeps nothing:
@@ -646,10 +635,10 @@ func TestASlowReadOfAnOlderCommitNeverReplacesANewerCopy(t *testing.T) {
 	release := github.holdFileAt(path, releaseHead)
 	t.Cleanup(release)
 
-	slow := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	slow := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	testwait.Eventually(t, "the first launch to ask GitHub for tester.md at the commit release/v7.1 stands at", func() bool { return len(github.contentsReads()) >= 1 })
 	github.moveBranch("release/v7.1", movedHead)
-	if text := testwait.Receive(t, "the launch after the branch moved", launchRead(context.Background(), files, widgetsRepo, claim.RoleTester).text); text != "# After\n" {
+	if text := testwait.Receive(t, "the launch after the branch moved", launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester).text); text != "# After\n" {
 		t.Fatalf("the launch after release/v7.1 moved gave %q, want the file at the new commit", text)
 	}
 	release()
@@ -659,7 +648,7 @@ func TestASlowReadOfAnOlderCommitNeverReplacesANewerCopy(t *testing.T) {
 	if kept := files.keptFile(roleFileKey(widgetsRepo, claim.RoleTester)); kept.commit != movedHead {
 		t.Fatalf("after a held read of %s ended, the copy kept is at %s, want the newer copy at %s", releaseHead, kept.commit, movedHead)
 	}
-	if text := testwait.Receive(t, "the launch after both", launchRead(context.Background(), files, widgetsRepo, claim.RoleTester).text); text != "# After\n" {
+	if text := testwait.Receive(t, "the launch after both", launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester).text); text != "# After\n" {
 		t.Fatalf("the launch after both gave %q, want the file at the new commit", text)
 	}
 	if reads := len(github.contentsReads()); reads != 2 {
@@ -678,9 +667,9 @@ func TestAForksLaunchWaitsForNoReadOfAnotherRepository(t *testing.T) {
 	release := github.holdFile(acmePath)
 	t.Cleanup(release)
 
-	acme := launchRead(context.Background(), files, widgetsRepo, claim.RoleTester)
+	acme := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
 	testwait.Eventually(t, "acme/widgets' launch to ask GitHub for its tester.md", func() bool { return len(github.contentsReads()) >= 1 })
-	octo := launchRead(context.Background(), files, ghrepo.MustParse("octo/widgets"), claim.RoleTester)
+	octo := launchRead(context.Background(), files, ghrepo.MustParse("octo/widgets"), "release/v7.1", claim.RoleTester)
 	if text := testwait.ReceiveWithin(t, 10*time.Second, "octo/widgets' launch",
 		"a fork's launch reads its own file and waits for no read of another repository's", octo.text); text != "# Octo's tester\n" {
 		t.Fatalf("octo/widgets' launch gave %q, want its own tester.md", text)

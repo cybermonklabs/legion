@@ -360,7 +360,7 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 const pageSize = 100
 
 // pageItems is a page of an array as getPage reads it, and fullPage says whether it holds pageSize
-// items: a conditional read keeps no answer of such a page that names no next page (exchange).
+// items.
 type pageItems[T any] []T
 
 func (p *pageItems[T]) fullPage() bool { return len(*p) == pageSize }
