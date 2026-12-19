@@ -1073,6 +1073,53 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
   subst ht
   exact (hnu ⟨rfl, rfl, rfl⟩).elim
 
+/-! ### The route: the copy's `readyMove` starts a task that implements nothing with no join -/
+
+def rmAccept : LineStep :=
+  { (default : LineStep) with phase := Accepting, role := Architect, claim := "L-1/architect", type := "acceptance",
+                              owner := true }
+def rmMerge : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
+def rmImpl : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
+/-- `a`, the need, done at `ha`. -/
+def rmA : Task :=
+  { (default : Task) with id := "a", line := [rmImpl], «at» := 1, state := TaskDone, passedHead := "ha",
+                          joinedHead := "ha" }
+/-- `b` needs `a` and implements nothing; its one step is the owner's acceptance (ClassifyB's `acceptance:owner`
+line); not started, it has joined nothing. -/
+def rmB : Task := { (default : Task) with id := "b", line := [rmAccept, rmMerge], state := TaskRunning, needs := ["a"] }
+def rmState : State :=
+  { (default : State) with issue := "L-208", generation := 1, owner := "L-1/architect", attests := true,
+                           tasks := [rmA, rmB] }
+
+/-- **Route: `CloseAct.readyMove` starts a task that implements nothing without its join.** `b` is ready (`a` done),
+and the close's start that waits for nothing (`readyWrite`) puts it idle at its acceptance, its last step, with no
+joined head and no passed head, on a plan that attests: the configuration where the owner's sign-off must write the
+joined head (`acceptance_releases`' write case: `HeadRecordedAt` of the signed-off task holds and its passed head is
+empty) and that head is empty. Go never starts `b` so: the start of a task with needs writes its join
+(`workflow/line.go:532-546`, `joinsNeeds` `:617-619`), and every task with no implementer has a need
+(`noImplementer`, `plan/validate_steps.go:105-108`). -/
+theorem readyMove_unjoined :
+    ReadyAt rmState 1 ∧ CloseAct rmState (.write (readyWrite rmState 1)) ∧
+      Idle ((readyWrite rmState 1).tasks.getD 1 default) ∧
+      phaseAt ((readyWrite rmState 1).tasks.getD 1 default) = Accepting ∧
+      implements ((readyWrite rmState 1).tasks.getD 1 default) = false ∧
+      ((readyWrite rmState 1).tasks.getD 1 default).needs ≠ [] ∧
+      ((readyWrite rmState 1).tasks.getD 1 default).joinedHead = "" ∧
+      ((readyWrite rmState 1).tasks.getD 1 default).passedHead = "" ∧
+      HeadRecordedAt (signedOff ((readyWrite rmState 1).tasks.getD 1 default)
+        ((readyWrite rmState 1).tasks.getD 1 default).passedHead) := by
+  have hR : ReadyAt rmState 1 := by unfold ReadyAt; decide +kernel
+  refine ⟨hR, CloseAct.readyMove _ _ hR, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, Or.inr ⟨⟨0, by decide +kernel, by decide +kernel⟩, fun j hj hr => ?_⟩⟩
+  match j, hj, hr with
+  | 0, _, _ => decide +kernel
+  | 1, _, hr => exact absurd hr.2 (by decide +kernel)
+  | n + 2, hj, _ =>
+    have hl : (signedOff ((readyWrite rmState 1).tasks.getD 1 default)
+        ((readyWrite rmState 1).tasks.getD 1 default).passedHead).line.length = 2 := by decide +kernel
+    omega
+
 /--
 info: 'Workflow.Progress.owed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -1173,6 +1220,10 @@ info: 'Workflow.Progress.owed_entry_room' depends on axioms: [propext, Classical
 info: 'Workflow.Progress.noPlan_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms noPlan_releases
+/--
+info: 'Workflow.Progress.readyMove_unjoined' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms readyMove_unjoined
 
 end Progress
 end Workflow

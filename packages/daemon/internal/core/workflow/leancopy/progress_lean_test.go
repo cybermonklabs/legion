@@ -795,7 +795,8 @@ var progressReleaseMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.Pr
 	"Workflow.Progress.startReady_join_releases",
 	"Workflow.Progress.join_run",
 	"Workflow.Progress.owed_entry_room",
-	"Workflow.Progress.noPlan_releases")
+	"Workflow.Progress.noPlan_releases",
+	"Workflow.Progress.readyMove_unjoined")
 
 func TestLean_Progress_acceptance_move(t *testing.T) {
 	progressReleaseMoves.Check(t, "Workflow.Progress.acceptance_move")
@@ -827,6 +828,10 @@ func TestLean_Progress_owed_entry_room(t *testing.T) {
 
 func TestLean_Progress_noPlan_releases(t *testing.T) {
 	progressReleaseMoves.Check(t, "Workflow.Progress.noPlan_releases")
+}
+
+func TestLean_Progress_readyMove_unjoined(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.readyMove_unjoined")
 }
 
 var progressSelfCoveredStep8 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCoveredStep8",
