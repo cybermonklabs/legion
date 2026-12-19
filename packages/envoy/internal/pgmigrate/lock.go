@@ -981,10 +981,15 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
 // name, the refusal of a Timeout that Postgres
 // cannot take among them: the first Pin returns it before it sets anything, so Exec runs no
-// statement of the migration and starts no watch under such a Timeout.
+// statement of the migration and starts no watch under such a Timeout. It refuses a baseline, as it
+// refuses a non-transactional file, before it sends a statement: a runner that plans baselines runs
+// one with ExecBaseline, and one that plans none, the broker's, applies none.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
+	}
+	if migration.Baseline != nil || IsBaselineText(migration.SQL) {
+		return fmt.Errorf("migration %s is a baseline; Exec runs an ordinary migration, and a runner runs a baseline only on an empty version table (ExecBaseline)", migration.Name)
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)

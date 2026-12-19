@@ -136,6 +136,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;
 	// its test helper package, which every runner's tests share, writes rows of that table to
 	// drive the refusals. Neither reaches a projected table.
+	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "insert into", Table: "table"},

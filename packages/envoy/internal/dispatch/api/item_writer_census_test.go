@@ -77,6 +77,9 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"PutRecord":    itemRowNoOwnerLock,
 		"Restore":      itemRowNoOwnerLock,
 	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": itemRowNoOwnerLock,
+	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     itemRowNoOwnerLock,
 		"writeFixes": itemRowNoOwnerLock,

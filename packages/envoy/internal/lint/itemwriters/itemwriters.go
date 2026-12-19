@@ -122,8 +122,8 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
+// Eighteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
+// share one, the migration runners' five writers of their version tables share another and the
 // broker's hold store's five writers share a third - and each says why. Everything else on the
 // list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
 // those that take it in a transaction they open are rows of the lock table, which proves it by
@@ -286,6 +286,9 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": versionTableException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
