@@ -92,12 +92,6 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       reason:
         "Deleting a document writes its artifact_deletions mark and resolves its open asks, and keeps every row; the count reads neither the mark nor an ask's status.",
     },
-  "features/artifacts/DocumentWayBack.tsx#RestoreDocument|api.restoreArtifact|POST /api/v1/artifacts/{id}/restores|<none>":
-    {
-      countChanging: false,
-      reason:
-        "Restoring a document clears its artifact_deletions mark and reopens the asks its delete resolved; the count reads neither the mark nor an ask's status.",
-    },
   "features/doc/ProofDocument.tsx#ProofDocument|api.createArtifactVersion|POST /api/v1/artifacts/{id}/versions|summary":
     {
       countChanging: true,
