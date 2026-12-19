@@ -1414,7 +1414,7 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 			var out, errb bytes.Buffer
 			argv := append(append([]string{"legion"}, strings.Fields(command)...), "broken.yaml")
 			var code int
-			if command == "start" || command == "config check" {
+			if forwardAtStartup(argv[1:]) != "" {
 				code = runCommandBinary(t, context.Background(), binary, argv[1:], &out, &errb)
 			} else {
 				code = run(context.Background(), argv, &out, &errb)

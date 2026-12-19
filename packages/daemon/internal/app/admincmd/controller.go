@@ -177,6 +177,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, err
 	}
+	executable, err := controllerLegionExecutable()
+	if err != nil {
+		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
+	}
 	stateDir := cfg.StateDir
 	if stateDir == "" {
 		home, err := os.UserHomeDir()
@@ -294,10 +298,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
-	}
-	executable, err := controllerLegionExecutable()
-	if err != nil {
-		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
 	}
 	// The controller inherits the operator's PATH (controllerEnvironment), so Install reads its
 	// first git there to decide whether the launcher directory holds a git wrapper.

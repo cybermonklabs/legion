@@ -1015,6 +1015,21 @@ func TestControllerStartNeverMintsWhenTheRepositoryReadFails(t *testing.T) {
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
 }
 
+// A legiond with no legion beside it cannot install the controller's launcher, so the start is
+// refused before the mint, which would otherwise revoke the running controller for a replacement
+// that never starts.
+func TestControllerStartNeverMintsWithoutTheSiblingLegion(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variables stdinIsTerminal (newControllerStart) and controllerLegionExecutable.
+	d := legiontest.NewControllerDaemon(t)
+	c := newControllerStart(t, d, controllerOptions{})
+	executable := controllerLegionExecutable
+	controllerLegionExecutable = func() (string, error) { return "", errors.New("no legion beside legiond") }
+	t.Cleanup(func() { controllerLegionExecutable = executable })
+	c.refused("no legion beside legiond")
+	c.wantNoMintRequest()
+	c.wantNothingLaunchedOrWritten(c.defaultDir)
+}
+
 // A daemon that answers the secret without the steps it gates is refused, never guessed at: the
 // controller would otherwise promise, or withhold, a design approval on an assumption. A daemon
 // from before the list names no `designGateSteps` at all, one from before this release may name

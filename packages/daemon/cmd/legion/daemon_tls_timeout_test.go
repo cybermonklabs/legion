@@ -1,14 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -65,5 +71,46 @@ func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A `legion` built with leakguardtest.LegionLinkFlags records a TLS handshake timeout with the
+// curl and the stamps directory the flags name, never the machine's: its record runs no curl
+// (leakguardtest.NoCurl is a path with no file, so every curl figure is `-`), keeps its stamp in
+// the named directory, and keeps none under its own temporary directory, where a record whose
+// seams no flag reached keeps it.
+func TestALegionBuiltForTestsRecordsWithTheLinkedCurlAndStamps(t *testing.T) {
+	t.Parallel()
+	checkout, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	stamps, tmp, binary := filepath.Join(dir, "stamps"), filepath.Join(dir, "tmp"), filepath.Join(dir, "legion")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deadline, _ := os.LookupEnv(testDeadlineEnv)
+	if err := goBuildLegion(checkout, binary, leakguardtest.LegionLinkFlags(noRoleState, stamps, noPrepushList, noPrepushCheck, deadline)); err != nil {
+		t.Fatal(err)
+	}
+	silent := tlstimeouttest.Silent(t)
+	cmd := exec.Command(binary, "state")
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "LEGION_DAEMON_URL=https://"+silent, "TMPDIR="+tmp)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil {
+		t.Fatalf("legion state succeeded against a daemon that never answers TLS: %q", stderr.String())
+	}
+	record, _, _ := strings.Cut(stderr.String(), "\n")
+	if !strings.HasPrefix(record, "legion: tls handshake timeout recorded: host="+silent+" ") ||
+		!strings.Contains(record, " curl_namelookup_s=- curl_connect_s=- curl_appconnect_s=- curl_total_s=- curl_exit=- ") {
+		t.Fatalf("the record is %q; want one naming legion and %s whose curl figures are all -, as no curl ran", record, silent)
+	}
+	if _, err := os.Stat(filepath.Join(stamps, "legion")); err != nil {
+		t.Fatalf("the record kept no stamp in the linked directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "legion-tls-timeout")); !os.IsNotExist(err) {
+		t.Fatalf("the record kept a stamp under its own temporary directory (stat: %v)", err)
 	}
 }

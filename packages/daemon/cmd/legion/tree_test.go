@@ -137,11 +137,11 @@ func TestLegionTreeGolden(t *testing.T) {
 	})
 }
 
-// legionRun runs an operator command; configuration checks run in legiond.
+// legionRun runs an operator command; a command legion forwards runs in legiond.
 func legionRun(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
+	if forwardAtStartup(args) != "" {
 		code = runDaemon(t, context.Background(), append([]string{"legion"}, args...), &out, &errb)
 	} else {
 		code = run(context.Background(), append([]string{"legion"}, args...), &out, &errb)
