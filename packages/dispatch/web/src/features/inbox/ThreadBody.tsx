@@ -27,6 +27,7 @@ import {
   issueQuery,
   listOwnerOf,
   ownerCommentsQuery,
+  readOwnerComments,
 } from "../../api/queries";
 import type {
   MessageRead,
@@ -409,7 +410,9 @@ function CommentThreadBody({
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   // The read the issue's Conversation and the document's margin already hold, under the key all
   // of them take from the one factory: the same request, shared rather than made a second time.
-  // A cold read of it that the Inbox's open starts is timed for the open's press.
+  // A cold read of it that the Inbox's open starts is timed for the open's press. It reads
+  // through the factory's own read, so where the column draws before any other reader of the
+  // key, it still takes the list an Inbox landing wrote after the rest of its answer.
   const commentsQuery = ownerCommentsQuery(listOwner);
   const timing = useInboxOpenRead(
     commentsQuery.queryKey,
@@ -419,12 +422,7 @@ function CommentThreadBody({
   );
   const comments = useQuery({
     ...commentsQuery,
-    queryFn: () =>
-      timing.read((press) =>
-        owner.kind === "issue"
-          ? api.listComments(owner.issueKey, undefined, press)
-          : api.listArtifactComments(owner.artifactId, press)
-      ),
+    queryFn: (context) => timing.read((press) => readOwnerComments(listOwner, press)(context)),
   });
   useInboxOpenResult(
     timing.open,

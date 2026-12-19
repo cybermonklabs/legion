@@ -1080,16 +1080,19 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       id: "A15",
       main: "features/answers/AnswersPage.tsx:34,214-219,293-297",
       reach: async () => {
+        // A cold Done's first page of answers comes in its landing (`page.inbox.answers`), so the
+        // page sends no `offset=0` read of its own; Show more reads the page after it.
         const firstPage = page.waitForResponse((response) => {
           const url = new URL(response.url());
-          return (
-            url.pathname === "/api/v1/me/answers" && Number(url.searchParams.get("offset")) === 0
-          );
+          return url.pathname === LANDING_PATH && url.searchParams.get("show") === "done";
         });
         await done();
         const initial = await firstPage;
         expect(initial.status()).toBe(200);
-        expect((await initial.json()).rows).toHaveLength(50);
+        const landing = (await initial.json()) as {
+          page: { inbox: { answers: { rows: unknown[] } } };
+        };
+        expect(landing.page.inbox.answers.rows).toHaveLength(50);
         await expect(row(page, seed.target)).toBeVisible();
         await expect(row(page, seed.oldest)).toHaveCount(0);
         const read = page.waitForResponse((response) => {

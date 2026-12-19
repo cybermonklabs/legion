@@ -13,10 +13,12 @@ import type {
   Artifact,
   ArtifactBlock,
   AskRead,
+  Comment,
   GraphReferences,
   IssueAskRow,
   IssueCheckResults,
   IssueCoverage,
+  LandingInboxOpenedReads,
   LandingIssuePage,
   LandingResponse,
   LandingShell,
@@ -235,6 +237,51 @@ export function landing(page: Partial<LandingResponse["page"]> = {}): LandingRes
     shell,
     viewer: { event_head: "41", kind: "user", login: "alice" },
   };
+}
+
+/** The part of an Inbox landing that reads nothing, over which each row sets its reads. */
+export function openedReads(reads: Partial<LandingInboxOpenedReads>): LandingInboxOpenedReads {
+  return {
+    agent_messages: null,
+    artifact: null,
+    artifact_id: null,
+    ask_thread: null,
+    asks: null,
+    blocks: null,
+    comments: null,
+    document_asks: null,
+    issue: null,
+    issue_key: null,
+    messages: null,
+    session_id: null,
+    text: null,
+    ...reads,
+  };
+}
+
+/** The body of an Inbox landing that opens a comment thread on `issue`, as `writeLanding`
+ *  (`landing_write.go`) writes it: the rest of the answer, a line break, then the thread's
+ *  comment list `comments` and the closing braces, so the page draws before the list arrives and
+ *  the list's first read takes it from the body (`readLandingBody`). */
+export function laterCommentsBody(comments: readonly Comment[]): string {
+  const { page, ...viewerAndShell } = landing();
+  const { inbox: _inbox, ...otherPages } = page;
+  const { comments: _comments, ...opened_reads } = openedReads({ issue, issue_key: "CORE-1" });
+  const written = JSON.stringify({
+    ...viewerAndShell,
+    page: {
+      ...otherPages,
+      inbox: {
+        answers: null,
+        dismissed: null,
+        inbox: [],
+        opened: "reply:comment-root",
+        threads,
+        opened_reads,
+      },
+    },
+  });
+  return `${written.slice(0, -4)}\n,"comments":${JSON.stringify(comments)}}}}}\n`;
 }
 
 /** The issue page of `issue` as a landing carries it: its spec, its comment, and the rest of its

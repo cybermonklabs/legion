@@ -76,7 +76,9 @@ import {
   dashboardClient,
   issueLanding,
   landing,
+  laterCommentsBody,
   openAsks,
+  openedReads,
   planBlocks,
   prioritySummary,
   projectDocument,
@@ -463,26 +465,6 @@ test("an Inbox landing with a null credential part uses the ordinary direct fall
   }
 });
 
-/** The part of an Inbox landing that reads nothing, over which each row below sets its reads. */
-function openedReads(reads: Partial<LandingInboxOpenedReads>): LandingInboxOpenedReads {
-  return {
-    agent_messages: null,
-    artifact: null,
-    artifact_id: null,
-    ask_thread: null,
-    asks: null,
-    blocks: null,
-    comments: null,
-    document_asks: null,
-    issue: null,
-    issue_key: null,
-    messages: null,
-    session_id: null,
-    text: null,
-    ...reads,
-  };
-}
-
 // The landing names the row the Inbox's reading column opens and carries what the column reads
 // of it (`page.inbox.opened_reads`), so the column draws the row from the landing and its own
 // reads - the live editor's admission read, the names a body cites - go out with the page's
@@ -618,26 +600,9 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
 // body is older than the event.
 test("an inbox landing's later comment list answers the column's first read of it", async () => {
   const reads = readsBehindTheLanding();
-  const { page, ...viewerAndShell } = landing();
-  const { inbox: _inbox, ...otherPages } = page;
-  const { comments: _comments, ...opened_reads } = openedReads({ issue, issue_key: "CORE-1" });
-  const written = JSON.stringify({
-    ...viewerAndShell,
-    page: {
-      ...otherPages,
-      inbox: {
-        answers: null,
-        dismissed: null,
-        inbox: [],
-        opened: "reply:comment-root",
-        threads,
-        opened_reads,
-      },
-    },
-  });
-  const body = `${written.slice(0, -4)}\n,"comments":${JSON.stringify([comment])}}}}}\n`;
+  const body = laterCommentsBody([comment]);
   const fetched = spyOn(globalThis, "fetch").mockImplementation(
-    (async () => new Response(body)) as typeof fetch
+    (async () => new Response(body)) as unknown as typeof fetch
   );
   const owner = { issue: "CORE-1" };
   const landed = async (): Promise<QueryClient> => {

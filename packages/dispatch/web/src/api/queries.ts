@@ -37,6 +37,7 @@ import {
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../features/refs/routes";
 import { READING_PANE_QUERY } from "../features/shell/useDialog";
 import { writesOf } from "../features/writes/write-store";
+import type { NamedPress } from "../lib/browser-timings";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -339,9 +340,11 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
 
 /** The read of `owner`'s whole comment list (`ownerCommentsQuery`): the list an Inbox landing
  *  wrote after the rest of its answer where its entry still holds it (`takeLaterComments`), and
- *  else the owner's route. Typed by the cache's general key, so the entry `deferComments` builds
+ *  else the owner's route, timed for `press` where an Inbox open times it (`ThreadBody`). Every
+ *  reader of the key reads through it, so whichever reader's fetch comes first takes the list
+ *  from the landing. Typed by the cache's general key, so the entry `deferComments` builds
  *  before the list's first read carries this read too. */
-function readOwnerComments(owner: ListOwner | undefined) {
+export function readOwnerComments(owner: ListOwner | undefined, press?: NamedPress) {
   return async ({ client, queryKey }: QueryFunctionContext) => {
     if (owner === undefined) throw new Error("A comments read needs its issue or document.");
     const later = takeLaterComments(client, queryKey);
@@ -353,8 +356,8 @@ function readOwnerComments(owner: ListOwner | undefined) {
       }
     }
     return "issue" in owner
-      ? api.listComments(owner.issue)
-      : api.listArtifactComments(owner.artifact);
+      ? api.listComments(owner.issue, undefined, press)
+      : api.listArtifactComments(owner.artifact, press);
   };
 }
 
