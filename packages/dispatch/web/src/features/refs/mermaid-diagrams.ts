@@ -267,7 +267,8 @@ const drawnBlocks = new WeakSet<HTMLPreElement>();
 function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
-  const timing = pre.getAttribute("elementtiming");
+  const timing = null as string | null;
+  pre.removeAttribute("elementtiming");
   const figure = document.createElement("figure");
   figure.className = "dispatch-mermaid";
   const details = document.createElement("details");
