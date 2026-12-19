@@ -8,6 +8,9 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -90,7 +93,7 @@ func meaningFill(ctx context.Context, args []string, databaseURL string, out, er
 	if operation == "status" {
 		row, err := database.ReadMeaningVectorsFill(ctx)
 		if err != nil {
-			fmt.Fprintf(errOut, "meaning-fill: %v\n", err)
+			fmt.Fprintf(errOut, "meaning-fill: %s\n", meaningFillFailure(err))
 			return 2
 		}
 		writeMeaningFillRow(out, "", row)
@@ -114,7 +117,7 @@ func meaningFill(ctx context.Context, args []string, databaseURL string, out, er
 		return 1
 	}
 	if err != nil {
-		fmt.Fprintf(errOut, "meaning-fill %s: %v\n", operation, err)
+		fmt.Fprintf(errOut, "meaning-fill %s: %s\n", operation, meaningFillFailure(err))
 		return 2
 	}
 	writeMeaningFillRow(out, "before ", change.Before)
@@ -152,13 +155,17 @@ const meaningFillFirstStart = "take a backup, then record it and start the fill 
 // meaningFillRefusal is what an operator reads of a refusal of resume: the state the command found
 // and the next step. It is empty for an error that is no refusal.
 func meaningFillRefusal(found store.MeaningVectorsFillRow, backupRef string, err error) string {
+	carries := ""
+	if found.BackupRef != "" {
+		carries = fmt.Sprintf("; it carries the backup reference %q, which is never overwritten", found.BackupRef)
+	}
 	switch {
 	case errors.Is(err, store.ErrMeaningVectorsFillBackupRefBlank):
-		return fmt.Sprintf("--backup-ref %q holds nothing but spaces; give the backup's identifier and the time it was taken", backupRef)
+		return fmt.Sprintf("--backup-ref %q is empty or holds only spaces; give the backup's identifier and the time it was taken", backupRef)
 	case errors.Is(err, store.ErrMeaningVectorsFillNotPaused) && found.Done:
-		return "the fill is done and not paused, so there is nothing to resume"
+		return "the fill is done and not paused, so there is nothing to resume" + carries
 	case errors.Is(err, store.ErrMeaningVectorsFillNotPaused):
-		return "the fill is already running; `envoy-dispatch meaning-fill pause` pauses it"
+		return "the fill is already running; `envoy-dispatch meaning-fill pause` pauses it" + carries
 	case errors.Is(err, store.ErrMeaningVectorsFillBackupRecorded):
 		return fmt.Sprintf("the fill already carries a backup reference (%q), which is never overwritten; "+
 			"resume it with `envoy-dispatch meaning-fill resume`, with no --backup-ref", found.BackupRef)
@@ -166,6 +173,25 @@ func meaningFillRefusal(found store.MeaningVectorsFillRow, backupRef string, err
 		return "the fill requires a backup and carries no reference; " + meaningFillFirstStart
 	}
 	return ""
+}
+
+// meaningFillFailure is what an operator reads of an error that stopped the command. A progress
+// row or table that is gone is named once, with its cause, rather than through the store's wraps,
+// which also serve the server's fill.
+func meaningFillFailure(err error) string {
+	if !errors.Is(err, store.ErrMeaningVectorsFillProgressGone) {
+		return err.Error()
+	}
+	cause := err.Error()
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		cause = "public.meaning_vectors_fill holds no row"
+	case errors.As(err, &pgErr):
+		cause = pgErr.Message
+	}
+	return "the database has no meaning vector fill progress row to read or change (" + cause + "); " +
+		"migration 20261212052520 makes the table and its row, and the server's fill stops for good without them"
 }
 
 func meaningFillState(row store.MeaningVectorsFillRow) string {

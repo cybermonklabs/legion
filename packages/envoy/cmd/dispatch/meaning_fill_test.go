@@ -245,8 +245,9 @@ func TestMeaningFillStatusSaysWhereTheFillStandsAndWritesNothing(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(rig.ctx, `delete from meaning_vectors_fill`); err != nil {
 		t.Fatal(err)
 	}
-	if run := rig.run("status"); run.code != 2 || !strings.Contains(run.stderr, "progress row") {
-		t.Errorf("meaning-fill status with no progress row: %v, want exit 2 naming the progress row", run)
+	if run := rig.run("status"); run.code != 2 || !strings.Contains(run.stderr, "no meaning vector fill progress row") ||
+		!strings.Contains(run.stderr, "public.meaning_vectors_fill holds no row") {
+		t.Errorf("meaning-fill status with no progress row: %v, want exit 2 naming the progress row and that the table holds none", run)
 	}
 }
 
@@ -272,8 +273,9 @@ func TestMeaningFillMigratesNothing(t *testing.T) {
 		return versionTable != nil
 	}
 
-	if run := runMeaningFill(ctx, env, "status"); run.code != 2 || !strings.Contains(run.stderr, "progress row") {
-		t.Errorf("meaning-fill status on an empty database: %v, want exit 2 naming the progress row", run)
+	if run := runMeaningFill(ctx, env, "status"); run.code != 2 || !strings.Contains(run.stderr, "no meaning vector fill progress row") ||
+		!strings.Contains(run.stderr, "does not exist") {
+		t.Errorf("meaning-fill status on an empty database: %v, want exit 2 naming the progress row and the missing table", run)
 	}
 	if migrated() {
 		t.Fatal("meaning-fill status on an empty database created the migration table")
@@ -318,6 +320,9 @@ func TestMeaningFillResumeRefusesAFillThatIsNotPaused(t *testing.T) {
 		says := []string{"already running", "`envoy-dispatch meaning-fill pause` pauses it"}
 		if running.Done {
 			says = []string{"done and not paused", "nothing to resume"}
+		}
+		if running.BackupRef != nil {
+			says = append(says, fmt.Sprintf("carries the backup reference %q, which is never overwritten", *running.BackupRef))
 		}
 		for _, args := range [][]string{{"resume", "--backup-ref", "second"}, {"resume"}} {
 			rig.set(running)
@@ -474,7 +479,7 @@ func TestMeaningFillRefusesABlankBackupRefBeforeAnyWrite(t *testing.T) {
 			run = runMeaningFill(rig.ctx, rig.env, "resume", "--backup-ref", blank)
 		})
 		if run.code != 1 || run.stdout != "" || !strings.Contains(run.stderr, "refused: --backup-ref") ||
-			!strings.Contains(run.stderr, "nothing but spaces") {
+			!strings.Contains(run.stderr, "is empty or holds only spaces") {
 			t.Errorf("resume --backup-ref %q: %v, want exit 1, no row, and a refusal naming --backup-ref", blank, run)
 		}
 		rig.expect(fmt.Sprintf("resume --backup-ref %q", blank), awaitingBackup)

@@ -81,8 +81,8 @@ var (
 	// ErrMeaningVectorsFillBackupRequired refuses a resume that records no backup of a row that
 	// requires one and records none.
 	ErrMeaningVectorsFillBackupRequired = errors.New("the meaning vector fill requires a backup and records none")
-	// ErrMeaningVectorsFillBackupRefBlank refuses a backup reference that holds nothing but spaces.
-	ErrMeaningVectorsFillBackupRefBlank = errors.New("the backup reference holds nothing but spaces")
+	// ErrMeaningVectorsFillBackupRefBlank refuses a backup reference that is empty or holds only spaces.
+	ErrMeaningVectorsFillBackupRefBlank = errors.New("the backup reference is empty or holds only spaces")
 )
 
 // MeaningVectorsFillRow is the fill's progress row, public.meaning_vectors_fill (migration
