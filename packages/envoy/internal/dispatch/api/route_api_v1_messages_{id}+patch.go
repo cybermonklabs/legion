@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1MessagesId = declareRoute(routeDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/messages/{id}",
 	Auth:    authAny,

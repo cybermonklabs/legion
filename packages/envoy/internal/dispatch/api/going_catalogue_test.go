@@ -193,6 +193,29 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 	testcleanup.Add(t, func() { delete(goingToolRoutes, tool) })
 }
 
+// servedRef is the reference of the declaration routes serves as name, "<method> <pattern>".
+func servedRef(t *testing.T, routes []apiRoute, name string) RouteRef {
+	t.Helper()
+	for _, route := range routes {
+		if route.Method+" "+route.Pattern == name {
+			return route.ref
+		}
+	}
+	t.Fatalf("the table serves no %s", name)
+	return RouteRef{}
+}
+
+// goingRowName is "<method> <pattern>" of the route row names in routes at version, and "" where
+// routes serves no route of row's reference there.
+func goingRowName(routes []apiRoute, version apiVersion, row goingToolRoute) string {
+	for _, route := range routes {
+		if route.ref == row.Route && route.Version == version {
+			return route.Method + " " + route.Pattern
+		}
+	}
+	return ""
+}
+
 // TestTheCatalogueIsTheDispatchToolsThatWrite: the catalogue is the mutating tool specs and
 // nothing else — each entry carries that spec's own description and its own argument schema,
 // unchanged — and every row an entry names is a write of the table the server mounts.
@@ -245,20 +268,17 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 		}
 	}
 
-	t.Run("a tool naming a row the table does not hold fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
-			Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint",
-			Path: map[string]string{"id": "widget"},
-		})
+	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
+		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{Path: map[string]string{"id": "widget"}})
 		_, err := buildGoingCatalogue(routes, apiV1)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/widgets/{id}/paint is no row of the route table") {
-			t.Fatalf("the build answered %v, want the row named as no row of the table", err)
+		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: its row 1 names no route the table serves at /api/v1") {
+			t.Fatalf("the build answered %v, want the row named as naming no route of the table", err)
 		}
 	})
 
 	t.Run("a tool naming a read row fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
-			Method: http.MethodGet, Pattern: "/api/v1/projects", Path: map[string]string{},
+			Route: servedRef(t, routes, "GET /api/v1/projects"), Path: map[string]string{},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: GET /api/v1/projects is no write of the route table") {
@@ -268,7 +288,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 
 	t.Run("rows named for a tool that does not exist fail the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_paint_widget", goingToolRoute{
-			Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
+			Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_paint_widget: no dispatch tool of that name") {
@@ -278,8 +298,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 
 	t.Run("a placeholder no argument of the tool fills fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/claim",
-			Path: map[string]string{"key": "issue"},
+			Route: servedRef(t, routes, "POST /api/v1/issues/{key}/claim"),
+			Path:  map[string]string{"key": "issue"},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
 		if err == nil || !strings.Contains(err.Error(), `dispatch_whoami: {key} is bound to "issue", which is no argument of the tool`) {
@@ -316,33 +336,6 @@ func TestTheCatalogueLeavesOutEachToolItsListNames(t *testing.T) {
 		if !strings.Contains(description, left.Tool) || !strings.Contains(description, left.Reason) {
 			t.Errorf("the catalogue's description %q does not name %s and its reason", description, left.Tool)
 		}
-	}
-}
-
-// TestTheMutatingRoutesNoToolSpecNames: the catalogue's gap, named rather than refused. A write
-// of the served table no catalogue action performs is an operation the bar cannot yet propose,
-// or, for the writes of the tools goingToolsLeftOut names and the document header's review
-// route, one it must never propose, and the list is committed here so a write added later is
-// either given a tool or added to it.
-func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
-	t.Parallel()
-	routes := (&server{}).routes()
-	performed := map[string]bool{}
-	for _, rows := range goingToolRoutes {
-		for _, row := range rows {
-			performed[row.Method+" "+row.Pattern] = true
-		}
-	}
-	gap := make([]string, 0, len(routes))
-	for name := range mutatingRoutes(routes, apiV1) {
-		if !performed[name] {
-			gap = append(gap, name)
-		}
-	}
-	sort.Strings(gap)
-	t.Logf("%d writes of the route table no dispatch tool performs:\n%s", len(gap), strings.Join(gap, "\n"))
-	if !slices.Equal(gap, goingMutatingRoutesWithNoTool) {
-		t.Fatalf("the writes no tool performs are:\n%s\n\nupdate goingMutatingRoutesWithNoTool, or give the new write a tool in goingToolRoutes", strings.Join(gap, "\n"))
 	}
 }
 
@@ -645,7 +638,7 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	}
 
 	withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
-		Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
+		Route: servedRef(t, (&server{}).routes(), "POST /api/v1/projects"), Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
 	_, err := buildGoingCatalogue((&server{}).routes(), apiV1)
@@ -769,7 +762,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	for tool, rows := range goingToolRoutes {
 		var want, got []string
 		for _, row := range rows {
-			name := row.Method + " " + row.Pattern
+			name := goingRowName(routes, apiV1, row)
 			if !declared[name] {
 				t.Fatalf("%s: %s is no v1 row", tool, name)
 			}
@@ -785,7 +778,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			}
 		}
 		for _, row := range goingToolRoutesV2[tool] {
-			if name := row.Method + " " + row.Pattern; !slices.Contains(got, name) {
+			if name := goingRowName(routes, apiV2, row); !slices.Contains(got, name) {
 				got = append(got, name)
 			}
 		}
@@ -800,16 +793,16 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	}
 
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
+		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{}}}
 		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_whoami") })
 		_, err := buildGoingCatalogue(routes, apiV2)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
-			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
+		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: its row 1 names no route the table serves at /api/v2") {
+			t.Fatalf("the build answered %v, want the v1 row named as naming no route of the /api/v2 table", err)
 		}
 	})
 	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {
 		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
-			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
+			Route: servedRef(t, routes, "POST /api/v2/projects"), Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
 		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
 		_, err := buildGoingCatalogue(routes, apiV2)

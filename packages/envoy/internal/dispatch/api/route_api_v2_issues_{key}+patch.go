@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+

@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1AgentsSessionIdArtifacts = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/agents/{session_id}/artifacts",
 	Auth:    authAny,

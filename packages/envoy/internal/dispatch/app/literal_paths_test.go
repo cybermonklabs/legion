@@ -16,7 +16,7 @@ import (
 // is served at, and a named constant hides it from a search of the tree.
 func TestEveryRoutePatternIsALiteral(t *testing.T) {
 	t.Parallel()
-	routeFiles, err := filepath.Glob(filepath.Join(apiDir, "route_*.go"))
+	routeFiles, err := filepath.Glob(filepath.Join(apiDir, "route_*+*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}

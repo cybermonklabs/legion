@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1CommentsId = declareRoute(routeDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/comments/{id}",
 	Auth:    authAny,

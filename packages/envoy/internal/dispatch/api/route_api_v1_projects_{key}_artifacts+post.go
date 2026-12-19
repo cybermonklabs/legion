@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1ProjectsKeyArtifacts = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/projects/{key}/artifacts",
 	Auth:    authAny,

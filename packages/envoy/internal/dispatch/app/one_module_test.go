@@ -122,7 +122,7 @@ func declaringModules(mounts []routing.RecordedMount, composed []app.ComposedRou
 // declareRoute or declareRow.
 func emptyRouteFiles(t *testing.T, dir string) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "route_*.go"))
+	files, err := filepath.Glob(filepath.Join(dir, "route_*+*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePatchCommentsId = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/comments/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Edit a comment's body: its author alone (403 " +

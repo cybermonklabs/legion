@@ -71,8 +71,8 @@ func newKeyedRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *
 }
 
 // newKeyedRigAt is a keyedRig mounted at pattern, so a route the layer treats as its own - an
-// upload's larger body limit - can be driven too. The route carries what a /api/v1 route at
-// pattern carries (v1Route), with no replay.
+// upload's larger body limit - can be driven too. The route carries what the declaration at
+// pattern states of the keyed layer but its replay (keyedRigRoute).
 func newKeyedRigAt(t *testing.T, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *keyedRig {
 	t.Helper()
 	return newKeyedRigWith(t, testServerOptions{}, pattern, answer)
@@ -85,11 +85,23 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+		v1Route(served, keyedRigRoute(pattern)),
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
 	)))
 	rig.handler = mux
 	return rig
+}
+
+// keyedRigRoute is a POST at pattern with the keyed layer's facts the route file declared there
+// states, its body bound, the post its key rereads, whether its answer holds a secret and whether
+// its owner's closed state refuses it, and none of its recovery point's hooks.
+func keyedRigRoute(pattern string) routeDecl {
+	route := routeDecl{Method: http.MethodPost, Pattern: pattern}
+	if declared, held := declaredRoute(http.MethodPost + " " + pattern); held {
+		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
+		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
+	}
+	return route
 }
 
 // send posts body to thing's writes as login under key.

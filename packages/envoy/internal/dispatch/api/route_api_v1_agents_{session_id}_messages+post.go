@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1AgentsSessionIdMessages = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/agents/{session_id}/messages",
 	Auth:        authAny,

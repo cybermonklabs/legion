@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostDeploys = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
 		Description: "Record a program's deployed build: repo is the " +

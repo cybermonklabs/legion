@@ -40,13 +40,13 @@ func (r Route) HandlerKey() HandlerKey { return r.route.handlerKey }
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version
 // they are served at and, with Deps.TestHooksEnabled, its test hooks.
-func Bindings(deps Deps) []Route { return moduleRoutes(deps, moduleAPI) }
+func Bindings(deps Deps) []Route { return registryRoutes(deps, moduleAPI) }
 
 // V1LegacyBindings is the routes module v1legacy serves: the frozen /api/v1 route files.
-func V1LegacyBindings(deps Deps) []Route { return moduleRoutes(deps, moduleV1Legacy) }
+func V1LegacyBindings(deps Deps) []Route { return registryRoutes(deps, moduleV1Legacy) }
 
-// moduleRoutes is the routes of module's registry in the table a server built with deps mounts.
-func moduleRoutes(deps Deps, module string) []Route {
+// registryRoutes is the routes of module's registry in the table a server built with deps mounts.
+func registryRoutes(deps Deps, module string) []Route {
 	served := &server{deps: deps}
 	defaults := served.registries().of(module).defaults
 	var routes []Route
