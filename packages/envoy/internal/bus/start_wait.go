@@ -376,7 +376,7 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 //     JSClusterNotAvailError instead once js.isLeaderless() is true, which it is only once the
 //     metadata group is older than lostQuorumInterval and the member holds no leader
 //     (jetstream_cluster.go:1481-1497); so the silence is a young metadata group, or a member
-//     that has not yet seen its leader go. That error is an answer and is not sent again. The
+//     that has not yet seen its leader go. That error, 10008, is sent again below. The
 //     STREAM.INFO handler sends its own 500 ms late (sendDelayedAPIErrResponse, errRespDelay at
 //     jetstream_api.go:1211), to let the leader answer first;
 //   - a STREAM.INFO of an existing bucket at a member that is not its stream's leader, while
@@ -396,15 +396,39 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // A send the connection's loss cut off is sent again once the client is connected again, waiting
 // at most RequestTimeout on the run's clock each time (awaitReconnect). A send refused while the
 // connection is already reconnecting still answers ErrReconnecting at once.
+//
+// A send the member answers with JSClusterNotAvailError (10008, "JetStream system temporarily
+// unavailable", noLeader) is sent again too, every bucketAppliedInterval, and is no send of the
+// count of those that drew no answer. The member answers so while the cluster's metadata group has
+// no leader (isLeaderless, above), which is a cluster between two leaders, not a refusal of the
+// request: a loaded machine whose members miss each other's heartbeats loses its metadata leader
+// and elects another within a few election timeouts, and a start that took the answer as final
+// ended its program over that election (the bus rows of stream_replicas_test.go, under load). The
+// request itself is what waits for the new leader: the leader answers it, and a member answers
+// 10008 again until there is one. A cluster that never elects one ends the wait at ctx, the start's
+// hang guard, and the error names that answer (unansweredUntil).
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
-	var lastErr error
+	var lastErr, leaderless error
 	for sends := 1; ; sends++ {
 		// No connection is waited for (Bounded's nil conn): a send nats.go refuses while it
 		// reconnects fails at once as ErrReconnecting (namedRequests), and that is an answer.
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
-			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
+			return last, unansweredUntil(sends-1, lastErr, leaderless, context.Cause(ctx))
+		}
+		if noLeader(err) {
+			if leaderless == nil {
+				logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
+					slog.String("request", request), slog.String("error", err.Error()),
+					slog.String("retry_in", bucketAppliedInterval.String()))
+			}
+			sends--
+			leaderless = err
+			if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+				return last, unansweredUntil(sends, lastErr, leaderless, ended)
+			}
+			continue
 		}
 		if !unanswered(err) {
 			return answer, err
@@ -414,9 +438,16 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 			slog.String("request", request), slog.Int("sent", sends), slog.String("error", err.Error()))
 		awaitReconnect(ctx, readLimitOf(ctx).clock, err)
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
-			return last, unansweredUntil(sends, lastErr, ended)
+			return last, unansweredUntil(sends, lastErr, leaderless, ended)
 		}
 	}
+}
+
+// noLeader reports whether err is a member's answer that the cluster's JetStream has no leader:
+// nats-server's JSClusterNotAvailError, code 10008 (nats.JSErrCodeJetStreamNotAvailable).
+func noLeader(err error) bool {
+	var refusal *nats.APIError
+	return errors.As(err, &refusal) && refusal.ErrorCode == nats.JSErrCodeJetStreamNotAvailable
 }
 
 // awaitReconnect waits at most RequestTimeout, and no longer than ctx, for the client a lost
@@ -433,9 +464,15 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 // unansweredUntil is sentAgain's error once ended, its context's cause, stopped it: the sends it
 // made with no answer and the last of those sends' errors, nats.ErrTimeout,
 // context.DeadlineExceeded or ErrRequestLostWithConnection, which unanswered() still reads through
-// it, beside ended. The caller names the request (namedRequest), as it names the server's answers.
-func unansweredUntil(sends int, last, ended error) error {
-	if last == nil {
+// it, and the last answer that JetStream had no leader (leaderless, noLeader), each when there was
+// one, beside ended. The caller names the request (namedRequest), as it names the server's answers.
+func unansweredUntil(sends int, last, leaderless, ended error) error {
+	switch {
+	case leaderless != nil && last == nil:
+		return fmt.Errorf("JetStream had no leader when the wait ended: %w: %w", leaderless, ended)
+	case leaderless != nil:
+		return fmt.Errorf("%d sends drew no answer and JetStream had no leader when the wait ended: %w: %w: %w", sends, last, leaderless, ended)
+	case last == nil:
 		return fmt.Errorf("no send answered when the wait ended: %w", ended)
 	}
 	return fmt.Errorf("%d sends drew no answer when the wait ended: %w: %w", sends, last, ended)
