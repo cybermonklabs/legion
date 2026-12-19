@@ -1,0 +1,519 @@
+{
+  "repo": "acme/spike",
+  "members": 8,
+  "ruleset": {
+    "id": 12331919,
+    "enforcement": "active",
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "required_linear_history",
+        "parameters": {}
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "allowed_merge_methods": ["squash"]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "pr-title",
+              "integration_id": 15368
+            },
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "current_user_can_bypass": "never",
+  "main_rules": [
+    {
+      "type": "required_linear_history",
+      "ruleset_id": 12331919,
+      "parameters": {}
+    },
+    {
+      "type": "pull_request",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "allowed_merge_methods": ["squash"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "pr-title",
+            "integration_id": 15368
+          },
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ]
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "path": ".github/workflows/merge-bot-check-staging.yaml",
+      "ref": "main",
+      "sha": "a8b1f8d1c622856db33c290466ddc07989104653",
+      "text": "# merge-bot-check github-groups keeps this file on main with exactly this text.\n# A push of a staging ref starts it, and its ci-ok job is the staging's own test.\n# A merge group would start it too, so a merge_group run shows that GitHub built one.\nname: merge-bot-check staging\non:\n  push:\n    branches: [\"automation/merge-bot/**\"]\n  merge_group:\npermissions:\n  contents: read\njobs:\n  ci-ok:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"staging $GITHUB_SHA passed\"\n"
+    },
+    {
+      "path": ".github/workflows/merge-bot-check-foreign.yaml",
+      "ref": "main",
+      "sha": "c9e0e50cb0bf8748311960d031cfdff3a8cb2324",
+      "text": "# merge-bot-check github-groups keeps this file on main with exactly this text.\n# Fault other-app-success: it posts merge-bot from GitHub Actions, not from App 5341240, on a\n# pull request that changes merge-bot-check/foreign/, and GitHub must refuse to merge that head.\nname: merge-bot-check foreign merge-bot\non:\n  pull_request:\n    paths: [\"merge-bot-check/foreign/**\"]\npermissions:\n  contents: read\njobs:\n  merge-bot:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"merge-bot from GitHub Actions, not from App 5341240\"\n"
+    }
+  ],
+  "group": {
+    "base": "91250749ff287fe9169da7f1b3d4e2148f07cd48",
+    "pulls": [
+      {
+        "number": 1,
+        "head": "474dfae907da771da900c25df2842510309ad079",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:01Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "6c331e62152655bd2d7fa6543b283c9a0f0a0e29",
+        "checks": [
+          {
+            "id": 112,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "474dfae907da771da900c25df2842510309ad079",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9001,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "474dfae907da771da900c25df2842510309ad079",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "head": "96a59d75f622cb63341792847630b36aace7dd1a",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:01Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "35603dc30e455fce9e8079937201cb5def692514",
+        "checks": [
+          {
+            "id": 114,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "96a59d75f622cb63341792847630b36aace7dd1a",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9002,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "96a59d75f622cb63341792847630b36aace7dd1a",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 3,
+        "head": "f81163755b92e160c0521e130d409af3d25f5983",
+        "state": "open",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "test-merge-3",
+        "checks": [
+          {
+            "id": 9003,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "f81163755b92e160c0521e130d409af3d25f5983",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 4,
+        "head": "837d9f0aa941eb30df92bc8a1ae64fdc4dc07d73",
+        "state": "open",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "test-merge-4",
+        "checks": [
+          {
+            "id": 9004,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "837d9f0aa941eb30df92bc8a1ae64fdc4dc07d73",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 5,
+        "head": "607af437e1142689454f0cfa9588a090d7ff8cdc",
+        "state": "open",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "test-merge-5",
+        "checks": [
+          {
+            "id": 9005,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "607af437e1142689454f0cfa9588a090d7ff8cdc",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 6,
+        "head": "20fad5a00eebe3f510884ce9591834fe4267f9cf",
+        "state": "open",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "test-merge-6",
+        "checks": [
+          {
+            "id": 9006,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "20fad5a00eebe3f510884ce9591834fe4267f9cf",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 7,
+        "head": "9aaa2dd2ec14e501390fa43614e31eceb8f0afea",
+        "state": "open",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "test-merge-7",
+        "checks": [
+          {
+            "id": 9007,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "9aaa2dd2ec14e501390fa43614e31eceb8f0afea",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 8,
+        "head": "ecc6a8e6fc5de23c61dd2de32fc14fba8ef65950",
+        "state": "open",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "test-merge-8",
+        "checks": [
+          {
+            "id": 9008,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:01Z",
+            "head_sha": "ecc6a8e6fc5de23c61dd2de32fc14fba8ef65950",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      }
+    ],
+    "staging": {
+      "ref": "automation/merge-bot/github-groups-89177ae0971110e8/1",
+      "sha": "c93423acae7510bd9c1ed235e971f846adc26105",
+      "tree": "0e667bc55f1c48f01d5172b86372576e63ea16c5",
+      "parents": ["91250749ff287fe9169da7f1b3d4e2148f07cd48"],
+      "members": [
+        {
+          "number": 1,
+          "head": "474dfae907da771da900c25df2842510309ad079"
+        },
+        {
+          "number": 2,
+          "head": "96a59d75f622cb63341792847630b36aace7dd1a"
+        },
+        {
+          "number": 3,
+          "head": "f81163755b92e160c0521e130d409af3d25f5983"
+        },
+        {
+          "number": 4,
+          "head": "837d9f0aa941eb30df92bc8a1ae64fdc4dc07d73"
+        },
+        {
+          "number": 5,
+          "head": "607af437e1142689454f0cfa9588a090d7ff8cdc"
+        },
+        {
+          "number": 6,
+          "head": "20fad5a00eebe3f510884ce9591834fe4267f9cf"
+        },
+        {
+          "number": 7,
+          "head": "9aaa2dd2ec14e501390fa43614e31eceb8f0afea"
+        },
+        {
+          "number": 8,
+          "head": "ecc6a8e6fc5de23c61dd2de32fc14fba8ef65950"
+        }
+      ]
+    },
+    "runs": [
+      {
+        "id": 7000,
+        "event": "push",
+        "head_branch": "automation/merge-bot/github-groups-89177ae0971110e8/1",
+        "head_sha": "c93423acae7510bd9c1ed235e971f846adc26105",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "path": ".github/workflows/merge-bot-check-staging.yaml",
+        "display_title": "",
+        "created_at": "2026-12-18T08:38:01.464550642Z",
+        "updated_at": "2026-12-18T08:38:01.464550972Z",
+        "head_repository": {
+          "full_name": "acme/spike"
+        }
+      }
+    ],
+    "jobs": [
+      {
+        "id": 8000,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "success",
+        "check_run_url": "https://api.github.com/repos/acme/spike/check-runs/8000"
+      }
+    ],
+    "checks": [
+      {
+        "id": 8000,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-18T08:38:01Z",
+        "head_sha": "c93423acae7510bd9c1ed235e971f846adc26105",
+        "app": {
+          "id": 15368,
+          "slug": "github-actions"
+        }
+      }
+    ],
+    "post_at": "2026-12-18T08:38:01.47071797Z",
+    "post": {
+      "id": 111,
+      "name": "merge-bot",
+      "status": "completed",
+      "conclusion": "success",
+      "completed_at": "2026-12-18T08:38:01Z",
+      "head_sha": "c93423acae7510bd9c1ed235e971f846adc26105",
+      "app": {
+        "id": 5341240,
+        "slug": "legion-implementer"
+      }
+    },
+    "steps": [
+      {
+        "number": 1,
+        "head": "474dfae907da771da900c25df2842510309ad079",
+        "read": "91250749ff287fe9169da7f1b3d4e2148f07cd48",
+        "read_at": "2026-12-18T08:38:01.470843145Z",
+        "post_at": "2026-12-18T08:38:01.470843698Z",
+        "post": {
+          "id": 112,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:01Z",
+          "head_sha": "474dfae907da771da900c25df2842510309ad079",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:01.470909999Z",
+          "merge_method": "squash",
+          "sha": "474dfae907da771da900c25df2842510309ad079",
+          "status": 200,
+          "merged": true,
+          "commit": "6c331e62152655bd2d7fa6543b283c9a0f0a0e29",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 2,
+        "head": "96a59d75f622cb63341792847630b36aace7dd1a",
+        "read": "6c331e62152655bd2d7fa6543b283c9a0f0a0e29",
+        "read_at": "2026-12-18T08:38:01.471030757Z",
+        "post_at": "2026-12-18T08:38:01.471030867Z",
+        "post": {
+          "id": 114,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:01Z",
+          "head_sha": "96a59d75f622cb63341792847630b36aace7dd1a",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:01.471094565Z",
+          "merge_method": "squash",
+          "sha": "96a59d75f622cb63341792847630b36aace7dd1a",
+          "status": 200,
+          "merged": true,
+          "commit": "35603dc30e455fce9e8079937201cb5def692514",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 3,
+        "head": "f81163755b92e160c0521e130d409af3d25f5983",
+        "read": "a8a2390b1b176e1878839885a05749adf25bcc81",
+        "read_at": "2026-12-18T08:38:01.47120812Z",
+        "post_at": "0001-01-01T00:00:00Z",
+        "post": null,
+        "merge": {
+          "at": "0001-01-01T00:00:00Z",
+          "merge_method": "",
+          "sha": "",
+          "status": 0,
+          "merged": false,
+          "commit": "",
+          "message": ""
+        }
+      }
+    ],
+    "stop": "#3: main is a8a2390b1b176e1878839885a05749adf25bcc81, not 35603dc30e455fce9e8079937201cb5def692514",
+    "stops": null,
+    "main": "a8a2390b1b176e1878839885a05749adf25bcc81",
+    "main_tree": "5610bedabf0a3587d7095a42a9ffdc2897f0b3c9",
+    "history": [
+      {
+        "sha": "a8a2390b1b176e1878839885a05749adf25bcc81",
+        "tree": "5610bedabf0a3587d7095a42a9ffdc2897f0b3c9",
+        "parents": ["35603dc30e455fce9e8079937201cb5def692514"]
+      },
+      {
+        "sha": "35603dc30e455fce9e8079937201cb5def692514",
+        "tree": "e55408be3d26c91adb8287ebadc53637f74e62c6",
+        "parents": ["6c331e62152655bd2d7fa6543b283c9a0f0a0e29"]
+      },
+      {
+        "sha": "6c331e62152655bd2d7fa6543b283c9a0f0a0e29",
+        "tree": "7d4f5ca0e5666e13b55e2f8fce73a28a82e64e71",
+        "parents": ["91250749ff287fe9169da7f1b3d4e2148f07cd48"]
+      }
+    ]
+  },
+  "start": "2026-12-18T08:38:01Z",
+  "workflow_runs": [
+    {
+      "id": 7000,
+      "event": "push",
+      "head_branch": "automation/merge-bot/github-groups-89177ae0971110e8/1",
+      "head_sha": "c93423acae7510bd9c1ed235e971f846adc26105",
+      "run_attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "path": ".github/workflows/merge-bot-check-staging.yaml",
+      "display_title": "",
+      "created_at": "2026-12-18T08:38:01.464550642Z",
+      "updated_at": "2026-12-18T08:38:01.464550972Z",
+      "head_repository": {
+        "full_name": "acme/spike"
+      }
+    }
+  ],
+  "queue_events": {
+    "1": [],
+    "2": [],
+    "3": [],
+    "4": [],
+    "5": [],
+    "6": [],
+    "7": [],
+    "8": []
+  }
+}
