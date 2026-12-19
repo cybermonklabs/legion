@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -19,6 +19,7 @@ import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { answeredAsk } from "../../inbox/ask-card-fixture";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildDispatchReference } from "../../refs/routes";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
@@ -58,6 +59,13 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const stub of stubs) stub.mockRestore();
+});
+
+// The view's rows draw their words and their parents' lines through the shared engine, which
+// loads lazily: a load a row's mount starts can land after that row's body, outside `act`, so the
+// file loads the engine before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
 });
 
 /** The line the body draws once the reads that say which entries there are have answered. */
