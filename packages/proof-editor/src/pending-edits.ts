@@ -866,11 +866,14 @@ function memoryDocumentRows(artifactId: string): PendingRow[] {
   );
 }
 
-/** `stored`, the rows IndexedDB holds, each marked parked where this tab keeps its edit in memory
- *  as a row that parks, since no admission of this tab sends it, then each of `inMemory` whose
- *  edit no stored row holds, of those the rows that show to `login`: the person sees each edit
- *  once, as the stored row. A copy marks its stored row parked whatever login the copy names,
- *  since the admission of this tab sets that row aside for any login (`parkedInMemory`). */
+/** The rows of `stored`, the rows IndexedDB holds of every login, and of `inMemory`, the rows this
+ *  tab keeps in memory, merged, each edit once, and then of those merged rows the ones that show
+ *  to `login`. A stored row whose edit this tab keeps in memory as a row that parks is marked
+ *  parked, since no admission of this tab sends it, and stands for that edit: the person sees each
+ *  edit once, as the stored row, and a row of memory stands for an edit no stored row holds. A copy
+ *  marks its stored row parked whatever login the copy names, since the admission of this tab sets
+ *  that row aside for any login (`parkedInMemory`), and the merged row then shows to the login the
+ *  stored row names. */
 function withMemoryRows(
   stored: readonly PendingRow[],
   inMemory: readonly PendingRow[],
