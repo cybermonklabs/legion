@@ -1312,17 +1312,24 @@ interface Outcome {
 const STOP_MS = 35_000;
 
 /** Keeps of a failed row's context what Playwright keeps of a failed test's context
- *  (playwright.config.ts's `screenshot` and `trace`): a screenshot of each of its pages, and the
- *  trace Playwright has recorded of it since it opened, written to `path`. Playwright records that
- *  trace for the test whose hook this is, so the chunk is stopped here and another started, which
- *  Playwright's own stop at the context's close takes. What could not be kept is noted instead. */
-async function keepFailure(context: BrowserContext, path: string, attach: Attach["attach"]) {
-  for (const page of context.pages()) {
-    await page.screenshot({ timeout: 5_000 }).then(
-      (body) => attach("screenshot", { body, contentType: "image/png" }),
+ *  (playwright.config.ts's `screenshot` and `trace`), each written to the file `file` names: a
+ *  screenshot of each of its pages, and the trace Playwright has recorded of it since it opened.
+ *  Playwright records that trace for the test whose hook this is, so the chunk is stopped here and
+ *  another started, which Playwright's own stop at the context's close takes. What could not be
+ *  kept is noted instead. */
+async function keepFailure(
+  context: BrowserContext,
+  file: (name: string) => string,
+  attach: Attach["attach"]
+): Promise<void> {
+  for (const [index, page] of context.pages().entries()) {
+    const path = file(`page-${index}.png`);
+    await page.screenshot({ path, timeout: 5_000 }).then(
+      () => attach("screenshot", { contentType: "image/png", path }),
       (error: unknown) => attach("screenshot not kept", { body: String(error) })
     );
   }
+  const path = file("trace.zip");
   const unrecorded = await context.tracing.stopChunk({ path }).then(
     () => undefined,
     (error: unknown) => error
@@ -1342,7 +1349,7 @@ async function keepFailure(context: BrowserContext, path: string, attach: Attach
  * are kept (`keepFailure`) and closed at once. Once the row's time is spent, each of its flows
  * still running is stopped the same way, its waits for a window cut short, and has `STOP_MS` to
  * settle. The other flows' contexts close once every flow has settled, kept first if the row
- * failed. `label` names the row's trace files under the hook's output directory.
+ * failed. `label` names the row's kept files under the hook's output directory.
  */
 async function runRow(
   { browser, testInfo }: { browser: Browser; testInfo: TestInfo },
@@ -1372,8 +1379,8 @@ async function runRow(
   const close = async (context: BrowserContext) => {
     if (!open.delete(context)) return;
     if (failed) {
-      const path = testInfo.outputPath(`${label}-${contexts.indexOf(context)}.trace.zip`);
-      await keepFailure(context, path, kept.attach);
+      const at = `${label}-${contexts.indexOf(context)}`;
+      await keepFailure(context, (name) => testInfo.outputPath(`${at}-${name}`), kept.attach);
     }
     await context.close();
   };
