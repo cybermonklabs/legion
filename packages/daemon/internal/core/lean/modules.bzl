@@ -1196,6 +1196,9 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Faults.UntimedReviewEarlier": [
+        "Cores.Workflow.Witnesses.UntimedReview",
+    ],
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
@@ -1552,6 +1555,10 @@ MODULES = {
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
+    "Cores.Workflow.Witnesses.UntimedReview": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -1716,6 +1723,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StartPassOnce",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.Faults.StepLeavesMerge",
+            "Cores.Workflow.Faults.UntimedReviewEarlier",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergeKept",
@@ -1742,6 +1750,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.LinkedOldHead",
             "Cores.Workflow.Witnesses.Round",
+            "Cores.Workflow.Witnesses.UntimedReview",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

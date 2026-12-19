@@ -981,13 +981,15 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if rv.state != DecisionApproved && rv.state != DecisionChangesRequested then return st
   let pr := if own then st.s.pullRequest else st.s.linked.getD li default
   -- A review of an earlier run decides nothing; one the review App posts while the step waits for its agent is
-  -- consumed (R27, "A review of an earlier run").
+  -- consumed (R27, "A review of an earlier run"). A person's review with no submission time (`submitted` 0, which the
+  -- decoder makes on purpose) has no time to read against the run's start, and counts as of this run, as the engine's
+  -- `earlierRound` counts it (`review.SubmittedAt.IsZero()` answers not earlier).
   let consume := fun (st : Stepping) =>
     if own then { st with s.pullRequest := seenBy st.s.pullRequest rv }
     else { st with s.linked := st.s.linked.set li (seenBy pr rv) }
   if rv.byApp && t.wait == WaitAgent then return consume st
   if rv.byApp && rv.entry != 0 && ran && rv.entry != entry.entry then return st
-  if !rv.byApp && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
+  if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
   let st := consume st
   -- Who decides: the review Legion posted for the step's agent at the head its record holds, or a person with write

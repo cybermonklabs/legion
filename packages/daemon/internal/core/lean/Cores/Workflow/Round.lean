@@ -47,7 +47,10 @@ def commentOf (e : Event) : Event :=
 nothing. For Legion's own review, the run is the entry that its submission names. For a person's review, it is the time
 of the review against the start of the run, with 10 seconds for the two clocks." `e` is a deciding review of the review
 step of the task it names, for an entry other than the entry of the step's run (Legion's own, not consumed while the
-step waits for its agent), or submitted more than ten seconds before that run's entry was raised (a person's). -/
+step waits for its agent), or submitted more than ten seconds before that run's entry was raised (a person's, with a
+submission time). A person's review with no submission time (`submitted` 0) has no time to read against the run's
+start and is of this run, as the engine's `earlierRound` counts it (`review.SubmittedAt.IsZero()` answers not
+earlier). -/
 def EarlierRunReview (s : State) (e : Event) : Prop :=
   e.kind = EventPullRequest ∧ e.pullRequest.cause = CauseReview ∧
   (e.pullRequest.review.state = DecisionApproved ∨ e.pullRequest.review.state = DecisionChangesRequested) ∧
@@ -55,7 +58,7 @@ def EarlierRunReview (s : State) (e : Event) : Prop :=
   let run := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
   (e.pullRequest.review.byApp = true ∧ t.wait ≠ WaitAgent ∧ e.pullRequest.review.entry ≠ 0 ∧ run.2 = true ∧
       e.pullRequest.review.entry ≠ run.1.entry ∨
-    e.pullRequest.review.byApp = false ∧ run.1.raisedAt ≠ 0 ∧
+    e.pullRequest.review.byApp = false ∧ e.pullRequest.review.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧
       e.pullRequest.review.submitted + answerSkew < run.1.raisedAt)
 
 /-- G1 over a step function: a review of an earlier run does what a comment does, over the whole step. -/
@@ -65,7 +68,7 @@ def StepEarlierRunDecidesNothing (stepFn : State → Event → State × List Eff
 /-- A review of the run `run` (`ran` whether one stands) of the review step of `t` is of an earlier run. -/
 def Earlier (t : Task) (run : Run × Bool) (rv : Review) : Prop :=
   rv.byApp = true ∧ t.wait ≠ WaitAgent ∧ rv.entry ≠ 0 ∧ run.2 = true ∧ rv.entry ≠ run.1.entry ∨
-    rv.byApp = false ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt
+    rv.byApp = false ∧ rv.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt
 
 theorem reviewOn_comment (st : Stepping) (ti : Nat) (rv : Review) :
     reviewOn st ti { rv with state := "commented" } = st := by
@@ -88,14 +91,14 @@ theorem reviewOn_earlier (st : Stepping) (ti : Nat) (rv : Review)
   unfold reviewOn
   simp only [Id.run]
   rw [ht]
-  rcases hE with ⟨hb, hw, he0, hran, hne⟩ | ⟨hb, hra, hlt⟩
+  rcases hE with ⟨hb, hw, he0, hran, hne⟩ | ⟨hb, hsub, hra, hlt⟩
   · have h1 : (rv.byApp && t.wait == WaitAgent) = false := by simp [hb, hw]
     have h2 : (rv.byApp && rv.entry != 0 && ran && rv.entry != run.entry) = true := by
       simp [hb, he0, hran, hne]
     simp only [hd, hs', hr, h1, h2, Bool.false_eq_true, ↓reduceIte, ite_self]
     rfl
-  · have h3 : (run.raisedAt != 0 && decide (rv.submitted + answerSkew < run.raisedAt)) = true := by
-      simp [hra, hlt]
+  · have h3 : (rv.submitted != 0 && run.raisedAt != 0 && decide (rv.submitted + answerSkew < run.raisedAt)) = true := by
+      simp [hsub, hra, hlt]
     simp only [hd, hs', hr, hb, h3, Bool.false_and, Bool.not_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte,
       ite_self]
     rfl

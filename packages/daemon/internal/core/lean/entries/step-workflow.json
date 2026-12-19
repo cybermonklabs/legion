@@ -75,6 +75,8 @@
       "Cores.Workflow.Witnesses.Round",
       "Cores.Workflow.Witnesses.LinkedOldHead",
       "Cores.Workflow.Faults.RoundEarlierRun",
+      "Cores.Workflow.Witnesses.UntimedReview",
+      "Cores.Workflow.Faults.UntimedReviewEarlier",
       "Cores.Workflow.Faults.RoundMergeUnapproved",
       "Cores.Workflow.Faults.RoundToldTwice",
       "Cores.Workflow.Faults.RoundEndedWaits",
@@ -6387,6 +6389,26 @@
       "test": "TestLean_Faults_RoundEarlierRun_control_here"
     },
     {
+      "name": "Workflow.Witnesses.UntimedReview.untimed_person_decides",
+      "module": "Cores.Workflow.Witnesses.UntimedReview",
+      "test": "TestLean_Witnesses_UntimedReview_untimed_person_decides"
+    },
+    {
+      "name": "Workflow.Witnesses.UntimedReview.timed_before_start_decides_nothing",
+      "module": "Cores.Workflow.Witnesses.UntimedReview",
+      "test": "TestLean_Witnesses_UntimedReview_timed_before_start_decides_nothing"
+    },
+    {
+      "name": "Workflow.Faults.UntimedReviewEarlier.fires",
+      "module": "Cores.Workflow.Faults.UntimedReviewEarlier",
+      "test": "TestLean_Faults_UntimedReviewEarlier_fires"
+    },
+    {
+      "name": "Workflow.Faults.UntimedReviewEarlier.control",
+      "module": "Cores.Workflow.Faults.UntimedReviewEarlier",
+      "test": "TestLean_Faults_UntimedReviewEarlier_control"
+    },
+    {
       "name": "Workflow.Faults.RoundMergeUnapproved.fires_merge",
       "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
       "test": "TestLean_Faults_RoundMergeUnapproved_fires_merge"
@@ -9876,6 +9898,16 @@
       "test": "TestLean_Faults_RoundEarlierRun_refutes",
       "valid": "Workflow.Faults.RoundEarlierRun.control",
       "valid_test": "TestLean_Faults_RoundEarlierRun_control"
+    },
+    {
+      "id": "untimed-review-earlier",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UntimedReviewEarlier",
+      "refutes": "Workflow.Witnesses.UntimedReview.UntimedPersonDecides",
+      "witness": "Workflow.Faults.UntimedReviewEarlier.refutes",
+      "test": "TestLean_Faults_UntimedReviewEarlier_refutes",
+      "valid": "Workflow.Faults.UntimedReviewEarlier.copy_decides",
+      "valid_test": "TestLean_Faults_UntimedReviewEarlier_copy_decides"
     },
     {
       "id": "round-merge-told-on-no",
