@@ -142,7 +142,12 @@ func requiredKeysClause(kind OutboxKind) builtSQL {
 }
 
 // requiredKeysPath is a jsonpath condition for each scope of kind's requiredKeys: the scope's keys
-// are present wherever its discriminator holds its value as a JSON string.
+// hold a value other than JSON null wherever its discriminator holds its value as a JSON string.
+// encoding/json leaves a field a JSON null names as it leaves one the payload omits, and gives a
+// plain string, number or boolean field the same value for its zero ("", 0, false) as for its
+// absence, so the decoder refuses all of them, and requiredKeyPath refuses them too. A key the
+// decode reads through an UnmarshalJSON of its own (keyDecodedOnItsOwn), which tells a JSON null
+// or an empty value from an absent key, need only be present.
 func requiredKeysPath(kind OutboxKind) []string {
 	var scopes []requiredKeyScope
 	for scope := range requiredKeys {
@@ -153,11 +158,12 @@ func requiredKeysPath(kind OutboxKind) []string {
 	slices.SortFunc(scopes, func(a, b requiredKeyScope) int {
 		return strings.Compare(a.Discriminator+"\x00"+a.Value, b.Discriminator+"\x00"+b.Value)
 	})
+	fields := fieldsOf(payloadTypeOf(kind))
 	var conditions []string
 	for _, scope := range scopes {
 		var keys []string
 		for _, key := range requiredKeys[scope] {
-			keys = append(keys, "exists($."+jsonPathString(key)+")")
+			keys = append(keys, requiredKeyPath(kind, key, fields.byName[key], fields.quoted[key]))
 		}
 		condition := "(" + strings.Join(keys, " && ") + ")"
 		if scope.Discriminator != "" {
@@ -167,6 +173,60 @@ func requiredKeysPath(kind OutboxKind) []string {
 		conditions = append(conditions, condition)
 	}
 	return conditions
+}
+
+// requiredKeyPath is the condition that the payload holds key, whose field is of Go type field
+// (nil for a key the payload type does not declare), quoted where it carries the `string` option:
+// present for a key the decode reads on its own, else neither JSON null nor, for a plain string,
+// number or boolean field, its zero value.
+func requiredKeyPath(kind OutboxKind, key string, field reflect.Type, quoted bool) string {
+	at := "$." + jsonPathString(key)
+	if slices.Contains(keyDecodedOnItsOwn[kind], key) {
+		return "exists(" + at + ")"
+	}
+	condition := at + `.type() != "null"`
+	if field == nil || quoted {
+		return condition
+	}
+	if typ, zero := zeroLiteral(field); zero != "" {
+		condition += ` && !(` + at + `.type() == "` + typ + `" && ` + at + " == " + zero + ")"
+	}
+	return condition
+}
+
+// zeroLiteral is the JSON type and the jsonpath literal of the zero value of a plain string,
+// number or boolean Go type, and "" for any other: a pointer, or a type that decodes on its own.
+func zeroLiteral(t reflect.Type) (string, string) {
+	if t.Kind() == reflect.Pointer || jsonType(t) == "" || reflect.PointerTo(t).Implements(textUnmarshaler) {
+		return "", ""
+	}
+	switch jsonType(t) {
+	case "string":
+		return "string", `""`
+	case "number":
+		return "number", "0"
+	case "boolean":
+		return "boolean", "false"
+	}
+	return "", ""
+}
+
+// payloadTypeOf is the Go type a row of kind decodes into. The probe decodes only the JSON shape,
+// not its semantic validation, and holds each key the shape decode itself requires: a
+// dispatch_message's body and a wait_due's id; every other kind ignores the key it does not
+// declare.
+func payloadTypeOf(kind OutboxKind) reflect.Type {
+	payload, _, unreadable := decodeOutboxJSON(OutboxRow{Kind: kind, Payload: []byte(`{"body":"","id":"probe"}`)})
+	if unreadable != nil {
+		panic(fmt.Sprintf("cannot derive outbox payload type for %s: %s", kind, unreadable))
+	}
+	return reflect.TypeOf(payload)
+}
+
+// keyDecodedOnItsOwn is each required key the decode of its kind reads through an UnmarshalJSON of
+// its own (decodeOutboxJSON): what that method takes is the decode's to judge.
+var keyDecodedOnItsOwn = map[OutboxKind][]string{
+	OutboxKindDispatchMessage: {"body"},
 }
 
 // jsonPathString is value as a jsonpath string literal.
@@ -230,10 +290,11 @@ func readableFieldTypes(t reflect.Type) map[string]string {
 // null, whose crit key, where it holds one, is an array of strings.
 const readableShape = `($.type() == "object" || $.type() == "null") && (!exists($.crit) || ($.crit.type() == "array" && !exists($.crit[*].type() ? (@ != "string"))))`
 
-// readableRows is the predicate of readable rows: a row meets readableShape and is of a kind this
-// build runs, whose readablePath it matches; a row of any other kind is not readable. Each kind's
-// arm is one jsonpath constant, so a plan of a statement that carries the predicate holds one node
-// per kind, where the same conditions written as SQL expressions made each such plan megabytes.
+// readableRows is the predicate of readable rows: a row stored on no lane or on one this build runs
+// (readableLanes), that meets readableShape and is of a kind this build runs, whose readablePath it
+// matches; a row of any other kind is not readable. Each kind's arm is one jsonpath constant, so a
+// plan of a statement that carries the predicate holds one node per kind, where the same
+// conditions written as SQL expressions made each such plan megabytes.
 func readableRows() builtSQL {
 	var arms []string
 	for _, lane := range OutboxLanes() {
@@ -241,52 +302,108 @@ func readableRows() builtSQL {
 			arms = append(arms, "when "+sqlText(string(kind))+" then outbox.payload @@ "+sqlText(readablePath(kind))+"::jsonpath")
 		}
 	}
-	return builtSQL("(outbox.payload @@ " + sqlText(readableShape) + "::jsonpath and case outbox.kind " + strings.Join(arms, " ") + " else false end)")
+	return builtSQL("(" + readableLanes() + " and outbox.payload @@ " + sqlText(readableShape) + "::jsonpath and case outbox.kind " + strings.Join(arms, " ") + " else false end)")
+}
+
+// readableLanes is the condition that a row's stored lane, where its writer stored one, is a lane
+// this build runs (OutboxLanes): a row a newer build stored on a lane this one does not run is in
+// an order only that build knows. It is one array constant, as each kind's arm is one jsonpath.
+func readableLanes() string {
+	lanes := stringValues(OutboxLanes())
+	for _, lane := range lanes {
+		if lane == "" || strings.Trim(lane, "abcdefghijklmnopqrstuvwxyz_") != "" {
+			panic(fmt.Sprintf("outbox predicate: lane %q is not a word an array constant holds unquoted", lane))
+		}
+	}
+	return "(outbox.lane is null or outbox.lane = any(" + sqlText("{"+strings.Join(lanes, ",")+"}") + "::text[]))"
 }
 
 // readablePath is the jsonpath condition a payload of kind, which meets readableShape, meets where
 // the decoder can read it, as far as SQL can tell: its crit names are ones the kind declares, it
-// holds each key the decoder requires (requiredKeysPath), each of its keys holds the JSON type its
-// field decodes or null, and each of its enumerated values is one the build declares. A JSON null
-// payload holds no key, so a kind that requires one refuses it, as the decoder does.
+// holds each key the decoder requires (requiredKeysPath), each of its keys at every depth holds the
+// JSON type its field decodes or null (objectTypesPaths), and each of its enumerated values is one
+// the build declares. A JSON null payload holds no key, so a kind that requires one refuses it, as
+// the decoder does.
 //
 // The path is in lax mode, where an array is unwrapped when an accessor or a filter reads it, but
 // not by type(): so each type test reads type() and filters the type's name, never the value. A
 // set of names is one regular expression (oneOf) rather than a comparison per name, which keeps
 // the path, and so each plan of it, small.
 func readablePath(kind OutboxKind) string {
-	// Decode only the JSON shape, not its semantic validation, to obtain this kind's type. The
-	// probe holds each key the shape decode itself requires: a dispatch_message's body and a
-	// wait_due's id; every other kind ignores the key it does not declare.
-	payload, _, unreadable := decodeOutboxJSON(OutboxRow{Kind: kind, Payload: []byte(`{"body":"","id":"probe"}`)})
-	if unreadable != nil {
-		panic(fmt.Sprintf("cannot derive outbox payload type for %s: %s", kind, unreadable))
-	}
 	conditions := []string{critNamesPath(kind)}
 	conditions = append(conditions, requiredKeysPath(kind)...)
-	if typed := fieldTypesPath(readableFieldTypes(reflect.TypeOf(payload))); typed != "" {
-		conditions = append(conditions, typed)
-	}
+	conditions = append(conditions, objectTypesPaths(payloadTypeOf(kind), "$", 0)...)
 	conditions = append(conditions, enumeratedPaths(kind)...)
 	return strings.Join(conditions, " && ")
 }
 
-// fieldTypesPath is the condition that each key of types holds a value of its JSON type or null,
-// or "" where types is empty. keyvalue() reads only an object, so a JSON null payload, which holds
-// no key, meets it before keyvalue() is read.
-func fieldTypesPath(types map[string]string) string {
-	if len(types) == 0 {
-		return ""
+// typedDepth bounds how deep the types of nested keys are read, which no payload type reaches.
+const typedDepth = 8
+
+// objectTypesPaths is the condition that each object path names, which encoding/json decodes into
+// the struct type t, holds at each key a value of the JSON type its field decodes (readableFieldTypes)
+// or null, with the same condition for each struct, slice, array and map value beneath it
+// (valueTypesPaths): encoding/json refuses a value of any other type at any depth. A field it reads
+// through an UnmarshalJSON of its own, or into an interface, is the decode's to judge, and nothing
+// beneath it is typed. keyvalue() reads only an object, so a JSON null there, which holds no key,
+// meets the condition before keyvalue() is read.
+func objectTypesPaths(t reflect.Type, path string, depth int) []string {
+	if depth > typedDepth {
+		return nil
 	}
+	types := readableFieldTypes(t)
+	fields := fieldsOf(t)
 	namesOf := map[string][]string{}
-	for name, typ := range types {
+	var nested []string
+	for _, name := range slices.Sorted(maps.Keys(types)) {
+		typ := types[name]
 		namesOf[typ] = append(namesOf[typ], name)
+		if !fields.quoted[name] {
+			nested = append(nested, valueTypesPaths(fields.byName[name], path+"."+jsonPathString(name), depth+1)...)
+		}
+	}
+	if len(namesOf) == 0 {
+		return nested
 	}
 	var wrong []string
 	for _, typ := range slices.Sorted(maps.Keys(namesOf)) {
 		wrong = append(wrong, "(@.key like_regex "+oneOf(namesOf[typ])+" && @.value.type() != "+jsonPathString(typ)+")")
 	}
-	return `($.type() == "null" || !exists($.keyvalue() ? (@.value.type() != "null" && (` + strings.Join(wrong, " || ") + `))))`
+	own := `!exists(` + path + ` ? (@.type() == "object").keyvalue() ? (@.value.type() != "null" && (` + strings.Join(wrong, " || ") + `)))`
+	return append([]string{own}, nested...)
+}
+
+// valueTypesPaths is the condition on what a value of type t at path holds beneath it: the keys of
+// a struct (objectTypesPaths), and the elements of an array or slice and the values of a map, each
+// of the JSON type its Go type decodes or null (elementTypesPaths).
+func valueTypesPaths(t reflect.Type, path string, depth int) []string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch jsonType(t) {
+	case "object":
+		if t.Kind() == reflect.Struct {
+			return objectTypesPaths(t, path, depth)
+		}
+		if t.Kind() == reflect.Map {
+			return elementTypesPaths(t.Elem(), path+".*", depth)
+		}
+	case "array":
+		return elementTypesPaths(t.Elem(), path+"[*]", depth)
+	}
+	return nil
+}
+
+// elementTypesPaths is the condition that each value path names, an element or a map value of Go
+// type t, is of the JSON type t decodes or null, with the condition on what it holds beneath it.
+// type() reads an element without unwrapping it, where a filter on it would unwrap an array.
+func elementTypesPaths(t reflect.Type, path string, depth int) []string {
+	typ := jsonType(t)
+	if typ == "" || depth > typedDepth {
+		return nil
+	}
+	own := `!exists(` + path + `.type() ? (@ != "null" && @ != ` + jsonPathString(typ) + `))`
+	return append([]string{own}, valueTypesPaths(t, path, depth+1)...)
 }
 
 // critNamesPath is the condition that each string of a payload's crit array, which readableShape
@@ -299,8 +416,11 @@ func critNamesPath(kind OutboxKind) string {
 }
 
 // enumeratedPaths is a condition for each of kind's enumeratedFields that holds every value at its
-// path to JSON null or one of the values it may take. like_regex, as a comparison with a string,
-// answers unknown for a value that is not a string, which the filter leaves out.
+// path to a JSON string among the values it may take, or JSON null where encoding/json reads a
+// null there as something the decoder may take: no value for a pointer field (whose verdict stays
+// the decode's), or the empty value where it is one of the values. A path that ends at the elements
+// of an array names a null array's one wrapped null in lax mode, which encoding/json reads as no
+// elements, so such a path is read only where its array is one.
 func enumeratedPaths(kind OutboxKind) []string {
 	var conditions []string
 	for _, entry := range enumeratedFields {
@@ -311,9 +431,44 @@ func enumeratedPaths(kind OutboxKind) []string {
 		if entry.Empty {
 			values = append(values, "")
 		}
-		conditions = append(conditions, "!exists("+entry.Path+" ? (@ != null && !(@ like_regex "+oneOf(values)+")))")
+		allowed := `(@.type() == "string" && @ like_regex ` + oneOf(values) + `)`
+		if entry.Empty || enumeratedFieldType(kind, entry.Path).Kind() == reflect.Pointer {
+			allowed = `(@.type() == "null" || ` + allowed + `)`
+		}
+		condition := "!exists(" + entry.Path + " ? (!" + allowed + "))"
+		if container, elements := strings.CutSuffix(entry.Path, "[*]"); elements {
+			if strings.Contains(container, "[*]") {
+				panic(fmt.Sprintf("outbox predicate: enumerated path %s ends at the elements of an array inside another", entry.Path))
+			}
+			condition = "(" + container + `.type() != "array" || ` + condition + ")"
+		}
+		conditions = append(conditions, condition)
 	}
 	return conditions
+}
+
+// enumeratedFieldType is the Go type of the values path names in a payload of kind: the field of
+// each key, the element of each [*].
+func enumeratedFieldType(kind OutboxKind, path string) reflect.Type {
+	t := payloadTypeOf(kind)
+	for _, part := range strings.Split(strings.TrimPrefix(path, "$."), ".") {
+		name, elements := strings.CutSuffix(part, "[*]")
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		field, ok := fieldsOf(t).byName[name]
+		if !ok {
+			panic(fmt.Sprintf("outbox predicate: enumerated path %s of %s names %s, which %s does not declare", path, kind, name, t))
+		}
+		t = field
+		if elements {
+			for t.Kind() == reflect.Pointer {
+				t = t.Elem()
+			}
+			t = t.Elem()
+		}
+	}
+	return t
 }
 
 // oneOf is a jsonpath string holding a regular expression that matches exactly the strings of

@@ -261,6 +261,7 @@ go_test(
         "outbox_project_measure_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
+        "outbox_readable_agreement_test.go",
         "outbox_readable_test.go",
         "outbox_readable_types_test.go",
         "outbox_step_record_test.go",

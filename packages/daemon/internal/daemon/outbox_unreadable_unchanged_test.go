@@ -32,19 +32,31 @@ const (
 	causeGrammar     unreadableCause = "word outside a grammar"
 	causeCombination unreadableCause = "refused combination"
 	causeUndecodable unreadableCause = "right JSON type that does not decode"
+	causeLane        unreadableCause = "stored lane this build does not run"
 )
 
 // unreadableCauses is every cause, in the order a case plants its rows.
-var unreadableCauses = []unreadableCause{causeKind, causeCrit, causeEnum, causeType, causeRequired, causeGrammar, causeCombination, causeUndecodable}
+var unreadableCauses = []unreadableCause{causeKind, causeCrit, causeEnum, causeType, causeRequired, causeGrammar, causeCombination, causeUndecodable, causeLane}
 
 // sqlExpressible is whether the predicate of readable rows holds the cause: the other three only
 // outboxread.LockReadable's decode refuses.
 func (c unreadableCause) sqlExpressible() bool {
-	return c == causeKind || c == causeCrit || c == causeEnum || c == causeType || c == causeRequired
+	return c == causeKind || c == causeCrit || c == causeEnum || c == causeType || c == causeRequired || c == causeLane
 }
+
+// planted is whether a case plants a row of the cause with no edit of its own: a kind no build
+// declares, or a lane no build runs, under the readable row's payload.
+func (c unreadableCause) planted() bool { return c == causeKind || c == causeLane }
+
+// decodeRefuses is whether the decode of the row's kind and payload refuses the cause, which the
+// row's stored lane does not reach.
+func (c unreadableCause) decodeRefuses() bool { return c != "" && c != causeLane }
 
 // unknownOutboxKind is a kind no build declares.
 const unknownOutboxKind = "probe_unknown_kind"
+
+// unknownOutboxLane is a lane no build runs.
+const unknownOutboxLane = "probe_unknown_lane"
 
 // causeEdit is how the payload of a cause's row differs from its statement's readable row: set
 // holds the JSON each top-level key is written with, drop the keys it removes, and whole, where it
@@ -137,14 +149,15 @@ func withCauses(base, overrides map[unreadableCause]causeEdit, cannot map[unread
 	return causes
 }
 
-// unchangedRow is one row a case plants: its cause ("" for the readable row), kind, issue and
-// payload as stored.
+// unchangedRow is one row a case plants: its cause ("" for the readable row), kind, issue, payload
+// as stored, and the lane it is stored on ("" for the one it is planted with).
 type unchangedRow struct {
 	id      int64
 	cause   unreadableCause
 	kind    string
 	issue   string
 	payload []byte
+	lane    string
 }
 
 func (r unchangedRow) name() string {
@@ -168,21 +181,24 @@ type outboxState struct {
 	leaseToken  string
 	leaseUntil  *time.Time
 	heldByPause *int64
+	lane        *string
 }
 
 func (s outboxState) String() string {
 	if !s.present {
 		return "gone"
 	}
-	return fmt.Sprintf("payload %s, attempts %d, next_at %s, last_error %q, lease_token %q, lease_until %v, held_by_pause %v",
-		s.payload, s.attempts, s.nextAt.Format(time.RFC3339Nano), s.lastError, s.leaseToken, s.leaseUntil, s.heldByPause)
+	return fmt.Sprintf("payload %s, attempts %d, next_at %s, last_error %q, lease_token %q, lease_until %v, held_by_pause %v, lane %v",
+		s.payload, s.attempts, s.nextAt.Format(time.RFC3339Nano), s.lastError, s.leaseToken, s.leaseUntil, s.heldByPause, s.lane)
 }
 
 func (s outboxState) equal(o outboxState) bool {
 	sameTime := func(a, b *time.Time) bool { return (a == nil) == (b == nil) && (a == nil || a.Equal(*b)) }
 	sameHeld := func(a, b *int64) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
+	sameLane := func(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 	return s.present == o.present && s.payload == o.payload && s.attempts == o.attempts && s.nextAt.Equal(o.nextAt) &&
-		s.lastError == o.lastError && s.leaseToken == o.leaseToken && sameTime(s.leaseUntil, o.leaseUntil) && sameHeld(s.heldByPause, o.heldByPause)
+		s.lastError == o.lastError && s.leaseToken == o.leaseToken && sameTime(s.leaseUntil, o.leaseUntil) && sameHeld(s.heldByPause, o.heldByPause) &&
+		sameLane(s.lane, o.lane)
 }
 
 // unchangedEnv is one case's database, the record over it, its clock and the lease token its
@@ -221,8 +237,8 @@ func (e *unchangedEnv) inTx(t *testing.T, write func(tx pgx.Tx) error) {
 func (e *unchangedEnv) state(t *testing.T, id int64) outboxState {
 	t.Helper()
 	s := outboxState{present: true}
-	err := e.st.Pool().QueryRow(e.ctx, `select payload::text, attempts, next_at, last_error, lease_token, lease_until, held_by_pause
-		from outbox where id = $1`, id).Scan(&s.payload, &s.attempts, &s.nextAt, &s.lastError, &s.leaseToken, &s.leaseUntil, &s.heldByPause)
+	err := e.st.Pool().QueryRow(e.ctx, `select payload::text, attempts, next_at, last_error, lease_token, lease_until, held_by_pause, lane
+		from outbox where id = $1`, id).Scan(&s.payload, &s.attempts, &s.nextAt, &s.lastError, &s.leaseToken, &s.leaseUntil, &s.heldByPause, &s.lane)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return outboxState{}
 	}
@@ -400,6 +416,8 @@ func (tc unchangedCase) rows(t *testing.T, env *unchangedEnv) []unchangedRow {
 		switch edit, ok := tc.causes[cause]; {
 		case cause == causeKind:
 			row.kind = unknownOutboxKind
+		case cause == causeLane:
+			row.lane = unknownOutboxLane
 		case ok:
 			row.payload = edit.apply(t, row.payload)
 		default:
@@ -437,7 +455,10 @@ func TestEveryOutboxRowChangeLeavesARowOfEachUnreadableCauseUnchanged(t *testing
 	for _, tc := range cases {
 		t.Run(tc.owner+"/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			for _, cause := range unreadableCauses[1:] {
+			for _, cause := range unreadableCauses {
+				if cause.planted() {
+					continue
+				}
 				_, carried := tc.causes[cause]
 				_, refused := tc.cannot[cause]
 				if carried == refused {
@@ -457,8 +478,16 @@ func TestEveryOutboxRowChangeLeavesARowOfEachUnreadableCauseUnchanged(t *testing
 				}
 			}
 			for _, row := range rows {
+				if row.lane == "" {
+					continue
+				}
+				if _, err := env.st.Pool().Exec(env.ctx, `update outbox set lane = $2 where id = $1`, row.id, row.lane); err != nil {
+					t.Fatalf("store %s on lane %s: %v", row.name(), row.lane, err)
+				}
+			}
+			for _, row := range rows {
 				_, unread := record.DecodeOutboxPayload(row.outboxRow())
-				if (unread == nil) != (row.cause == "") {
+				if (unread != nil) != row.cause.decodeRefuses() {
 					t.Fatalf("%s (%s) decodes with verdict %v", row.name(), row.payload, unread)
 				}
 				var readable bool

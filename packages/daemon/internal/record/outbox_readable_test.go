@@ -327,6 +327,65 @@ func TestANullPayloadOfAKindWithRequiredKeysIsNotReadable(t *testing.T) {
 	}
 }
 
+// A row whose writer stored a lane this build does not run is in an order only that writer's build
+// knows, so the predicate of readable rows leaves it out whatever its payload; a row with no stored
+// lane, or a lane this build runs, is judged by its payload alone.
+func TestARowOnALaneThisBuildDoesNotRunIsNotReadable(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	lanes := []*string{nil}
+	for _, lane := range OutboxLanes() {
+		name := string(lane)
+		lanes = append(lanes, &name)
+	}
+	unknown := "probe_unknown_lane"
+	judged := 0
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, payload := range OnePayloadOfEachKind("LEGION-208", at) {
+			row, err := NewOutboxRow(exampleRowIssue(payload.OutboxKind()), payload, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, lane := range append(slices.Clone(lanes), &unknown) {
+				readable := sqlPredicateOnLane(t, tx, row, lane)
+				if want := lane != &unknown; readable != want {
+					t.Errorf("the predicate judges a %s row stored on lane %v %t, want %t", row.Kind, derefLane(lane), readable, want)
+				}
+				judged++
+			}
+		}
+	})
+	if judged == 0 {
+		t.Fatal("no row was judged")
+	}
+}
+
+// sqlPredicateOnLane is the predicate of readable rows over row, stored on lane (nil for none).
+func sqlPredicateOnLane(t *testing.T, tx pgx.Tx, row OutboxRow, lane *string) bool {
+	t.Helper()
+	if _, err := tx.Exec(t.Context(), `savepoint lane_probe`); err != nil {
+		t.Fatal(err)
+	}
+	var readable bool
+	if err := tx.QueryRow(t.Context(), `with planted as (insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, now(), '', $4) returning *)
+		select coalesce((`+string(outboxReadable)+`), false) from planted as outbox`, string(row.Kind), row.Issue, string(row.Payload), lane).Scan(&readable); err != nil {
+		t.Fatalf("judge a %s row on lane %v: %v", row.Kind, derefLane(lane), err)
+	}
+	if _, err := tx.Exec(t.Context(), `rollback to savepoint lane_probe`); err != nil {
+		t.Fatal(err)
+	}
+	return readable
+}
+
+func derefLane(lane *string) string {
+	if lane == nil {
+		return "none"
+	}
+	return *lane
+}
+
 // readablePlanMemoryLimit bounds the server memory one prepared statement that carries the
 // predicate of readable rows holds once it has run seven times. Written as SQL expressions, the
 // predicate made that statement hold 3.3 MB.

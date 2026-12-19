@@ -46,7 +46,6 @@ func unchangedCases() []unchangedCase {
 		causeRequired:    {drop: []string{"run"}},
 		causeGrammar:     setKey("issue", `"probe unknown word"`),
 		causeCombination: setKey("changes", `[{"field":"phase","role":"implementer","old":null,"new":"planning"}]`),
-		causeUndecodable: setKey("changes", `[5]`),
 	}
 	taskBranchCauses := map[unreadableCause]causeEdit{
 		causeCrit:        critEdit,
@@ -290,6 +289,9 @@ func unchangedCases() []unchangedCase {
 					Changes: []record.StateFieldChange{{Field: record.StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)}}}
 			},
 			causes: stateCauses, leased: true,
+			cannot: map[unreadableCause]string{
+				causeUndecodable: "a state change holds strings and raw JSON, and a value of the right JSON type of either decodes",
+			},
 			plant: plantStateRows,
 			run: func(t *testing.T, env *unchangedEnv, readable unchangedRow, causes []unchangedRow) {
 				seqs := map[int64]int64{}
@@ -336,15 +338,15 @@ func unchangedCases() []unchangedCase {
 				return record.GatedStepsPublish{Project: issue, Steps: []record.DesignStep{record.DesignStepCriteria}}
 			},
 			causes: map[unreadableCause]causeEdit{
-				causeCrit:        critEdit,
-				causeEnum:        setKey("steps", `["probe-unknown-word"]`),
-				causeType:        setKey("project", `5`),
-				causeRequired:    {drop: []string{"project"}},
-				causeUndecodable: setKey("steps", `[5]`),
+				causeCrit:     critEdit,
+				causeEnum:     setKey("steps", `["probe-unknown-word"]`),
+				causeType:     setKey("project", `5`),
+				causeRequired: {drop: []string{"project"}},
 			},
 			cannot: map[unreadableCause]string{
 				causeGrammar:     "a gated-steps publish holds no word of a grammar",
 				causeCombination: "a gated-steps publish's values are checked one at a time",
+				causeUndecodable: "a gated-steps publish holds strings alone, and a string decodes",
 			},
 			run: eachRow(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx, row unchangedRow, _ bool) error {
 				return env.records.EnqueueGatedSteps(env.ctx, tx, record.GatedStepsPublish{Project: row.issue,
@@ -382,9 +384,11 @@ func unchangedCases() []unchangedCase {
 				causeType:        setKey("issue", `5`),
 				causeRequired:    {drop: []string{"issue"}},
 				causeCombination: setKey("gates", `[{"step":"spec","artifactId":"artifact-1","holds":null},{"step":"spec","artifactId":"artifact-2","holds":null}]`),
-				causeUndecodable: setKey("gates", `[{"step":"spec","artifactId":"artifact-1","holds":"probe"}]`),
 			},
-			cannot: map[unreadableCause]string{causeGrammar: "a design-gates publish holds no word of a grammar"},
+			cannot: map[unreadableCause]string{
+				causeGrammar:     "a design-gates publish holds no word of a grammar",
+				causeUndecodable: "a design-gates publish holds strings and a boolean, and a value of the right JSON type of either decodes",
+			},
 			run: eachRow(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx, row unchangedRow, _ bool) error {
 				return env.records.EnqueueDesignGates(env.ctx, tx, record.DesignGatesPublish{Issue: row.issue,
 					Gates: []record.DesignGateDocument{{Step: record.DesignStepSpec, ArtifactID: "artifact-2"}}}, env.now)
@@ -526,10 +530,12 @@ func unchangedCases() []unchangedCase {
 				causeRequired:    {drop: []string{"body"}},
 				causeGrammar:     setKey("artifact", `{"name":"Not A Slug","content":"words"}`),
 				causeCombination: setKey("hook_prompts", `{"role":"tester","paragraphs":[]}`),
-				causeUndecodable: setKey("hook_prompts", `{"role":"tester","paragraphs":[5]}`),
 			},
-			cannot: map[unreadableCause]string{causeEnum: "a message holds no enumerated value"},
-			due:    time.Hour,
+			cannot: map[unreadableCause]string{
+				causeEnum:        "a message holds no enumerated value",
+				causeUndecodable: "a message holds strings alone, and a string decodes",
+			},
+			due: time.Hour,
 			run: once(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx) error {
 				_, opened, err := env.records.NameUndeliveredHookPrompt(env.ctx, tx, "LEGION-1", claim.RoleTester, "second", env.now, time.Hour)
 				if err == nil && opened {
