@@ -49,7 +49,6 @@
  *  rows as `ProxiedRequest`, `ProxiedSocket` and `CapturedAnswers`, imported as types only:
  *  importing this file's values starts the listener. */
 import type { RumEvent } from "@datadog/browser-rum-slim";
-import type { Server } from "bun";
 
 import { harnessPorts } from "./harness-ports";
 import {
@@ -71,6 +70,7 @@ import {
   requestBody,
   upstreamUrl,
 } from "./http-relay";
+import { serveOnLoopbacks } from "./loopback-listener";
 
 /** One HTTP request the proxy forwarded, as `GET /_proxy/requests` lists it. */
 export interface ProxiedRequest {
@@ -117,9 +117,10 @@ interface RoundRobinSocket extends RelaySocket {
   record?: ProxiedSocket;
 }
 
-// DISPATCH_E2E_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads. A's and B's ports are set by then: the harness
-// holds them before it starts this proxy (`heldAhead` in e2e/harness-listeners.ts).
+// DISPATCH_E2E_PORT, or with it unset port 0, so the OS chooses, on both loopbacks
+// (e2e/loopback-listener.ts); the line at the end reports the port bound, which
+// e2e/harness-start.ts reads. A's and B's ports are set by then: the harness holds them before it
+// starts this proxy (`heldAhead` in e2e/harness-listeners.ts).
 const ports = harnessPorts();
 for (const upstream of [ports.dispatchA, ports.dispatchB]) {
   if (upstream.port === 0) {
@@ -497,74 +498,9 @@ function serveOn(hostname: string, port: number) {
   });
 }
 
-// Chromium opens the second Dispatch hostname, `localhost` on this port (`secondDispatchOrigin` in
-// e2e/verified-identity.ts), with its own resolver: it tries ::1 first and falls back to 127.0.0.1
-// only when ::1 refuses the connection. Any other program holding [::1] at this port answers in
-// the proxy's place, so the proxy holds the port on both loopbacks from one pick. A port taken on
-// ::1 alone is given up and the OS picks again, at most this many times: that many ports in a row
-// taken on ::1 alone means something on the host takes them, which more picks would only hide.
-const portPicks = 10;
+const listener = serveOnLoopbacks("round-robin proxy", ports.dispatch, serveOn).v4;
 
-/** The proxy's servers on 127.0.0.1 and ::1 at one port, or on 127.0.0.1 alone on a host with no
- *  IPv6 loopback, where `localhost` cannot reach ::1. A port `DISPATCH_E2E_PORT` gives is used as
- *  given: one taken on ::1 is refused, as one taken on 127.0.0.1 is. */
-function holdBothLoopbacks(): {
-  readonly v4: Server<RoundRobinSocket>;
-  readonly v6: Server<RoundRobinSocket> | undefined;
-} {
-  const given = ports.dispatch.port;
-  const taken: number[] = [];
-  for (;;) {
-    const v4 = serveOn("127.0.0.1", given);
-    const port = Number(v4.url.port);
-    try {
-      return { v4, v6: serveOn("::1", port) };
-    } catch (error) {
-      const code =
-        typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-      const why = error instanceof Error ? error.message : String(error);
-      if (code === "EADDRNOTAVAIL") {
-        console.log(
-          `round-robin proxy: [::1]:${port} refused with EADDRNOTAVAIL (${why}), so this host ` +
-            "has no IPv6 loopback for localhost to reach, and the proxy serves 127.0.0.1 alone"
-        );
-        return { v4, v6: undefined };
-      }
-      void v4.stop(true);
-      if (code !== "EADDRINUSE") {
-        throw new Error(
-          `The round-robin proxy cannot listen on [::1]:${port}, beside 127.0.0.1:${port}: ` +
-            `${String(code)} (${why}).`
-        );
-      }
-      if (given !== 0) {
-        throw new Error(
-          `The round-robin proxy cannot listen on [::1]:${port}, the IPv6 loopback side of ` +
-            `${ports.dispatch.variable}=${given}: address already in use (EADDRINUSE). ` +
-            "Free that port on ::1 too, or leave the variable unset to have the OS choose one."
-        );
-      }
-      taken.push(port);
-      if (taken.length === portPicks) {
-        throw new Error(
-          `The round-robin proxy found no port free on both 127.0.0.1 and ::1 in ${portPicks} ` +
-            `picks: each of ${taken.join(", ")} was free on 127.0.0.1 and taken on ::1 ` +
-            "(EADDRINUSE)."
-        );
-      }
-      console.log(
-        `round-robin proxy: port ${port} is free on 127.0.0.1 and taken on ::1 (EADDRINUSE), ` +
-          `so the OS picks again (pick ${taken.length + 1} of ${portPicks})`
-      );
-    }
-  }
-}
-
-const { v4, v6 } = holdBothLoopbacks();
-
-// The line's start is the report e2e/harness-listeners.ts matches, so the ::1 origin goes last.
 console.log(
-  `round-robin proxy on ${v4.url.origin} for ${upstreams.a.name} at ${upstreams.a.origin} ` +
-    `and ${upstreams.b.name} at ${upstreams.b.origin}` +
-    (v6 === undefined ? "" : `, and on ${v6.url.origin}`)
+  `round-robin proxy on ${listener.url.origin} for ${upstreams.a.name} at ${upstreams.a.origin} ` +
+    `and ${upstreams.b.name} at ${upstreams.b.origin}`
 );
