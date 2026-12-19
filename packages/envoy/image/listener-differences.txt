@@ -14,6 +14,7 @@ file /usr/local/bin/envoy-listener built by rules_go, pure and with the release'
 file /usr/local/bin/envoy-dispatch built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
 file /usr/local/bin/envoy-broker built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
 file /usr/local/bin/agent-secrets built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
+file /usr/share/doc/legion/THIRD_PARTY_NOTICES written at build time from the Go modules the four programs link and the npm packages the web app inlines, so it follows the module graphs of the commit built, where the capture's followed the scratch commit's; the build fails where a license cannot be determined, and smoke_image_notices holds the file in the image
 file /etc/shadow envoy's last password change is the day of the base's own root line, where useradd wrote the day it ran
 file /etc/ca-certificates.conf written by ca-certificates' install script, which rules_distroless runs no script of; the bundle is rules_distroless's cacerts
 file /etc/ssl/rds/global-bundle.pem the header comment above the certificates names packages/envoy/image as the image that copies it, where the capture's named docker/Dockerfile; TestRDSBundle holds the image's copy to the vendored file byte for byte
@@ -32,6 +33,3 @@ file /var/cache/apt/archives* apt-get's download cache, which no apt-get run mak
 file /var/lib/apt/extended_states apt's record of automatic installs, which no apt-get run writes here; here the base's
 file /var/log/apt/* apt's logs, which no apt-get run writes here
 file /var/log/dpkg.log dpkg's log, which no dpkg run writes here
-file /usr/share/doc/ca-certificates/examples/ca-certificates-local/debian/source a directory of ca-certificates whose files the base's path filters drop, which dpkg keeps under the path-include /usr/share/doc/*/copyright and deb_layer drops (bazel/image/deb-layer.sh)
-file /usr/share/doc/ca-certificates/examples/ca-certificates-local/local a directory of ca-certificates whose files the base's path filters drop, which dpkg keeps under the path-include /usr/share/doc/*/copyright and deb_layer drops (bazel/image/deb-layer.sh)
-file /usr/share/doc/openssl/HOWTO a directory of openssl whose files the base's path filters drop, which dpkg keeps under the path-include /usr/share/doc/*/copyright and deb_layer drops (bazel/image/deb-layer.sh)
