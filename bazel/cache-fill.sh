@@ -25,10 +25,10 @@
 #       targets job runs on, `bazel mod graph --output=json`, the module graph that job's bazel-diff
 #       reads, whose module archives no --nobuild analysis fetches, then `--nobuild` over that
 #       platform's class population, which covers the manual targets the legs run. The population is
-#       `tests(//...)` except the tests tagged ci-inner (a wrapper's inner test, which only its
-#       wrapper runs), cut by the class tags to
-#       the classes whose test job runs on that platform: test-arm64 runs the arm64 class (no
-#       `x86_64` or `browser` tag), test-x86_64 the x86_64 class (`x86_64` and not `browser`), and
+#       `tests(//...)` except tests tagged ci-inner or ci-service-inner (tests only their wrappers
+#       run), cut by the class tags to the classes whose test job runs on that platform: test-arm64
+#       runs the arm64 class (no `x86_64` or `browser` tag), test-x86_64 the x86_64 class
+#       (`x86_64` and not `browser`), and
 #       test-browser the browser class (`browser`), each on its job's runner. A platform whose jobs
 #       include no test job gets the //... analysis alone. No build action is executed. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
@@ -176,7 +176,7 @@ case "${1:-}" in
       done
       union=${parts[0]}
       for part in "${parts[@]:1}"; do union="$union + $part"; done
-      expression="let t = tests(//...) except attr(tags, \"\\bci-inner\\b\", //...) in $union"
+      expression="let t = tests(//...) except attr(tags, \"\\bci-inner\\b\", //...) except attr(tags, \"\\bci-service-inner\\b\", //...) in $union"
       name="classes ${classes[*]}"
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel query $expression"
       if "$bazel" query --output=label "$expression" > "$work/population.txt"; then

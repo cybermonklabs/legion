@@ -144,8 +144,8 @@ echo "case: repository on ARM64 analyses //... and the arm64 class population"
 repository_case arm Linux ARM64
 check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //\.\.\.$')"
 check "fetches the module graph bazel-diff reads, since targets runs here" "$(contains "$calls" '^ARGS: mod graph --output=json$')"
-check "queries tests(//...) less the ci-inner tests" \
-  "$(contains "$calls" 'let t = tests(//\.\.\.) except attr(tags, "\\bci-inner\\b", //\.\.\.) in ')"
+check "queries tests(//...) less both kinds of inner tests" \
+  "$(contains "$calls" 'let t = tests(//\.\.\.) except attr(tags, "\\bci-inner\\b", //\.\.\.) except attr(tags, "\\bci-service-inner\\b", //\.\.\.) in ')"
 check "queries the arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls")" 1)"
 check "queries no x86_64 class" "$(is "$(grep -cF "$X86_PART" <<<"$calls" || true)" 0)"
 check "analyses the arm64 population with --nobuild" "$(contains "$calls" '^PATTERNS: //a:arm_test$')"
