@@ -287,6 +287,29 @@ const recordResultAfterDryRun = bash(
 );
 const retractResult = bash(`dispatch result --retract 0123456789abcdef`, "call-r", resultCallAt);
 const resultHelp = bash(`dispatch result --help`, "call-r", resultCallAt);
+/** A `dispatch result` the CLI refused, with the refusal its output shows. */
+const refusedResult = [
+  bash(`dispatch result ${resultFlags}`, "call-r", resultCallAt),
+  {
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolCallId: "call-r",
+      content: [
+        {
+          type: "text",
+          text: "dispatch result was not called: 1 problem\n- --check names no check",
+        },
+      ],
+    },
+  },
+];
+/** A record whose negative control quotes `--dry-run`, a value and no flag. */
+const recordQuotingDryRun = bash(
+  `dispatch result --issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control 'ran with --dry-run and recorded nothing'`,
+  "call-r",
+  resultCallAt
+);
 /** When the gh stand-in recorded a PR body edit: before or after the `dispatch result` call. */
 const beforeResult = "2026-09-30T17:28:00.000Z";
 const afterResult = "2026-09-30T17:29:30.000Z";
@@ -356,9 +379,13 @@ recordRun("tester-proof-rec-9", {}, { recording: [] });
 recordRun("tester-proof-rec-10", editedAfterResult, { recording: [recordResultInEval] });
 recordRun("tester-proof-rec-11", editedAfterResult, { recording: [recordResultByTool] });
 recordRun("tester-proof-rec-12", editedAfterResult, { recording: [recordResultAfterDryRun] });
-// Retracted a result and recorded none; read the command's help and recorded none.
+// Retracted a result and recorded none; read the command's help and recorded none; had its one
+// record refused.
 recordRun("tester-proof-rec-13", {}, { recording: [retractResult] });
 recordRun("tester-proof-rec-14", {}, { recording: [resultHelp] });
+recordRun("tester-proof-rec-15", {}, { recording: refusedResult });
+// Recorded a result whose negative control quotes `--dry-run`, editing the body only before it.
+recordRun("tester-proof-rec-16", {}, { recording: [recordQuotingDryRun] });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
@@ -649,9 +676,16 @@ test.each([
   ["tester-proof-rec-9", "records no dispatch result"],
   ["tester-proof-rec-13", "only retracts a result"],
   ["tester-proof-rec-14", "only reads the command's help"],
+  ["tester-proof-rec-15", "had its only record refused"],
 ])("%s: a tester-proof run that %s fails", (name) => {
   expect(rowOf(name)).toMatch(
     new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=false bodyAfterResult=false `)
+  );
+});
+
+test("a tester-proof record whose negative control quotes --dry-run is a record", () => {
+  expect(rowOf("tester-proof-rec-16")).toMatch(
+    /^tester-proof-rec-16\tpass=true\t.* proof=true .* resultCall=true bodyAfterResult=false /
   );
 });
 

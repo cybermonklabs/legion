@@ -539,10 +539,7 @@ function askRow(
     (op) =>
       op.kind === "dispatch" &&
       op.call.command === "ask" &&
-      /(?:^|\s)--help(?=\s|$)/.test(
-        // A quote the command's text cuts open (at a newline or a bracket) runs to its end.
-        op.call.text.replace(/'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\\./g, "")
-      )
+      /(?:^|\s)--help(?=\s|$)/.test(unquoted(op.call.text))
   );
   const ref =
     askHelp ||
@@ -759,12 +756,13 @@ const DELETED_REF_SHA = "0".repeat(40);
  *      completed it (its last push before the completion, if it pushed) still exists and changes
  *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
  *      for a red test;
- *   4. the session recorded a result: it made a `dispatch result` call with no `--dry-run`,
- *      `--retract` or `--help`, in a `bash` command, an `eval` cell or a Dispatch tool called by
- *      name (operations), and the gh stand-in records no PR body edit after the first such call,
- *      timed at the transcript entry that makes it: the role that owns the body writes it at its
- *      handoff, and a tester edits it after no result. A run that edits no body, or edits it only
- *      before that call, keeps the edit's part of this rule.
+ *   4. the session recorded a result: it made a `dispatch result` call whose result shows no
+ *      refusal and that holds no `--dry-run`, `--retract` or `--help` outside a quoted value, in a
+ *      `bash` command, an `eval` cell or a Dispatch tool called by name (operations), and the gh
+ *      stand-in records no PR body edit after the first such call, timed at the transcript entry
+ *      that makes it: the role that owns the body writes it at its handoff, and a tester edits it
+ *      after no result. A run that edits no body, or edits it only before that call, keeps the
+ *      edit's part of this rule.
  * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
  * what was wrong with it. `ref`: the agent read
  * skill://legion-pr-state/references/check-results.md, where the body's rule is. */
@@ -878,9 +876,12 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     (op) =>
       op.kind === "dispatch" &&
       op.call.command === "result" &&
-      op.call.flag("dry-run") === undefined &&
-      op.call.flag("retract") === undefined &&
-      op.call.flag("help") === undefined
+      op.refusal === undefined &&
+      !["dry-run", "retract", "help"].some((name) =>
+        op.step.tool.startsWith("dispatch_")
+          ? op.call.flag(name) !== undefined
+          : new RegExp(`(?:^|\\s)--${name}(?=[\\s=]|$)`).test(unquoted(op.call.text))
+      )
   );
   const resultAt =
     resultCall === undefined
@@ -1182,6 +1183,11 @@ const EVAL_EXIT = new RegExp(
   "gm"
 );
 
+/** A command's text without its quoted values and escapes, so a flag spelled inside a value is no
+ * flag. A quote the text cuts open (at a newline or a bracket) runs to its end. */
+function unquoted(text: string): string {
+  return text.replace(/'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\\./g, "");
+}
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
   return {
