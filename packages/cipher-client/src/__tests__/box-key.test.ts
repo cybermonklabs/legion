@@ -122,7 +122,7 @@ describe("an agent box's machine trade", () => {
       ]);
       expect(early).toBe("waiting");
       // The client reads only that the file is there; its id is random, as every fixture value is.
-      await writeFile(join(keyDir, ENROLLMENT_FILE), `${fixtureSecret("enrollment")}\n`, {
+      await writeFile(join(keyDir, ENROLLMENT_FILE), `${fixtureSecret("enroll")}\n`, {
         mode: 0o600,
       });
       const made = await making;
