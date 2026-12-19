@@ -2239,9 +2239,9 @@ Those resets must retain `schema_migrations` and the fixture's marker evidence.
 ### A fixture run of the two-build suite
 
 No CI job runs a fixture: the two-build targets (`dispatch_twobuild_previous_test`,
-`dispatch_twobuild_same_test` and `dispatch_twobuild_supersede_test` in
-`../cmd/dispatch/BUILD.bazel`, `e2e_cross_build_previous` in `../../dispatch/BUILD.bazel`) run the
-ordinary pairing alone.
+`dispatch_twobuild_same_test`, `dispatch_twobuild_supersede_test` and
+`dispatch_twobuild_supersede_same_test` in `../cmd/dispatch/BUILD.bazel`, `e2e_cross_build_previous`
+in `../../dispatch/BUILD.bazel`) run the ordinary pairing alone.
 A fixture run builds the fixture above, stages a synthetic head, and runs the suite's two halves
 directly, from the repository root, on a machine with the two-build suite's Postgres and NATS
 (`DISPATCH_TEST_DATABASE_URL`) and, for the browser half, Chromium and a Postgres provider
@@ -2337,7 +2337,7 @@ holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have pa
 test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
 the target starts its own servers first (`bazel/go/services.bzl`).
 
-`//packages/envoy/cmd/dispatch` holds six. `dispatch_twobuild_previous_test` (this tree beside the
+`//packages/envoy/cmd/dispatch` holds seven. `dispatch_twobuild_previous_test` (this tree beside the
 pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),
 `dispatch_twobuild_first_rollout_gate_test` (the owner lock gate's boot row beside the pinned
 first-rollout release) and `dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument`
@@ -2348,9 +2348,12 @@ the one a release dispatch names) and runs in the schedule and the release route
 (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
 reads, so they run there too. `dispatch_twobuild_supersede_test` runs the supersede rollback row
 (`TestTheReleaseBeforeBootsOnBothSupersededHistories`) alone beside the pinned previous release,
-and every other twobuild scenario skips that row: it builds the release holding L from the change
-base `LEGION_BASE_SHA` names, with `git archive` and the host go in the checkout, so it is external
-and reads the job's Postgres. It keeps the merge-group placement the row had.
+`dispatch_twobuild_supersede_same_test` runs it alone beside this tree's own build, and every other
+twobuild scenario skips that row: it builds the release holding L from the change base
+`LEGION_BASE_SHA` names, with `git archive` and the host go in the checkout, so it is external and
+reads the job's Postgres. Both keep the merge-group placement the row had.
+`dispatch_twobuild_supersede_test` is also tagged `release-comparison`, so it runs on the release
+route, where the row's base is the release before the tag (`TWO_BUILDS_PREVIOUS`).
 
 A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
 runfile to the checkout and verifies that it is the git root, so such a target runs outside the

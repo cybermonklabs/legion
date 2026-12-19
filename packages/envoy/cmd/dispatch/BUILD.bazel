@@ -651,10 +651,11 @@ harness_test(
 # tests run them. Their 1,800 s deadline covers a build's preparation (a build of a release takes
 # about two minutes on a miss), the servers' start and the run.
 #
-# The cacheable scenarios, all but dispatch_twobuild_newest_release_test and
-# dispatch_twobuild_supersede_test, hold every build they run as a Bazel output and read nothing
-# else of the machine: the pinned releases (//packages/envoy/scripts:dispatch_*_release), this
-# tree's own build (dispatch_current_build), this tree's servers, CLI bundle and broker (_CURRENT),
+# The cacheable scenarios, all but dispatch_twobuild_newest_release_test and the two supersede
+# scenarios (dispatch_twobuild_supersede_test, dispatch_twobuild_supersede_same_test), hold every
+# build they run as a Bazel output and read nothing else of the machine: the pinned releases
+# (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
+# this tree's servers, CLI bundle and broker (_CURRENT),
 # release N+1 for the next-release rows (dispatch_next_release_builds), a Postgres server of their
 # own and the pinned Bun. No row builds anything. So they run in the sandbox, and Bazel reuses a
 # result whose inputs did not change. The newest-release scenario builds from git history with the
@@ -667,10 +668,11 @@ harness_test(
 #
 # The supersede rollback row, TestTheReleaseBeforeBootsOnBothSupersededHistories
 # (twobuild_supersede_test.go), builds its L-only release and its migration-only programs from the
-# change base each leg exports as LEGION_BASE_SHA, with git archive and the host go in the
-# checkout (migrationBase), so it reads the machine too: it runs in a scenario of its own,
-# dispatch_twobuild_supersede_test, external as the newest-release scenario is, and every other
-# twobuild scenario skips it (_SUPERSEDE_ROW_SKIP).
+# change base each leg exports as LEGION_BASE_SHA, or on the release route the release
+# TWO_BUILDS_PREVIOUS names, with git archive and the host go in the checkout (migrationBase), so
+# it reads the machine too: it runs in two scenarios of their own,
+# dispatch_twobuild_supersede_test and dispatch_twobuild_supersede_same_test, external as the
+# newest-release scenario is, and every other twobuild scenario skips it (_SUPERSEDE_ROW_SKIP).
 #
 # release-comparison: the release route's population (a two-builds-previous dispatch runs these
 # with the previous build that dispatch names, TWO_BUILDS_PREVIOUS). merge-group-placement: these
@@ -731,7 +733,7 @@ go_binary(
 )
 
 # This tree's own build, laid out as build-dispatch-build.sh lays out a release's: the earlier build
-# of dispatch_twobuild_same_test.
+# of dispatch_twobuild_same_test and dispatch_twobuild_supersede_same_test.
 dispatch_tree_build(
     name = "dispatch_current_build",
     blocks = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -812,9 +814,9 @@ go_source_tree(
     ],
 )
 
-# The arguments by which every twobuild scenario but dispatch_twobuild_supersede_test leaves out
-# the supersede rollback row: it reads the change base, the checkout's git history and the host go,
-# which only that scenario gives it.
+# The arguments by which every twobuild scenario but dispatch_twobuild_supersede_test and
+# dispatch_twobuild_supersede_same_test leaves out the supersede rollback row: it reads the change
+# base, the checkout's git history and the host go, which only those two scenarios give it.
 _SUPERSEDE_ROW_SKIP = [
     "-test.skip",
     anchored(["TestTheReleaseBeforeBootsOnBothSupersededHistories"]),
@@ -888,21 +890,26 @@ dispatch_build_test(
 # builds the base's servers and migration-only programs with git archive and the host go in the
 # checkout, so it is external, as the newest-release scenario is, and reads the job's Postgres at
 # DISPATCH_TEST_DATABASE_URL. It keeps the row's merge-group placement, and the target fails unless
-# that one test passed.
+# that one test passed. On the release route (release-comparison) it inherits TWO_BUILDS_PREVIOUS,
+# the release before the tag, which the row takes as its base before LEGION_BASE_SHA
+# (migrationBase).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_supersede_test",
+    timeout = "long",  # a new target with no CI pass yet: the row took 109.6 s in CI (run 47915587038) and up to 294.4 s on the remote runner; long holds twice that
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
     env_inherit = [
         "GITHUB_SHA",
         "LEGION_BASE_SHA",
+        "TWO_BUILDS_PREVIOUS",
     ],
     inner = ":dispatch_twobuild_inner",
     tags = [
         "merge-group-placement",
         "no-sandbox",
+        "release-comparison",
         "requires-network",
         "x86_64",
     ],
@@ -1000,6 +1007,31 @@ dispatch_build_test(
         "merge-group-placement",
         "x86_64",
     ],
+)
+
+# The supersede rollback row beside this tree's own build, as dispatch_twobuild_same_test pairs
+# the other rows: its previous-release row boots this tree's build on the empty database first, and
+# the candidate's own program prepares the prefix. It is external for the reason
+# dispatch_twobuild_supersede_test is, and fails unless that one test passed.
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_supersede_same_test",
+    timeout = "long",  # a new target with no CI pass yet: the row took 109.6 s in CI (run 47915587038) and up to 294.4 s on the remote runner; long holds twice that
+    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    data = _TWO_BUILD_DATA,
+    deadline = 1800,
+    env_inherit = [
+        "GITHUB_SHA",
+        "LEGION_BASE_SHA",
+    ],
+    inner = ":dispatch_twobuild_inner",
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+    test = "TestTheReleaseBeforeBootsOnBothSupersededHistories",
 )
 
 # .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to

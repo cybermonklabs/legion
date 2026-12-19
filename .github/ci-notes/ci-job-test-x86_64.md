@@ -17,7 +17,9 @@ Other legs do not resolve or restore those builds.
 
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
-Of the two-build scenarios, only `dispatch_twobuild_newest_release_test` carries that tag: it builds the previous release from git history, the one the dispatch names or else the newest in the history, and runs uncached.
+Of the two-build scenarios, `dispatch_twobuild_newest_release_test`, `dispatch_twobuild_supersede_test`, `dispatch_twobuild_first_rollout_gate_test` and `dispatch_basebuild_test` carry that tag.
+The newest-release scenario builds the previous release from git history, the one the dispatch names or else the newest in the history, and runs uncached.
+The supersede scenario runs the supersede rollback row with the release the dispatch names as the row's base.
 `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` hold their earlier builds as Bazel outputs (the release `dispatch-build-pins.txt` pins, and this tree's own build), run in the sandbox with a Postgres server of their own, and Bazel reuses their result while their inputs do not change; the release workflow moves that pin ([release-pin](release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch)).
 The newest-release scenario is also `merge-group-excluded`, so the scheduled run is where main is compared with the newest release every day.
 The two-build work keeps `merge-group-placement`, so it runs on a reached group selection, schedule or applicable dispatch, not a pull request.
