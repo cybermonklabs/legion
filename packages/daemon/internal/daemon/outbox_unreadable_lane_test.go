@@ -314,3 +314,31 @@ func TestAnUnreadableRowHoldsItsLaneAndNoOther(t *testing.T) {
 		t.Errorf("UnreadableRows = %v, want %v", got, wantCounts)
 	}
 }
+
+// RunOnce lists every lane at once, so a row this build cannot read counts while that list holds
+// it, and a lane the list no longer holds counts nothing: here the row's next_at moves an hour past
+// the clock, so the second list leaves it out.
+func TestRunOnceStopsCountingARowItNoLongerLists(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	clock := microClock()
+	now := clock.Now()
+	id := plantOutboxRow(t, pool, "LEGION-1", probeUnknownKind, record.LaneBoard, `{"probeKey":1}`, now)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: &postingDispatch{},
+		now: clock.Now, clock: clock, log: quietLogger()}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := runner.UnreadableRows(), map[string]int{string(probeUnknownKind): 1}; !maps.Equal(got, want) {
+		t.Fatalf("UnreadableRows after the first RunOnce = %v, want %v", got, want)
+	}
+	if _, err := pool.Exec(context.Background(), `update outbox set next_at = $2 where id = $1`, id, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.UnreadableRows(); len(got) != 0 {
+		t.Errorf("UnreadableRows after the row left RunOnce's list = %v, want none", got)
+	}
+}
