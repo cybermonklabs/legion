@@ -6544,6 +6544,125 @@ theorem write_startsKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       exact absurd hw (show ¬ ((default : Task).wait = WaitAgent) by decide)
   | joinUnqueue => exact startsKept_same hN hS rfl rfl rfl rfl rfl
 
+/-! ### An ended change (`EngineWrite.endTasks`)
+
+The end of every task (`endTasks`) keeps each passed head, so a task that never passed ends done at `""` and
+`HeadsKept` does not follow it. What follows it is the ended state: every task done or verifying, waiting for nothing,
+and the issue out of the workflow or a task verifying, so the settle reruns no done attester (`rerunsDone`) and nothing
+opens a task; an open attester (`OpenAttesting`) has none to read, so `HeadsRecorded` holds there. -/
+
+/-- **The ended state**: the rows sorted, the issue out of the workflow or a task verifying, every task done or
+verifying and waiting for nothing. -/
+def EndedState (s : State) : Prop :=
+  RowsSorted s.rows ∧ (s.outOfWorkflow = true ∨ ∃ t ∈ s.tasks, t.state = TaskVerifying) ∧
+    ∀ t ∈ s.tasks, isDone t = true ∧ t.wait = ""
+
+instance (s : State) : Decidable (EndedState s) := by unfold EndedState; infer_instance
+
+/-- **`HeadsRecorded` holds in an ended state**: no task is passed or running, so none attests (`Attesting`). -/
+theorem headsRecorded_of_ended {s : State} (h : EndedState s) : HeadsRecorded s := by
+  rintro t ⟨ht, -, hA⟩
+  have hd := (h.2.2 t ht).1
+  unfold isDone at hd
+  rcases hA with hA | ⟨hA, -⟩ <;> rw [hA] at hd <;> exact absurd hd (by decide)
+
+/-- **The end of every task gives the ended state**: where the issue stays in the workflow, a task merges
+(`EngineWrite.endTasks`'s last premise: the run a next change ends holds its merging task) and ends verifying; every
+task ends done or verifying, waiting for nothing. -/
+theorem endTasks_ended {s : State} {ts : List Task} {leave : Bool} (hl : ts.length = s.tasks.length)
+    (hk : ∀ k < s.tasks.length, ts.getD k default =
+      { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
+                        wait := "" })
+    (hr : RowsSorted s.rows) (hm : leave = false → ∃ t ∈ s.tasks, merges t = true) :
+    EndedState { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } := by
+  have hmem : ∀ v ∈ ts, ∃ k < s.tasks.length, v = ts.getD k default := fun v hv => by
+    obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hv
+    exact ⟨k, by omega, by simp [List.getD_eq_getElem?_getD, hk']⟩
+  refine ⟨hr, ?_, fun v hv => ?_⟩
+  · cases leave with
+    | true => exact Or.inl rfl
+    | false =>
+      right
+      obtain ⟨t, ht, htm⟩ := hm rfl
+      obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem ht
+      refine ⟨ts.getD k default, Rows.getD_mem (show k < ts.length by omega), ?_⟩
+      rw [hk k hk']
+      have e : taskAt s k = s.tasks[k] := by simp [taskAt, List.getD_eq_getElem?_getD, hk']
+      show (if false = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone) = TaskVerifying
+      rw [e, if_pos ⟨rfl, htm⟩]
+  · obtain ⟨k, hk', rfl⟩ := hmem v hv
+    rw [hk k hk']
+    refine ⟨?_, rfl⟩
+    show isDone { taskAt s k with state := _, wait := "" } = true
+    split <;> simp [isDone]
+
+/-- The end of every task keeps `StartsKept`, each need naming a task (`Contract`'s last clause): every task has
+started, none waits for its agent. -/
+theorem endTasks_startsKept {s : State} {ts : List Task} {leave : Bool} (hl : ts.length = s.tasks.length)
+    (hk : ∀ k < s.tasks.length, ts.getD k default =
+      { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
+                        wait := "" })
+    (hex : ∀ t ∈ ts, ∀ n ∈ t.needs, ∃ u ∈ ts, u.id = n) :
+    StartsKept { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } := by
+  have hmem : ∀ v ∈ ts, ∃ k < s.tasks.length, v = ts.getD k default := fun v hv => by
+    obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hv
+    exact ⟨k, by omega, by simp [List.getD_eq_getElem?_getD, hk']⟩
+  have hdone : ∀ v ∈ ts, ¬ Unstarted v ∧ v.wait = "" := fun v hv => by
+    obtain ⟨k, hk', rfl⟩ := hmem v hv
+    rw [hk k hk']
+    refine ⟨fun hu => ?_, rfl⟩
+    have h1 : (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone) = TaskRunning := hu.1
+    split at h1 <;> exact absurd h1 (by decide)
+  refine ⟨fun t ht _ n hn => ⟨hex t ht n hn, fun u hu _ => (hdone u hu).1⟩, fun v hv hw => ?_⟩
+  rw [(hdone v hv).2] at hw
+  exact absurd hw (by decide)
+
+/-- A state whose tasks, index by index, keep an ended state's states and waits, its issue out of the workflow where
+that one's was, its rows sorted, is ended. -/
+theorem ended_carry {s s' : State} (h : EndedState s) (hr : RowsSorted s'.rows)
+    (hl : s'.tasks.length = s.tasks.length)
+    (hk : ∀ k < s.tasks.length, (taskAt s' k).state = (taskAt s k).state ∧ (taskAt s' k).wait = (taskAt s k).wait)
+    (ho : s.outOfWorkflow = true → s'.outOfWorkflow = true) : EndedState s' := by
+  have hmem : ∀ v ∈ s'.tasks, ∃ k < s.tasks.length, v = taskAt s' k := fun v hv => by
+    obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hv
+    exact ⟨k, by omega, by simp [taskAt, List.getD_eq_getElem?_getD, hk']⟩
+  have hold : ∀ k < s.tasks.length, isDone (taskAt s k) = true ∧ (taskAt s k).wait = "" := fun k hk' =>
+    h.2.2 (taskAt s k) (show s.tasks.getD k default ∈ s.tasks from Rows.getD_mem hk')
+  refine ⟨hr, ?_, fun v hv => ?_⟩
+  · rcases h.2.1 with ho' | ⟨t, ht, hv⟩
+    · exact Or.inl (ho ho')
+    · right
+      obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem ht
+      have hk2 : k < s'.tasks.length := by omega
+      have hm' : taskAt s' k ∈ s'.tasks := show s'.tasks.getD k default ∈ s'.tasks from Rows.getD_mem hk2
+      have e : taskAt s k = s.tasks[k] := by simp [taskAt, List.getD_eq_getElem?_getD, hk']
+      refine ⟨taskAt s' k, hm', ?_⟩
+      rw [(hk k hk').1, e]
+      exact hv
+  · obtain ⟨k, hk', rfl⟩ := hmem v hv
+    obtain ⟨h1, h2⟩ := hk k hk'
+    obtain ⟨h3, h4⟩ := hold k hk'
+    unfold isDone at h3 ⊢
+    rw [h1, h2]
+    exact ⟨h3, h4⟩
+
+/-- A write that keeps the tasks and the issue's leave keeps the ended state, its rows sorted. -/
+theorem ended_same {s s' : State} (h : EndedState s) (hr : RowsSorted s'.rows) (ht : s'.tasks = s.tasks)
+    (ho : s'.outOfWorkflow = s.outOfWorkflow) : EndedState s' :=
+  ended_carry h hr (by rw [ht]) (fun k _ => by simp [taskAt, ht]) (fun h' => ho.trans h')
+
+/-- An ended state with no tasks keeps `HeadsKept`. -/
+theorem headsKept_of_ended_nil {s : State} (h : EndedState s) (hn : s.tasks = []) : HeadsKept s :=
+  ⟨h.1, fun u hu => by rw [hn] at hu; exact absurd hu List.not_mem_nil,
+    fun u hu => by rw [hn] at hu; exact absurd hu List.not_mem_nil⟩
+
+/-- A version is refused over an ended state (`VersionOverEnded`, LEGION 2026-12-19 05:54:34Z): out of the workflow,
+or a task verifying. -/
+theorem versionOverEnded_of_ended {s : State} (h : EndedState s) : VersionOverEnded s := by
+  rcases h.2.1 with ho | hv
+  · exact Or.inl ho
+  · exact Or.inr (Or.inl hv)
+
 /-- What the walk reads of a list of acts, from the state `s` it is applied to: a report is of the step its task stands
 at (`ReportOfStep`), an own pull request event that moves an implementation names a head (`PullOfStep`), each write is
 narrowed (`HeadsNarrowed`), and the rows after each write are the loader's, sorted (`RowsSorted`,
