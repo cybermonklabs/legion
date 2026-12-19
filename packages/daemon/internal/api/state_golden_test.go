@@ -174,6 +174,8 @@ runtime:
     setup: [/bin/sh, -c, 'echo fixture-setup']
     test_postgres: true
     test_postgres_disk: 8Gi
+    warm_volumes: true
+    roles_during_fill: true
     repository_cache:
       volume: 40Gi
       refresh_minutes: 15
