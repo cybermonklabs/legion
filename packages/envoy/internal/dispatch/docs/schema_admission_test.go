@@ -759,7 +759,7 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
 // the connection between two of ygo's frames: it waits for the frame already going out and never
-// cuts into one (cmd/dispatch/README.md, "Two builds at once"). ygo sends a page the document in
+// cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the document in
 // frames of at most 64 KiB, so here the document is sized past what the server's send buffer and
 // the page's receive buffer hold together, and the page reads nothing until the re-check has
 // revoked its socket: the server's writer stops inside a frame of the document, and the revoke
@@ -779,9 +779,9 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 // How long the close waits for that frame is how long the page takes to drain it once it reads,
 // which a loaded runner can stretch past the fork's one second, after which ygo closes the
 // connection with no close frame. That second is production's bound on a page too slow to take
-// its frames, and the page then reads 1006 (cmd/dispatch/README.md, "Two builds at once"). This
-// row is about the order of the frames and the close, so it hands the close frame the test's
-// give-up instead, as Deps.CloseFrameDeadline does.
+// its frames, and the page then reads 1006 (docs/site/src/content/docs/dispatch/server/processes.md,
+// "Two builds at once"). This row is about the order of the frames and the close, so it hands the
+// close frame the test's give-up instead, as Deps.CloseFrameDeadline does.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest).
@@ -917,7 +917,7 @@ func spanningParagraph() string {
 
 // A page on a slow link takes nothing from its socket for longer than the revoked close waits, so
 // it reads the connection's end as 1006 rather than 4412 and loses nothing by it; the rule is in
-// packages/envoy/cmd/dispatch/README.md, "Two builds at once". This pins what the revoke promises
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once". This pins what the revoke promises
 // a page owed a document far bigger than its buffers, on real sockets, and nothing else. The
 // server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
 // document is seeded at a size that grant holds whole (slowPageDocumentSize): past 64 KB, so ygo
