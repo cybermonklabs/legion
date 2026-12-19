@@ -585,7 +585,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	for i, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
 		witness := &pgplan.SourceWitness{Meter: meter}
-		st, err := store.OpenTraced(ctx, fixtureDSN, witness)
+		st, err := store.OpenGated(ctx, fixtureDSN, pg.Gate{}, witness)
 		if err != nil {
 			t.Fatal(err)
 		}

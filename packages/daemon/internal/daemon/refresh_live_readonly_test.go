@@ -39,7 +39,7 @@ func TestTheLiveRepositoryRefreshReadsUnderTheFactLockReadOnly(t *testing.T) {
 				readOnly++
 			}
 		}
-		if strings.Contains(lower, "pg_current_xact_id_if_assigned") {
+		if strings.Contains(lower, "pg_current_xact_id") {
 			ids++
 		}
 		if strings.Contains(lower, "pg_advisory_xact_lock") && strings.Contains(lower, "legion.apply_fact") {
