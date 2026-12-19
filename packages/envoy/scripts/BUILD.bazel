@@ -349,9 +349,9 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
-# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
-# -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
-# the module cache (go mod download fetches what it lacks) and patches with
+# Job test-arm64: forced-order.sh's refusal harness. Its summary and shard cases run the host go's
+# go test -race in modules of their own against the hooked nats-server, which forced-order.sh copies
+# out of the module cache (go mod download fetches what it lacks) and patches with
 # internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
 # forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
 # the checkout, as the sibling forced_order_*_test targets run it.
@@ -595,14 +595,23 @@ exports_files(
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
 # rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
 # protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
-# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
-# 10-minute GO_TEST_TIMEOUT the target sets (env): most rows of internal/bus and consumernames
-# run on one copy, an R1 cluster and R3, and internal/bus, the longest package, took 234 to 297 s
-# in this target's own run of all seven packages in four four-CPU build Jobs, where
-# internal/forcedorder took 69 to 79 s.
-# The 10-minute package deadline fits the target's 900-second bound when compilation and listing
-# take at most five minutes; on an empty Go cache they took 172 to 232 s in those Jobs, and the
-# whole run 456 to 475 s.
+# (internal/dispatch/legion) and the consumer remake's rows (internal/topology), under the
+# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
+# consumernames', run on one copy, an R1 cluster and R3.
+# R5 holds two guards of this target to twice the longest correct run each bounds: that package
+# timeout, and the 900-second deadline, which stops the whole command. So the target runs in two
+# shards (shard_count), and forced-order.sh deals the work over them forward and back (shard 1, 2,
+# 2, 1, 1, 2, ...): internal/bus's rows one by one (-spread), and the other six packages whole, in
+# the order of args. Shard 1 runs internal/bus's 1st, 4th, 5th, 8th, ... rows with hooktest,
+# cmd/listener and internal/dispatch/legion; shard 2 its 2nd, 3rd, 6th, 7th, ... rows with
+# internal/forcedorder, consumernames and internal/topology. Each shard runs four packages, which
+# go test starts together when the script's setup ends (its -p is GOMAXPROCS, four on four CPUs).
+# The setup is everything from the script's start to the first test: preparing and patching the
+# hooked server, fetching modules, compiling and listing. So each package's timeout ends at the
+# setup plus 10 minutes, inside the deadline while the setup takes under five.
+# In this target's own sharded run, in SHARDREADING, the setup took SHARDREADING s, internal/bus's
+# longer share SHARDREADING s, the longest other package SHARDREADING s, and a shard's whole run
+# SHARDREADING s.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -644,6 +653,8 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
+        "-spread",
+        "./internal/bus/",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./internal/forcedorder/",
@@ -669,6 +680,7 @@ harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    shard_count = 2,
     tags = [
         "no-sandbox",
         "requires-network",

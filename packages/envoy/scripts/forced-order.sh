@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-spread <package>]... <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -38,6 +38,11 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -spread <pkg>    when the run is sharded (below), deals that package's tests one by one over
+#                    the shards, where every other package runs whole on one shard. It names a
+#                    package of the run as the packages are named; an empty value, or one that
+#                    names no package the run lists, is refused. Repeatable. A run of one shard
+#                    runs every package whole whatever it says.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -47,6 +52,23 @@
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
+#
+# Sharded (a target's shard_count: Bazel runs the script once a shard, each run with
+# TEST_TOTAL_SHARDS, above 1, and its own TEST_SHARD_INDEX, from 0), every shard lists the
+# packages' tests as one run does, then deals the work over the shards forward and back (shards 1,
+# 2, 2, 1, 1, 2, ... of two), so no shard always takes the first of two neighbours: each -spread
+# package's tests one by one, in its listing's order, and every other package whole, in the order
+# the packages are listed, which is the order they are named in. A shard runs its own share
+# alone, in one go test of the packages it holds a test of, with -run ^(<its test names>)$, and
+# touches TEST_SHARD_STATUS_FILE to tell Bazel it read its shard. Before that go test, every shard
+# checks that the shards' runs together would run each listed test exactly once (a name two
+# packages declare, one of them run on a shard that holds the name for the other, would run
+# twice), and that it holds a test; after it, that it ran each test it holds and none it does not.
+# The checks above apply to each shard's own run: a package whose tests on a shard all skip fails
+# that shard. A shard variable that names no shard is refused before anything is built. With no
+# shard variable, with Bazel's TEST_TOTAL_SHARDS=0 of an unsharded target, or with one shard, the
+# run is one go test of every package, as above.
+#
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
@@ -63,13 +85,14 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-spread <package>]... <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+spreads=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -95,6 +118,12 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -spread)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-spread '' names no package: give a package the run names, such as ./internal/bus/"
+      spreads+=("$2")
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -104,6 +133,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -ge 1 ] || usage
+# The shard this run is (above). Bazel numbers the shards from 0, and gives an unsharded test
+# TEST_TOTAL_SHARDS=0.
+shards="${TEST_TOTAL_SHARDS:-0}"
+shard="${TEST_SHARD_INDEX:-0}"
+[[ $shards =~ ^(0|[1-9][0-9]*)$ ]] || die "TEST_TOTAL_SHARDS '$shards' is no whole number of shards"
+[ "$shards" -gt 0 ] || shards=1
+[[ $shard =~ ^(0|[1-9][0-9]*)$ ]] && [ "$shard" -lt "$shards" ] ||
+  die "TEST_SHARD_INDEX '$shard' names no shard of $shards"
+[ -z "${TEST_SHARD_STATUS_FILE:-}" ] || touch "$TEST_SHARD_STATUS_FILE"
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
@@ -249,6 +287,63 @@ empty="$(awk '
 ' "$work/list")"
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
+# Each -spread package as the listing names it, which must be a package the run lists.
+spread_paths=()
+for package in ${spreads[@]+"${spreads[@]}"}; do
+  path="$("${go_cmd[@]}" list "${flags[@]}" -f '{{.ImportPath}}' "$package")" ||
+    die "go list could not read -spread $package"
+  awk -v path="$path" '/^ok[ \t]/ && $2 == path { found = 1 } END { exit !found }' "$work/list" ||
+    die "-spread $package names no package the run lists"
+  spread_paths+=("$path")
+done
+
+# Sharded (above): the shard of each listed test, "<package>\t<test>\t<shard>" in the plan; then
+# this shard's packages and -run pattern. dealt is the shard of the i-th thing dealt, from 0.
+packages=("$@")
+run_pattern='^TestForcedOrder'
+if [ "$shards" -gt 1 ]; then
+  awk -v OFS='\t' -v shards="$shards" -v spread="${spread_paths[*]-}" '
+    function dealt(i,  r) { r = i % (2 * shards); return r < shards ? r : 2 * shards - 1 - r }
+    BEGIN { n = split(spread, paths, " "); for (i = 1; i <= n; i++) spreading[paths[i]] = 1 }
+    /^TestForcedOrder/ { names[++count] = $0; next }
+    /^ok[ \t]/ {
+      if (!($2 in spreading)) whole = dealt(wholes++)
+      for (i = 1; i <= count; i++) print $2, names[i], (($2 in spreading) ? dealt(i - 1) : whole)
+      count = 0
+    }
+  ' "$work/list" >"$work/plan"
+  # A shard runs, in each package it runs, every test whose name it holds in any package.
+  twice="$(awk -F'\t' -v shards="$shards" '
+    { package[NR] = $1; name[NR] = $2; runs[$3, $1] = 1; holds[$3, $2] = 1 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        count = 0
+        for (s = 0; s < shards; s++) if (((s, package[i]) in runs) && ((s, name[i]) in holds)) count++
+        if (count != 1) print package[i] " " name[i] " would run on " count " shards"
+      }
+    }
+  ' "$work/plan")"
+  [ -z "$twice" ] ||
+    die "the shards' go test runs would not run each listed forced-order test once: $(paste -sd ';' <<<"$twice" | sed 's/;/; /g')"
+  mapfile -t packages < <(awk -F'\t' -v s="$shard" '$3 == s && !seen[$1]++ { print $1 }' "$work/plan")
+  [ "${#packages[@]}" -gt 0 ] ||
+    die "shard $((shard + 1)) of $shards holds no forced-order test: the run has fewer whole packages and tests of -spread packages to deal than shards"
+  # A Go identifier holds no character a regular expression reads as other than itself.
+  run_pattern="^($(awk -F'\t' -v s="$shard" '$3 == s && !seen[$2]++ { print $2 }' "$work/plan" | paste -sd '|'))\$"
+  awk -F'\t' -v s="$shard" -v shards="$shards" '
+    !($1 in total) { order[++n] = $1 }
+    { total[$1]++ }
+    $3 == s { held[$1]++; names[$1] = names[$1] " " $2 }
+    END {
+      for (i = 1; i <= n; i++) {
+        p = order[i]
+        if (held[p]) printf "forced-order.sh: shard %d of %d runs %d of the %d forced-order tests of %s:%s\n", s + 1, shards, held[p], total[p], p, names[p]
+        else printf "forced-order.sh: shard %d of %d runs no forced-order test of %s\n", s + 1, shards, p
+      }
+    }
+  ' "$work/plan" >&2
+fi
+
 # Every package named must also run one. A package whose forced-order tests all skip would end
 # in `ok`: the script prints a FAIL line instead and fails the run.
 events_dir="$work"
@@ -258,13 +353,13 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
 fi
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run "$run_pattern" "$@"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.
 # Merge stderr into the log outside the pipeline so it never enters the events file.
 {
-  run_forced_order_tests "$@" |
+  run_forced_order_tests "${packages[@]}" |
     tee --output-error=exit "$events" |
     jq --unbuffered -nRj '
       def start_line: if .open_source == null then "" else "\n" end;
@@ -316,3 +411,19 @@ run_forced_order_tests() {
     done
   }
 } 2>&1
+
+# Sharded: the tests this shard ran must be the tests it holds, so that, with the check before its
+# go test, each listed test ran on exactly one shard.
+if [ "$shards" -gt 1 ]; then
+  jq -rR 'fromjson? | objects | select(.Test != null and (.Test | test("^TestForcedOrder[^/]*$"))
+    and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | "\(.Package)\t\(.Test)"' "$events" |
+    LC_ALL=C sort -u >"$work/ran"
+  awk -F'\t' -v OFS='\t' -v s="$shard" '$3 == s { print $1, $2 }' "$work/plan" | LC_ALL=C sort -u >"$work/held"
+  unrun="$(LC_ALL=C comm -23 "$work/held" "$work/ran" | tr '\t' ' ' | paste -sd ',' | sed 's/,/, /g')"
+  elsewhere="$(LC_ALL=C comm -13 "$work/held" "$work/ran" | tr '\t' ' ' | paste -sd ',' | sed 's/,/, /g')"
+  [ -z "$unrun" ] ||
+    echo "forced-order.sh: shard $((shard + 1)) of $shards did not run forced-order tests it holds: $unrun" >&2
+  [ -z "$elsewhere" ] ||
+    echo "forced-order.sh: shard $((shard + 1)) of $shards ran forced-order tests another shard holds: $elsewhere" >&2
+  [ -z "$unrun$elsewhere" ] || exit 1
+fi
