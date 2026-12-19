@@ -18,9 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -322,6 +326,72 @@ func anchorsOf(t *testing.T, shape costShape) []map[string]any {
 	return anchors
 }
 
+// seedAnchors anchors a comment at each of anchors on server's document artifactID in one batch,
+// with the rows and marks a create writes: one insert of the comment rows, each anchor naming its
+// mark, its quote and the block that holds it, then one browser update that writes every mark
+// (pmdoc.MarkRange, as docs.Service.MarkQuote does). A create a comment at a time writes the whole
+// document once per comment, 3,000 times on each document of each build, and the timed upload
+// reads the same rows and marks either way. The rows go in first, so the settlement the update
+// arms finds a row for every mark. The two builds are seeded alike.
+func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, artifactID string, anchors []map[string]any) {
+	t.Helper()
+	tab := openTab(t, server.process, artifactID, anchors[0]["quote"].(string))
+	defer tab.Close()
+	fragment := tab.Doc.GetXmlFragment("prosemirror")
+	tree, err := pmdoc.Read(fragment)
+	if err != nil {
+		t.Fatalf("read %s from the tab: %v", artifactID, err)
+	}
+	ranges := make([]pmdoc.Range, len(anchors))
+	for index, anchor := range anchors {
+		occurrence := anchor["occurrence"].(int)
+		if ranges[index], err = pmdoc.FindQuote(tree, anchor["quote"].(string), &occurrence, nil); err != nil {
+			t.Fatalf("find occurrence %d of %q in %s: %v", occurrence, anchor["quote"], artifactID, err)
+		}
+	}
+	blocks, _, err := pmdoc.BlockIDsForRanges(tree, ranges)
+	if err != nil {
+		t.Fatalf("read the blocks of %s's anchors: %v", artifactID, err)
+	}
+	var version int
+	if err := server.database.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`, artifactID).Scan(&version); err != nil {
+		t.Fatalf("read the version of %s: %v", artifactID, err)
+	}
+	ids := make([]string, len(anchors))
+	rows := make([]string, len(anchors))
+	for index, anchor := range anchors {
+		ids[index] = uuid.NewString()
+		block := blocks[index].ID
+		if block == "" {
+			t.Fatalf("occurrence %d of %q in %s lies in no block with an id", anchor["occurrence"], anchor["quote"], artifactID)
+		}
+		encoded, err := json.Marshal(model.Anchor{ArtifactID: artifactID, MarkID: ids[index], Version: version, Quote: anchor["quote"].(string), BlockID: &block})
+		if err != nil {
+			t.Fatalf("encode an anchor of %s: %v", artifactID, err)
+		}
+		rows[index] = string(encoded)
+	}
+	if _, err := server.database.Exec(ctx, `
+		insert into comments (id, issue_key, author, body, anchor)
+		select seeded.id, $1, jsonb_build_object('kind', 'user', 'id', $2::text), 'Anchored comment', seeded.anchor::jsonb
+		from unnest($3::uuid[], $4::text[]) as seeded(id, anchor)
+	`, issue, dispatchTestLogin, ids, rows); err != nil {
+		t.Fatalf("insert the anchored comments of %s: %v", artifactID, err)
+	}
+	by := docs.ActorRef(model.Actor{Kind: "user", ID: dispatchTestLogin})
+	var markErr error
+	if _, err := tab.Send(func(txn *crdt.Transaction) {
+		for index, r := range ranges {
+			mark := pmdoc.Mark{Type: string(docs.MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(ids[index]), By: pmdoc.Some(by)}}}
+			if markErr = pmdoc.MarkRange(txn, fragment, r, mark); markErr != nil {
+				return
+			}
+		}
+	}); err != nil || markErr != nil {
+		t.Fatalf("send the marks of %s's anchored comments: %v %v", artifactID, err, markErr)
+	}
+}
+
 // anchoredUploadTimes is uploadTimes with anchoredComments comments anchored across each live
 // document before its upload, so each timed upload also writes its stand-ins and anchors again:
 // one timed upload of each shape on each side, since the upload orphans or moves the comments
@@ -354,14 +424,9 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 			}
 			artifacts[side] = stored.Artifact.ID
 			settledAndIndexed(t, ctx, server, artifacts[side])
-			anchoring := time.Now()
-			for number, anchor := range anchors {
-				anchor["artifact"] = artifacts[side]
-				p.call(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/comments", encodeJSON(t, map[string]any{
-					"body": fmt.Sprintf("Anchored comment %d.", number+1), "anchor": anchor,
-				}), http.StatusCreated)
-			}
-			t.Logf("%s: creating its %d anchored comments under binary %d took %s", shape.name, len(anchors), side, time.Since(anchoring))
+			seeding := time.Now()
+			seedAnchors(t, ctx, server, issues[side], artifacts[side], anchors)
+			t.Logf("%s: seeding its %d anchored comments under binary %d took %s", shape.name, len(anchors), side, time.Since(seeding))
 		}
 		for side, server := range servers {
 			settledAndIndexed(t, ctx, server, artifacts[side])
