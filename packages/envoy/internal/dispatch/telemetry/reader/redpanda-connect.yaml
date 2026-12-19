@@ -94,7 +94,7 @@ input:
                   - resource: count_and_drop
           - label: notifications_refuse_off_topic
             switch:
-              - check: '@legion_lane_owned != false && @legion_owner_subject != true'
+              - check: '@legion_lane_owned != false && @legion_on_topic != true'
                 processors:
                   - mapping: 'meta legion_dropped = "subject"'
                   - resource: count_and_drop
@@ -200,18 +200,23 @@ processor_resources:
       let source_event_id = if $object && $env.source_event_id.type() == "string" { $env.source_event_id } else { "" }
       let dedupe_key = if $object && $env.dedupe_key.type() == "string" { $env.dedupe_key } else { "" }
       let event_id = if $object && $env.event_id.type() == "string" { $env.event_id } else { "" }
-      let envelope = $object && $strings.all(k -> ["string", "null"].contains($env.get(k).type())) && $integers.all(k -> $env.get(k).type() == "null" || ($env.get(k).type() == "number" && $env.get(k).floor() == $env.get(k))) && ($env.mention_dedupe_keys.type() == "null" || ($env.mention_dedupe_keys.type() == "object" && $env.mention_dedupe_keys.values().all(v -> ["string", "null"].contains(v.type())))) && ($env.sender.type() == "null" || ($env.sender.type() == "object" && ["session_id", "machine", "cwd", "title"].all(k -> ["string", "null"].contains($env.sender.get(k).type())) && ($env.sender.roles.type() == "null" || ($env.sender.roles.type() == "array" && $env.sender.roles.all(r -> ["string", "null"].contains(r.type())))))) && [null, false, "optional", "required", "none"].contains($env.expects_reply) && $topic != ""
+      let typed_strings = $object && $strings.all(k -> ["string", "null"].contains($env.get(k).type()))
+      let typed_integers = $object && $integers.all(k -> $env.get(k).type() == "null" || ($env.get(k).type() == "number" && $env.get(k).floor() == $env.get(k)))
+      let typed_mentions = $object && ($env.mention_dedupe_keys.type() == "null" || ($env.mention_dedupe_keys.type() == "object" && $env.mention_dedupe_keys.values().all(v -> ["string", "null"].contains(v.type()))))
+      let typed_sender = $object && ($env.sender.type() == "null" || ($env.sender.type() == "object" && ["session_id", "machine", "cwd", "title"].all(k -> ["string", "null"].contains($env.sender.get(k).type())) && ($env.sender.roles.type() == "null" || ($env.sender.roles.type() == "array" && $env.sender.roles.all(r -> ["string", "null"].contains(r.type()))))))
+      let typed_reply = $object && [null, false, "optional", "required", "none"].contains($env.expects_reply)
+      let envelope = $typed_strings && $typed_integers && $typed_mentions && $typed_sender && $typed_reply && $topic != ""
       let header = metadata("Nats-Msg-Id").or("")
-      let republish = "^(.+)\\.republish\\.([1-9][0-9]*)$"
-      let seq = if $header.re_match($republish) { $header.re_replace_all($republish, "$2") } else { "" }
-      let republish_of = if $seq != "" && ($seq.length() < 20 || ($seq.length() == 20 && $seq <= "18446744073709551615")) { $header.re_replace_all($republish, "$1") } else { "" }
+      let republish = $header.re_find_all_submatch("^(.+)\\.republish\\.([1-9][0-9]*)$")
+      let seq = if $republish.length() > 0 { $republish.index(0).index(2) } else { "" }
+      let republish_of = if $seq != "" && ($seq.length() < 20 || ($seq.length() == 20 && $seq <= "18446744073709551615")) { $republish.index(0).index(1) } else { "" }
       let names = $source == "dispatch" || $dedupe_key.re_match("^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$") || (["github", "slack"].contains($source) && $source_event_id != "" && $dedupe_key == $source + "." + $source_event_id)
       let notification_id = if $topic == "" { "" } else if $names { $dedupe_key + ":" + $topic } else if $event_id.trim() == "" { "" } else { $event_id + ":" + $topic }
       let ci_id = if $topic.has_prefix("notifications.ci.") { $source_event_id } else { "" }
       meta legion_direct_get = ["Nats-Stream", "Nats-Sequence", "Nats-Subject", "Nats-Time-Stamp"].any(h -> metadata(h).or("") != "")
       meta legion_lane_owned = $subject.has_prefix("notifications.dispatch.") || $subject.has_prefix("notifications.github.") || $subject.re_match("^notifications\\.legion\\.[^.]+\\.state$")
       meta legion_envelope = $envelope
-      meta legion_owner_subject = $topic != "" && $topic == $subject
+      meta legion_on_topic = $topic != "" && $topic == $subject
       meta legion_notification_id = $notification_id
       meta legion_notification_id_ok = $notification_id != "" && ($header == $notification_id || $republish_of == $notification_id)
       meta legion_ci_envelope = $envelope && $ci_id != ""

@@ -315,25 +315,14 @@ func (c Case) Check(t testing.TB, s *Store) {
 // check is Check, with when naming the point of the run in each failure.
 func (c Case) check(t testing.TB, s *Store, when string) {
 	t.Helper()
-	for _, failure := range c.Failures(t, s, when) {
-		t.Error(failure)
-	}
-}
-
-// Failures runs each check of c as legion_dispatch_reader and answers each answer that is not its
-// want, with when naming the point of the run, for a control that must see a check fail.
-func (c Case) Failures(t testing.TB, s *Store, when string) []string {
-	t.Helper()
 	if when != "" {
 		when = " " + when
 	}
-	var failures []string
 	for _, check := range c.Checks {
 		if got := s.Query(t, DispatchReader, check.SQL); got != check.Want {
-			failures = append(failures, fmt.Sprintf("%s/%s answered%s:\n%s\nwant:\n%s", filepath.Base(c.Dir), check.Name, when, got, check.Want))
+			t.Errorf("%s/%s answered%s:\n%s\nwant:\n%s", filepath.Base(c.Dir), check.Name, when, got, check.Want)
 		}
 	}
-	return failures
 }
 
 // TypedTable is a table of the migrations that keeps one row for each event under its owner's id:

@@ -375,12 +375,17 @@ func laneCases(t *testing.T, examples []laneExample) []laneCase {
 	cases = append(cases,
 		laneCase{name: "github envelope stored off its topic", stream: notifications, reason: "subject", rule: "topic", unruled: 1,
 			put: func(t *testing.T, l *lane) []placed {
+				// Its envelope's own laneaccept.MsgID, on its topic, so only the topic rule refuses it.
 				const id = "reader-rules-github-off-topic"
-				return []placed{{stored: l.publish(t, offTopic, githubOf(id), "github."+id+":"+offTopic)}}
+				return []placed{{stored: l.publish(t, offTopic, githubOf(id), "github."+id+":"+github.Subject)}}
 			}},
 		laneCase{name: "Dispatch's issue event on another project's form of its subject", stream: notifications, reason: "subject", rule: "topic", unruled: 1,
 			put: func(t *testing.T, l *lane) []placed {
-				return []placed{{stored: l.publish(t, otherProject, dispatchProject.Data, testnatsstream.ProducerMsgID(otherProject, dispatchProject.Data))}}
+				// An event of its own: a copy under the genuine copy's id would, within the stream's
+				// duplicate window, make the stream refuse the genuine copy that follows it.
+				const event = "dispatch-reader-rules-other-project"
+				body := withEnvelope(t, dispatchProject.Data, "", "", map[string]any{"dedupe_key": event, "event_id": event})
+				return []placed{{stored: l.publish(t, otherProject, body, testnatsstream.ProducerMsgID(otherProject, body))}}
 			}},
 	)
 	for _, dir := range []string{"github-delivery", "dispatch-event", "daemon-state"} {
@@ -584,8 +589,12 @@ func (l *lane) direct(t *testing.T, dir string) []placed {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sent := telemetrytest.Direct(t, l.store, loaded.Publishes[0])
+	if sent.Stored != len(sent.Messages) {
+		t.Fatalf("the stream stored %d of the case %s's %d messages: another case planted a message's id", sent.Stored, dir, len(sent.Messages))
+	}
 	var put []placed
-	for _, message := range telemetrytest.Direct(t, l.store, loaded.Publishes[0]).Messages {
+	for _, message := range sent.Messages {
 		if _, _, read := testnatsstream.DurableOf(l.store.Carried, message.Subject); read {
 			put = append(put, placed{stored: &nats.RawStreamMsg{Subject: message.Subject, Data: message.Data}})
 		}

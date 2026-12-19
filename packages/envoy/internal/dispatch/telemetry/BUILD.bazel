@@ -44,6 +44,23 @@ CONTAINERS = [
 # keep
 READER_RULES = ["TestTheReaderTakesOnlyGenuineLaneMessages"]
 
+# The environment and the images of the container cases' parts: the ClickHouse copy, the NATS hub's
+# copy and the Redpanda Connect copy (the reader), and the image helper that loads them.
+# keep
+STORE_ENV = {
+    "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+    "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+    "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+    "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
+}
+
+# keep
+STORE_IMAGES = [
+    "//bazel/images:ci_clickhouse_server",
+    "//bazel/images:ci_nats_2_15_4_alpine",
+    "//bazel/images:ci_redpanda_connect",
+]
+
 go_test(
     name = "telemetry_test",
     srcs = [
@@ -107,24 +124,15 @@ go_test_part(
         "REFERENCE.md",
         "//packages/envoy/internal/eventstoreimage",
     ],
-    env = {
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-    },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_redpanda_connect",
-    ],
+    env = STORE_ENV,
+    images = STORE_IMAGES,
     tags = ["requires-docker"],
 )
 
-# The reader's rules (reader/redpanda-connect.yaml), each tried on a store of its own by the shipped
-# configuration and by a control without that rule: seven stores one after another, the same
-# images as telemetry_containers_test, in a part of their own so neither part's run waits on the
-# other's.
+# The reader's rules (reader/redpanda-connect.yaml): a store for the shipped configuration's cases,
+# one for each rule's control without it, and one for each of the examples' notification cases, one
+# after another (2 min 16 s in all in Job rr4-rules-9dzgr), with the same images as
+# telemetry_containers_test, in a part of their own so neither part's run waits on the other's.
 # keep
 go_test_part(
     name = "telemetry_reader_rules_test",
@@ -135,16 +143,7 @@ go_test_part(
         anchored(READER_RULES),
     ],
     data = ["//packages/envoy/internal/eventstoreimage"],
-    env = {
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-    },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_redpanda_connect",
-    ],
+    env = STORE_ENV,
+    images = STORE_IMAGES,
     tags = ["requires-docker"],
 )
