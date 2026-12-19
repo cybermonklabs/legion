@@ -11,7 +11,13 @@ A missing, malformed or incomplete manifest, wrong run or head, future attempt, 
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary; `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's two host-go readers, `//packages/envoy/infra:go_vet_darwin` or `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); and `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
+`restores`, the first step after the selection's download, validates the manifest and writes the step outputs of the leg's own job that `cmd_restores` in `.github/scripts/ci-leg.sh` names. Among them, one a line:
+
+- `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary.
+- `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload.
+- `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
+- `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's host-go readers, which `cmd_restores` names ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)).
+
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
 The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
