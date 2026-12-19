@@ -580,6 +580,119 @@ for (const input of INPUTS) {
   });
 }
 
+declare global {
+  interface Window {
+    /** While set, each transaction that adds a row to the store of saved edits stays open, so
+     *  the row is not committed until the flag is cleared (`holdEditWrites`). */
+    __holdEditWrites?: boolean;
+  }
+}
+
+/** Keeps each write of a row to `page`'s store of saved edits from committing while
+ *  `window.__holdEditWrites` is set: the transaction that adds the row asks the store for its
+ *  count again each time the last ask answers, so it holds a request until the flag is cleared,
+ *  and then commits. A page that goes while the flag is set loses the row with the transaction. */
+async function holdEditWrites(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
+      const request = add.call(this, value, key);
+      if (this.name === "edits" && window.__holdEditWrites === true) {
+        const hold = (): void => {
+          if (window.__holdEditWrites === true) this.count().onsuccess = hold;
+        };
+        request.addEventListener("success", hold);
+      }
+      return request;
+    };
+  });
+}
+
+/** The text the chunk-failure row types while the store's write of it is held. */
+const CHUNK_FAILURE_TEXT = " typed before a chunk failed";
+
+// A script or stylesheet of this build that fails to download once the app runs is the bundle's
+// to answer (`installChunkFailureRecovery`): it reloads only once the open documents' input is a
+// saved row, as every reload the page starts does. `web/index.html`'s inline script sees such a
+// failure first, and hands it over rather than reload at once. The row holds the store's write of
+// the typed text, so only a reload that waits for the save keeps it: nothing is sent, the write
+// the page starts in `pagehide` aborts, and no `localStorage` copy is written.
+// SLOW(>=2s): the write is held a second before the page may reload.
+test("safe delete: flush: chunk failure: a chunk that fails to download while the page holds unsaved input reloads only once the input is a saved row", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const notes = await flushDocument("Flush chunk failure notes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdEditWrites(page);
+    await openWritable(page, notes);
+    await caretInANewParagraph(page);
+    // The new paragraph is acknowledged before the hold, so every held write is the typed text's.
+    await expect
+      .poll(async () => (await storedRows(page, notes.id)).length, {
+        message: "the new paragraph's row is acknowledged",
+      })
+      .toBe(0);
+    await setPageHooks(page, {
+      __dispatchAbortPagehideWrite: true,
+      __dispatchHoldSocketSends: true,
+      __dispatchUnloadFallbackOff: true,
+      __holdEditWrites: true,
+    });
+    await page.keyboard.type(CHUNK_FAILURE_TEXT);
+    await expect(documentEditor(page)).toContainText(CHUNK_FAILURE_TEXT.trim());
+    let loads = 0;
+    page.on("load", () => {
+      loads += 1;
+    });
+    const reloaded = page.waitForEvent("load");
+    // A modulepreload of an asset this build's server never had: the browser fails it as it fails
+    // a chunk of a build a deploy replaced.
+    await page.evaluate(() => {
+      const link = document.createElement("link");
+      link.rel = "modulepreload";
+      link.href = `/assets/replaced-${Date.now()}.js`;
+      document.head.append(link);
+    });
+    await sleep(1_000);
+    expect(loads, "the page waits for the held save before it reloads").toBe(0);
+    await page.evaluate(() => {
+      window.__holdEditWrites = false;
+    });
+    await reloaded;
+    expect(await keptWithin(page, notes.id, CHUNK_FAILURE_TEXT.trim()), KEPT).toBe(true);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The control of the row above: the same failure on a page whose input is already a saved row
+// reloads at once. A hand-off that swallowed the failure, or reloaded only after its bound, would
+// pass the row above and fail here.
+test("safe delete: flush: chunk failure: a chunk that fails to download while the page's input is saved reloads at once", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const notes = await flushDocument("Flush chunk failure control notes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await openWritable(page, notes);
+    const reloaded = page.waitForEvent("load", { timeout: 3_000 });
+    await page.evaluate(() => {
+      const link = document.createElement("link");
+      link.rel = "modulepreload";
+      link.href = `/assets/replaced-${Date.now()}.js`;
+      document.head.append(link);
+    });
+    await reloaded;
+  } finally {
+    await alice.close();
+  }
+});
+
 /** A page of another site, which the browser asks no server for: the row answers it itself. */
 const ANOTHER_SITE = "http://another-site.test/";
 

@@ -220,6 +220,15 @@ function reloadForChunkFailure(): void {
   void reloadAfterSave();
 }
 
+declare global {
+  interface Window {
+    /** Set while this bundle's chunk recovery runs: `web/index.html`'s inline script calls it for
+     *  a script, module preload or stylesheet of this build that failed to download, in place of
+     *  its own reload at once, so a reload waits for the open documents' save. */
+    __dispatchChunkFailed?: () => void;
+  }
+}
+
 // Vite dispatches `vite:preloadError` for a chunk or one of its stylesheets that failed to
 // download, and throws the failure to the importer unless the event is default-prevented. A
 // prevented failure of the chunk itself resolves the import with `undefined`, which the importer
@@ -227,9 +236,9 @@ function reloadForChunkFailure(): void {
 // prevented stylesheet failure loads the module without its styles. So the handler never
 // prevents it: the importer always sees the failure itself, and the page also reloads from the
 // tab's budget, never while it is being left. A failed chunk or stylesheet Vite preloaded through a
-// `<link>` is seen first by `web/index.html`'s inline script, which reloads; a reload fires
-// `beforeunload` before it returns, so this event for the same failure finds the page being left
-// and spends nothing more.
+// `<link>` is seen first by `web/index.html`'s inline script, which hands it to this recovery
+// (`window.__dispatchChunkFailed`) while it runs; whichever of the two asks first, the reload is
+// asked for once (`chunkReloadAskedAt`) and waits for the save.
 export function installChunkFailureRecovery(): () => void {
   const navigation = window.navigation;
   window.addEventListener("beforeunload", markPageLeaving);
@@ -241,6 +250,7 @@ export function installChunkFailureRecovery(): () => void {
   window.addEventListener("keydown", markPageStaying, { capture: true });
   document.addEventListener("visibilitychange", markPageStayingWhenVisible);
   window.addEventListener("vite:preloadError", reloadForChunkFailure);
+  window.__dispatchChunkFailed = reloadForChunkFailure;
 
   return () => {
     window.removeEventListener("beforeunload", markPageLeaving);
@@ -251,6 +261,9 @@ export function installChunkFailureRecovery(): () => void {
     window.removeEventListener("keydown", markPageStaying, { capture: true });
     document.removeEventListener("visibilitychange", markPageStayingWhenVisible);
     window.removeEventListener("vite:preloadError", reloadForChunkFailure);
+    if (window.__dispatchChunkFailed === reloadForChunkFailure) {
+      delete window.__dispatchChunkFailed;
+    }
     markPageStaying();
   };
 }
