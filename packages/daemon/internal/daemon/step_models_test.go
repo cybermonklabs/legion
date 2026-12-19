@@ -504,7 +504,7 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 			t.Fatalf("the prompt's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
 		}
 		ctx := t.Context()
-		go func() { _ = conn.Prompt(ctx, delivery, message) }()
+		go func() { _, _ = conn.Prompt(ctx, delivery, message) }()
 		planner.mu.Lock()
 		held := planner.held
 		planner.mu.Unlock()

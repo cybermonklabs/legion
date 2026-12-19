@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Dispatch's OpenAPI contracts expose the issue-authorized CI verification read at
+  both API versions, with exact decimal-string verified_rev and verified_stream fields.
+time: 2026-12-13T03:00:00Z
+custom:
+  Issue: ci-verification-stamp

@@ -43,8 +43,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
 		title: "First-message phase proof", number: 123, home: r.home, profile: r.profile,
 		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
-	// The legion tool completes a step only from the issue's own working copy.
-	r.rt.canonicalWorkspaces(liveRepo)
 	completion.initWorkspace(t.TempDir())
 	completion.serveGitHub()
 	r.githubAPI = completion.github.url

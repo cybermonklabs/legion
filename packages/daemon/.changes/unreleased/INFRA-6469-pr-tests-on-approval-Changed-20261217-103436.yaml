@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The roles read a pull request whose CI tests its head only once an approving review stands.
+  A `ci-ok` its run names not tested, such as `ci-ok (not tested: needs an approving review at this head)`, is no red job: the implementer fixes nothing for it, the reviewer approves on its own checks, since its approval starts those tests, and no role re-runs, pushes or reopens for it.
+  A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure; the next run that tests the head replaces it; on a head with no approving review, the approval starts that run.
+  The pass after the third round ends on a head whose checks passed and where CI shows no red job, and a `ci-ok` that tested nothing is no red job there.
+time: 2026-12-17T10:34:36Z
+custom:
+    Issue: INFRA-6469
