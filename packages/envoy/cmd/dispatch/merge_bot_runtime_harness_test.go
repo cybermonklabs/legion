@@ -23,7 +23,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsession/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"

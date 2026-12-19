@@ -272,7 +272,7 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 	if access.Value == "" {
 		return "", "", e.mintFailure(certified, "the exchange answered no access token")
 	}
-	token, err := generateIDToken(ctx, e.HTTP, e.IAMCredentialsURL, e.ServiceAccount, e.account(), e.Audience, access.Value)
+	token, err := GenerateIDToken(ctx, e.HTTP, e.IAMCredentialsURL, e.ServiceAccount, e.account(), e.Audience, access.Value)
 	if err != nil {
 		return "", "", err
 	}

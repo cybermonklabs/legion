@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "accountsessiontest",
     srcs = ["accountsessiontest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest",
+    importpath = "github.com/sjawhar/envoy/internal/cipherclient/accountsession/accountsessiontest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",

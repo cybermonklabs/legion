@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "accountsession",
+    srcs = ["accountsession.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipherclient/accountsession",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ctxlock",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/redirects",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "accountsession_test",
+    srcs = ["accountsession_test.go"],
+    embed = [":accountsession"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/cipherclient/accountsession/accountsessiontest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_stretchr_testify//require",
+    ],
+)
