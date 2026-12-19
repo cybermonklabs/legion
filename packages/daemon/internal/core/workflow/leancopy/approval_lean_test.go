@@ -108,7 +108,9 @@ var approvalTable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses
 	"Workflow.Witnesses.ApprovalBool.base_change_with_work_flag_keeps",
 	"Workflow.Witnesses.ApprovalBool.same_head_keeps",
 	"Workflow.Witnesses.ApprovalBool.approval_keeps",
-	"Workflow.Witnesses.ApprovalBool.comment_keeps")
+	"Workflow.Witnesses.ApprovalBool.comment_keeps",
+	"Workflow.Witnesses.ApprovalBool.hold_words_never_reset",
+	"Workflow.Witnesses.ApprovalBool.hold_words_reset")
 
 func TestLean_Witnesses_ApprovalBool_new_work_resets(t *testing.T) {
 	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.new_work_resets")
@@ -136,6 +138,12 @@ func TestLean_Witnesses_ApprovalBool_approval_keeps(t *testing.T) {
 }
 func TestLean_Witnesses_ApprovalBool_comment_keeps(t *testing.T) {
 	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.comment_keeps")
+}
+func TestLean_Witnesses_ApprovalBool_hold_words_never_reset(t *testing.T) {
+	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.hold_words_never_reset")
+}
+func TestLean_Witnesses_ApprovalBool_hold_words_reset(t *testing.T) {
+	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.hold_words_reset")
 }
 
 var approvalFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ApprovalBool",
