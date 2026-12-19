@@ -174,6 +174,7 @@ go_test(
         "start_wait_test.go",
         "statistics_test.go",
         "statistics_window_test.go",
+        "stream_calls_test.go",
         "stream_create_test.go",
         "stream_delete_cleanup_test.go",
         "update_stream_test.go",

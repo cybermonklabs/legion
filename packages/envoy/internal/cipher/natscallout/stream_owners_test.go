@@ -77,15 +77,11 @@ func TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream(t *t
 // The auth service admits no client (serviceAnswers) with a grant that may subscribe any subject
 // of the CI lane (testnats.LaneSubscriptions over notifications.ci.>, less the grant's subscribe
 // deny). nats-server delivers a push consumer's messages only while a client subscribes its deliver
-// subject itself, so no client can give a consumer aimed at the lane a subscriber. The control is
-// the reader: notifications.> in a queue group counts, and so does it beside a deny of one
-// repository's lane subjects alone; beside a deny of notifications.ci.> it does not.
+// subject itself, so no client can give a consumer aimed at the lane a subscriber. testnats's own
+// test holds the reader (TestLaneSubscriptionsCountsEachEntryTheDenyLeavesOnTheLane).
 func TestTheServiceAdmitsNoClientThatMaySubscribeTheCILane(t *testing.T) {
 	t.Parallel()
 	const lane = "notifications.ci.>"
-	require.Equal(t, []string{"notifications.> group"}, testnats.LaneSubscriptions([]string{"notifications.> group", "_INBOX.>"}, nil, lane))
-	require.Equal(t, []string{"notifications.>"}, testnats.LaneSubscriptions([]string{"notifications.>"}, []string{"notifications.ci.octo-org.>"}, lane))
-	require.Empty(t, testnats.LaneSubscriptions([]string{"notifications.>"}, []string{"notifications.ci.>"}, lane))
 	for name, grant := range serviceAnswers(t) {
 		require.Empty(t, testnats.LaneSubscriptions(grant.Subscribe, grant.SubscribeDeny, lane), "the service admits %s with a grant that may subscribe a subject of %s", name, lane)
 	}

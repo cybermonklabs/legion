@@ -75,6 +75,7 @@ func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 // bucket age names a listener with a NATS user of its own to set it, and every other listener's
 // tells it to raise the variable itself.
 func TestTheBucketAgeAdviceNamesWhoMayRaiseTheAge(t *testing.T) {
+	t.Parallel()
 	if got := bucketAgeAdvice(false); got != "raise ENVOY_SESSION_MAX_AGE" {
 		t.Fatalf("a listener's advice = %q, want it to raise ENVOY_SESSION_MAX_AGE itself", got)
 	}

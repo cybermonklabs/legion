@@ -41,9 +41,8 @@ func streamOwners() map[string]bool {
 // give one a republish into the CI lane. Every other row of grantTable holds none of those calls:
 // Host above all, the grant of the user every session on a host shares, and the edge listener's,
 // the daemon's, a session's and the readers'. A row that gains such a call, or an owner that
-// loses its last, fails here naming it. The control is the reader itself: a wildcard over the
-// JetStream API or over the call's token, and each call by name, count; a stream's info, purge or
-// snapshot, a consumer's create, a notification topic and an entry a deny covers whole do not.
+// loses its last, fails here naming it. testnats's own test holds the reader
+// (TestStreamConfigurationsCountsEachEntryThatMayConfigureAStream).
 func TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt(t *testing.T) {
 	owners, grants := streamOwners(), grantTable(t)
 	for name := range owners {
@@ -57,23 +56,6 @@ func TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt(t *testing.T) {
 		}
 		require.Empty(t, found, "%s may create, update or restore a stream, so it can give one a republish into %s>", name, contracts.CITopicPrefix)
 	}
-	t.Run("control: the reader", func(t *testing.T) {
-		counted := []string{
-			"$JS.API.>",
-			"$JS.API.STREAM.*.KV_example",
-			"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-			"$JS.API.STREAM.UPDATE.KV_example",
-			"$JS.API.STREAM.RESTORE.KV_example",
-		}
-		require.Equal(t, counted, testnats.StreamConfigurations(append(slices.Clone(counted),
-			"$JS.API.STREAM.INFO.KV_example",
-			"$JS.API.STREAM.PURGE.KV_example",
-			"$JS.API.STREAM.SNAPSHOT.KV_example",
-			"$JS.API.CONSUMER.CREATE.KV_example.>",
-			"notifications.>",
-			"$JS.API.STREAM.UPDATE.KV_denied",
-		), []string{"$JS.API.STREAM.UPDATE.KV_denied"}))
-	})
 }
 
 // streamCall is what the server did with one stream create or update a user sent: answered it
