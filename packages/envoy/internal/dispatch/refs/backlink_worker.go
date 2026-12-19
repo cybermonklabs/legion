@@ -49,12 +49,13 @@ import (
 //     reads as the definition was registered over; reads the definition's issue marks of the
 //     issue and the part set it stores of it; counts every part of the issue in one REPEATABLE
 //     READ snapshot, the first part for a reader who is the author of no node and one for each
-//     author of a node reserved for its author that links into it (backlinkAuthorsSQL); where the
-//     parts differ from the ones stored, stores them and notifies; and deletes exactly the issue
-//     marks it read, all at one commit. A pass whose parts are the ones stored, each with its
-//     count, writes no part row and sends no notice (countIn says why). Another connection sees
-//     none of it before that commit and all of it after, and a stop before it leaves every issue
-//     mark it read.
+//     reader the issue's links tell apart (backlinkReadersSQL): each author of a node reserved for
+//     its author, and each credential of an interaction, reserved for the credential that asked
+//     it, that links into it; where the parts differ from the ones stored, stores them and
+//     notifies; and deletes exactly the issue marks it read, all at one commit. A pass whose parts
+//     are the ones stored, each with its count, writes no part row and sends no notice (countIn
+//     says why). Another connection sees none of it before that commit and all of it after, and a
+//     stop before it leaves every issue mark it read.
 //
 // A count never replaces a count of a later snapshot: the claim is made by an update of the
 // claim row, so a pass whose snapshot is older than another pass's commit is refused at the
@@ -636,7 +637,7 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	counted.changed = !sameBacklinkParts(parts, counts, storedParts, storedCounts)
 	counted.generation = previous
 	// (f) A changed part set, stored whole under the next generation: the first part first, then
-	// each author's, then the parts no longer counted deleted. An issue that no longer exists
+	// each reader's, then the parts no longer counted deleted. An issue that no longer exists
 	// keeps no part. An unchanged one writes no part row.
 	if counted.changed {
 		counted.generation = previous + 1
@@ -719,17 +720,21 @@ func sameBacklinkParts(parts []string, counts []int, storedParts []string, store
 // parts counts issue for every reader its links tell apart, in tx's snapshot, with the statement
 // of the build the worker's definition was made of, the issue read's own for this build: the first
 // part, the empty one, for a reader who is the author of no node ($3 null), and, for each candidate
-// author (backlinkAuthorsSQL), that author's count less the first part, kept where it is not 0,
-// under the author's key. parts and counts are in step, the first part first.
+// reader (backlinkReadersSQL), that reader's count less the first part, kept where it is not 0,
+// under the reader's key. parts and counts are in step, the first part first.
 func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]string, []int, error) {
 	build := w.builtBy()
-	rows, err := tx.Query(ctx, backlinkAuthorsSQL, issue, build.nodeKinds)
+	rows, err := tx.Query(ctx, backlinkReadersSQL(), issue, build.nodeKinds)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the authors of the backlinks of %s: %w", issue, err)
+		return nil, nil, fmt.Errorf("read the readers of the backlinks of %s: %w", issue, err)
 	}
-	authors, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	readers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backlinkReader, error) {
+		var reader backlinkReader
+		err := row.Scan(&reader.part, &reader.credential)
+		return reader, err
+	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the authors of the backlinks of %s: %w", issue, err)
+		return nil, nil, fmt.Errorf("read the readers of the backlinks of %s: %w", issue, err)
 	}
 	public, err := backlinkCountAs(ctx, tx, build, issue, nil)
 	if err != nil {
@@ -739,22 +744,31 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 		return nil, nil, err
 	}
 	parts, counts := []string{""}, []int{public}
-	for _, author := range authors {
-		count, err := backlinkCountAs(ctx, tx, build, issue, graphstore.AuthorKeyCredential(author))
+	for _, reader := range readers {
+		count, err := backlinkCountAs(ctx, tx, build, issue, reader.credential)
 		if err != nil {
 			return nil, nil, err
 		}
 		if count != public {
-			parts, counts = append(parts, author), append(counts, count-public)
+			parts, counts = append(parts, reader.part), append(counts, count-public)
 		}
 	}
 	return parts, counts, nil
 }
 
+// backlinkReader is one candidate reader of an issue's count (backlinkReadersSQL): the key of its
+// part, and the credential its count binds.
+type backlinkReader struct {
+	part       string
+	credential []byte
+}
+
 // backlinkCountAs is issue's count by build's statement for a reader bound as credential: nil for
-// a reader who proves no author, or the credential graphstore.AuthorKeyCredential makes of an
-// author's key as the stored side of the rule renders it (graphstore.AuthorSQL), which the bound
-// side reads as that same author.
+// a reader who proves no author, or a candidate reader's credential (backlinkReadersSQL), which
+// holds the key of a part and not a request's credential: an author's key alone, which the bound
+// side of the author rule reads as that author and the credential comparison as no credential, or
+// a credential's four fields alone, which the credential comparison reads as that credential and
+// the author rule as no author.
 func backlinkCountAs(ctx context.Context, tx pgx.Tx, build *backlinkBuild, issue string, credential any) (int, error) {
 	rows, err := tx.Query(ctx, build.statement, issue, build.nodeKinds, credential)
 	if err != nil {
@@ -850,15 +864,33 @@ var backlinkExpansionSQL = func() string {
 		on conflict do nothing`
 }()
 
-// backlinkAuthorsSQL is the candidate authors of issue $1's count, the node kinds this build
-// reads bound as $2: the key of the author (graphstore.AuthorSQL, the stored side of the rule
-// the visibility predicate applies to a node) of each source node reserved for its author that
-// a link row into the issue names, over every arm of the count. It reads every such link row,
-// held by a block or not, and every tuple into the issue whatever kind of node states it - a
-// block's link, and the part_of that places a constraint or a lens under the issue - each joined
-// to its node at the kind and the id the tuple stores, so it names every author whose count can
-// differ from the first part, and maybe more, whose part then counts 0 and is not kept.
-var backlinkAuthorsSQL = func() string {
+// The kinds of a stored part's key beside the first part's empty one, which migration
+// 20261219120000's check on issue_backlink_counts.part holds every key to: an author's part is
+// keyed by backlinkAuthorPart and the author's key, a credential's by backlinkCredentialPart and
+// the credential, so no author's key and no credential name one part.
+const (
+	backlinkAuthorPart     = "author:"
+	backlinkCredentialPart = "credential:"
+)
+
+// backlinkReadersSQL is the candidate readers of issue $1's count, the node kinds this build reads
+// bound as $2, each as the key of its part and the credential its count binds as $3: for each
+// source node reserved for its author that a link row into the issue names, the reader the
+// predicate of the node's kind compares the node's author with (nodeVisibility.compares). A node of
+// a kind that compares the author names its author's part, backlinkAuthorPart and the author's key
+// (graphstore.AuthorSQL, the stored side of the rule), counted bound as that author alone. A node
+// of a kind that compares the whole credential, an interaction, names its credential's part,
+// backlinkCredentialPart and the credential (graphstore.CredentialSQL), counted bound as that
+// credential with no author, whether or not its author has a part. The stored read finds the same
+// keys by the bound sides of the two comparisons (backlinkStoredSQL).
+//
+// It reads every such link row, held by a block or not, and every tuple into the issue whatever
+// kind of node states it - a block's link, and the part_of that places a constraint or a lens
+// under the issue - each joined to its node at the kind and the id the tuple stores, so it names
+// every reader whose count can differ from the first part, and maybe more, whose part then counts
+// 0 and is not kept. It is rendered at its first use, since the kinds that compare the credential
+// are read off the registry init builds (credentialComparedKinds).
+var backlinkReadersSQL = sync.OnceValue(func() string {
 	sources := []string{
 		`select r.from_kind, case r.from_kind when 'artifact' then ` + artifactStoreAddress("r.from_id") + ` else r.from_id end
 			from public.refs r where r.to_kind = 'issue' and r.to_id = $1 and r.from_kind = any($2)`,
@@ -874,14 +906,25 @@ var backlinkAuthorsSQL = func() string {
 		`select 'issue', l.issue_key from public.issue_links l where l.kind = 'blocked_by' and l.target_key = $1`,
 		`select 'artifact', a.ref_key from public.artifacts a where a.issue_key = $1`,
 	)
-	author := graphstore.AuthorSQL("n.made_by")
+	comparesCredential := "false"
+	if len(credentialComparedKinds) > 0 {
+		comparesCredential = graphstore.AddressKindSQL("n.kind", "n.id") + ` in (` + registrySQL.credentialCompared + `)`
+	}
+	author, credential := graphstore.AuthorSQL("n.made_by"), graphstore.CredentialSQL("n.made_by")
 	return `
-		select distinct (` + author + `)::text
+		select distinct r.part, r.credential
 		from (` + strings.Join(sources, "\n\t\tunion ") + `) s (kind, id)
 		join public.graph_nodes n on n.kind = s.kind and n.id = s.id
-		where n.visibility = '` + graphstore.VisibilityAuthor + `' and (` + author + `) is not null
+		cross join lateral (
+			select '` + backlinkAuthorPart + `' || a.author::text, pg_catalog.jsonb_build_object('author', a.author)
+			from (select ` + author + `) a (author) where a.author is not null and not (` + comparesCredential + `)
+			union all
+			select '` + backlinkCredentialPart + `' || c.credential::text, c.credential
+			from (select ` + credential + `) c (credential) where c.credential is not null and (` + comparesCredential + `)
+		) r (part, credential)
+		where n.visibility = '` + graphstore.VisibilityAuthor + `'
 		order by 1`
-}()
+})
 
 // The claim hold is the worker's one test hook a process serves (POST and DELETE
 // /api/v1/_test/backlink-claim-hold): it holds the process's next count of one issue before its

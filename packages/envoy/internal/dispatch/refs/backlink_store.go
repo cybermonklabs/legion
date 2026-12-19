@@ -21,11 +21,16 @@ type StoredBacklinkCount struct {
 }
 
 // backlinkStoredSQL is the stored read, in one statement: the issue's empty part plus the reader's
-// own part, found by the bound side of the author rule over the reader's credential
-// (graphstore.BoundAuthorSQL), which names the key the worker stores that author's part under
-// (graphstore.AuthorSQL) exactly when the visibility predicate lets the reader see that author's
-// nodes; so the sum is the count the issue read's statement gives that reader. It answers no row
-// where the definition holds no empty part row of the issue, and otherwise none unless
+// own two parts, each found by the bound side of the comparison its key was made by, over the
+// reader's credential: the author part by the author rule's (graphstore.BoundAuthorSQL), which
+// names the key the worker stores that author's part under (graphstore.AuthorSQL) exactly when the
+// visibility predicate lets the reader see that author's nodes, and the credential part by the
+// credential comparison's (graphstore.BoundCredentialSQL), which names the key the worker stores
+// the part of that credential's interactions under (graphstore.CredentialSQL) exactly when the
+// predicate lets the reader see them. A part with no row counts 0, and a reader who proves no
+// author binds null, which names no part of either. The kinds whose nodes the two comparisons read
+// are apart, so the sum is the count the issue read's statement gives that reader. It answers no
+// row where the definition holds no empty part row of the issue, and otherwise none unless
 // catalog_rows matches G2 over the build's lists in this statement or, where it differs, the full
 // fingerprint over those lists is the definition's. The case tests the empty part first, so a read
 // that finds no stored count, such as each read before the fill reaches the issue, computes neither
@@ -37,7 +42,11 @@ var backlinkStoredSQL = `
 	select (select c.count from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = '')
 		+ coalesce((select c.count from public.issue_backlink_counts c
-			where c.issue_key = $1 and c.definition_id = d.id and c.part = (` + graphstore.BoundAuthorSQL("$3") + `)::text), 0)
+			where c.issue_key = $1 and c.definition_id = d.id
+			and c.part = '` + backlinkAuthorPart + `' || (` + graphstore.BoundAuthorSQL("$3") + `)::text), 0)
+		+ coalesce((select c.count from public.issue_backlink_counts c
+			where c.issue_key = $1 and c.definition_id = d.id
+			and c.part = '` + backlinkCredentialPart + `' || (` + graphstore.BoundCredentialSQL("$3") + `)::text), 0)
 	from public.issue_backlink_count_definitions d
 	where d.id = $2 and case
 		when not exists (select from public.issue_backlink_counts c

@@ -38,8 +38,9 @@
 --     locks while it counts the issue, so two workers, of one definition or of two, never count
 --     one issue at once.
 --   - issue_backlink_counts, the stored counts: one row per issue, definition and part, only for
---     a completed count. Part '' is the count for a reader who is the author of no node; any
---     other part is an author's canonical identity, and holds what that author's own nodes add.
+--     a completed count. Part '' is the count for a reader who is the author of no node; a part
+--     'author:<key>' holds what that author's own nodes add, and a part 'credential:<credential>'
+--     what the interactions that credential asked add, the only three forms the check admits.
 --   - issue_backlink_count_reports, one row for each report of a definition's queue by a process.
 --
 -- A mark holds no foreign key to a claim, an issue mark or a count, and the triggers update no
@@ -251,7 +252,7 @@ create table public.issue_backlink_count_claims (
 create table public.issue_backlink_counts (
   issue_key text not null,
   definition_id text not null,
-  part text not null,
+  part text not null check (part = '' or part like 'author:%' or part like 'credential:%'),
   count bigint not null,
   counted_at timestamptz not null,
   first_counted_at timestamptz not null,
