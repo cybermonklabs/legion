@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// githubRateCase is the one-record case of R37's github_rate messages.
+// githubRateCase is the one-record case of the github_rate messages.
 var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 
 // A github_rate message published again past the CI stream's duplicate window (2 minutes,
@@ -107,7 +107,7 @@ func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T)
 // digits, as events.github_rate_mv's query holds it.
 const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$'`
 
-// Each field out of the contract of INFRA-3663's intake plan v15 (section W1-I) makes its row
+// Each field out of the contract of INFRA-3663's intake plan (section W1-I) makes its row
 // malformed and is counted in events.github_rate_malformed, which legion_reader reads: a time that
 // is not RFC 3339 in UTC with Z and 0 to 9 fraction digits (ten digits, the offset +00:00 or
 // another, a unix time as a string or as a number, a space for the T, an empty string, a month
@@ -115,8 +115,8 @@ const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]
 // on a later seq, leaving absent, a window's reset and a hold's until out of the form, a status
 // class the intake plan does not name, and a source that is not the program. A time in the form
 // reads to the nanosecond and names nothing, and so does the status class refused, a call the
-// program refused locally under a hold (the plan's v23). Each message is the case's first under a
-// seq of its own, built by the github-rate route and inserted as the reader inserts.
+// program refused locally under a hold. Each message is the case's first under a seq of its own,
+// built by the github-rate route and inserted as the reader inserts.
 // Control: the view with its time rule read best effort, as a table that took two encodings would
 // read it, stores the unix-seconds string as a time and names nothing, so the check can fail.
 func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
@@ -204,6 +204,28 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	}
 	if got := store.Query(t, telemetrytest.Reader, "SELECT field, sum(messages) FROM events.github_rate_malformed GROUP BY field ORDER BY field"); got != strings.TrimSuffix(counted.String(), "\n") {
 		t.Errorf("legion_reader reads in events.github_rate_malformed (field, messages):\n%s\nwant:\n%s", got, counted.String())
+	}
+	// legion_reader reads events.github_rate_malformed, so its columns name no project and no
+	// subject, which could name a private project. Control: the view with a project column added
+	// gives legion_reader another column list.
+	const columns = "SELECT arrayStringConcat(groupArray(name), ',') FROM (SELECT name FROM system.columns WHERE database = 'events' AND table = 'github_rate_malformed' ORDER BY position)"
+	const malformedColumns = "hour,program,deployment,field,messages"
+	if got := store.Query(t, telemetrytest.Reader, columns); got != malformedColumns {
+		t.Errorf("legion_reader reads events.github_rate_malformed's columns as %q, want %q", got, malformedColumns)
+	}
+	view := store.Query(t, telemetrytest.Admin, "SELECT as_select FROM system.tables WHERE database = 'events' AND name = 'github_rate_malformed'")
+	view = strings.NewReplacer(`\n`, "\n", `\'`, "'", `\\`, `\`).Replace(view)
+	const replace = "CREATE OR REPLACE VIEW events.github_rate_malformed DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), replace+"SELECT *, 'PRIV' AS project FROM ("+view+")"); err != nil {
+		t.Fatalf("control: events.github_rate_malformed with a project column: %v", err)
+	}
+	if got := store.Query(t, telemetrytest.Reader, columns); got == malformedColumns {
+		t.Errorf("control: events.github_rate_malformed with a project column still reads as %q, so the check cannot fail", got)
+	} else {
+		t.Logf("control: events.github_rate_malformed with a project column reads as %q", got)
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), replace+view); err != nil {
+		t.Fatalf("put events.github_rate_malformed back: %v", err)
 	}
 
 	admin := store.Client(telemetrytest.Admin)
