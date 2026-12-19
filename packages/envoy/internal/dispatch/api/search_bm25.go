@@ -1012,11 +1012,10 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 ` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen, true)
 }
 
-// searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word
-// outside the person's double quotes that holds a colon is put in double quotes of its own.
-// websearch_to_tsquery ends a word outside quotes at a colon, as to_tsquery's weight mark
-// (`word:A`) ends one, though websearch reads no weight, so given
-// `https://github.com/example/orrery/pull/42` as typed it asks for 'https' and
+// searchColonWordsText is the query ($1) with each word outside the person's double quotes that
+// holds a colon put in double quotes of its own. websearch_to_tsquery ends a word outside quotes at
+// a colon, as to_tsquery's weight mark (`word:A`) ends one, though websearch reads no weight, so
+// given `https://github.com/example/orrery/pull/42` as typed it asks for 'https' and
 // '/github.com/example/orrery/pull/42', which no item's vector holds: the parser reads `https://`
 // as a protocol, which the english configuration maps to no dictionary, and the rest of the URL
 // whole. In double quotes websearch_to_tsquery reads the word as phraseto_tsquery does, which is
@@ -1034,10 +1033,31 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 // `-https://…` and `(-https://…)` exclude the URL, the marks ) ! & | < after it, and colons after
 // it, so `(https://…)`, `https://…!` and `https://…:` read as the URL alone, where the parser in
 // quotes would keep the mark in the URL's token. The colon must stand before the word's last
-// character for the word to be quoted, so `Note:` reads as before. It is one regexp_replace, which
-// is immutable as websearch_to_tsquery is, so a plan made for the bound query still folds the
-// tsquery to a constant.
-const searchWebsearchText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v])([-(!&|<]*)([^ \t\n\r\f\v"]*:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<:])([)!&|<:]*)(?=[ \t\n\r\f\v"]|$)', '\1\2"\3"\4', 'g')`
+// character for the word to be quoted, so `Note:` reads as before.
+const searchColonWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v])([-(!&|<]*)([^ \t\n\r\f\v"]*:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<:])([)!&|<:]*)(?=[ \t\n\r\f\v"]|$)', '\1\2"\3"\4', 'g')`
+
+// searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: its words that
+// hold a colon in quotes of their own (searchColonWordsText), and then each word outside the
+// person's double quotes that is an or not written OR, in capitals, put in double quotes of its
+// own, so it is a word. websearch_to_tsquery reads an or in any case as its OR operator where it
+// stands after a word, a closing quote or one of its operator marks ( ) ! & | <, and before
+// something that is not part of a word (a letter, a digit, a dash or an underscore), so a sentence
+// such as `a layer on top of it or something` or `in a day or two` asked for either half of it
+// rather than for its words. In quotes a lone or is a phrase of a stop word, which the english
+// configuration drops, so the query reads as it would without it; OR keeps its meaning, as in a web
+// search.
+//
+// A word that begins with or and goes on past such a mark - an address, a host or a path such as
+// `or@theorem.dev`, `or.example.com` or `or/x` - is quoted whole, up to the white space, quote or
+// operator mark where websearch_to_tsquery ends a word, so it reads as Postgres reads it unquoted,
+// one word. Quoting the or alone would make it `"or".example.com`, which asks for example.com. An or
+// stands outside the person's quotes where an even number of double quotes stands before it, since
+// websearch_to_tsquery opens and closes a phrase at each; the or inside `"x or y"` is the phrase's
+// own and stays. The colon words are quoted first, so an or their quotes hold is inside a phrase
+// and stays too: `x:y)or` reads as the one word `"x:y)or"`, as it reads without the or rule. Each
+// is a regexp_replace, which is immutable as websearch_to_tsquery is, so a plan made for the bound
+// query still folds the tsquery to a constant.
+const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
 // its operators (searchReading reads none): websearch_to_tsquery's tsquery of the query as
@@ -1100,8 +1120,9 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 //
 // websearch_to_tsquery joins the words and phrases written side by side with AND and those on
 // either side of an OR with OR, so `alpha "beta gamma"` asks for alpha and the phrase, `alpha beta
-// -gamma` for both words without gamma, and `alpha or beta gamma` for alpha, or beta and gamma
-// together. This is Postgres's documented reading, not a rule of this package's.
+// -gamma` for both words without gamma, and `alpha OR beta gamma` for alpha, or beta and gamma
+// together. This is Postgres's documented reading, not a rule of this package's, but for the one
+// rule searchWebsearchText adds: only OR in capitals is the operator, and an or is a word.
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
@@ -1156,9 +1177,10 @@ func searchBM25AnyWord(text string) string {
 //
 // A score is the read's first order key, negated: pg_textsearch answers a BM25 score negated, so
 // that ascending order is best first, and the score here is the BM25 score itself, higher for a
-// better match: in the body list the score the read orders it by (searchBM25ReadSQL, the wide body
-// scan's own score or the text's), and in the title list the name's. A candidate of the body list
-// of a query of conditions alone, which holds the newest items that meet them, has none.
+// better match: in the body list the score the read orders it by (searchBM25ReadSQL and
+// searchBM25BodyScan say how each path scores it), and in the title list the name's. A candidate
+// of the body list of a query of conditions alone, which holds the newest items that meet them,
+// has none.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
