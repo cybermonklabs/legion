@@ -5,10 +5,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 )
 
 type actRowReadMount struct {
@@ -91,11 +93,9 @@ func init() {
 			}
 		}
 	}
-	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "actRow-reader-baselines", Seed: actRowSeedReadBaselines})
 	// The legacy reader rows, which label-filter and unchanged-readers read on the migrated
-	// database, are seeded on the top-level test after the read baselines by a seeder of their
-	// own: their delivery settings write checks the deploy repository through the GitHub App
-	// (PUT /api/v1/settings/delivery), and no read baseline needs the App.
+	// database, are seeded on the top-level test by a seeder of their own with the GitHub App: their
+	// delivery settings write checks the deploy repository through it (PUT /api/v1/settings/delivery).
 	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "actRow-legacy-readers", App: true, Seed: actRowSeedLegacyReaders})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name: "reads", Modes: []string{idRefModeComplete, idRefModeProduction}, Implemented: true, NeedsUpgradedDB: true,
@@ -220,38 +220,32 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	return req
 }
 
+// actRowReadCapture is one stack's clean and CR read of entry's form. requests, sent and effects
+// are, in the order of actRowReadLabels, each read's request as the stack built it, as the stack
+// sent it and the request effects its capture collected, which a comparison of two builds takes
+// beside the answer (compared); the comparison of one stack's clean and CR reads takes none of them.
 type actRowReadCapture struct {
 	entry    identifierInventoryEntry
 	form     string
 	clean    identifierObservedAnswer
 	dirty    identifierObservedAnswer
-	warnings int
+	requests [2]identifierBuiltRequest
+	sent     [2]*identifierSentRequest
+	effects  [2]*identifierRequestEffectDelta
 }
 
-var (
-	actRowReadCapturesMu sync.Mutex
-	actRowWarningReads   = map[string]actRowReadCapture{}
-)
+// actRowReadLabels names a read form's two reads, clean first (actRowReadKey).
+var actRowReadLabels = [2]string{"clean", "cr"}
 
-// The W seeding runs on the harness's top-level test, so a subtest named outside the reads
-// family is one a -run selector of that family leaves out. Each W baseline is named under the
-// reads case it serves.
-func actRowSeedReadBaselines(t *testing.T, w *identifierRoleStack) {
-	t.Helper()
-	inv := loadIdentifierInventory(t)
-	for _, entry := range inv.Entries {
-		if entry.Row != 2 || entry.Class != "reads" || entry.warningBuildMode() != "reads" {
-			continue
-		}
-		for _, form := range actRowReadCRForms(entry) {
-			t.Run("reads/"+entry.ID+"/"+form+"/w-baseline", func(t *testing.T) {
-				capture := actRowObserveRead(t, w, entry, form)
-				actRowReadCapturesMu.Lock()
-				actRowWarningReads[entry.ID+"/"+form] = capture
-				actRowReadCapturesMu.Unlock()
-			})
-		}
+// compared is read i of c, as actRowReadLabels orders them, as a comparison of two builds takes it:
+// its answer with the request the stack sent and the request effects its capture collected.
+func (c actRowReadCapture) compared(i int) identifierObservedAnswer {
+	obs := c.clean
+	if i == 1 {
+		obs = c.dirty
 	}
+	obs.Sent, obs.RequestEffects = c.sent[i], c.effects[i]
+	return obs
 }
 
 // The only form names no session, so on every route it reaches the token's own-session answer,
@@ -295,6 +289,13 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	if hook := actRowExchangeHook(entry, env.Seq); hook.Read != nil {
 		clean.ExchangeHook = identifierExchangeHook{Key: clean.UserAgent, Read: hook.Read}
 		dirty.ExchangeHook = identifierExchangeHook{Key: dirty.UserAgent, Read: hook.Read}
+	}
+	// Each read takes a request capture of its own inside the window, so its rows, probes and calls
+	// are compared across builds; the window's own snapshots hold the stack's rows unchanged across
+	// both reads.
+	clean.inventoryEffects, dirty.inventoryEffects = &identifierRequestEffectDelta{}, &identifierRequestEffectDelta{}
+	if tables := identifierWToBCaptureTables(entry); len(tables) > 0 {
+		clean.ReadTables, dirty.ReadTables = tables, tables
 	}
 	stack.openWindow(t, stack.Role+" before read "+entry.ID)
 	// A read that lists the caller's tokens answers its own credential's last_used_at, which the read
@@ -340,7 +341,9 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		form:     form,
 		clean:    cleanObs,
 		dirty:    dirtyObs,
-		warnings: len(parsed.Warnings),
+		requests: [2]identifierBuiltRequest{clean, dirty},
+		sent:     [2]*identifierSentRequest{stack.sentRequest(clean, entry.Pattern), stack.sentRequest(dirty, entry.Pattern)},
+		effects:  [2]*identifierRequestEffectDelta{clean.inventoryEffects, dirty.inventoryEffects},
 	}
 	cmp := compareIdentifierAnswers(capture.clean, capture.dirty, identifierComparisonConfig{
 		Mode:           compareSameStack,
@@ -352,30 +355,38 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	return capture
 }
 
-// actRowStartReadStacks starts B and H stacks that only the reads family writes to. A read that
-// lists every row its person or the deployment holds (agent tokens, project default assignees)
-// answers whatever each earlier family wrote there, and the families write different rows to the
-// B and H stacks they share; here each side holds only what the reads builders seed, in one order.
-func actRowStartReadStacks(t *testing.T, h *identifierRefusalsHarness) (base, head *identifierRoleStack) {
+// actRowReadStacks are the stacks the reads family reads on: W, B in complete mode alone, and the
+// head role.
+type actRowReadStacks struct {
+	warning, base, head *identifierRoleStack
+}
+
+// actRowStartReadStacks starts W, B and head stacks, each on a database of its own, that only the
+// reads family writes to. A read that lists every row its person or the deployment holds (agent
+// tokens, project default assignees) answers whatever each earlier family wrote there, and the
+// families write different rows to the stacks they share; here each side holds only what the reads
+// builders seed, in one order.
+func actRowStartReadStacks(t *testing.T, h *identifierRefusalsHarness) actRowReadStacks {
 	t.Helper()
 	start := func(input identifierRoleInput) *identifierRoleStack {
 		stack := startIdentifierRoleStack(t, input.Role+"-reads", input, h.Rig, "")
 		t.Cleanup(func() { stack.stop(t) })
 		return stack
 	}
+	stacks := actRowReadStacks{warning: start(h.Inputs.Warning)}
 	if h.Inputs.Mode == idRefModeComplete {
-		base = start(h.Inputs.Base)
+		stacks.base = start(h.Inputs.Base)
 	}
-	return base, start(h.Inputs.Head)
+	stacks.head = start(h.Inputs.Head)
+	return stacks
 }
 
+// actRowRunReads reads each form of each read entry on W where W mounts the route, on B in
+// complete mode and on the head role, and compares each of the form's two reads W with B, and B
+// with H; production mode, which runs no B, compares W's with P's (actRowCompareReads).
 func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 	t.Helper()
-	base, head := actRowStartReadStacks(t, h)
-	stacks := []*identifierRoleStack{head}
-	if base != nil {
-		stacks = []*identifierRoleStack{base, head}
-	}
+	stacks := actRowStartReadStacks(t, h)
 	for _, entry := range h.Inventory.Entries {
 		if entry.Row != 2 || entry.Class != "reads" {
 			continue
@@ -383,64 +394,156 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run(entry.ID, func(t *testing.T) {
 			for _, form := range actRowReadCRForms(entry) {
 				t.Run(form, func(t *testing.T) {
-					var baseObs, headObs actRowReadCapture
-					for _, stack := range stacks {
-						obs := actRowObserveRead(t, stack, entry, form)
-						if stack == base {
-							baseObs = obs
-						}
-						if stack == head {
-							headObs = obs
-						}
+					identifierInventoryLabel(t, "reads/"+entry.ID+"/"+form)
+					mounted := entry.warningBuildMode() == "reads"
+					var w, base actRowReadCapture
+					if mounted {
+						w = actRowObserveRead(t, stacks.warning, entry, form)
+					} else {
+						identifierInventoryNotComparedReason(t, "w-route-absent", fmt.Sprintf(
+							"W does not mount %s %s: the identifier inventory (internal/dispatch/api/testdata/identifier-inventory.json) gives the entry warningBuild %q",
+							entry.Method, entry.Pattern, entry.warningBuildMode()))
 					}
-					actRowReadCapturesMu.Lock()
-					wObs, hasW := actRowWarningReads[entry.ID+"/"+form]
-					actRowReadCapturesMu.Unlock()
-					if hasW && wObs.dirty.Status != headObs.dirty.Status {
-						t.Errorf("%s (%s): status drifted W=%d %s=%d", entry.ID, form, wObs.dirty.Status, head.Input.Role, headObs.dirty.Status)
+					if stacks.base != nil {
+						base = actRowObserveRead(t, stacks.base, entry, form)
+					} else if mounted {
+						identifierInventoryNotComparedReason(t, "no-b-in-mode", "production mode runs no B; reads compares W's reads with P's")
 					}
-					if base != nil {
-						compareReadPair := func(label string, leftObs, rightObs identifierObservedAnswer) {
-							leftBody, rightBody := leftObs.Body, rightObs.Body
-							if entry.Method == http.MethodHead && leftObs.PairedGET != nil && rightObs.PairedGET != nil {
-								leftBody, rightBody = leftObs.PairedGET.Body, rightObs.PairedGET.Body
+					head := actRowObserveRead(t, stacks.head, entry, form)
+					for i := range actRowReadLabels {
+						switch {
+						case stacks.base != nil:
+							if mounted {
+								actRowCompareReads(t, h, compareWToB, i, stacks.warning, stacks.base, w, base)
 							}
-							built := identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
-							binder := newIdentifierIDBinder()
-							lRec := actRowGetCase(900002, base)
-							rRec := actRowGetCase(900002, head)
-							hookReq := identifierBuiltRequest{Method: entry.Method, ExchangeHook: identifierExchangeHook{Key: actRowReadKey(label, entry, form)}}
-							lRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](base, &hookReq)
-							rRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](head, &hookReq)
-							lRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](base, &hookReq)
-							rRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](head, &hookReq)
-							actRowBindCasePathIDs(lRec, rRec, binder)
-							if len(leftBody) > 0 && len(rightBody) > 0 {
-								if lRoot, lErr := decodeStrictJSON(leftBody); lErr == nil {
-									if rRoot, rErr := decodeStrictJSON(rightBody); rErr == nil {
-										actRowBindReadExplicit(context.Background(), entry, lRec, rRec,
-											actRowSnapshotKnownSeeds(base), actRowSnapshotKnownSeeds(head),
-											base.Pool, head.Pool, lRoot, rRoot, &built, binder)
-									}
-								}
-								actRowBindExplicit(t, entry, lRec, rRec, base.Pool, head.Pool, leftBody, rightBody, &built, binder)
-							}
-							res := compareIdentifierAnswers(leftObs, rightObs, identifierComparisonConfig{
-								Mode:           compareBToH,
-								IDBinder:       binder,
-								IDPaths:        built.IDPaths,
-								TimestampPaths: built.TimestampPaths,
-							})
-							if !res.Equal {
-								t.Errorf("%s (%s %s) B-to-H comparison failed:\n  %s", entry.ID, form, label, strings.Join(res.Differences, "\n  "))
-							}
+							actRowCompareReads(t, h, compareBToH, i, stacks.base, stacks.head, base, head)
+						case mounted:
+							actRowCompareReads(t, h, compareWToH, i, stacks.warning, stacks.head, w, head)
 						}
-						compareReadPair("clean", baseObs.clean, headObs.clean)
-						compareReadPair("cr", baseObs.dirty, headObs.dirty)
 					}
 				})
 			}
 		})
 	}
 	actRowRunLegacyReaders(t, h)
+}
+
+// actRowCompareReads compares left's read i of its capture's entry and form (actRowReadLabels) with
+// right's, each with its request effects, in mode: B-to-H under no compatibility rule, and W with B,
+// or W with P in production mode, under the compatibility list's entries for the case
+// (identifierWarningComparison). Its binder binds the read's fixtures, the person's pins and token
+// rows each side's exchange hook read, and the values each answer names to each side's own rows.
+// A difference fails the case; in collect mode a comparison with W is recorded alone
+// (identifierWarningComparisonFailure).
+func actRowCompareReads(t *testing.T, h *identifierRefusalsHarness, mode identifierComparisonMode, i int, left, right *identifierRoleStack, lCap, rCap actRowReadCapture) {
+	t.Helper()
+	entry, form, label := rCap.entry, rCap.form, actRowReadLabels[i]
+	leftObs, rightObs := lCap.compared(i), rCap.compared(i)
+	leftBody, rightBody := leftObs.Body, rightObs.Body
+	if entry.Method == http.MethodHead && leftObs.PairedGET != nil && rightObs.PairedGET != nil {
+		leftBody, rightBody = leftObs.PairedGET.Body, rightObs.PairedGET.Body
+	}
+	built := identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
+	binder := newIdentifierIDBinder()
+	lRec := actRowGetCase(900002, left)
+	rRec := actRowGetCase(900002, right)
+	hookReq := identifierBuiltRequest{Method: entry.Method, ExchangeHook: identifierExchangeHook{Key: actRowReadKey(label, entry, form)}}
+	lRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](left, &hookReq)
+	rRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](right, &hookReq)
+	lRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](left, &hookReq)
+	rRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](right, &hookReq)
+	actRowBindCasePathIDs(lRec, rRec, binder)
+	if len(leftBody) > 0 && len(rightBody) > 0 {
+		if lRoot, lErr := decodeStrictJSON(leftBody); lErr == nil {
+			if rRoot, rErr := decodeStrictJSON(rightBody); rErr == nil {
+				actRowBindReadExplicit(context.Background(), entry, lRec, rRec,
+					actRowSnapshotKnownSeeds(left), actRowSnapshotKnownSeeds(right),
+					left.Pool, right.Pool, lRoot, rRoot, &built, binder)
+			}
+		}
+		actRowBindExplicit(t, entry, lRec, rRec, left.Pool, right.Pool, leftBody, rightBody, &built, binder)
+	}
+	req := rCap.requests[i]
+	effects := h.effectConfig(t, req)
+	if mode == compareBToH {
+		res := compareIdentifierAnswers(leftObs, rightObs, identifierComparisonConfig{
+			Mode:           compareBToH,
+			IDBinder:       binder,
+			IDPaths:        built.IDPaths,
+			TimestampPaths: built.TimestampPaths,
+			Effects:        effects,
+		})
+		if !res.Equal {
+			t.Errorf("%s (%s %s) B-to-H comparison failed:\n  %s", entry.ID, form, label, strings.Join(res.Differences, "\n  "))
+		}
+		return
+	}
+	res := identifierWarningComparison(mode, "reads/"+entry.ID+"/"+form+"/"+label, leftObs, rightObs, req, built,
+		identifierRequestLoneCRValues(req, h.ByID), identifierInboxCountsFixture(t, rightObs, right), binder, nil, effects)
+	if failure := identifierWarningComparisonFailure(res, identifierInventoryEnabled()); failure != "" {
+		t.Errorf("%s (%s %s) %s", entry.ID, form, label, failure)
+	}
+}
+
+// TestIdentifierReadsCompareEachReadsEffectsAcrossBuilds holds a read's comparisons of two builds to
+// the request effects each side's capture collected and the request each side sent: W's and B's
+// reads, and B's and H's, with the same answers and captures that agree compare equal, W-to-B
+// under the compatibility list, and a call or a probe only the right side's capture holds fails
+// each. A read as one stack's clean-and-CR comparison takes it carries neither, so that comparison
+// sees no effect; the control shows that observation alone would miss the call.
+func TestIdentifierReadsCompareEachReadsEffectsAcrossBuilds(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	const path = "/api/v2/me/marks?session=ARLEFT%0DARRIGHT"
+	req := identifierBuiltRequest{Method: http.MethodGet, Path: path, Credential: credPersonalPerson}
+	listenerRead := identifierProbeCall(http.MethodGet, "/v1/registry/s", http.StatusOK,
+		&identifierCapturedRequest{EscapedPath: "/v1/registry/s", RequestURI: "/v1/registry/s", Header: map[string]any{}})
+	capture := func(win identifierTimeWindow, calls ...map[string]any) actRowReadCapture {
+		delta := func() *identifierRequestEffectDelta {
+			return &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{"issues": {}}, Probes: map[string]int64{"listener_requests": int64(len(calls))},
+				Calls: map[string][]map[string]any{"listener": slices.Clone(calls)}, Window: win,
+			}
+		}
+		answer := identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(`{"items":[]}`), Window: win}
+		sent := &identifierSentRequest{Method: http.MethodGet, Pattern: "/api/v2/me/marks", Path: "/api/v2/me/marks", RawQuery: "session=ARLEFT%0DARRIGHT", Credential: credPersonalPerson}
+		return actRowReadCapture{
+			entry: identifierInventoryEntry{ID: "reads-marks", Method: http.MethodGet, Pattern: "/api/v2/me/marks", Field: "?session"}, form: "interior",
+			clean: answer, dirty: answer, requests: [2]identifierBuiltRequest{req, req},
+			sent: [2]*identifierSentRequest{sent, sent}, effects: [2]*identifierRequestEffectDelta{delta(), delta()},
+		}
+	}
+	compare := func(mode identifierComparisonMode, left, right actRowReadCapture) identifierComparisonResult {
+		if mode == compareBToH {
+			return compareIdentifierAnswers(left.compared(1), right.compared(1), identifierComparisonConfig{Mode: compareBToH})
+		}
+		return identifierWarningComparison(mode, "reads/reads-marks/interior/cr", left.compared(1), right.compared(1), req, identifierBuiltRequest{},
+			nil, identifierWToBFixture{}, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+	}
+	quiet, read := capture(rWin), capture(rWin, listenerRead)
+	for _, mode := range []identifierComparisonMode{compareWToB, compareBToH} {
+		t.Run(string(mode), func(t *testing.T) {
+			if res := compare(mode, capture(lWin), quiet); !res.Equal {
+				t.Fatalf("the same reads whose captures agree must compare equal: %v", res.Differences)
+			}
+			res := compare(mode, capture(lWin), read)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "effect:listener") }) {
+				t.Fatalf("a listener call only the right side's read made must fail the comparison: %v", res.Differences)
+			}
+			if mode == compareWToB && res.CompatList != wToBCompatibilityListVersion {
+				t.Fatalf("W-to-B must ask the compatibility list, got %q", res.CompatList)
+			}
+		})
+	}
+	if obs := read.compared(1); obs.RequestEffects == nil || obs.Sent == nil {
+		t.Fatal("a read compared across builds must carry its capture and its sent request")
+	}
+	if read.dirty.RequestEffects != nil || read.dirty.Sent != nil {
+		t.Fatal("the read one stack's clean-and-CR comparison takes must carry neither")
+	}
+	if res := compareIdentifierAnswers(capture(lWin).dirty, read.dirty, identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
+		t.Fatalf("control: without the capture the comparison cannot see the call, so it must pass: %v", res.Differences)
+	}
 }
