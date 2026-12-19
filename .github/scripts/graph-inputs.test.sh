@@ -43,10 +43,14 @@
 #                         the variable, and passes once tagged external: through env_inherit
 #                         (GITHUB_RUN_ID, RUNNER_NAME), an env key (LEGION_BASE_SHA) or a $(...) or
 #                         ${...} in an env value; a ci-service-inner test that inherits one
-#                         (REGISTRY_HEAD_SHA, REGISTRY_MODE) fails, naming the public test that runs
-#                         it, and passes once that test carries external; an rc line that passes one
-#                         (GITHUB_SHA, RUNNER_TEMP), in .bazelrc or in a file it imports, fails,
-#                         naming the file, the line and the variable; GITHUB_ACTIONS and
+#                         (REGISTRY_HEAD_SHA, REGISTRY_MODE), and a ci-inner test whose env reads
+#                         one (REGISTRY_HEAD_SHA) in its wrapper's data or in its service runner's,
+#                         fails, naming the public test that runs it, and passes once that test
+#                         carries external; an rc line that passes one (GITHUB_SHA, RUNNER_TEMP),
+#                         in .bazelrc or in a file it imports, on the last line of a file after a
+#                         backslash too, fails, naming the file, the line and the variable; an rc
+#                         line with an open quote fails, naming the file and the line, and the
+#                         lines and tests after it are still read; GITHUB_ACTIONS and
 #                         LEGION_RUNNER_TOOLS pass, as rc lines and in a test's env, and so does the
 #                         captured with_tools_test as Bazel printed it;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
@@ -554,6 +558,30 @@ service_inners '"external"' > "$(case_dir service_inner_external)/rules"
 run service_inner_external
 check "once each public test carries external, it passes" "$(is "$(cat "$work/service_inner_external.status")" 0)"
 
+echo "per-run values: ci-inner tests"
+# shellcheck disable=SC2016 # the reference is Bazel's, which the checker reads, not the shell's
+INNER_ENV='{"name":"env","stringDictValue":[{"key":"HEAD","value":"${REGISTRY_HEAD_SHA}"}]}'
+# wrapped_inners <JSON strings of the public tests' tags>: a with_tools_test that holds its
+# ci-inner test in its data, and a service_test whose ci-service-inner runner holds its ci-inner
+# test, each inner's env reading REGISTRY_HEAD_SHA.
+wrapped_inners() {
+  pinned_test //pkg:tools_test sh_test '"//pkg:tools_test_inner"' \
+    "$(list_attr data '"//pkg:tools_test_inner"'),$(list_attr tags "$1")"
+  pinned_test //pkg:tools_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"'),$INNER_ENV"
+  pinned_test //pkg:store_test service_test '"//pkg:store_test_run"' "$(one_attr test //pkg:store_test_run),$(list_attr tags "$1")"
+  pinned_test //pkg:store_test_run sh_test '"//pkg:store_test_inner"' \
+    "$(list_attr tags '"manual","ci-service-inner"'),$(list_attr data '"//pkg:store_test_inner"')"
+  pinned_test //pkg:store_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"'),$INNER_ENV"
+}
+wrapped_inners '' > "$(case_dir wrapped_inner)/rules"
+run wrapped_inner
+refuses wrapped_inner \
+  "//pkg:tools_test_inner: its env's HEAD reads REGISTRY_HEAD_SHA, $PER_RUN, and its public test //pkg:tools_test is not tagged external" \
+  "//pkg:store_test_inner: its env's HEAD reads REGISTRY_HEAD_SHA, $PER_RUN, and its public test //pkg:store_test is not tagged external"
+wrapped_inners '"external"' > "$(case_dir wrapped_inner_external)/rules"
+run wrapped_inner_external
+check "once each public test carries external, it passes" "$(is "$(cat "$work/wrapped_inner_external.status")" 0)"
+
 echo "per-run values: rc lines"
 make_tree "$work/tree-rc"
 printf 'common --enable_bzlmod\ntest:ci --test_env=GITHUB_ACTIONS\ntest --test_env=GITHUB_SHA\n' > "$work/tree-rc/.bazelrc"
@@ -568,6 +596,25 @@ case_dir rc_import > /dev/null
 run rc_import "$work/tree-rc-import"
 refuses rc_import "bazel/ci.bazelrc:2: --test_env=GITHUB_SHA passes GITHUB_SHA, $PER_RUN" \
   "bazel/ci.bazelrc:3: --test_env=RUNNER_TEMP passes RUNNER_TEMP, $PER_RUN"
+
+echo "per-run values: an rc file's last line continued"
+make_tree "$work/tree-rc-tail"
+printf 'common --enable_bzlmod\nimport %%workspace%%/bazel/tail.bazelrc\ntest --jobs=2 \\\n  --test_env=RUNNER_TEMP \\\n' \
+  > "$work/tree-rc-tail/.bazelrc"
+printf 'test --test_env=GITHUB_SHA %s' "\\" > "$work/tree-rc-tail/bazel/tail.bazelrc"
+case_dir rc_tail > /dev/null
+run rc_tail "$work/tree-rc-tail"
+refuses rc_tail "bazel/tail.bazelrc:1: --test_env=GITHUB_SHA passes GITHUB_SHA, $PER_RUN" \
+  ".bazelrc:3: --test_env=RUNNER_TEMP passes RUNNER_TEMP, $PER_RUN"
+
+echo "per-run values: an rc line with an open quote"
+make_tree "$work/tree-rc-quote"
+printf 'common --enable_bzlmod\ntest --test_env="RUNNER_TEMP\ntest --test_env=GITHUB_SHA\n' > "$work/tree-rc-quote/.bazelrc"
+plant //pkg:quote_test '[]' 'attr("env_inherit"; .stringListValue += ["GITHUB_RUN_ID"])' > "$(case_dir rc_quote)/rules"
+run rc_quote "$work/tree-rc-quote"
+refuses rc_quote ".bazelrc:2: cannot split the line into words (No closing quotation), so a per-run value it passes goes unseen" \
+  ".bazelrc:3: --test_env=GITHUB_SHA passes GITHUB_SHA, $PER_RUN" \
+  "//pkg:quote_test: its env_inherit takes GITHUB_RUN_ID, $PER_RUN, and it is not tagged external"
 
 echo "per-run values: constant values"
 make_tree "$work/tree-constant"
