@@ -2266,7 +2266,7 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 // (readStepUndecided).
 func (b *bridge) finishStep(res resultLine, reported bool, reads uint64) {
 	stepped := b.stepping()
-	b.input = nativeStep{}
+	b.clearStep()
 	b.foreignTurn = false
 	// Each delivery the step ended unechoed waits for a read of the transcript from here, and its
 	// bound starts now, whether the stop holds it or unechoed does. A frame the evidence rule

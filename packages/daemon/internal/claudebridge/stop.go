@@ -740,7 +740,8 @@ func (b *bridge) endUnrunStep(p *turnStop) {
 	}
 	b.log.Printf("stop %s ends its step: Claude Code dropped its frames unrun, and ran no turn on it", p.requests[0].id)
 	b.pendingStop = nil
-	b.input, b.foreignTurn = nativeStep{}, false
+	b.clearStep()
+	b.foreignTurn = false
 	settle := p
 	if p.held {
 		settle = nil

@@ -749,7 +749,8 @@ func (b *bridge) seeking() bool {
 // (transcriptEvidence): its take is durable before any answer, and a person's Send whose client
 // takes receipts is answered taken only once a sync covers that row (answerTaken). Its echo, or a
 // result naming it alone, which still comes, then decides nothing more, though it proves the take
-// apart from the row (echoed, provesRowTake).
+// apart from the row (echoed, provesRowTake): until then the take waits for it where no sync can
+// cover the row (awaitsEcho).
 func (b *bridge) takeSought() {
 	if !b.seeking() {
 		return
@@ -763,12 +764,36 @@ func (b *bridge) takeSought() {
 	b.decideTaken(uuid, JournalEvidenceRow)
 }
 
+// awaitsEcho is whether the take of a rests on its row alone while its step is open (takeSought):
+// its echo, or a result naming it alone, may still come and prove the take apart from that row
+// (provesRowTake). Claude Code echoes the frame only once the model answer's first content block
+// has ended, often more than a second after it wrote the row, and a transcript_unread answer, or
+// line, goes out once on its connection, with the report the journal holds then (takenOf). So a
+// row of such a take that no sync can cover any more waits as one a sync can still cover does
+// (answerSynced, publishReceipts), until that echo or result, or the step's end (clearStep).
+func (b *bridge) awaitsEcho(a JournalAttempt) bool {
+	return a.UUID != "" && b.input.rowTaken.uuid == a.UUID
+}
+
+// clearStep clears the open step (nativeStep) at its end. A take its row alone proved (takeSought)
+// whose echo has not come waits for it no more (awaitsEcho): where no sync can cover its row, its
+// transcript_unread line follows now (publishReceipts), with no report of the take.
+func (b *bridge) clearStep() {
+	rowTaken := b.input.rowTaken
+	b.input = nativeStep{}
+	if rowTaken.uuid != "" {
+		b.publishReceipts()
+	}
+}
+
 // provesRowTake journals evidence, the echo of d or a result naming d alone, which came after its
 // row took d (takeSought), as a take record of its own: where no sync can cover that row, the echo
-// or result still proves the take, so d's transcript_unread answer and line carry the report of the
-// take (takenOf), at this start and after a restart. Only the client of a person's Send that takes
-// receipts reads that report. Once a sync covers the row nothing reads the evidence, and a take
-// record after the ack of the take's settled line would owe that line again (receiptsOwed).
+// or result still proves the take. Until it came, d's take waited for it (awaitsEcho), so d's
+// transcript_unread line, and any later transcript_unread answer of its attempt, carries the
+// report of the take (takenOf), at this start and after a restart. Only the client of a person's
+// Send that takes receipts reads that report. Once a sync covers the row nothing reads the
+// evidence, and a take record after the ack of the take's settled line would owe that line again
+// (receiptsOwed).
 func (b *bridge) provesRowTake(d delivery, evidence string) {
 	if !d.receipts || d.message == "" {
 		return

@@ -346,6 +346,93 @@ func TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails(t *testing
 	}
 }
 
+// A Send taken on its row while its model answer stalls, whose row no sync can cover before its
+// echo comes, is told what that echo proves: the sync of its row fails while the answer stalls, or
+// the fsync of the transcript's directory failed before its row, which bars every row of the file.
+// Its client gets no transcript_unread line while the step is open and the echo can still come;
+// once the echo, or a result naming it alone, comes, the line it gets carries the report
+// row_unsaved, and where the step ends with neither, the line goes out then with no report, the
+// cannot-tell reply. A bridge that answers such a take, or sends its line, as soon as its row is
+// lost tells the client nothing of the take its echo proves a moment later.
+func TestARowLostBeforeTheEchoOfATakeByRowWaitsForThatEcho(t *testing.T) {
+	const (
+		resultAlone = "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:self:1"
+		noEcho      = "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:both:1"
+	)
+	for _, row := range []struct {
+		name, script string
+		barred       bool
+		want         *takenReport
+		takes        []string
+	}{
+		{name: "its row's sync fails before its echo", script: stalledScript,
+			want: &takenReport{Reason: takenRowUnsaved}, takes: []string{JournalEvidenceRow, JournalEvidenceEcho}},
+		{name: "the directory's sync failed before its row", script: stalledScript, barred: true,
+			want: &takenReport{Reason: takenRowUnsaved}, takes: []string{JournalEvidenceRow, JournalEvidenceEcho}},
+		{name: "its row's sync fails before a result naming it alone", script: resultAlone,
+			want: &takenReport{Reason: takenRowUnsaved}, takes: []string{JournalEvidenceRow, JournalEvidenceResult}},
+		{name: "its row's sync fails and its step ends with no echo", script: noEcho,
+			takes: []string{JournalEvidenceRow}},
+		{name: "the directory's sync failed and its step ends with no echo", script: noEcho, barred: true,
+			takes: []string{JournalEvidenceRow}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			provider := newStalledProvider(t, eventMessageStart)
+			held := make(chan struct{})
+			syncs := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(syncs)
+			loss := &powerLoss{failDir: 1}
+			r := seekRig(t, provider, clock, nil, func(cfg *Config) {
+				cfg.syncTranscript = func(file *os.File) error {
+					if row.barred {
+						return loss.sync(file)
+					}
+					<-held
+					return failFileSyncs(file)
+				}
+			})
+			if row.barred {
+				sendAnswered(t, r, "first", "f1111111-1111-4111-8111-111111111111", sendScript, true)
+				r.stepEnds()
+			}
+			receipts := r.receiptsReading("receipts")
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, row.script))
+			r.logged(notJSONLogged("row-written"))
+			clock.raise(rereadDelay)
+			takenByRowWithin(t, r, dispatchUUID, "the Send's take on its row, one read gap after its start")
+			got := inbox.answer()
+			if !row.barred {
+				syncs()
+				r.logged("the native transcript could not be synced at")
+			}
+			receipts.noAnswer()
+			provider.release()
+			r.stepEnds()
+			var taken *takenReport
+			switch {
+			case got.ID == "send" && !got.OK && got.Code == codeTranscriptUnread:
+				taken = got.Taken
+			case got.ID == "send" && !got.OK && got.Code == codeTakeUnrecorded:
+				taken = receipts.receiptsOf(codeTranscriptUnread, "send")["send"].Taken
+			default:
+				t.Fatalf("the Send got %+v, want %s, or %s and then its %s line; the bridge logged:\n%s", got, codeTranscriptUnread, codeTakeUnrecorded, codeTranscriptUnread, r.log)
+			}
+			if !reflect.DeepEqual(taken, row.want) {
+				t.Fatalf("the Send's cannot-tell answer or line carries the report %+v, want %+v; the bridge logged:\n%s", taken, row.want, r.log)
+			}
+			var takes []string
+			for _, take := range r.journalAll(JournalTake, dispatchUUID) {
+				takes = append(takes, take.Evidence)
+			}
+			if !slices.Equal(takes, row.takes) {
+				t.Fatalf("the journal holds the takes on %q, want %q", takes, row.takes)
+			}
+		})
+	}
+}
+
 // An echo that comes within the read gap after the frame's start takes it as before, though its
 // row is in the transcript, and ends the reads for it: read gaps that pass while its step is still
 // open start none.

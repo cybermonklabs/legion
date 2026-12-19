@@ -191,7 +191,8 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 // (transcriptRows): a line whose row waits for its sync goes out once the sync counts it
 // (changed), a line whose row no read has found yet has the transcript read for it
 // (syncedTakeWaits), and a line whose row no sync can cover any more is never written: its take is
-// recorded unsynced (recordUnsynced), whose transcript_unread line goes out in its place.
+// recorded unsynced (recordUnsynced), whose transcript_unread line goes out in its place, once no
+// echo of a take its row alone proves can come any more (awaitsEcho).
 func (b *bridge) publishReceipts() {
 	if b.journal == nil {
 		return
@@ -201,7 +202,7 @@ func (b *bridge) publishReceipts() {
 	for _, r := range b.journal.Receipts() {
 		if r.Of == JournalAckSettled {
 			if synced, found, lost := b.rows.rowSync(b.rowOf(r.Attempt)); !synced {
-				if lost {
+				if lost && !b.awaitsEcho(r.Attempt) {
 					b.recordUnsynced(r.Attempt, unsyncedLost)
 				} else {
 					b.awaitSettled(r.Attempt)
@@ -405,12 +406,13 @@ func (w *syncWait) attempt() JournalAttempt { return JournalAttempt{ID: w.d.id, 
 // (settleSynced). It is answered transcript_unread where no sync can cover that row
 // (refuseUnsynced), as is an attempt an earlier bridge handed over whose row the restart's read did
 // not find: the Claude Code that took it is gone, so no later row of it comes. Otherwise it is held
-// until a sync covers the row (holdUnsynced). A line of an attempt whose settled line its client
-// acknowledged durably since the attempt's newest handover (Journal.settledAcked) is answered taken
-// from that record at once, with no owed mark: the settled line went out once a sync covered the
-// row, and a second one would settle the Send twice. Every other delivery is answered taken at
-// once. A taken answer names the row id of the bridge's own the attempt went to Claude Code under,
-// where it has one (underRow).
+// until a sync covers the row (holdUnsynced), as is a take its row alone proves whose echo can
+// still come (awaitsEcho), until that echo or its step's end has its transcript_unread line sent.
+// A line of an attempt whose settled line its client acknowledged durably since the attempt's
+// newest handover (Journal.settledAcked) is answered taken from that record at once, with no owed
+// mark: the settled line went out once a sync covered the row, and a second one would settle the
+// Send twice. Every other delivery is answered taken at once. A taken answer names the row id of
+// the bridge's own the attempt went to Claude Code under, where it has one (underRow).
 func (b *bridge) answerSynced(d delivery) {
 	d = b.underRow(d)
 	if !syncAnswered(d) {
@@ -424,7 +426,7 @@ func (b *bridge) answerSynced(d delivery) {
 		d.respond(nil)
 	case synced:
 		b.settleSynced(d)
-	case lost:
+	case lost && !b.awaitsEcho(a):
 		b.refuseUnsynced(d, unsyncedLost, false)
 	case b.restartFoundNoRow(a, found):
 		b.refuseUnsynced(d, "the restart's read of the transcript found no row of it", false)
@@ -435,15 +437,16 @@ func (b *bridge) answerSynced(d delivery) {
 
 // settledAwaitsSync is whether the durable take of d owes its client a settled line that waits for
 // its row's sync, for which its attempt is held awaiting_take until that line goes out: no sync
-// covers the row yet, though one still can, and the line is owed by an answer of d's attempt that
-// answerSynced gives take_unrecorded (holdUnsynced): d's own, another delivery's decided with it
-// (answering, unhold), or one that already holds the attempt for its row's sync (syncWaits). Or,
-// where holdsForSettled lets that hold be, it is owed by d's answer given already (owed) or by the
-// journal, as for a Send answered before its take (awaitSettled).
+// covers the row yet, though one still can, or its echo still can prove the take (awaitsEcho), and
+// the line is owed by an answer of d's attempt that answerSynced gives take_unrecorded
+// (holdUnsynced): d's own, another delivery's decided with it (answering, unhold), or one that
+// already holds the attempt for its row's sync (syncWaits). Or, where holdsForSettled lets that
+// hold be, it is owed by d's answer given already (owed) or by the journal, as for a Send answered
+// before its take (awaitSettled).
 func (b *bridge) settledAwaitsSync(d delivery, owed, answering bool) bool {
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	synced, found, lost := b.rows.rowSync(b.rowOf(a))
-	if synced || lost {
+	if synced || lost && !b.awaitsEcho(a) {
 		return false
 	}
 	answered := syncAnswered(d) || answering || slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool { return w.attempt() == a })
