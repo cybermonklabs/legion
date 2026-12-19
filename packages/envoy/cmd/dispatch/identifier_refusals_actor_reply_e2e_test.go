@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -110,10 +111,115 @@ type actorReplySeed struct {
 	writerAsk identifierSeedLine
 }
 
+// actorReplyObs is one compared step's request on one stack, what the stack answered and when, and
+// the observation a comparison of two builds takes of it (actorObserve).
 type actorReplyObs struct {
-	req identifierBuiltRequest
-	ans httpAnswer
-	win identifierTimeWindow
+	req      identifierBuiltRequest
+	ans      httpAnswer
+	win      identifierTimeWindow
+	observed identifierObservedAnswer
+}
+
+// actorSendObserved sends req, a step whose answers two builds are compared at, on stack in a
+// request capture of its own that compares the tables entry's route writes
+// (identifierRouteWrites) beside req's own and reads those the W-to-B list's builders read
+// (identifierWToBCaptureTables), as refusal-build captures a form of a route. It answers the step's
+// observation and the log lines the request caused.
+func actorSendObserved(t *testing.T, stack *identifierRoleStack, entry identifierInventoryEntry, req identifierBuiltRequest) (actorReplyObs, []string) {
+	t.Helper()
+	req.ExtraTables = identifierWithTables(req.ExtraTables, identifierRouteWrites(entry.Method, entry.Pattern))
+	req.ReadTables = identifierWithTables(req.ReadTables, identifierWToBCaptureTables(entry))
+	req.inventoryEffects = &identifierRequestEffectDelta{}
+	ans, te, win, logLines, clocks := stack.sendBuiltWitnessed(t, req)
+	return actorObserve(req, ans, te, win, clocks, stack.Health.Commit, stack.Input.DispatchCommit, stack.sentRequest(req, entry.Pattern)), logLines
+}
+
+// actorObserve is a step's observation: req's answer ans with its transfer encoding, window and
+// clocks, the /healthz commit and built commit of the stack that answered it, the request as that
+// stack sent it, and the request effects req's capture collected.
+func actorObserve(req identifierBuiltRequest, ans httpAnswer, te []string, win identifierTimeWindow, clocks map[string]identifierClockValue, build, built string, sent *identifierSentRequest) actorReplyObs {
+	return actorReplyObs{req: req, ans: ans, win: win, observed: identifierObservedAnswer{
+		Method: req.Method, Status: ans.status, Header: ans.header, TransferEncoding: te, Body: ans.body, Window: win,
+		BuildCommit: build, BuiltCommit: built, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: clocks,
+		Sent: sent, RequestEffects: req.inventoryEffects,
+	}}
+}
+
+// actorCompareBuilds compares left's observation of a step with right's in mode, B-to-H or W-to-B
+// (actorCompareStep), once both stacks have settled. The step's binder runs on both stacks, left
+// first, under a soft handle for W-to-B as refusal-build runs it there (compareWarningAnswer), and
+// then each side's own write_recipients rows and fixture tokens bind. A difference fails the case;
+// in collect mode a W-to-B comparison is recorded alone (identifierWarningComparisonFailure).
+func actorCompareBuilds(t *testing.T, h *identifierRefusalsHarness, mode identifierComparisonMode, caseID string, left, right *identifierRoleStack, lo, ro actorReplyObs) {
+	t.Helper()
+	roles := identifierModeRoles[mode]
+	left.quiesce(t, roles[0]+" before comparison "+caseID)
+	right.quiesce(t, roles[1]+" before comparison "+caseID)
+	built := ro.req
+	built.IDPaths, built.TimestampPaths = maps.Clone(ro.req.IDPaths), maps.Clone(ro.req.TimestampPaths)
+	if built.IDPaths == nil {
+		built.IDPaths = map[string]string{}
+	}
+	if built.TimestampPaths == nil {
+		built.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	binder := newIdentifierIDBinder()
+	if built.AfterComparison != nil {
+		bind := func(tb testing.TB) { built.AfterComparison(tb, &built, left, right, lo.ans, ro.ans, binder) }
+		if mode == compareBToH {
+			bind(t)
+		} else if failed := identifierRunSoftly(t, bind); failed > 0 {
+			t.Logf("%s-to-%s binder of %s: %d checks failed, so the values they bind stay unbound", roles[0], roles[1], caseID, failed)
+		}
+	}
+	bindWriteRecipientRows(&built, left, right, lo.ans, ro.ans, lo.win, ro.win, binder)
+	bindFixtureTokenRows(t, left, right, binder)
+	res := actorCompareStep(mode, caseID, lo, ro, built, binder, h.effectConfig(t, ro.req), h.ByID)
+	if mode == compareBToH {
+		if !res.Equal {
+			t.Errorf("%s B-to-H comparison failed:\n  %s", caseID, strings.Join(res.Differences, "\n  "))
+		}
+		return
+	}
+	if failure := identifierWarningComparisonFailure(res, identifierInventoryEnabled()); failure != "" {
+		t.Errorf("%s %s", caseID, failure)
+	}
+}
+
+// actorCompareStep is the comparison actorCompareBuilds makes once the step's binder has run, built
+// holding right's request with the paths the binder declared: B-to-H as refusal-build compares a
+// form (identifierRefusalBuildBToH), under the request's R4 permissions and no compatibility rule,
+// and W-to-B under the compatibility list's entries for caseID (identifierWarningComparison), each
+// answer with the request effects its own request's capture collected.
+func actorCompareStep(mode identifierComparisonMode, caseID string, lo, ro actorReplyObs, built identifierBuiltRequest, binder *identifierIDBinder, effects identifierEffectConfig, entries map[string]identifierInventoryEntry) identifierComparisonResult {
+	if mode == compareBToH {
+		return identifierRefusalBuildBToH(lo.observed, ro.observed, lo.req, built, binder, effects)
+	}
+	return identifierWarningComparison(mode, caseID, lo.observed, ro.observed, ro.req, built,
+		identifierRequestLoneCRValues(ro.req, entries), identifierWToBFixture{}, binder, nil, effects)
+}
+
+// actorCompareSteps compares each of steps W-to-B and B-to-H from the observation each stack made
+// of it (observed), each in a subtest of its own (compare-w-to-b/<step>, compare-b-to-h/<step>),
+// under the list case <caseID>/<step>. A step a stack did not observe fails its subtest.
+func actorCompareSteps(t *testing.T, h *identifierRefusalsHarness, caseID string, steps []string, w, b, hs *identifierRoleStack, observed map[*identifierRoleStack]map[string]actorReplyObs) {
+	t.Helper()
+	for _, step := range steps {
+		for _, pair := range []struct {
+			mode        identifierComparisonMode
+			left, right *identifierRoleStack
+		}{{compareWToB, w, b}, {compareBToH, b, hs}} {
+			roles := identifierModeRoles[pair.mode]
+			t.Run("compare-"+strings.ToLower(roles[0])+"-to-"+strings.ToLower(roles[1])+"/"+step, func(t *testing.T) {
+				lo, lok := observed[pair.left][step]
+				ro, rok := observed[pair.right][step]
+				if !lok || !rok {
+					t.Fatalf("%s: missing the %s or the %s observation", caseID+"/"+step, roles[0], roles[1])
+				}
+				actorCompareBuilds(t, h, pair.mode, caseID+"/"+step, pair.left, pair.right, lo, ro)
+			})
+		}
+	}
 }
 
 func runIdentifierReplyControlsFamily(t *testing.T, h *identifierRefusalsHarness) {
@@ -160,8 +266,7 @@ func runActorReplyBranch(
 		sources = append(append([]actorRowSource(nil), actorRowMessageSources...), actorRowID("definitions", "id"))
 	}
 
-	bObs := map[string]actorReplyObs{}
-	hObs := map[string]actorReplyObs{}
+	observed := map[*identifierRoleStack]map[string]actorReplyObs{}
 
 	drive := func(t *testing.T, stack *identifierRoleStack, isW, isH bool) {
 		t.Helper()
@@ -174,6 +279,8 @@ func runActorReplyBranch(
 		}
 
 		preKeys := actorReplyReadKeyRows(t, stack)
+		stepObs := map[string]actorReplyObs{}
+		observed[stack] = stepObs
 
 		// The lone-CR probes run before the ordinary reply. Each takes an item and a replier of its
 		// own, seeded as the branch seeds its own, so it meets the branch's unanswered state and no
@@ -263,21 +370,14 @@ func runActorReplyBranch(
 			req := actorReplyBuildReq(t, c, stepSeq, rt, seeded.itemID, val, key, nil, sources, extraTables)
 			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
 			req.Renew = func(t *testing.T) { c.renewListenerSession(t, seeded.replier) }
-			ans, win, logLines := stack.sendBuilt(t, req)
+			obs, logLines := actorSendObserved(t, stack, entry, req)
 			logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 			if err != nil {
 				t.Errorf("%s %s/%s (%s) parse logs: %v", stack.Role, rt.name, branch, form, err)
 			} else if len(logs.Warnings) != 0 {
 				t.Errorf("%s %s/%s (%s) emitted %d warnings, want 0", stack.Role, rt.name, branch, form, len(logs.Warnings))
 			}
-			obs := actorReplyObs{req: req, ans: ans, win: win}
-			if !isW {
-				if isH {
-					hObs[form] = obs
-				} else {
-					bObs[form] = obs
-				}
-			}
+			stepObs[form] = obs
 		}
 
 		wantFirst, wantRepeat := http.StatusCreated, http.StatusOK
@@ -314,9 +414,9 @@ func runActorReplyBranch(
 			if branch == "definition" && st.name == "first" {
 				actorReplyAssertSideQuestionOpen(t, stack, answered.itemID)
 			}
-			ans, win, logLines := stack.sendBuilt(t, req)
-			if ans.status != st.wantStatus {
-				t.Fatalf("%s %s/%s (%s): status=%d, want %d (body=%s)", stack.Role, rt.name, branch, st.name, ans.status, st.wantStatus, string(ans.body))
+			obs, logLines := actorSendObserved(t, stack, entry, req)
+			if obs.ans.status != st.wantStatus {
+				t.Fatalf("%s %s/%s (%s): status=%d, want %d (body=%s)", stack.Role, rt.name, branch, st.name, obs.ans.status, st.wantStatus, string(obs.ans.body))
 			}
 			logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 			if err != nil {
@@ -324,14 +424,7 @@ func runActorReplyBranch(
 			} else if len(logs.Warnings) != 0 {
 				t.Errorf("%s %s/%s (%s) emitted %d warnings, want 0", stack.Role, rt.name, branch, st.name, len(logs.Warnings))
 			}
-			obs := actorReplyObs{req: req, ans: ans, win: win}
-			if !isW {
-				if isH {
-					hObs[st.name] = obs
-				} else {
-					bObs[st.name] = obs
-				}
-			}
+			stepObs[st.name] = obs
 		}
 		if branch == "kept" {
 			actorReplyAssertAttemptState(t, stack, rt.comment, seeded.itemID, isW, true, seeded.replier)
@@ -342,34 +435,7 @@ func runActorReplyBranch(
 	drive(t, bStack, false, false)
 	drive(t, hStack, false, true)
 
-	for _, step := range []string{"lf", "crlf", "first", "replay", "repeat"} {
-		t.Run("compare-b-to-h/"+step, func(t *testing.T) {
-			bo, bok := bObs[step]
-			ho, hok := hObs[step]
-			if !bok || !hok {
-				t.Fatalf("missing B or H observation for %s/%s/%s", rt.name, branch, step)
-			}
-			bStack.quiesce(t, "B before reply compare "+rt.name+"/"+branch+"/"+step)
-			hStack.quiesce(t, "H before reply compare "+rt.name+"/"+branch+"/"+step)
-			binder := newIdentifierIDBinder()
-			if ho.req.AfterComparison != nil {
-				ho.req.AfterComparison(t, &ho.req, bStack, hStack, bo.ans, ho.ans, binder)
-			}
-			res := compareIdentifierAnswers(
-				identifierObservedAnswer{Method: bo.req.Method, Status: bo.ans.status, Header: bo.ans.header, Body: bo.ans.body, Window: bo.win, BuildCommit: bStack.Health.Commit},
-				identifierObservedAnswer{Method: ho.req.Method, Status: ho.ans.status, Header: ho.ans.header, Body: ho.ans.body, Window: ho.win, BuildCommit: hStack.Health.Commit},
-				identifierComparisonConfig{
-					Mode:           compareBToH,
-					IDBinder:       binder,
-					IDPaths:        ho.req.IDPaths,
-					TimestampPaths: ho.req.TimestampPaths,
-				},
-			)
-			if !res.Equal {
-				t.Errorf("%s/%s (%s) B-to-H comparison failed:\n  %s", rt.name, branch, step, strings.Join(res.Differences, "\n  "))
-			}
-		})
-	}
+	actorCompareSteps(t, h, "reply-controls/"+rt.name+"/"+branch, []string{"lf", "crlf", "first", "replay", "repeat"}, wStack, bStack, hStack, observed)
 }
 
 // seedActorReplyBranch seeds branch's item and the session that may reply to it. probe 0 is the
@@ -919,5 +985,74 @@ func TestActorReplyRenewalRepostsOnlyTheRegisteredReplier(t *testing.T) {
 				t.Fatal("the control renewal passed the check")
 			}
 		})
+	}
+}
+
+// TestActorFamiliesCompareEachStepsEffects holds a control family's comparison of one step on two
+// builds to the request effects each side's own capture collected: W's and B's step, and B's and
+// H's, with the same answers and captures that agree compare equal, W-to-B under the compatibility
+// list, and a row, a probe or a call only the right side's capture holds fails each. The control is
+// the observation the families compared before, which carries no capture and misses the row.
+func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	const path = "/api/v1/issues/K-1/subscribers/ar1os-1-no-person-scope-ordinary"
+	step := func(win identifierTimeWindow, change func(*identifierRequestEffectDelta)) actorReplyObs {
+		effects := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"issues": {}}, Probes: map[string]int64{"listener_requests": 0},
+			Calls: map[string][]map[string]any{"listener": {}}, Window: win,
+		}
+		if change != nil {
+			change(effects)
+		}
+		req := identifierBuiltRequest{Method: http.MethodDelete, Path: path, Credential: credSharedAgent, inventoryEffects: effects}
+		sent := &identifierSentRequest{Method: http.MethodDelete, Pattern: "/api/v1/issues/{key}/subscribers/{session_id}", Path: path, Credential: credSharedAgent}
+		return actorObserve(req, httpAnswer{status: http.StatusNoContent, header: http.Header{}}, nil, win, nil, "", "", sent)
+	}
+	row := func(d *identifierRequestEffectDelta) {
+		d.Tables["issues"] = []r4TableRow{{Key: "key=K-1", Columns: map[string]any{"operation": "changed",
+			"before": map[string]any{"key": "K-1", "title": "Before"}, "after": map[string]any{"key": "K-1", "title": "After"}}}}
+	}
+	compare := func(mode identifierComparisonMode, left, right actorReplyObs) identifierComparisonResult {
+		return actorCompareStep(mode, "own-session-subscriber-controls/v1-issues/no-person-scope/ordinary", left, right, right.req, newIdentifierIDBinder(), identifierEffectConfig{}, nil)
+	}
+	for _, mode := range []identifierComparisonMode{compareWToB, compareBToH} {
+		t.Run(string(mode), func(t *testing.T) {
+			res := compare(mode, step(lWin, nil), step(rWin, nil))
+			if !res.Equal {
+				t.Fatalf("the same step whose captures agree must compare equal: %v", res.Differences)
+			}
+			if mode == compareWToB && res.CompatList != wToBCompatibilityListVersion {
+				t.Fatalf("W-to-B must ask the compatibility list, got %q", res.CompatList)
+			}
+			for _, c := range []struct {
+				name, at string
+				change   func(*identifierRequestEffectDelta)
+			}{
+				{"a-row-only-the-right-side-wrote", "table:issues[", row},
+				{"a-probe-only-the-right-side-moved", "effect:listener_requests", func(d *identifierRequestEffectDelta) { d.Probes["listener_requests"] = 1 }},
+				{"a-call-only-the-right-side-sent", "effect:listener-calls", func(d *identifierRequestEffectDelta) {
+					d.Calls["listener"] = []map[string]any{identifierProbeCall(http.MethodGet, "/v1/interests/K-1", http.StatusOK,
+						&identifierCapturedRequest{EscapedPath: "/v1/interests/K-1", RequestURI: "/v1/interests/K-1", Header: map[string]any{}})}
+				}},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					res := compare(mode, step(lWin, nil), step(rWin, c.change))
+					if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, c.at) }) {
+						t.Fatalf("an effect only the right side's capture holds must fail at %s: %v", c.at, res.Differences)
+					}
+				})
+			}
+		})
+	}
+	before := func(o actorReplyObs) identifierObservedAnswer {
+		obs := o.observed
+		obs.RequestEffects, obs.Sent = nil, nil
+		return obs
+	}
+	if res := compareIdentifierAnswers(before(step(lWin, nil)), before(step(rWin, row)), identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
+		t.Fatalf("control: the observation without its capture cannot see the row, so it must compare equal: %v", res.Differences)
 	}
 }

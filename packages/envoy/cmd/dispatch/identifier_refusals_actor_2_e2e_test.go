@@ -1184,50 +1184,16 @@ func runActorOwnSessCase(
 		ordinarySteps = append(ordinarySteps, "ordinary-keyed", "replay")
 	}
 
-	var bObs, hObs map[string]actorReplyObs
+	observed := map[*identifierRoleStack]map[string]actorReplyObs{}
 	for _, run := range []struct {
 		kind  string
 		stack *identifierRoleStack
 	}{{"W", w}, {"B", b}, {"H", hs}} {
 		t.Run(run.kind, func(t *testing.T) {
-			obs := actorOwnSessDrive(t, h, run.kind, run.stack, routeIdx, rt, entry, credName, cred, baseSeq, loneBase, lineBase, sources, ordinarySteps)
-			switch run.kind {
-			case "B":
-				bObs = obs
-			case "H":
-				hObs = obs
-			}
+			observed[run.stack] = actorOwnSessDrive(t, h, run.kind, run.stack, routeIdx, rt, entry, credName, cred, baseSeq, loneBase, lineBase, sources, ordinarySteps)
 		})
 	}
-
-	for _, step := range append(append([]string(nil), ordinarySteps...), "lf", "crlf") {
-		t.Run("compare-b-to-h/"+step, func(t *testing.T) {
-			bo, bok := bObs[step]
-			ho, hok := hObs[step]
-			if !bok || !hok {
-				t.Fatalf("missing B or H observation for %s/%s/%s", rt.name, credName, step)
-			}
-			b.quiesce(t, "B before own-session compare "+rt.name+"/"+credName+"/"+step)
-			hs.quiesce(t, "H before own-session compare "+rt.name+"/"+credName+"/"+step)
-			binder := newIdentifierIDBinder()
-			if ho.req.AfterComparison != nil {
-				ho.req.AfterComparison(t, &ho.req, b, hs, bo.ans, ho.ans, binder)
-			}
-			res := compareIdentifierAnswers(
-				identifierObservedAnswer{Method: bo.req.Method, Status: bo.ans.status, Header: bo.ans.header, Body: bo.ans.body, Window: bo.win, BuildCommit: b.Health.Commit},
-				identifierObservedAnswer{Method: ho.req.Method, Status: ho.ans.status, Header: ho.ans.header, Body: ho.ans.body, Window: ho.win, BuildCommit: hs.Health.Commit},
-				identifierComparisonConfig{
-					Mode:           compareBToH,
-					IDBinder:       binder,
-					IDPaths:        ho.req.IDPaths,
-					TimestampPaths: ho.req.TimestampPaths,
-				},
-			)
-			if !res.Equal {
-				t.Errorf("%s/%s (%s) B-to-H comparison failed:\n  %s", rt.name, credName, step, strings.Join(res.Differences, "\n  "))
-			}
-		})
-	}
+	actorCompareSteps(t, h, "own-session-subscriber-controls/"+rt.name+"/"+credName, append(append([]string(nil), ordinarySteps...), "lf", "crlf"), w, b, hs, observed)
 }
 
 // actorOwnSessDrive runs one route and credential on one stack: the ordinary own-session removals
@@ -1285,10 +1251,12 @@ func actorOwnSessDrive(
 		}
 		req := actorOwnSessBuild(t, c, baseSeq+int64(i+1), prefix+"/subscribers/"+url.PathEscape(session), session, cred, key, nil, sources, extra)
 		req.UserAgent = userAgent(step)
-		ans, win, logLines := stack.sendBuilt(t, req)
+		stepObs, logLines := actorSendObserved(t, stack, entry, req)
+		ans := stepObs.ans
 		removedSelf, events := actorOwnSessEvents(t, stack, target, session)
 		t.Logf("own-session %s %s: status=%d code=%q key_echo=%v replayed=%q events=[%s]",
 			label, step, ans.status, actorOwnSessCode(ans.body), ans.header.Get("Idempotency-Key") != "", ans.header.Get("Idempotency-Replayed"), events)
+		obs[step] = stepObs
 		if kind == "W" {
 			continue
 		}
@@ -1303,7 +1271,6 @@ func actorOwnSessDrive(
 		} else if len(logs.Warnings) != 0 {
 			t.Errorf("%s %s: emitted %d identifier warnings, want 0", label, step, len(logs.Warnings))
 		}
-		obs[step] = actorReplyObs{req: req, ans: ans, win: win}
 	}
 
 	for li, form := range []string{"lf", "crlf"} {
@@ -1311,9 +1278,11 @@ func actorOwnSessDrive(
 		req := actorOwnSessBuild(t, c, baseSeq+int64(4+li), prefix+"/subscribers/"+url.PathEscape(val), val, cred, "", nil, sources, extra)
 		req.UserAgent = userAgent(form)
 		callStart := actorOwnSessCallStart(stack)
-		ans, win, logLines := stack.sendBuilt(t, req)
+		stepObs, logLines := actorSendObserved(t, stack, entry, req)
+		ans := stepObs.ans
 		interest, _ := actorOwnSessInterest(actorOwnSessCallsSince(stack, callStart))
 		t.Logf("own-session %s %s: status=%d code=%q interest_reads=%d", label, form, ans.status, actorOwnSessCode(ans.body), interest)
+		obs[form] = stepObs
 		if kind == "W" {
 			continue
 		}
@@ -1322,7 +1291,6 @@ func actorOwnSessDrive(
 		} else if len(logs.Warnings) != 0 {
 			t.Errorf("%s %s: emitted %d identifier warnings, want 0", label, form, len(logs.Warnings))
 		}
-		obs[form] = actorReplyObs{req: req, ans: ans, win: win}
 	}
 
 	keyings := []bool{false}
