@@ -78,8 +78,8 @@ func (l *lease) besideCap() time.Duration {
 func (l *lease) SubscribedBeside(term uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.term == term && l.besideTerm != term {
-		l.besideTerm, l.standbySeen = term, time.Time{}
+	if l.term == term && !l.current.beside {
+		l.current.beside, l.current.standbySeen = true, time.Time{}
 	}
 }
 
@@ -91,13 +91,13 @@ func (l *lease) SubscribedBeside(term uint64) {
 func (l *lease) BesideWait() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.besideTerm == 0 || l.besideTerm != l.term {
+	if !l.current.beside {
 		return 0
 	}
-	if !l.standbySeen.IsZero() {
-		return max(0, l.standbySeen.Add(relayFormerSettle).Sub(l.now()))
+	if !l.current.standbySeen.IsZero() {
+		return max(0, l.current.standbySeen.Add(relayFormerSettle).Sub(l.now()))
 	}
-	return max(0, l.termStarted.Add(l.besideCap()).Sub(l.now()))
+	return max(0, l.current.started.Add(l.besideCap()).Sub(l.now()))
 }
 
 // relayRestartWait is how long a relay of the pod holding l must still wait before it restarts a
@@ -118,7 +118,7 @@ func relayRestartWait(l *lease) time.Duration {
 func (l *lease) AwaitsStandbyMark(term uint64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.term == term && l.besideTerm == term && l.standbySeen.IsZero() && l.now().Before(l.termStarted.Add(l.besideCap()))
+	return l.term == term && l.current.beside && l.current.standbySeen.IsZero() && l.now().Before(l.current.started.Add(l.besideCap()))
 }
 
 // StandbyMarked reads the standby mark for this process's boot and reports whether one is there
@@ -128,7 +128,7 @@ func (l *lease) AwaitsStandbyMark(term uint64) bool {
 // and its error, so the relays wait on to besideCap. ctx bounds the read, which is one bucket call.
 func (l *lease) StandbyMarked(ctx context.Context, term uint64) (bool, error) {
 	l.mu.Lock()
-	current, acquired := l.term == term, l.termRev
+	current, acquired := l.term == term, l.current.rev
 	l.mu.Unlock()
 	if !current {
 		return false, nil
@@ -142,8 +142,8 @@ func (l *lease) StandbyMarked(ctx context.Context, term uint64) (bool, error) {
 		return false, nil
 	}
 	l.mu.Lock()
-	if l.term == term && l.besideTerm == term && l.standbySeen.IsZero() {
-		l.standbySeen = l.now()
+	if l.term == term && l.current.beside && l.current.standbySeen.IsZero() {
+		l.current.standbySeen = l.now()
 	}
 	l.mu.Unlock()
 	return true, nil

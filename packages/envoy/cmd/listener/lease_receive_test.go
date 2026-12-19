@@ -90,7 +90,7 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 	if !a.Holding() {
 		t.Fatal("the pod took no record once its receive connection was back")
 	}
-	if status := a.Status(); status.How != leaseTakenReleased || !status.Settle || status.HandBack {
+	if status := a.Status(); status.How != leaseTakenReleased || !status.Settle || status.HandBack() {
 		t.Fatalf("status = %+v, want a term taken from the released record that must settle and is no hand-back candidate", status)
 	}
 }

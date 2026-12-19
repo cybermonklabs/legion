@@ -415,7 +415,7 @@ func TestAMarkedHandBacksHoldEndsAtTheHandBackDelayAndNotBefore(t *testing.T) {
 	rig.lease.Start(context.Background(), nil)
 	rig.receiver.Start(nil)
 	subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
-	if status := rig.lease.Status(); !status.HandBack || status.Replaced != replaced {
+	if status := rig.lease.Status(); !status.HandBack() || status.Replaced != replaced {
 		t.Fatalf("pod-b's lease = %+v, want a hand-back candidate over revision %d", status, replaced)
 	}
 	publishDurable(t, client, "fresh")

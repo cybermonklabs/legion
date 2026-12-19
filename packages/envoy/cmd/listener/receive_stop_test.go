@@ -298,7 +298,7 @@ func TestAGracefulStopMarksTheHandBackForTheRecordItReleased(t *testing.T) {
 		t.Fatalf("pod-a's hand-back ended %v, want its linger ended by the standby receiving and the hand-over marked", end)
 	}
 
-	released := active.lease.released
+	released := active.lease.current.released
 	entry, err := active.lease.kv.Get(active.lease.handBackKey(released))
 	if err != nil {
 		t.Fatalf("read the mark for revision %d: %v", released, err)
@@ -311,7 +311,7 @@ func TestAGracefulStopMarksTheHandBackForTheRecordItReleased(t *testing.T) {
 		t.Fatalf("the mark = %+v, want pod-a's boot vouching for revision %d", mark, released)
 	}
 	// The standby took that very revision, so the mark it reads is this one.
-	if status := standby.lease.Status(); !status.HandBack || status.Replaced != released {
+	if status := standby.lease.Status(); !status.HandBack() || status.Replaced != released {
 		t.Fatalf("the standby's lease = %+v, want a hand-back candidate over revision %d", status, released)
 	}
 	if marked, err := standby.lease.HandBackMarked(context.Background(), standby.lease.Status().Term); !marked || err != nil {
@@ -360,7 +360,7 @@ func TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack(t *testing.T) {
 		end["no_mark"] != noMarkHandlerRunning {
 		t.Fatalf("pod-a's hand-back ended %v, want its linger ended by the standby receiving, no mark written, and the handler still running as the reason", end)
 	}
-	released := active.lease.released
+	released := active.lease.current.released
 	if _, err := active.lease.kv.Get(active.lease.handBackKey(released)); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the mark for revision %d reads %v, want no such key", released, err)
 	}
@@ -449,7 +449,7 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 			if end["linger_end"] != string(row.lingerEnd) || end["hand_back_marked"] != false || end["no_mark"] != row.noMark {
 				t.Fatalf("pod-a's hand-back ended %v, want its linger ended %q and no mark written, stopped by %q", end, row.lingerEnd, row.noMark)
 			}
-			released := active.lease.released
+			released := active.lease.current.released
 			if _, err := active.lease.kv.Get(active.lease.handBackKey(released)); !errors.Is(err, natsgo.ErrKeyNotFound) {
 				t.Fatalf("the mark for revision %d reads %v, want no such key", released, err)
 			}
@@ -601,7 +601,7 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	time.Sleep(time.Until(released.Add(850 * time.Millisecond)))
 	standby.lease.Start(context.Background(), nil)
 	testwait.WithinPolling(t, 2*time.Second, 50*time.Millisecond, "pod-b to take the released lease", standby.lease.Holding)
-	if took := standby.lease.Status(); !took.HandBack {
+	if took := standby.lease.Status(); !took.HandBack() {
 		t.Fatalf("pod-b took the record as %+v: the row needs a hand-back candidate, which only a mark could confirm", took)
 	}
 	<-stopped

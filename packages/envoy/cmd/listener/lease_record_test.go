@@ -214,10 +214,10 @@ func TestLeaseFormerBootsAreNotChangedByAResumeAfterALapse(t *testing.T) {
 }
 
 // A pod whose term ended, by a step-down or by a release, still counts a released former boot's
-// settle from that term's start: nothing clears termStarted when a term ends, so FormerHolder
-// goes on reporting what is left of ledgerFormerSettle since the start, as it did while the term
-// held. A term end that cleared it would report no time, and the ledger would take over at once
-// an attempt the released boot may still be forwarding, which delivers it twice.
+// settle from that term's start: nothing clears its start (leaseTerm.started) when a term ends, so
+// FormerHolder goes on reporting what is left of ledgerFormerSettle since the start, as it did
+// while the term held. A term end that cleared it would report no time, and the ledger would take
+// over at once an attempt the released boot may still be forwarding, which delivers it twice.
 func TestLeaseFormerHolderCountsFromTheStartOfATermThatEnded(t *testing.T) {
 	t.Parallel()
 	const releasedBoot = "00000000000000cc"

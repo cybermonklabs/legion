@@ -154,7 +154,7 @@ import (
 // lingering or draining, and os.Exit(1) ends only a mark write still in flight, and the next
 // holder then holds until its messages settle or its 7 s cap, as it does after any stop that
 // wrote no mark. The record a stop releases carries the ack wait its term still owes
-// (lease.ackWaitOwed): a term that must settle owes one until its settle hold ends, so a stop
+// (leaseTerm.ackWaitOwed): a term that must settle owes one until its settle hold ends, so a stop
 // before that leaves the next holder's hold to wait an ack wait. A release the lease's loop
 // outlasts records that debt before it gives up (lease.Release), and the stop writes no mark: the
 // linger before it read an unreleased record, ended "timeout" at its floor and let go of the
@@ -811,7 +811,7 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 		hold = r.timing.settleCap
 		r.logger.Info(settleHoldLine,
 			slog.String("consumer", r.consumer), slog.String("lease", status.How.String()), slog.String("cap", hold.String()),
-			slog.Bool("hand_back", status.HandBack))
+			slog.Bool("hand_back", status.HandBack()))
 	} else {
 		if status.Settle {
 			l.Settled(status.Term)
@@ -844,7 +844,7 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 			// starts, wait for its standby mark or besideCap before they restart one
 			// (lease.BesideWait). A hand-back candidate's binding is the stopping pod's linger,
 			// whose relays stopped before its release (lease.FormerSettleWait covers them).
-			if !status.HandBack {
+			if !status.HandBack() {
 				l.SubscribedBeside(status.Term)
 			}
 		}
@@ -862,7 +862,7 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 			return false
 		}
 	}
-	if beside && !status.HandBack {
+	if beside && !status.HandBack() {
 		go r.watchStandbyMark(termCtx, l, status.Term)
 	}
 	taken := "unavailable"
@@ -1095,7 +1095,7 @@ func (r *durableReceiver) adopt(ctx, termCtx context.Context, status leaseStatus
 	if status.Settle {
 		r.logger.Info(settleHoldLine,
 			slog.String("consumer", r.consumer), slog.String("lease", status.How.String()), slog.String("cap", r.timing.settleCap.String()),
-			slog.Bool("hand_back", status.HandBack), slog.Bool("adopted", true))
+			slog.Bool("hand_back", status.HandBack()), slog.Bool("adopted", true))
 		term.askSettle()
 	}
 	r.relays.setOwned(leaseRelayTerm(termCtx, l, status.Term))

@@ -421,7 +421,7 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
 	b.step()
 	next := b.Status()
-	if !next.Holding || next.How != leaseTakenReleased || !next.HandBack {
+	if !next.Holding || next.How != leaseTakenReleased || !next.HandBack() {
 		t.Fatalf("pod-b status = %+v, want held from pod-a's released record as a hand-back candidate", next)
 	}
 	if marked, err := b.HandBackMarked(t.Context(), next.Term); !marked || err != nil {

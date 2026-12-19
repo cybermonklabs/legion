@@ -129,7 +129,7 @@ func TestLeaseAckWaitOwedIsTheTermsDebtAndDecidesTheHandBack(t *testing.T) {
 	clock.advance(leaseTTL)
 	a.step()
 	status := a.Status()
-	if !status.Holding || status.How != leaseTakenExpired || !status.Settle || status.HandBack {
+	if !status.Holding || status.How != leaseTakenExpired || !status.Settle || status.HandBack() {
 		t.Fatalf("pod-a status = %+v, want held over an expired record, settling, no hand-back", status)
 	}
 	a.SetStaleBinding(status.Term, true)
@@ -151,7 +151,7 @@ func TestLeaseAckWaitOwedIsTheTermsDebtAndDecidesTheHandBack(t *testing.T) {
 
 	b.step()
 	next := b.Status()
-	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack {
+	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack() {
 		t.Fatalf("pod-b status = %+v, want held from a released record, settling, no hand-back: an ack wait is owed", next)
 	}
 	if record, _ := readLease(t, kv); record.Holder != "pod-b" || record.AckWaitOwed || !record.StaleBinding || !record.Unsettled {
@@ -169,7 +169,7 @@ func TestLeaseAckWaitOwedIsTheTermsDebtAndDecidesTheHandBack(t *testing.T) {
 	b2 := testLease(kv, "pod-b2", productionLeaseConfig(), clock.now)
 	b2.step()
 	settled := b2.Status()
-	if !settled.Holding || !settled.Settle || settled.HandBack {
+	if !settled.Holding || !settled.Settle || settled.HandBack() {
 		t.Fatalf("pod-b2 status = %+v, want held from a released record, settling, no hand-back", settled)
 	}
 	b2.Settled(settled.Term)
@@ -185,7 +185,7 @@ func TestLeaseAckWaitOwedIsTheTermsDebtAndDecidesTheHandBack(t *testing.T) {
 	}
 
 	c.step()
-	if status := c.Status(); !status.Holding || status.How != leaseTakenReleased || !status.Settle || !status.HandBack {
+	if status := c.Status(); !status.Holding || status.How != leaseTakenReleased || !status.Settle || !status.HandBack() {
 		t.Fatalf("pod-c status = %+v, want held from a released record, settling as a hand-back candidate", status)
 	}
 }
@@ -218,7 +218,7 @@ func TestLeaseEverySettlingTermOwesTheAckWaitUntilItsHoldEnds(t *testing.T) {
 			a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
 			a.step()
 			status := a.Status()
-			if !status.Holding || status.How != leaseTakenReleased || !status.Settle || !status.HandBack {
+			if !status.Holding || status.How != leaseTakenReleased || !status.Settle || !status.HandBack() {
 				t.Fatalf("pod-a status = %+v, want held from a hand-back candidate, settling", status)
 			}
 			if row.receiving {
@@ -280,7 +280,7 @@ func TestLeaseAStopDuringALapseReleasesTheRecordUnsettled(t *testing.T) {
 
 	b.step()
 	next := b.Status()
-	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack {
+	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack() {
 		t.Fatalf("pod-b status = %+v, want held from a released record, settling for an ack wait, no hand-back", next)
 	}
 }
@@ -323,7 +323,7 @@ func TestLeaseAHandBackCandidateIsJudgedByItsMarkAlone(t *testing.T) {
 				s := a.Status()
 				return s, s.Holding
 			})
-			if !status.Holding || status.How != leaseTakenReleased || !status.Settle || status.HandBack != row.candidate {
+			if !status.Holding || status.How != leaseTakenReleased || !status.Settle || status.HandBack() != row.candidate {
 				t.Fatalf("pod-a status = %+v, want held from a released record, settling, hand-back candidate %v", status, row.candidate)
 			}
 			if row.candidate && status.Replaced != replaced {

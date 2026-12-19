@@ -58,7 +58,7 @@ const (
 // ack_wait_owed tells the next holder that its settle hold must wait as long as an ack wait: the
 // term that released the record still owed one, so a message it, a dead holder before it, or a
 // lost node's connection had may come back only at its ack wait. The debt is the term's own state
-// (lease.ackWaitOwed), so every release writes it as the term stands and every acquiring write
+// (leaseTerm.ackWaitOwed), so every release writes it as the term stands and every acquiring write
 // writes it false: a term that must settle owes an ack wait from its acquisition until its settle
 // hold ends (Settled), a term taken from a released record included, whatever its settle hold
 // learns of the stop before it. The release of a term whose validity had run out writes it
@@ -199,8 +199,8 @@ const ledgerFormerSettle = roleForwardTimeout + 250*time.Millisecond
 // record it, give its attempt up, or report it failed, so what is left of ledgerFormerSettle
 // since this term's acquisition is reported and the ledger defers that attempt until then. A pod
 // that never held a term reports no time. A pod whose term ended still counts from that term's
-// start, since nothing clears termStarted when a term ends: until ledgerFormerSettle after that
-// start it reports what is left of it, and no time after that.
+// start, since nothing clears its start (leaseTerm.started) when a term ends: until
+// ledgerFormerSettle after that start it reports what is left of it, and no time after that.
 func (l *lease) FormerHolder(boot string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -208,10 +208,10 @@ func (l *lease) FormerHolder(boot string) (bool, time.Duration) {
 		if former.Boot != boot {
 			continue
 		}
-		if !former.Released || l.termStarted.IsZero() {
+		if !former.Released || l.current.started.IsZero() {
 			return true, 0
 		}
-		return true, max(0, ledgerFormerSettle-l.now().Sub(l.termStarted))
+		return true, max(0, ledgerFormerSettle-l.now().Sub(l.current.started))
 	}
 	return false, 0
 }
@@ -220,19 +220,19 @@ func (l *lease) FormerHolder(boot string) (bool, time.Duration) {
 // what it had in hand, counted from this term's acquisition: what is left of relayFormerSettle,
 // and zero when every former boot was taken over by force, which settles nothing, and zero for a
 // pod that never held a term. A pod whose term ended still counts from that term's start
-// (termStarted), as FormerHolder does. A relay waits it out before it restarts a session's
+// (leaseTerm.started), as FormerHolder does. A relay waits it out before it restarts a session's
 // consumer at its ack floor, so the acks the stopping pod is still writing have moved that floor
 // as far as it will go before the restart reads it; a restart sends again every frame left above
 // it (the README's "When a session can see a message twice", sessionRelays.relay).
 func (l *lease) FormerSettleWait() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.termStarted.IsZero() {
+	if l.current.started.IsZero() {
 		return 0
 	}
 	for _, former := range l.record.FormerBoots {
 		if former.Released {
-			return max(0, relayFormerSettle-l.now().Sub(l.termStarted))
+			return max(0, relayFormerSettle-l.now().Sub(l.current.started))
 		}
 	}
 	return 0

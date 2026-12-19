@@ -750,7 +750,7 @@ func TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait(t *testing.T) {
 	b := testLease(kv, "pod-b", testLeaseTiming(), clock.now)
 	b.step()
 	next := b.Status()
-	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack {
+	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack() {
 		t.Fatalf("pod-b status = %+v, want held from a released record, settling, no hand-back candidate: the release carried the term's debt", next)
 	}
 }

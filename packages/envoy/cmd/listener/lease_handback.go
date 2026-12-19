@@ -47,7 +47,7 @@ func (l *lease) handBackKey(revision uint64) string {
 // costs the next holder its ack wait and no more.
 func (l *lease) MarkHandBack(ctx context.Context) (bool, error) {
 	l.mu.Lock()
-	revision, stale := l.released, l.releasedStale
+	revision, stale := l.current.released, l.current.releasedStale
 	mark := handBackMark{Instance: l.instance, Boot: l.boot, Revision: revision}
 	l.mu.Unlock()
 	if revision == 0 || stale {
@@ -67,7 +67,8 @@ func (l *lease) MarkHandBack(ctx context.Context) (bool, error) {
 // no subscriber needs.
 func (l *lease) HandBackMarked(ctx context.Context, term uint64) (bool, error) {
 	l.mu.Lock()
-	candidate, revision := l.term == term && l.handBack, l.replaced
+	revision := l.current.replaced
+	candidate := l.term == term && revision != 0
 	l.mu.Unlock()
 	if !candidate {
 		return false, nil

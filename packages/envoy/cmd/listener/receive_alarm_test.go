@@ -556,7 +556,7 @@ func TestATermThatNeverSubscribedOwesTheNextHolderAnAckWait(t *testing.T) {
 			stuck.receiver.Start(nil)
 			waitFor(t, "pod-a to take the hand-back", func() bool {
 				status := stuck.lease.Status()
-				return status.Holding && status.Settle && status.HandBack
+				return status.Holding && status.Settle && status.HandBack()
 			})
 			stuck.awaitState(t, receivePreparing, 10*time.Second)
 
@@ -578,7 +578,7 @@ func TestATermThatNeverSubscribedOwesTheNextHolderAnAckWait(t *testing.T) {
 			next := newReceiverRig(t, granted, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			next.lease.Start(context.Background(), nil)
 			waitFor(t, "pod-b to take the released record", next.lease.Holding)
-			if status := next.lease.Status(); !status.Settle || status.HandBack {
+			if status := next.lease.Status(); !status.Settle || status.HandBack() {
 				t.Fatalf("pod-b's lease = %+v, want settling and no hand-back candidate: pod-a's term never subscribed", status)
 			}
 			// The lost node's binding takes the older message alone, before pod-b subscribes.

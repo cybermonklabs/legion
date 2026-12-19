@@ -111,7 +111,7 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 // stays and what arrives is queued; the message in hand gets inflightGrace. Then every message
 // queued or held is NAKed with handBackDelay, as one batch in stream order, the lease's term is
 // marked unsettled, so the next holder settles, and the NAKs are flushed before the lease is
-// released, which writes the ack wait the term still owes (lease.ackWaitOwed). The pod then
+// released, which writes the ack wait the term still owes (leaseTerm.ackWaitOwed). The pod then
 // lingers on its subscription, so the deliver subject keeps a subscriber while the server pushes
 // to it: each message that reaches it is NAKed with the same delay, up to handBackNaksMax times
 // for one stream sequence, so a repeat that reached this pod alone before the next holder

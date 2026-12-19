@@ -127,16 +127,8 @@ type leaseStatus struct {
 	// an expired record, resumed after a lapse, taken from a record carrying stale_binding or
 	// unsettled, or taken from an absent record after the bucket lost the one this pod knew.
 	Settle bool
-	// HandBack is whether Term is a candidate for a clean hand-back: it was taken from a released
-	// record carrying unsettled and neither ack_wait_owed nor stale_binding, so the pod that
-	// released it stopped gracefully, NAKed what it held with the hand-back delay, left no ack
-	// wait owed and had no lost node's binding open beside its own subscription. Whether that
-	// stop then went through cleanly is not read from the record at all: the stopping pod writes
-	// a mark for the revision Replaced names once it has, and the term's settle hold asks the
-	// lease for it (HandBackMarked).
-	HandBack bool
 	// Replaced is the revision of the lease record Term's acquiring write replaced when Term is a
-	// hand-back candidate (HandBack), and zero for any other term. It is the revision a
+	// candidate for a clean hand-back (HandBack), and zero for any other term. It is the revision a
 	// clean-hand-back mark of the pod before this term is keyed by.
 	Replaced uint64
 	// Resumed is whether Term is this process's own record resumed after its renewals lapsed (the
@@ -145,6 +137,57 @@ type leaseStatus struct {
 	// needs it to tell its own resume from a take-over over a dead holder's record, both of which
 	// How reports as expired.
 	Resumed bool
+}
+
+// HandBack is whether Term is a candidate for a clean hand-back (Replaced names the record it
+// replaced): it was taken from a released record carrying unsettled and neither ack_wait_owed nor
+// stale_binding, so the pod that released it stopped gracefully, NAKed what it held with the
+// hand-back delay, left no ack wait owed and had no lost node's binding open beside its own
+// subscription. Whether that stop then went through cleanly is not read from the record at all:
+// the stopping pod writes a mark for the revision Replaced names once it has, and the term's settle
+// hold asks the lease for it (lease.HandBackMarked).
+func (s leaseStatus) HandBack() bool { return s.Replaced != 0 }
+
+// leaseTerm is what the lease holds of one term of its hold, set whole as the term begins
+// (startTermLocked), so nothing an earlier term recorded outlives it.
+type leaseTerm struct {
+	// started is when the term began on this pod's monotonic clock, zero before the first term:
+	// how long a former holder that released the record has had to settle is read from it
+	// (FormerHolder), with no wall clock of another pod or of the server in the comparison.
+	started time.Time
+	// how, settle, replaced and resumed are leaseStatus's How, Settle, Replaced and Resumed:
+	// replaced names the record the term's acquiring write wrote over where the term is a
+	// candidate for a clean hand-back, which the mark that would vouch for that hand-back is keyed
+	// by (HandBackMarked), and is zero for any other term.
+	how      leaseAcquisition
+	settle   bool
+	replaced uint64
+	resumed  bool
+	// rev is the revision of the write that began the term, an acquisition or a resume: a standby
+	// mark written after it is this term's (StandbyMarked). beside is whether the term subscribed
+	// beside a push binding it did not wait out (SubscribedBeside), and standbySeen when this
+	// process first read a standby mark for it, zero until then (BesideWait).
+	rev         uint64
+	beside      bool
+	standbySeen time.Time
+	// unsettled and receiving are the holder's unsettled and receiving, written into the record
+	// from the next renewal or release on (Settled, Unsettle, SetReceiving). ackWaitOwed is the
+	// ack wait the term owes its successor, which its release writes as ack_wait_owed: set as a
+	// term that must settle begins and by a release that outlasted its bound (Release), and
+	// cleared when the term's settle hold ends (Settled). Every settling term owes it until then,
+	// a term taken from a hand-back included: the hold's end is what says its predecessor's
+	// messages are in hand, whether it ended on the durable's count or on the hand-back's mark.
+	unsettled   bool
+	receiving   bool
+	ackWaitOwed bool
+	// released is the revision this term's own release wrote, zero while it has written none,
+	// and releasedStale the stale_binding that release carried: the clean-hand-back mark of a
+	// graceful stop vouches for that revision, and only a release that found no binding beside
+	// its own may be vouched for (MarkHandBack). A term begins with both cleared, so no stop is
+	// vouched for by a release an earlier term made - the give-up of a term this pod then took the
+	// lease back after, say.
+	released      uint64
+	releasedStale bool
 }
 
 // lease is one pod's view of its machine's delivery lease, the record lease.<durable> in the
@@ -216,57 +259,24 @@ type lease struct {
 	held       bool
 	rev        uint64
 	validUntil time.Time
-	term       uint64
-	// termStarted is when the term began on this pod's monotonic clock, zero before the first:
-	// how long a former holder that released the record has had to settle is read from it
-	// (FormerHolder), with no wall clock of another pod or of the server in the comparison.
-	termStarted time.Time
+	// term counts this process's terms (leaseStatus.Term), and current is the state of the latest,
+	// set whole as each begins (startTermLocked).
+	term    uint64
+	current leaseTerm
 	// handOverTerm is the last term this process released while it held it, and handOverEnds the
 	// moment until which its relays may still give back what they held under it, with a nak
 	// (UntilHandedOver), both set as the release ends the hold (endHoldLocked).
 	handOverTerm uint64
 	handOverEnds time.Time
-	how          leaseAcquisition
-	settle       bool
-	// handBack is whether the term is a candidate for a clean hand-back and replaced the revision
-	// of the record its acquiring write wrote over, which the mark that would vouch for that
-	// hand-back is keyed by (leaseStatus, HandBackMarked).
-	handBack bool
-	replaced uint64
-	resumed  bool
-	// termRev is the revision of the write that began the term, an acquisition or a resume: a
-	// standby mark written after it is this term's (StandbyMarked). besideTerm is the term that
-	// subscribed beside a push binding it did not wait out (SubscribedBeside), zero while none did,
-	// and standbySeen when this process first read a standby mark for it, zero until then
-	// (BesideWait).
-	termRev     uint64
-	besideTerm  uint64
-	standbySeen time.Time
-	record      leaseRecord
+	record       leaseRecord
 	// contendFirst is the record Contend's rounds first found another process holding, zero when
 	// none did (StoodByForAnEarlierReceiver).
 	contendFirst   leaseRecord
 	deliverSubject string
-	// staleBinding, unsettled and receiving are the holder's stale_binding, unsettled and
-	// receiving, written into the record from the next renewal or release on (SetStaleBinding,
-	// Settled, Unsettle, SetReceiving). ackWaitOwed is the ack wait the term owes its successor,
-	// which its release writes as ack_wait_owed: set by the acquisition of a term that must settle
-	// (acquire, and renew's lapse) and by a release that outlasted its bound (Release), and
-	// cleared when the term's settle hold ends (Settled). Every settling term owes it until then,
-	// a term taken from a hand-back included: the hold's end is what says its predecessor's
-	// messages are in hand, whether it ended on the durable's count or on the hand-back's mark.
+	// staleBinding is the holder's stale_binding, written into the record from the next renewal or
+	// release on (SetStaleBinding). A term taken from a record carries that record's over
+	// (acquire), and a resume keeps it.
 	staleBinding bool
-	unsettled    bool
-	receiving    bool
-	ackWaitOwed  bool
-	// released is the revision this term's own release wrote, zero while it has written none,
-	// and releasedStale the stale_binding that release carried: the clean-hand-back mark of a
-	// graceful stop vouches for that revision, and only a release that found no binding beside
-	// its own may be vouched for (MarkHandBack). Each term starts with both cleared
-	// (startTermLocked), so no stop is vouched for by a release an earlier term made - the
-	// give-up of a term this pod then took the lease back after, say.
-	released      uint64
-	releasedStale bool
 	// giveUpTerm is the term GiveUp asked the loop to give up.
 	giveUpTerm uint64
 	// receiveUp is the receiver's signal (Contend, Start). The lease reads nothing of the receiver
@@ -492,12 +502,11 @@ func (l *lease) Status() leaseStatus {
 	status := leaseStatus{
 		Holding:      l.holdingLocked(),
 		Term:         l.term,
-		How:          l.how,
+		How:          l.current.how,
 		ServiceSince: l.record.ServiceSince,
-		Settle:       l.settle,
-		HandBack:     l.handBack,
-		Replaced:     l.replaced,
-		Resumed:      l.resumed,
+		Settle:       l.current.settle,
+		Replaced:     l.current.replaced,
+		Resumed:      l.current.resumed,
 	}
 	if !l.record.Released {
 		status.ActiveInstance = l.record.Holder
@@ -531,7 +540,7 @@ func (l *lease) SetStaleBinding(term uint64, stale bool) {
 func (l *lease) Settled(term uint64) {
 	l.mu.Lock()
 	if l.term == term {
-		l.unsettled, l.ackWaitOwed = false, false
+		l.current.unsettled, l.current.ackWaitOwed = false, false
 	}
 	l.mu.Unlock()
 }
@@ -542,7 +551,7 @@ func (l *lease) Settled(term uint64) {
 func (l *lease) Unsettle(term uint64) {
 	l.mu.Lock()
 	if l.term == term {
-		l.unsettled = true
+		l.current.unsettled = true
 	}
 	l.mu.Unlock()
 }
@@ -554,9 +563,9 @@ func (l *lease) Unsettle(term uint64) {
 // until its settle hold ends (Settled). A term that is no longer current changes nothing.
 func (l *lease) SetReceiving(term uint64) {
 	l.mu.Lock()
-	set := l.term == term && !l.receiving
+	set := l.term == term && !l.current.receiving
 	if set {
-		l.receiving = true
+		l.current.receiving = true
 	}
 	l.mu.Unlock()
 	if set {
@@ -605,7 +614,7 @@ func (l *lease) Successor() (taken, receiving bool, err error) {
 
 // Release stops the lease and, when this process holds the record, marks it released at its
 // revision, no longer receiving, keeping service_since, stale_binding and former_boots as they
-// stand and writing unsettled and ack_wait_owed as the term stands (lease.ackWaitOwed), so a
+// stand and writing unsettled and ack_wait_owed as the term stands (leaseTerm.ackWaitOwed), so a
 // standby takes it at its next poll with no TTL wait, and settles in its turn when this term had
 // not settled or handed messages back. A term whose validity had run out when it was stopped - a
 // lapse the renewals never resumed - releases the record unsettled and owing an ack wait,
@@ -638,7 +647,7 @@ func (l *lease) Release(ctx context.Context) error {
 		stop()
 		if !closedWithin(ctx, done) {
 			l.mu.Lock()
-			l.ackWaitOwed = true
+			l.current.ackWaitOwed = true
 			l.mu.Unlock()
 			return ctx.Err()
 		}
@@ -696,7 +705,7 @@ func (l *lease) releasedRecordLocked(cause releaseCause) leaseRecord {
 	owesAckWait := l.held && !l.holdingLocked() || receiveLost
 	record := l.record
 	record.StaleBinding = l.staleBinding || receiveLost
-	record.Unsettled, record.AckWaitOwed = l.unsettled || owesAckWait, l.ackWaitOwed || owesAckWait
+	record.Unsettled, record.AckWaitOwed = l.current.unsettled || owesAckWait, l.current.ackWaitOwed || owesAckWait
 	record.Receiving = false
 	record.Released = true
 	return record
@@ -717,7 +726,7 @@ func (l *lease) writeRelease(record leaseRecord, rev uint64) (uint64, error) {
 	case err == nil:
 		l.mu.Lock()
 		l.rev, l.record = next, record
-		l.released, l.releasedStale = next, record.StaleBinding
+		l.current.released, l.current.releasedStale = next, record.StaleBinding
 		l.mu.Unlock()
 		l.logger.Info("listener lease released", slog.String("lease", l.key), slog.Uint64("revision", next))
 		return next, nil
@@ -864,8 +873,8 @@ func (l *lease) renew() time.Duration {
 	lapsed := !start.Before(l.validUntil)
 	record, rev := l.record, l.rev
 	record.DeliverSubject = l.deliverSubject
-	record.StaleBinding, record.Unsettled = l.staleBinding, l.unsettled || lapsed
-	record.Receiving = l.receiving && !lapsed
+	record.StaleBinding, record.Unsettled = l.staleBinding, l.current.unsettled || lapsed
+	record.Receiving = l.current.receiving && !lapsed
 	l.mu.Unlock()
 	if lapsed && !l.lapseSignalled {
 		l.lapseSignalled = true
@@ -924,29 +933,25 @@ func (l *lease) renew() time.Duration {
 	return l.cfg.renewEvery
 }
 
-// startTermLocked begins a term of this process's hold and is where every term's state is set,
-// whichever way it was taken: the take of a record (acquire) and the resume of this process's own
-// after its renewals lapsed (resumeTermLocked). It counts the acquisition, records how it was
-// taken, whether it must settle, whether it is a candidate for a clean hand-back and the revision
-// its acquiring write replaced, which such a hand-back's mark is keyed by (handBack and replaced,
-// both zero for a term that is no candidate) (leaseStatus), and sets the flags that follow from
-// settle: a term that must settle is unsettled and owes its successor an ack wait from here until
-// its settle hold ends (Settled), and no term has subscribed when it starts. It clears what an
-// earlier term's release recorded, so this term's stop marks a hand-back only for a record its own
-// release wrote (released, MarkHandBack). acquire records stale_binding itself, which it carries
-// over from the record it took. It stamps the term's start on this pod's monotonic clock, which is
-// how long a former holder that released the record has had to settle (FormerHolder), and records
-// the revision of the write that began it (l.rev, which both callers set first), after which a
-// standby mark for it is written (StandbyMarked); no term has subscribed beside a binding when it
-// starts (SubscribedBeside). Callers must hold l.mu.
-func (l *lease) startTermLocked(how leaseAcquisition, settle, handBack bool, replaced uint64) {
+// startTermLocked begins a term of this process's hold, whichever way it was taken: the take of a
+// record (acquire) and the resume of this process's own after its renewals lapsed
+// (resumeTermLocked). t says how the term was taken, whether it must settle, the revision its
+// acquiring write replaced where it is a candidate for a clean hand-back, and whether it is a
+// resume (leaseTerm); it counts the term and replaces the last term's state with t as one value,
+// so nothing an earlier term recorded outlives it: no term has subscribed, released a record or
+// subscribed beside a binding when it starts, and its stop marks a hand-back only for a record
+// its own release wrote (MarkHandBack). It sets what follows from settle, a term that must settle
+// being unsettled and owing its successor an ack wait from here until its settle hold ends
+// (Settled), stamps the term's start on this pod's monotonic clock, which is how long a former
+// holder that released the record has had to settle (FormerHolder), and records the revision of
+// the write that began it (l.rev, which both callers set first), after which a standby mark for it
+// is written (StandbyMarked). acquire records stale_binding itself, which it carries over from the
+// record it took. Callers must hold l.mu.
+func (l *lease) startTermLocked(t leaseTerm) {
 	l.term++
-	l.termStarted = l.now()
-	l.how = how
-	l.settle, l.handBack, l.replaced, l.resumed = settle, handBack, replaced, false
-	l.unsettled, l.ackWaitOwed, l.receiving = settle, settle, false
-	l.released, l.releasedStale = 0, false
-	l.termRev, l.besideTerm, l.standbySeen = l.rev, 0, time.Time{}
+	t.started, t.rev = l.now(), l.rev
+	t.unsettled, t.ackWaitOwed = t.settle, t.settle
+	l.current = t
 }
 
 // resumeTermLocked begins the term of this process's own record resumed after its renewals lapsed
@@ -954,8 +959,7 @@ func (l *lease) startTermLocked(how leaseAcquisition, settle, handBack bool, rep
 // clean hand-back, and marked a resume (leaseStatus.Resumed), so the receive loop tells it from a
 // take-over over a dead holder's record. Callers must hold l.mu.
 func (l *lease) resumeTermLocked() {
-	l.startTermLocked(leaseTakenExpired, true, false, 0)
-	l.resumed = true
+	l.startTermLocked(leaseTerm{how: leaseTakenExpired, settle: true, resumed: true})
 }
 
 // stepDown ends the holder's hold after a renewal found another pod's record.
@@ -1164,7 +1168,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	l.mu.Lock()
 	l.held, l.rev, l.record = true, rev, record
 	l.validUntil = start.Add(l.cfg.ttl - l.cfg.margin)
-	l.startTermLocked(how, settle, handBack, replaced)
+	l.startTermLocked(leaseTerm{how: how, settle: settle, replaced: replaced})
 	l.staleBinding = record.StaleBinding
 	term := l.term
 	l.mu.Unlock()
