@@ -443,7 +443,7 @@ const stateParse = LegionStateResponse.safeParse({
     withoutWebhookApp: [],
     caches: [],
   },
-  settings: { review_round_cap: 3, worker_boot_timeout_seconds: 120 },
+  settings: { worker_boot_timeout_seconds: 120 },
   consumers: [],
 });
 if (!stateParse.success) {

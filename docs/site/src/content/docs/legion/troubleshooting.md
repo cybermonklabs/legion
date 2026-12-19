@@ -2296,16 +2296,15 @@ These arrive as messages on the Dispatch issue:
   If omitted, the daemon uses its recorded head. `REVIEW_HEAD_MOVED` refuses a supplied head
   the record has left. Read the new head before submitting again. The daemon records the review's
   id, claim, session, head and entry (`submittedReviews`). A review decides only when that recorded
-  head is the pull request's current head, compared exactly, whether the daemon heard of the review
-  from its webhook or read it from GitHub's list. GitHub rewrites a review's `commit_id` to the
+  head is the pull request's current head, compared exactly, when the daemon hears of the review
+  from its webhook; the daemon reads no review from GitHub's list. GitHub rewrites a review's `commit_id` to the
   current head, so its record of a review can name a head the review never saw, and no clock tells
   a force push that puts an earlier head back from the arrival of that head the first time; the
   daemon's own record is the word for the code the review read. A review-App review that no such
   record names, such as one another session of the review App posted (the controller's, an
   architect's), is nobody's and decides nothing; the remedy is the reviewer's own review through
   `submit_review`. A person's review decides by its webhook on the `commit_id`
-  that event carried; read from GitHub's list, where that id has moved, it decides nothing, logged
-  as `workflow: a review decides nothing: a person's review read from the list`. A person's
+  that event carried. A person's
   approval leaves the issue in `needs_review` until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends
