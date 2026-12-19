@@ -2863,7 +2863,7 @@ function heldSilenceCuts(): HeldCuts {
  * (`RECEIVED_PATH`) as `ask` says: `report`, what it has read of the newest attempt under the key
  * while that attempt is unanswered and 404 otherwise, as Dispatch does (`getRequestKeyReceived`);
  * `404`, a Dispatch without the route; `fail`, a transport failure; `hang`, an ask never answered.
- * Its clock is the row's.
+ * Each ask is recorded with the count it was answered, if any. Its clock is the row's.
  */
 function bufferedDispatch(options: {
   readonly readMs: number;
@@ -2879,8 +2879,13 @@ function bufferedDispatch(options: {
     cutAt?: number;
     answeredAt?: number;
   }
+  /** One ask the stand-in took: what `Asked` holds, the ask's signal, and the count it answered. */
+  interface Ask extends Asked {
+    readonly signal: AbortSignal | null | undefined;
+    readonly received: number | undefined;
+  }
   const attempts: Attempt[] = [];
-  const asked: (Asked & { readonly signal: AbortSignal | null | undefined })[] = [];
+  const asked: Ask[] = [];
   const read = (attempt: Attempt): number =>
     Math.min(
       options.stopAt ?? attempt.length,
@@ -2891,14 +2896,15 @@ function bufferedDispatch(options: {
     const ask = RECEIVED_PATH.exec(new URL(String(input)).pathname);
     if (ask !== null) {
       const key = decodeURIComponent(ask[1] ?? "");
-      asked.push({ key, headers, at: performance.now(), signal: init?.signal });
+      const newest = attempts.filter((attempt) => attempt.key === key).at(-1);
+      const reading =
+        options.ask === "report" && newest?.answeredAt === undefined ? newest : undefined;
+      const received = reading === undefined ? undefined : read(reading);
+      asked.push({ key, headers, at: performance.now(), signal: init?.signal, received });
       if (options.ask === "fail") throw new TypeError("fetch failed");
       if (options.ask === "hang") return hang(init?.signal);
-      const newest = attempts.filter((attempt) => attempt.key === key).at(-1);
-      if (options.ask === "404" || newest === undefined || newest.answeredAt !== undefined) {
-        return refusal(404, "KEY_NOT_RECEIVING", "not receiving");
-      }
-      return json({ received: read(newest), length: newest.length });
+      if (reading === undefined) return refusal(404, "KEY_NOT_RECEIVING", "not receiving");
+      return json({ received, length: reading.length });
     }
     // The connection's buffers take the whole body before Dispatch reads any of it.
     const length = (await new Response(init?.body).arrayBuffer()).byteLength;
@@ -2993,12 +2999,13 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
     }
   });
 
-  // A line that goes silent part way: Dispatch reports the same count on every ask after its last
-  // byte, so the attempt is cut off within the bound of that byte, and no sooner than half a bound
-  // after it, since an increase is dated at the ask before it and asks go out each quarter bound.
-  // The write then asks again under its key, and each attempt is cut off the same way.
-  test("an upload whose bytes stop reaching Dispatch is cut off within the bound of its last byte and sent again under its key", async () => {
-    const dispatch = bufferedDispatch({ readMs: 5_000, stopAt: 1 << 20, ask: "report" });
+  // A line that goes silent part way: Dispatch reads the body evenly until its first megabyte, at
+  // about 2,625 ms, between two of the asks 500 ms apart, and then reports the same count on every
+  // ask. An increase is dated at the ask before it, so each attempt is cut off a bound after the
+  // ask before the one that first reported that megabyte, which is within the bound of its last
+  // byte. The write then asks again under its key, and each attempt is cut off the same way.
+  test("an upload whose bytes stop reaching Dispatch is cut off a bound after the ask before its last increase and sent again under its key", async () => {
+    const dispatch = bufferedDispatch({ readMs: 5_250, stopAt: 1 << 20, ask: "report" });
 
     const error = await send(dispatch.fetchImpl);
 
@@ -3006,22 +3013,32 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
     expect((error as Error).message).toContain(`made no progress for ${silenceMs / 1_000} s`);
     expect(dispatch.attempts.length).toBeGreaterThan(1);
     for (const attempt of dispatch.attempts) {
-      const after = (attempt.cutAt as number) - attempt.lastByteAt;
-      expect(after).toBeLessThanOrEqual(silenceMs);
-      expect(after).toBeGreaterThanOrEqual(silenceMs / 2);
+      const cutAt = attempt.cutAt as number;
+      const asks = dispatch.asked.filter(
+        (ask) => ask.at >= attempt.started && ask.at <= cutAt && ask.received !== undefined
+      );
+      const last = asks.findIndex((ask) => ask.received === 1 << 20);
+      expect(last).toBeGreaterThan(0);
+      const before = asks[last - 1] as (typeof asks)[number];
+      const reported = asks[last] as (typeof asks)[number];
+      expect(reported.at).toBeGreaterThanOrEqual(attempt.lastByteAt);
+      // The stand-in records an ask a few turns of the clock after the client dates it, far less
+      // than the 500 ms between asks.
+      expect(Math.abs(cutAt - before.at - silenceMs)).toBeLessThan(silenceMs / 8);
+      expect(cutAt - attempt.lastByteAt).toBeLessThanOrEqual(silenceMs);
     }
     expect(new Set(dispatch.attempts.map((attempt) => attempt.key)).size).toBe(1);
   });
 
   // A Dispatch without the route, a replica that is not reading the body, an ask that fails and an
   // ask never answered each tell the client nothing: the attempt's bound counts fetch's reads alone,
-  // as it did before the route, and the buffered upload is cut off a bound after fetch read it.
+  // with no count from Dispatch, and the buffered upload is cut off a bound after fetch read it.
   for (const [ask, how] of [
     ["404", "answered 404"],
     ["fail", "failed in transport"],
     ["hang", "never answered"],
   ] as const) {
-    test(`an upload whose ask is ${how} is cut off as it was before the route`, async () => {
+    test(`an upload whose ask is ${how} is cut off with no count from Dispatch`, async () => {
       const dispatch = bufferedDispatch({ readMs: 60_000, ask });
 
       const error = await send(dispatch.fetchImpl);
