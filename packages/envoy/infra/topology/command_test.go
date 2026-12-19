@@ -464,6 +464,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Empty(t, times)
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
+						require.NotContains(t, text, "may have been applied")
 					case "A6":
 						require.Less(t, elapsed, 5*time.Second)
 						require.Len(t, times, 1)

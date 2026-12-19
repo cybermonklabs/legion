@@ -172,3 +172,77 @@ func TestApplyReturnsARefusedCreate(t *testing.T) {
 		t.Fatalf("Apply returned changes %v, error %v, and %d creates; want the hub's overlap refusal naming %s and one create", changes, err, counted.held.Load(), row.Name())
 	}
 }
+
+// closedAfterCreate lets the hub create a stream, then reports the lost reply as a closed
+// connection. It leaves every other request unchanged.
+type closedAfterCreate struct {
+	reconcile.Requester
+	subject string
+	sends   atomic.Int32
+}
+
+func (c *closedAfterCreate) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if subject != c.subject {
+		return c.Requester.RequestWithContext(ctx, subject, data)
+	}
+	c.sends.Add(1)
+	msg, err := c.Requester.RequestWithContext(ctx, subject, data)
+	if err != nil {
+		return msg, err
+	}
+	return nil, nats.ErrConnectionClosed
+}
+
+// A connection that closes after a create leaves its outcome unknown, even though the hub may
+// already hold the stream. The error must preserve the connection error and name the request.
+func TestApplyNamesAWriteWhoseConnectionClosed(t *testing.T) {
+	t.Parallel()
+	row := revisionsRow(t)
+	h := startHub(t)
+	subject := "$JS.API.STREAM.CREATE." + row.Name()
+	closed := &closedAfterCreate{Requester: h.api, subject: subject}
+	changes, err := reconcile.Apply(testwait.Context(t), closed, []topology.Store{row}, reconcile.FixedNames)
+	if !errors.Is(err, nats.ErrConnectionClosed) || !strings.Contains(err.Error(), subject) ||
+		!strings.Contains(err.Error(), "may have been applied") || len(changes) != 0 || closed.sends.Load() != 1 {
+		t.Fatalf("Apply returned changes %v, error %v and %d creates; want one %s with an unknown outcome and the connection error", changes, err, closed.sends.Load(), subject)
+	}
+	h.cluster.AwaitStreamApplied(t, "$G", row.Name())
+	if _, err := h.admin.StreamInfo(row.Name()); err != nil {
+		t.Fatalf("hub did not hold stream %s after its create answer was lost: %v", row.Name(), err)
+	}
+}
+
+// cancelAfterRead cancels the caller after the missing-stream read is answered, before Apply sends
+// its create. It counts a create if Apply nevertheless tries to send one.
+type cancelAfterRead struct {
+	reconcile.Requester
+	subject string
+	cancel  context.CancelFunc
+	creates atomic.Int32
+}
+
+func (c *cancelAfterRead) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") {
+		c.creates.Add(1)
+	}
+	msg, err := c.Requester.RequestWithContext(ctx, subject, data)
+	if subject == c.subject && err == nil {
+		c.cancel()
+	}
+	return msg, err
+}
+
+// An already cancelled caller cannot send the create and must not be told it may have applied.
+func TestApplyDoesNotMarkAnUnsentWriteAmbiguous(t *testing.T) {
+	t.Parallel()
+	row := revisionsRow(t)
+	h := startHub(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	conn := &cancelAfterRead{Requester: h.api, subject: "$JS.API.STREAM.INFO." + row.Name(), cancel: cancel}
+	changes, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.FixedNames)
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "may have been applied") ||
+		len(changes) != 0 || conn.creates.Load() != 0 {
+		t.Fatalf("Apply returned changes %v, error %v and %d create sends; want cancellation before any create without an ambiguous-write warning", changes, err, conn.creates.Load())
+	}
+}
