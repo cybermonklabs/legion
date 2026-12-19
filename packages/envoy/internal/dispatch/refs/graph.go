@@ -70,6 +70,8 @@ type Query struct {
 	// viewer holds an in read's sources to the reader's access rule (sourceReadable). A viewer
 	// that reads every project (All) restricts nothing.
 	viewer *model.Viewer
+	// diagOuterOnly (scratch) leaves out the inner source restriction of onlyEdges.
+	diagOuterOnly bool
 }
 
 // inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
@@ -680,6 +682,14 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		own := source
 		if itemBlocks {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
+		}
+		if len(query.onlyEdges) > 0 && !query.diagOuterOnly {
+			ids := make([]string, len(query.onlyEdges))
+			for index, edge := range query.onlyEdges {
+				ids[index] = edge.fromID
+			}
+			args = append(args, ids)
+			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own

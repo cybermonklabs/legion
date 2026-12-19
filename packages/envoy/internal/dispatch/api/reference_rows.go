@@ -106,6 +106,20 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
 		return
 	}
+	if s.testHooks != nil && r.Header.Get("X-Diag-Explain") != "" {
+		var text string
+		if err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
+			var err error
+			text, err = refs.DiagExplain(ctx, tx, who, listing, query.Offset, query.Limit)
+			return err
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(text))
+		return
+	}
 	trees := wantsDisplayTrees(r)
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
