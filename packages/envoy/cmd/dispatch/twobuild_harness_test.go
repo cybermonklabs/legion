@@ -45,6 +45,8 @@
 // keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
 // tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
 // whose constraint names it any other way. It holds no test, so it adds none to any tag's filter.
+// The pairs only this suite's rows start (newTwoBuilds and the constructors under it) are in
+// twobuild_pairs_test.go, under the suite's tag, so the untagged build compiles none of them.
 //
 // Rows normally call t.Parallel first. They resolve every shared database template before
 // reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
@@ -217,103 +219,33 @@ type twoBuilds struct {
 	executable twoBuildExecutable
 }
 
-// newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one, and
-// newRankFirstBuilds with the rank-first build.
-func newTwoBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openPreviousBuild(t))
-}
-
-func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
-}
-
-func newRankFirstBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openRankFirstBuild(t))
-}
-
-// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter, twoBuildsOn).
-func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
-	t.Helper()
-	return twoBuildsOn(t, build, laneDatabaseAfter(t, build))
-}
-
-// newTwoBuildsOnThePreviousSchema is newTwoBuilds on a database the previous build alone migrated
-// (previousOnlyDatabase, twoBuildsOn), at the previous build's schema: this tree's first process
-// to start on it runs this tree's migrations there, beside the previous build's process if one
-// serves, as the first process of a rollout does on production's database.
-func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
-	t.Helper()
-	build := openPreviousBuild(t)
-	return twoBuildsOn(t, build, previousOnlyDatabase(t, build))
-}
-
-// twoBuildsOn is the pair of build and this tree's server on database, and fails the test unless
-// build booted on database first (requireEarlierBuildFirst). This tree's server carries the
-// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
-func twoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoBuilds {
-	t.Helper()
-	var current twoBuildExecutable
-	if build.commit != defectsCheckoutCommit(t) {
-		current = currentTwoBuildExecutable(t)
-	} else {
-		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
-	}
-	b := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: current}
-	requireEarlierBuildFirst(t, b)
-	return b
-}
-
-// previousOnlyDatabase is a database build alone migrated from empty, as the release before this
-// tree migrated production's (migrateInOrder): it holds build's schema and none of this tree's
-// migrations that build lacks, and no seeded row, so what build writes on it is what production
-// holds when this tree's first process starts.
-func previousOnlyDatabase(t *testing.T, build previousBuild) *store.Store {
-	t.Helper()
-	return openLaneDatabase(t, "the previous build alone after "+build.dir, func(url string) {
-		migrateInOrder(t, url, build.executable())
-	})
-}
-
 // laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must
 // distinguish an earlier-first boot even when the earlier build is this checkout's own build.
 func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "two builds after "+build.dir, build.executable(),
-		unstampedTwoBuildExecutable(t, "migration-order"))
-}
-
-// laneDatabase is the database a row's two builds share: a clone of a template made once per key
-// in the test binary, in production's order, over rows the earlier build wrote. The earlier build
-// migrates the empty database, as the release before this tree migrated production's, and writes
-// rows through its own API (seedThroughTheEarlierBuild); the later one then migrates it forward
-// over those rows, as a rollout does (migrateInOrderOverSeededRows), so the earlier build boots on
-// what production would hold, and every row of the suite runs over the seeded rows. A database the
-// later build migrated from empty, as storetest.Open's is for this tree, records the later
-// build's text of every migration as applied, which an earlier build that judges the applied text
-// refuses wherever the later one edits a migration it holds: the lane would be red for every pull
-// request that edits a shipped migration, its replaces line in place
-// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair).
-func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
-	t.Helper()
-	return openLaneDatabase(t, key, func(url string) {
+	earlier, later := build.executable(), unstampedTwoBuildExecutable(t, "migration-order")
+	return laneDatabase(t, "two builds after "+build.dir, func(url string) {
 		migrateInOrderOverSeededRows(t, url, earlier, later)
 	})
 }
 
-// openLaneDatabase is a clone of the template migrate fills once per key in the test binary. The
-// arrival mark a boot of a build before the owner lock stamps (owner_lock_legacy_mark) is cleared
-// after migrate's boots, as every test database starts without one.
-func openLaneDatabase(t *testing.T, key string, migrate func(url string)) *store.Store {
+// laneDatabase is the database a row's two builds share: a clone of a template migrate fills once
+// per key in the test binary. A lane's migrate is production's order over rows the earlier build
+// wrote (migrateInOrderOverSeededRows): the earlier build migrates the empty database, as the
+// release before this tree migrated production's, and writes rows through its own API
+// (seedThroughTheEarlierBuild); the later one then migrates it forward over those rows, as a
+// rollout does, so the earlier build boots on what production would hold, and every row of the
+// suite runs over the seeded rows. A database the later build migrated from empty, as
+// storetest.Open's is for this tree, records the later build's text of every migration as applied,
+// which an earlier build that judges the applied text refuses wherever the later one edits a
+// migration it holds: the lane would be red for every pull request that edits a shipped migration,
+// its replaces line in place
+// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
+// this function with such a pair). previousOnlyDatabase's migrate is the earlier build's alone
+// (migrateInOrder). The arrival mark a boot of a build before the owner lock stamps
+// (owner_lock_legacy_mark) is cleared after migrate's boots, as every test database starts without
+// one.
+func laneDatabase(t *testing.T, key string, migrate func(url string)) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrate(url)
