@@ -3,10 +3,7 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": [
-    "packages/daemon/internal/core/workflow/",
-    "packages/daemon/internal/core/core.go"
-  ],
+  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
   "lean": {
     "modules": [
       "Cores.Workflow",
@@ -77,9 +74,7 @@
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": [
-      "./internal/core/workflow/leancopy/..."
-    ],
+    "packages": ["./internal/core/workflow/leancopy/..."],
     "fuzz": {
       "package": "./internal/core/workflow/leancopy",
       "target": "FuzzStepAgreesWithLean"
@@ -5592,6 +5587,16 @@
       "test": "TestLean_Faults_EndHoldOnMain_excepting_admits"
     },
     {
+      "name": "Workflow.Faults.PassedHoldEnd.facts",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "test": "TestLean_Faults_PassedHoldEnd_facts"
+    },
+    {
+      "name": "Workflow.Faults.PassedHoldEnd.controls",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "test": "TestLean_Faults_PassedHoldEnd_controls"
+    },
+    {
       "name": "Workflow.Faults.MergedReturns.facts",
       "module": "Cores.Workflow.Faults.MergedReturns",
       "test": "TestLean_Faults_MergedReturns_facts"
@@ -7726,6 +7731,26 @@
       "test": "TestLean_Faults_EndHoldOnMain_refutes",
       "valid": "Workflow.Faults.EndHoldOnMain.controls",
       "valid_test": "TestLean_Faults_EndHoldOnMain_controls"
+    },
+    {
+      "id": "passed-hold-end-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "refutes": "Workflow.HeldCompletion.hold_ends_rule",
+      "witness": "Workflow.Faults.PassedHoldEnd.refutes_ends",
+      "test": "TestLean_Faults_PassedHoldEnd_refutes_ends",
+      "valid": "Workflow.Faults.PassedHoldEnd.controls",
+      "valid_test": "TestLean_Faults_PassedHoldEnd_controls"
+    },
+    {
+      "id": "passed-hold-end-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.PassedHoldEnd.refutes_rule",
+      "test": "TestLean_Faults_PassedHoldEnd_refutes_rule",
+      "valid": "Workflow.Faults.PassedHoldEnd.controls",
+      "valid_test": "TestLean_Faults_PassedHoldEnd_controls"
     },
     {
       "id": "unmerged-heads-passed-only",

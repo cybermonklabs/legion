@@ -2468,6 +2468,28 @@ func TestLean_Faults_OnMainHeldForever_refutes_rule(t *testing.T) {
 	faultsOnMainHeldForever.Check(t, "Workflow.Faults.OnMainHeldForever.refutes_rule")
 }
 
+var faultsPassedHoldEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PassedHoldEnd",
+	"Workflow.Faults.PassedHoldEnd.facts",
+	"Workflow.Faults.PassedHoldEnd.controls",
+	"Workflow.Faults.PassedHoldEnd.refutes_ends",
+	"Workflow.Faults.PassedHoldEnd.refutes_rule")
+
+func TestLean_Faults_PassedHoldEnd_facts(t *testing.T) {
+	faultsPassedHoldEnd.Check(t, "Workflow.Faults.PassedHoldEnd.facts")
+}
+
+func TestLean_Faults_PassedHoldEnd_controls(t *testing.T) {
+	faultsPassedHoldEnd.Check(t, "Workflow.Faults.PassedHoldEnd.controls")
+}
+
+func TestLean_Faults_PassedHoldEnd_refutes_ends(t *testing.T) {
+	faultsPassedHoldEnd.Check(t, "Workflow.Faults.PassedHoldEnd.refutes_ends")
+}
+
+func TestLean_Faults_PassedHoldEnd_refutes_rule(t *testing.T) {
+	faultsPassedHoldEnd.Check(t, "Workflow.Faults.PassedHoldEnd.refutes_rule")
+}
+
 var faultsEndHoldOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EndHoldOnMain",
 	"Workflow.Faults.EndHoldOnMain.facts",
 	"Workflow.Faults.EndHoldOnMain.controls",

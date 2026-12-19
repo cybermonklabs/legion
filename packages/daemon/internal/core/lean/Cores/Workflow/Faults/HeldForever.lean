@@ -56,6 +56,7 @@ def Facts (e : Event) : Prop :=
     PullRequestRules.SettledAt e.pullRequest.pullRequest
       (PullRequestRules.implementerRow held (held.tasks.getD 0 default)).commit ∧
     ¬ PullRequestRules.WorkOnMain (held.tasks.getD 0 default) e.pullRequest ∧
+    stepsPassed (held.tasks.getD 0 default) = false ∧
     foreverOut e ≠ PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
       (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) ∧
     ¬ HasNextMove (foreverOut e).1 (held.tasks.getD 0 default).id (held.tasks.getD 0 default).«at»
@@ -69,20 +70,23 @@ theorem facts : Facts mergeEvent ∧ Facts closeEvent := by
 theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ HoldEndsRule (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hne, -⟩ := hf
+  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne, -⟩ := hf
+  have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
   have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hm
-  rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hW] at h1
+  rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_f hW] at h1
   exact hne h1
 
 /-- A plant at an event of time 300 whose facts hold is not the rule's answer. -/
 theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hk : e.kind = EventPullRequest)
     (hf : Facts e) : ¬ PullRequestEventRule (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hne, -⟩ := hf
+  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne, -⟩ := hf
+  have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
   have hs : step held (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
         (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) := by
-    rw [hold_ends_rule held 300 e.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
+    rw [hold_ends_rule held 300 e.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp,
+      RoundRules.ite_f hW]
   have h1 := h held e hk
   rw [← pull_request_event_rule held e hk, forever_at, he] at h1
   exact hne (h1.trans hs)
@@ -91,8 +95,8 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
 theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ NextMoveAfterEnd (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, -, hS, hW, -, hno⟩ := hf
-  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hS hW
+  obtain ⟨ho, hn, hM, hJ, hl, -, hS, hW, hp, -, hno⟩ := hf
+  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hp hS hW
   rw [← he, forever_at] at h1
   exact hno h1
 
