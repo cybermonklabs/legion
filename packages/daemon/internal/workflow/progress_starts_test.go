@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,9 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// INFRA-6532, two contracts of the Lean copy's engine writes on starts that Go keeps by the order of
-// its writes, not by a check (ProgressProof 2026-12-19): a run starts only for a task that has
-// started and does not wait for its join, and no task starts while the issue's change verifies.
+// INFRA-6532, contracts of the Lean copy's engine writes on starts and waits that Go keeps by the
+// order of its writes, not by a check (ProgressProof 2026-12-19): a run starts only for a task that
+// has started and does not wait for its join, a waiting task has no open run, no task starts while the
+// issue's change verifies, and the merge gate's wait for attestation follows the move that ended the
+// join wait.
 
 // runStartSeen is the task of a run as the store held it in the run's insert's transaction, just
 // before the insert: via names the insert (StartRun or OpenUncountedStep), place the run's place.
@@ -210,6 +213,119 @@ func TestAWaitingTaskHasNoOpenRun(t *testing.T) {
 	if open, _ := runsOfTask(t, pool, root.Key, "b"); len(open) != 1 {
 		t.Errorf("control: b, running at its first step, has the open runs %+v; want one", open)
 	}
+}
+
+// attestationWaitSeen is a task as the store held it in the transaction of a write of its step's wait
+// for its attestation, just before the write.
+type attestationWaitSeen struct {
+	task  string
+	held  record.PlanTask
+	found bool
+}
+
+// attestationWaitWitness is the engine's store, keeping, at each write of a step's wait for its
+// attestation (record.Store.SetStepWait with record.StepWaitAttestation), the task as the store holds
+// it then (attestationWaitSeen): the merge gate writes it so (waitAttestation, from transition at
+// engine_transition.go:164-171).
+type attestationWaitWitness struct {
+	record.Store
+	seen *[]attestationWaitSeen
+}
+
+func (s attestationWaitWitness) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait record.StepWait, at *time.Time) error {
+	if wait == record.StepWaitAttestation {
+		stored, err := s.Store.Plan(ctx, tx, issue, generation)
+		if err != nil {
+			return err
+		}
+		seen := attestationWaitSeen{task: task}
+		if stored != nil {
+			seen.held, seen.found = stored.TaskOf(task)
+		}
+		*s.seen = append(*s.seen, seen)
+	}
+	return s.Store.SetStepWait(ctx, tx, issue, generation, task, wait, at)
+}
+
+// Fact.lean's waitAttest premise (ProgressProof's premise list, row B25d): the wait for attestation is
+// never written over a wait for the join. The merge gate writes it (waitAttestation) only in the
+// transition of a task's pass of its last step (engine_transition.go:164-171), and a task's step runs
+// only once the join's answer ended its join wait (taskJoined, task_copy.go:116-125), so the step
+// before the gate stood with no join wait, its join landed. Task a implements; m implements, needs a
+// and merges. a passes, so m starts at its first step and waits for its join; the join ends, m's step
+// starts, and m passes it. Its gate is shut, since no read of m's head has answered yet, so m waits
+// for its attestation. At each write of that wait m waited for no join, and held the inputs its join
+// wrote. The control: the witness's reading sees a join wait where one stands: a write of m's wait
+// for attestation made while m waits for its join, after a's pass, is read as one over a join wait.
+func TestTheMergeGateWaitFollowsTheMoveThatEndedTheWait(t *testing.T) {
+	t.Parallel()
+	// gate is the fixture with the witness in place: a, implementing, and m, which needs a and merges,
+	// with no joined head before its first join (newAttestationFixture writes one for every task).
+	gate := func(t *testing.T) (*attestationFixture, *[]attestationWaitSeen) {
+		t.Helper()
+		f := newAttestationFixture(t,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "m", steps: []string{"implementer"}, agents: []claim.Agent{"impl-m"}, needs: []string{"a"}, state: record.TaskWaiting})
+		seedRecord(t, f.pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, 1, "m", "", nil)
+		})
+		seen := &[]attestationWaitSeen{}
+		f.engine.store = attestationWaitWitness{Store: f.engine.store, seen: seen}
+		return f, seen
+	}
+	t.Run("the gate's wait", func(t *testing.T) {
+		t.Parallel()
+		f, seen := gate(t)
+		key := f.issue.Key
+		check := func(after string) {
+			t.Helper()
+			for _, write := range *seen {
+				if !write.found || write.held.StepWait == record.StepWaitJoin || len(write.held.JoinedInputs) == 0 {
+					t.Errorf("after %s, the wait for attestation of task %s was written while the task (found %t) stood %s at %+v waiting %q with joined inputs %v; want it waiting for no join, its join landed",
+						after, write.task, write.found, write.held.State, write.held.Place, write.held.StepWait, write.held.JoinedInputs)
+				}
+			}
+		}
+		mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
+		check("A's pass")
+		if t.Failed() {
+			return
+		}
+		if m := tasksOf(t, f.pool, f.engine, key)["m"]; m.State != record.TaskRunning || m.Place != stepPlace(1) || m.StepWait != record.StepWaitJoin {
+			t.Fatalf("setup: m after A's pass = %s at %+v waiting %q; want it running at its first step, waiting for its join", m.State, m.Place, m.StepWait)
+		}
+		joinEnds(t, f.pool, f.engine, key, "m")
+		check("m's join")
+		mustTake(t, "M's implementation", f.complete("m", claim.RoleImplementer, "impl-m", "", "m-report"))
+		check("m's pass")
+		gated := tasksOf(t, f.pool, f.engine, key)["m"]
+		written := 0
+		for _, write := range *seen {
+			if write.task == "m" {
+				written++
+			}
+		}
+		if gated.StepWait != record.StepWaitAttestation || written == 0 {
+			t.Fatalf("UNKNOWN: m after its pass = %s at %+v waiting %q, with %d writes of its attestation wait seen; want it waiting for attestation at its merge's gate, the wait written",
+				gated.State, gated.Place, gated.StepWait, written)
+		}
+	})
+	t.Run("control: the witness reads a join wait", func(t *testing.T) {
+		t.Parallel()
+		f, seen := gate(t)
+		mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
+		seedRecord(t, f.pool, func(tx pgx.Tx) error {
+			since := stepClock
+			return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "m", record.StepWaitAttestation, &since)
+		})
+		overJoin := false
+		for _, write := range *seen {
+			overJoin = overJoin || write.task == "m" && write.found && write.held.StepWait == record.StepWaitJoin
+		}
+		if !overJoin {
+			t.Errorf("control: the writes of m's wait for attestation read %+v; want one read over m's wait for its join", *seen)
+		}
+	})
 }
 
 // readyChild stands waitRig's child at at with the owner's plan of two tasks: a (implementer,
