@@ -676,7 +676,7 @@ func PrepareTransaction(ctx context.Context, tx pgx.Tx, gid string) error {
 	case graphAtCut, graphForeign:
 		return ErrGraphForeignTransaction
 	}
-	tracked.sent = true
+	tracked.sent.Store(true)
 	if err := tracked.prepareCommit(ctx); err != nil {
 		return err
 	}

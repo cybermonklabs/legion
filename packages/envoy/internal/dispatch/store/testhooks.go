@@ -37,7 +37,7 @@ var ErrNotInstrumentableForTest = errors.New("store: only a top-level transactio
 // returns nil. No production code calls it.
 func InstrumentTransactionForTest(tx pgx.Tx, wrap func(driver pgx.Tx) pgx.Tx) error {
 	tracked, ok := tx.(*trackedTx)
-	if !ok || tracked == nil || wrap == nil || tracked.sent || tracked.graph.enabled || tracked.graph.identity != "" || tracked.graph.sealed {
+	if !ok || tracked == nil || wrap == nil || tracked.sent.Load() || tracked.graph.enabled || tracked.graph.identity != "" || tracked.graph.sealed {
 		return ErrNotInstrumentableForTest
 	}
 	instrument := wrap(tracked.Tx)
