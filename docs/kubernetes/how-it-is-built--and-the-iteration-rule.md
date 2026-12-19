@@ -4,7 +4,7 @@
 Its layer cache is the GitHub Actions cache under the image's own scope (`cache-from: type=gha,scope=worker-image`).
 Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
 a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/ci-notes/ci-job-worker-image.md`, "Why only main writes the layer cache").
-A build on `main` also writes every stage's layers to the public package `ghcr.io/cybermonklabs/legion/worker-image-cache` and saves the digest BuildKit reported for that export in `main`'s Actions cache scope; only CI's image target reads the export, and this build never reads it.
+A second build on `main`, `release.yaml`'s `worker_image_cache` beside the release's build and needed by no job, builds the image as CI's image target does (both plugin versions empty), writes every stage's layers to the public package `ghcr.io/cybermonklabs/legion/worker-image-cache` and saves the digest BuildKit reported for that export in `main`'s Actions cache scope; only CI's image target reads the export, and no build of `worker-image.yaml` reads it.
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs (1) from `release.yaml` on every `main` run (its push paths include every file the image builds from):
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
