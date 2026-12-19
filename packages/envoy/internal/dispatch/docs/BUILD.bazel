@@ -214,6 +214,7 @@ go_test(
         "anchored_write_bench_test.go",
         "answer_latency_measure_test.go",
         "answer_parties_test.go",
+        "answer_start_message_test.go",
         "api_move_test.go",
         "append_author_overlays_test.go",
         "append_gate_test.go",

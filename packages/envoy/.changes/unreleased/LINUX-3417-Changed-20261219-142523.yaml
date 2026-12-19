@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The Dispatch server now marks the start of each answer to a browser's sync request on a document
+  socket with one stateless message, `dispatch.answer_start`, written just ahead of the answer's
+  parts in the same write, so the editor reads the answer from that message to its end and takes no
+  edit sent to it before the answer as part of it. A client that does not know the message ignores
+  it, and the server never relays a browser's stateless message that carries the same payload.
+  Each browser's socket now queues up to 1,122 frames, one more than before, so the message takes
+  no part's place: a room's whole state of up to about 70 MiB still reaches a browser in one answer.
+  Dispatch's ygo fork moves to `cybermonklabs/ygo` `v1.55.1-legion.27`, which adds the opt-in
+  setting that writes the message; no other module version changes.
+time: 2026-12-19T14:25:23Z
+custom:
+    Issue: LINUX-3417

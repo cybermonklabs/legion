@@ -28,6 +28,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -1297,6 +1298,11 @@ func New(deps Deps) *Service {
 	// room's integrated commits alone. Only the answer waits: the room relays an update to its
 	// other peers as soon as it applies it.
 	srv.AnswerOnceStored = true
+	// Each answer to a page's SyncStep1 opens with this Stateless message, in the same write as
+	// the answer's frames, so a page reads its answer from the message to the SyncStep2 and takes
+	// no frame the room queued for it before the answer as part of it. A client that does not know
+	// the payload ignores it.
+	srv.StateAnswerStateless = contracts.DocumentAnswerStartMessage
 	// A page frame's relay carries what its own apply integrated. A part it guards waits for
 	// its predecessor and reaches other pages only in the separate judged landing commit.
 	// AnswerParkedNotApplied stays off, so the frame keeps the answer an unjudged apply gets.

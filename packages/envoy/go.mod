@@ -212,6 +212,12 @@ require (
 //   (stateFrameBytes), which the document sockets' bounds weigh
 //   (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
 //   Peer.Answers, from which AnswerDoc builds the state).
+// - Server.StateAnswerStateless writes its payload as one Stateless frame first in the same
+//   writeSeries call as each answer to a SyncStep1, so nothing comes between it and the answer's
+//   first part, and it is one more frame of the answer in the socket's write queue
+//   (internal/dispatch/docs/write_queue.go). The server does not relay a client's
+//   BroadcastStateless whose payload equals it, so no page reads
+//   contracts.DocumentAnswerStartMessage from another page (internal/dispatch/docs/service.go).
 // - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
 //   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
 //   write fails while input is still accepted, ygo stops writing and keeps reading for at most
@@ -234,7 +240,7 @@ require (
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.27
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

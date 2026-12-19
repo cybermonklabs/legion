@@ -40,6 +40,10 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.
 
+- A document room heads each answer to a page's SyncStep1 with one Hocuspocus Stateless message carrying `contracts.DocumentAnswerStartMessage`, in the same write as the answer's Updates and SyncStep2 (ygo's `Server.StateAnswerStateless`, set in `internal/dispatch/docs/service.go`), so a page reads its answer from that message to the SyncStep2 and takes no frame queued for it before the answer as part of it.
+  The room sends that payload only there and relays no page's message carrying it; the refusal message (`contracts.DocumentUpdateRefusedMessagePrefix`) is the other Stateless message it sends.
+  Every reader of a room's frames (the editor's transport, docspeer and the tests' and the browser suite's peers) ignores a Stateless payload it does not know, and one that counts Stateless messages counts them by payload.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
