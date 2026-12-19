@@ -694,6 +694,10 @@ def ownEvidenceStale (s : State) (t : Task) : Bool :=
     isStepPlace t (Int64.ofNat (k + 1)) &&
       (attestedInputs s t (Int64.ofNat (k + 1))).any (ownEvidenceStaleAt s t (Int64.ofNat (k + 1)))
 
+/-- A stale done attester holds the gate until its rerun has started. -/
+def gateInputBlocked (s : State) (t : Task) : Bool :=
+  !inputDone t || t.state == TaskDone && !implements t && ownEvidenceStale s t
+
 /-- One pass of Go's `for grew` loop in `taskAttested`: `none` where an attester it reaches is not
 covered, else the ids required gains and whether it grew. -/
 def attestedPass (s : State) (required : List String) : Option (List String × Bool) := Id.run do
@@ -906,7 +910,7 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   st := if onMain t then st else queueAttestationRead st st.s t
   for u in st.s.tasks do
-    if u.id != t.id && (!inputDone u || u.state == TaskDone && !implements u && ownEvidenceStale st.s u) then
+    if u.id != t.id && gateInputBlocked st.s u then
       return (false, st)
   return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
