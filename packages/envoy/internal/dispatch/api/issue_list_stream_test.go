@@ -778,13 +778,17 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 		t.Fatalf("read first body byte: %v", err)
 	}
 
-	// The server's access-log line arrives once the 2 s bound ends the stream.
-	line := testwait.Until(t, "the server's access-log line after the 2 s stream bound", func() (string, bool) {
+	// The server's access-log line arrives once the 2 s bound ends the stream. A build with no
+	// bound blocks its write for as long as the reader stalls and writes no line, so the wait gives
+	// up at Eventually's minute rather than at the test binary's deadline.
+	var line string
+	testwait.Eventually(t, "the server's access-log line after the 2 s stream bound", func() bool {
 		lines := accesslogtest.Lines(logged.String())
 		if len(lines) == 0 {
-			return "", false
+			return false
 		}
-		return lines[0], true
+		line = lines[0]
+		return true
 	})
 
 	// Drain the socket: the server dropped the connection, so the chunked body ends with no
