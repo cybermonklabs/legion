@@ -634,8 +634,11 @@ func TestSettlementVersionsTheRoomsTokenWhenItWithholdsADecidedWordingAtTheDecod
 		`select document_token from artifact_versions where artifact_id = $1 and number = $2`, artifactID, latest).Scan(&stored); err != nil {
 		t.Fatalf("read the version's token: %v", err)
 	}
-	if stored == nil || *stored != want {
-		t.Fatalf("the version stores the token %v, want the room's %s", stored, want)
+	if stored == nil {
+		t.Fatalf("the version stores no token, want the room's %s", want)
+	}
+	if *stored != want {
+		t.Fatalf("the version stores the token %s, want the room's %s", *stored, want)
 	}
 	markdown, err := renderTree(live)
 	if err != nil {
