@@ -5,12 +5,13 @@
 # closure's version, zlib1g at an older one, curl removed with its configuration kept, and
 # base-files.
 #
-# For each CPU: the index is the closure of that CPU and the row, sorted by name. The layer leaves
-# libc6 to the base, holds the upgraded zlib1g, curl and the row, with the row's ./bin/ file under
-# ./usr/bin/ at the mode `modes` gives and no ./bin/ entry, and the slim path filters' drops. The
-# status holds every package of the index as installed, the base's libc6 and base-files stanzas,
-# one stanza a name, sorted, and the row's Status and Conffiles fields; the info files are the
-# row's control members, its list, and a Multi-Arch: same package's files under <name>:<cpu>.
+# For each CPU: the index is the closure of that CPU and the row, sorted by name. The layer holds
+# each path once, though the packages share directories, leaves libc6 to the base, holds the
+# upgraded zlib1g, curl and the row, with the row's ./bin/ file under ./usr/bin/ at the mode `modes`
+# gives and no ./bin/ entry, and the slim path filters' drops. The status holds every package of the
+# index as installed, the base's libc6 and base-files stanzas, one stanza a name, sorted, and the
+# row's Status and Conffiles fields; the info files are the row's control members, its list, and a
+# Multi-Arch: same package's files under <name>:<cpu>.
 #
 # Usage: apt-layers.test.sh <bsdtar> <base status>, bsdtar as an rlocation path; the fixture
 # outputs are bazel/image/fixture_<kind>_<cpu>.<extension> under the harness's root.
@@ -47,6 +48,7 @@ libc6_at_base() { [ "$(awk -F '\t' '$1 == "libc6" { print $2 }' "$index")" = "$l
 has() { grep -qx -- "$1" "$work/names"; }
 mode_of() { grep -qE "^$1 .* \\$2\$" "$work/listing"; }
 no_legacy_dirs() { ! grep -qE '^\./(bin|sbin|lib|lib32|lib64|libx32)/?$' "$work/names"; }
+each_once() { [ -z "$("$bsdtar" -tf "$debs" | LC_ALL=C sort | uniq -d)" ]; }
 all_installed() {
   local name version
   while IFS=$'\t' read -r name version _; do
@@ -84,6 +86,7 @@ for cpu in amd64 arm64; do
 
   "$bsdtar" -tvf "$debs" > "$work/listing"
   awk '{ print $NF }' "$work/listing" > "$work/names"
+  check "the layer holds each path once, as docker load requires of a layer" each_once
   check "the layer leaves libc6, which the base holds at its version, to the base" negate has "./usr/lib/$triplet/libc.so.6"
   check "the layer holds zlib1g, which the base holds at an older version" has "./usr/lib/$triplet/libz.so.1.3.1"
   check "the layer holds curl, which the base removed" has ./usr/bin/curl

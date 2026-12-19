@@ -15,6 +15,12 @@
 # drops, and the layer holds it with the directories it is in, which dpkg leaves as the base has
 # them.
 #
+# Over two packages, a then b, that share ./, ./usr/ and ./usr/share/ and each ship
+# ./usr/share/shared, the layer holds each path once: a directory as the first package gives it,
+# since dpkg leaves a directory that exists as it is, and the file as the later package gives it,
+# since dpkg overwrites a file of a package that a later one Replaces. a's ./lib/a/, which the
+# merged-/usr rewrite names ./usr/lib/a/, and its own ./usr/lib/a/ are one directory too.
+#
 # Usage: deb-layer.test.sh <bsdtar> <path filters>, bsdtar as an rlocation path and the filters from
 # the harness's root.
 set -uo pipefail
@@ -40,14 +46,14 @@ printf 'pkg\t1.0\t%s\tcontrol\n' "$work/data.tar" > "$work/index.tsv"
 printf 'Package: base-files\nStatus: install ok installed\nVersion: 12.4\n' > "$work/status"
 : > "$work/modes"
 
-# layer <case> <filters> <want>...: the layer deb-layer.sh writes under those filters holds exactly
-# the wanted entries, each `<type> <name>` with a symlink's ` -> <target>`, the type the first
-# character of `bsdtar -tv`'s mode.
+# layer <case> <index> <filters> <want>...: the layer deb-layer.sh writes from that index under
+# those filters holds exactly the wanted entries, each `<type> <name>` with a symlink's
+# ` -> <target>`, the type the first character of `bsdtar -tv`'s mode.
 layer() {
-  local name=$1 filters=$2 out
-  shift 2
+  local name=$1 index=$2 filters=$3 out
+  shift 3
   rm -f "$work/layer.tar.gz"
-  if ! out=$(bash bazel/image/deb-layer.sh "$bsdtar" "$work/index.tsv" "$work/status" "$filters" \
+  if ! out=$(bash bazel/image/deb-layer.sh "$bsdtar" "$index" "$work/status" "$filters" \
     "$work/modes" "$work/layer.tar.gz" 2>&1); then
     echo "FAIL: $name: deb-layer.sh failed: $out"
     failures=$((failures + 1))
@@ -68,20 +74,56 @@ layer() {
   fi
 }
 
-layer "the slim filters keep what dpkg keeps under /usr/share/doc/ and drop the man pages" "$slim" \
+layer "the slim filters keep what dpkg keeps under /usr/share/doc/ and drop the man pages" \
+  "$work/index.tsv" "$slim" \
   'd ./' 'd ./usr/' 'd ./usr/bin/' '- ./usr/bin/pkg' 'd ./usr/share/' 'd ./usr/share/doc/' \
   'd ./usr/share/doc/empty/' 'd ./usr/share/doc/changelog-only/' 'd ./usr/share/doc/pkg/' \
   '- ./usr/share/doc/pkg/copyright' 'l ./usr/share/doc/pkg-dev -> pkg' 'd ./usr/share/man/'
 
 printf '%s\n' 'path-exclude /usr/share/doc/*' 'path-include /usr/share/doc/pkg/' > "$work/slash"
-layer "an include's trailing slash is dropped, and its path is matched as a string's start" "$work/slash" \
+layer "an include's trailing slash is dropped, and its path is matched as a string's start" \
+  "$work/index.tsv" "$work/slash" \
   'd ./' 'd ./usr/' 'd ./usr/bin/' '- ./usr/bin/pkg' 'd ./usr/share/' 'd ./usr/share/doc/' \
   'd ./usr/share/doc/pkg/' 'l ./usr/share/doc/pkg-dev -> pkg' 'd ./usr/share/man/' \
   'd ./usr/share/man/man1/' '- ./usr/share/man/man1/pkg.1.gz' 'l ./usr/share/man/man1/pkg-dev.1.gz -> pkg.1.gz'
 
 printf '%s\n' 'path-exclude /usr/*' 'path-include /usr/share/doc/empty/' > "$work/broad"
 layer "a directory an include keeps stays with the directories it is in, which a broader exclude drops" \
-  "$work/broad" 'd ./' 'd ./usr/' 'd ./usr/share/' 'd ./usr/share/doc/' 'd ./usr/share/doc/empty/'
+  "$work/index.tsv" "$work/broad" \
+  'd ./' 'd ./usr/' 'd ./usr/share/' 'd ./usr/share/doc/' 'd ./usr/share/doc/empty/'
+
+# check <what> <command>...: the command passes.
+check() {
+  local what=$1
+  shift
+  if "$@"; then
+    echo "ok: $what"
+  else
+    echo "FAIL: $what"
+    failures=$((failures + 1))
+  fi
+}
+# listed <mode> <name>: the last layer lists that entry once, with that mode.
+listed() { [ "$("$bsdtar" -tvf "$work/layer.tar.gz" | awk -v name="$2" '$9 == name { print $1 }')" = "$1" ]; }
+# holds <text> <name>: that entry of the last layer holds the text alone.
+holds() { [ "$("$bsdtar" -xOf "$work/layer.tar.gz" "$2")" = "$1" ]; }
+
+for pkg in a b; do
+  mkdir -p "$work/$pkg/usr/share"
+  echo "$pkg" > "$work/$pkg/usr/share/shared"
+  echo "$pkg" > "$work/$pkg/usr/share/$pkg"
+done
+mkdir -p "$work/a/lib/a" "$work/a/usr/lib/a"
+chmod 0750 "$work/a/usr/share"
+chmod 0755 "$work/b/usr/share"
+"$bsdtar" -cf "$work/a.tar" --format=gnutar -C "$work/a" .
+"$bsdtar" -cf "$work/b.tar" --format=gnutar -C "$work/b" .
+printf 'a\t1.0\t%s\tcontrol\nb\t1.0\t%s\tcontrol\n' "$work/a.tar" "$work/b.tar" > "$work/two.tsv"
+layer "the paths two packages share, and two names the rewrite joins, are each in the layer once" \
+  "$work/two.tsv" - 'd ./' 'd ./usr/' 'd ./usr/lib/' 'd ./usr/lib/a/' 'd ./usr/share/' \
+  '- ./usr/share/a' '- ./usr/share/b' '- ./usr/share/shared'
+check "a directory two packages hold is as the first gives it" listed drwxr-x--- ./usr/share/
+check "a file two packages hold is as the later gives it" holds b ./usr/share/shared
 
 [ "$failures" = 0 ] || { echo "deb-layer.test.sh: $failures case(s) failed"; exit 1; }
 echo "deb-layer.test.sh: every case passed"
