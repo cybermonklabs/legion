@@ -38,7 +38,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; and `events.github_rate_malformed`, which counts malformed `github_rate` messages and names no project. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.github_rate`, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; R37's views of GitHub API use, `events.github_use_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; and `events.github_rate_malformed`, which counts malformed `github_rate` messages and names no project. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.github_rate`, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility` with the greatest (`event_id`, `is_snapshot`, `written_at`).
@@ -583,6 +583,66 @@ The `github_rate` messages that break their contract (`events.github_rate`'s `ma
 | `deployment` | `String` | Its deployment. |
 | `field` | `String` | A field it breaks, as `events.github_rate`'s `malformed` names it. |
 | `messages` | `UInt64` | How many messages break that field. |
+
+### events.github_use_hourly
+
+R37's calls, the one engine of the panel's call figures: for each hour by `read_at` and each scope (an installation, an App's own key, or a program's `none` scope), each program's and caller's calls by rate resource and status class, from `events.github_rate`'s messages in the form, one row each (`FINAL`), of no project or of a project marked public. No view and no reader calls GitHub.
+
+- A caller reads 0 only where the hour's messages list it with `calls: []` and no call: one row with an empty `resource` and `status_class`.
+- An hour of a program on a scope reads `not collected`, with a row of null `calls` for each caller the program lists on that scope, in two cases. Either a `seq` of one (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`) is missing in that hour, or the program sent no message of that scope in the hour and was expected. It is expected when it sent one in the 7 days before and the last one it sent before the hour did not carry `leaving`. A missing `seq`'s hour is read from the message after it: its `previous_read_at` is the `read_at` of the last missing message. One missing message's hour is known, and two or more span the hours from the message before them to that time.
+- The rows run from a program's first hour on the scope to the current hour, or to 7 days after its last message, whichever is first.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `hour` | `DateTime('UTC')` | The hour, by the messages' `read_at`. |
+| `scope_kind` | `LowCardinality(String)` | `installation`, `app` (the calls under the App's own key) or `none`. |
+| `scope_id` | `String` | The installation id, the App id, or the program for `none`. |
+| `program` | `LowCardinality(String)` | `dispatch`, `legion-daemon` or `broker`. |
+| `caller` | `String` | A caller kind of the program's list. |
+| `resource` | `String` | The rate resource; empty for a caller with no call, and in a row `not collected`. |
+| `status_class` | `String` | `2xx`, `304`, `3xx`, `4xx`, `5xx` or `error` (no answer); empty where `resource` is. |
+| `calls` | `Nullable(UInt64)` | The calls in the hour; 0 for a caller listed with no call; null where the hour is `not collected`. |
+| `state` | `String` | `collected`, or `not collected`, never a figure. |
+
+### events.github_quota
+
+R37's quota: each installation's and App's rate windows at each reading of each process, from `events.github_rate`'s messages in the form, of no project or of a project marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `read_at` | `DateTime64(9, 'UTC')` | When the process read its counter. |
+| `scope_kind` | `LowCardinality(String)` | `installation` or `app`. |
+| `scope_id` | `String` | The installation id or the App id. |
+| `app_id` | `UInt64` | The App. |
+| `installation_id` | `UInt64` | The installation; 0 for an App's own key. |
+| `account` | `String` | The installation's account; empty for an App. |
+| `program` | `LowCardinality(String)` | The program that read it. |
+| `deployment` | `String` | Its deployment. |
+| `process` | `String` | Its process. |
+| `resource` | `String` | The window's rate resource, such as `core` or `graphql`. |
+| `limit` | `UInt64` | The window's limit. |
+| `remaining` | `UInt64` | What was left of it at the reading. |
+| `used` | `UInt64` | What was used of it. |
+| `reset` | `DateTime64(9, 'UTC')` | When the window resets. |
+
+### events.github_holds
+
+R37's holds: one row for each program and `hold_id` of the messages' `holds_set`, from `events.github_rate`'s messages in the form, of no project or of a project marked public. Two processes that set the same hold report one `hold_id`, so they give one row. Two holds of one scope with a free time between them have two ids, so they are two rows. A hold of under a minute is in the next message, so it is a row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `program` | `LowCardinality(String)` | The program that set it. |
+| `hold_id` | `String` | `<scope>@<until, unix ms>`. |
+| `scope_kind` | `String` | `installation`, `app` or `user` (a `user` hold comes in a `none` message). |
+| `scope_id` | `String` | The installation, App or user. |
+| `stops` | `String` | What it stopped: `all`, `resource` or `caller`. |
+| `stops_name` | `String` | The resource or the caller it stopped; empty for `all`. |
+| `started_at` | `DateTime64(9, 'UTC')` | When it started, the earliest any process reported. |
+| `until` | `DateTime64(9, 'UTC')` | When it ended, the latest any process reported. |
+| `cause` | `String` | `primary_limit`, `secondary_limit`, `budget_floor` or `own_backoff`. |
+| `detail` | `String` | The detail the program recorded. |
+| `first_reported_at` | `DateTime64(9, 'UTC')` | The `read_at` of the first message that carried it. |
+| `processes` | `UInt64` | How many processes, by process and start time, reported it. |
 
 ## Queries
 
