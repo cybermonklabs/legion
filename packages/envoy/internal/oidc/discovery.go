@@ -114,8 +114,9 @@ func (d *discovery[T]) discover(ctx context.Context) (T, error) { return d.join(
 
 // join is discover, for a caller (bound false) or for run's loop (bound true). The loop's attempts
 // are its own work, and end with it: it starts none once ctx has ended, and the read of one it
-// starts runs on ctx, so ctx's end cancels it. A read that ends because ctx ended says nothing
-// about the issuer, so it records no failure, and the next caller's attempt is due at once.
+// starts runs on ctx, so ctx's end cancels it, and a caller that joined that read meanwhile is
+// answered its end. A read that ends because ctx ended says nothing about the issuer, so it
+// records no failure, and the next caller's attempt is due at once.
 func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 	var zero T
 	if value, err, settled := d.settled(); settled {
