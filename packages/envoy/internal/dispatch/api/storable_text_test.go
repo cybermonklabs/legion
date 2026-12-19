@@ -146,9 +146,12 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	f := newNulFixture(t, handler)
 	// The mention's attempt commits with its delivery intent and the outbox's relay sends it
 	// (dispatch://INFRA-7343), writing its comment.delivery event then; it must land before the
-	// rows below compare the tables around each refusal.
+	// rows below compare the tables around each refusal. So must the outbox's record of every event
+	// the setup wrote, which writes the graph rows of what each event reached
+	// (awaitRelayAndOutboxIdle).
 	settledCommentDeliveries(t, database, f.mention)
 	awaitBackgroundWrites(t, served)
+	awaitRelayAndOutboxIdle(t, database)
 	session := func(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 	issue := "/api/v1/issues/" + f.issue
 	spec := "/api/v1/artifacts/" + f.spec
