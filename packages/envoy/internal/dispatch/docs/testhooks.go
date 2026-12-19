@@ -401,6 +401,15 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 	}
 }
 
+// PauseCompactionForTest pauses the service's compaction queue and returns once its worker has
+// said, itself, that it waits under the pause with no room in flight (compactionQueue.pauseParked),
+// so a test that counts the work of a request has no compaction step run beside it; nothing is
+// read from the pause flag. resume ends the pause. It answers ctx's error, the pause ended, if ctx
+// ends first, as it does for a service whose queue has shut.
+func (s *Service) PauseCompactionForTest(ctx context.Context) (resume func(), err error) {
+	return s.compactions.pauseParked(ctx)
+}
+
 // roomWorkForTest answers every room whose record counts an update its persistence has not taken
 // or an append that has not landed (IdleForTest), a room a settlement runs on, and a room whose
 // settlement timer is armed and due before ctx's deadline (settlesBeforeForTest) with what is left

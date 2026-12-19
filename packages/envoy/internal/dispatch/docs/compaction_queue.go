@@ -263,6 +263,10 @@ type compactionQueue struct {
 	// Quiesce runs, and holds off both until Quiesce returns.
 	shut   bool
 	paused bool
+	// parked, while a pauseParked waits, is closed by the worker itself once it takes no room
+	// because the queue is paused, with no room in flight: the worker's own word that it waits
+	// and does no work until the pause ends.
+	parked chan struct{}
 }
 
 type compactionEntry struct {
@@ -384,7 +388,14 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 	if q.shut {
 		return nil, 0, false
 	}
-	if q.paused || len(q.due) == 0 {
+	if q.paused {
+		if q.parked != nil {
+			close(q.parked)
+			q.parked = nil
+		}
+		return nil, 0, true
+	}
+	if len(q.due) == 0 {
 		return nil, 0, true
 	}
 	entry := q.due[0]
@@ -485,6 +496,30 @@ func (q *compactionQueue) pause(ctx context.Context) (resume func()) {
 		q.paused = false
 		q.mu.Unlock()
 		q.signal()
+	}
+}
+
+// pauseParked pauses the queue as pause does and returns once the worker has said it waits under
+// the pause with no room in flight (parked), or with ctx's error, the pause ended, if ctx ends
+// first. The wake it sends brings a worker that was already waiting to take again and say so.
+func (q *compactionQueue) pauseParked(ctx context.Context) (resume func(), err error) {
+	parked := make(chan struct{})
+	q.mu.Lock()
+	q.parked = parked
+	q.mu.Unlock()
+	resume = q.pause(ctx)
+	q.signal()
+	select {
+	case <-parked:
+		return resume, nil
+	case <-ctx.Done():
+		q.mu.Lock()
+		if q.parked == parked {
+			q.parked = nil
+		}
+		q.mu.Unlock()
+		resume()
+		return nil, ctx.Err()
 	}
 }
 

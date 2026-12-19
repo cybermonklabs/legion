@@ -14,11 +14,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/insncount"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestSavingAPathologicalBodyIsBounded holds the two defects that made saving a pathological body
@@ -76,9 +80,26 @@ import (
 // at run time (set_config, SET LOCAL), or as an operator's function - or that is stored in a
 // catalog the check does not scan; a parser entry point parserFunctionNames does not name, such as
 // the text @@ operators, whose C functions call the parser directly; and a save that costs more CPU
-// without making another call or handing the parser another text, more characters or a longer
-// run, in Go or in Postgres. The count that load cannot move for that last is the instructions the
-// save executes, and this box gives a test no hardware counter (kernel.perf_event_paranoid is 4).
+// inside Postgres without making another call or handing the parser another text, more characters
+// or a longer run: the counter below reads this process alone.
+//
+// Beside those counts, "counted saves" holds every save of main's ladders to a growth bound on the
+// instructions the save executes, which a loaded machine does not move. A save's window runs from
+// just before the handler's ServeHTTP is called to its return, on the test's goroutine, and is
+// counted under QEMU's user mode with the insnwin plugin, in a child of this test that
+// internal/insncount starts (a test that cannot find the counter fails); the collector is collected
+// before each window and held off inside it until the window has allocated insncount's headroom,
+// and the count is every thread's, so work a save hands to another goroutine is counted too.
+// growsLinearly reads each ladder as main's check reads its
+// times: the first rung three times before the second and three times after, the least of the six
+// kept, and each later rung held to growthAllowance times the first per unit of input growth. The
+// ladders are main's: documents of `a_`, `a_b*` and `)_`, a comment at a thirty-second, a quarter
+// and all of the block bound, and a quote of 2,184, 10,922 and 21,844 headings replaced with as
+// many rules, each seed written and its base read before the replacement's window opens. In the
+// child the mention sender's claim refreshes run on a held clock and the compaction queue is
+// paused with its worker's own word that it waits, so no background work runs in a window. A race
+// build's instrumentation would be counted, so a race build saves those ladders natively and
+// checks each answer alone; the bound is checked in the race-off part api_pathological_counted_test.
 //
 // Settlement is held off, so no settlement writes a document while a save is read; the test
 // server's shutdown settles each document still loaded, after every count is read. A related-terms
@@ -94,7 +115,7 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	database := storetest.Open(t)
 	assertParserReachedByBareName(t, database)
 	recorded, parsed := recordPathologicalParserInput(t, database)
-	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, store: recorded})
+	handler, _, deps := newTestServer(t, testServerOptions{settle: time.Hour, store: recorded, mentionRefreshClock: clocktest.Held()})
 	issue := createArtifactIssue(t, handler)
 	// save runs one save and holds what it handed the parser (parserInput) against the text it
 	// saved, read back from the row the save's 201 answer names (savedRow).
@@ -238,6 +259,150 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 			}
 		}
 	})
+	// The growth bound on the instructions of every save of main's ladders (countedSaves).
+	t.Run("counted saves", func(t *testing.T) {
+		switch {
+		case raceEnabled:
+			t.Logf("a race build's instrumentation would be counted, so this run saves main's ladders natively and checks each answer alone: " +
+				"their growth bound is checked under the counter by the race-off part api_pathological_counted_test")
+			countedSaves(t, handler, issue, nil)
+		case !insncount.Child():
+			insncount.Run(t, "^TestSavingAPathologicalBodyIsBounded$/^counted_saves$")
+		default:
+			resume, err := deps.Docs.(*docs.Service).PauseCompactionForTest(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("pause the compaction queue until its worker waits: %v", err)
+			}
+			defer resume()
+			countedSaves(t, handler, issue, func(save func()) uint64 { return insncount.Count(t, save).All })
+		}
+	})
+}
+
+// countedSaves saves main's ladders of TestSavingAPathologicalBodyIsBounded through handler, each
+// save answered 201. With count, each save is one window, count answers its instructions, and
+// each ladder is held to growsLinearly's bound; with no count (a race build) each save runs
+// natively and nothing is bounded.
+func countedSaves(t *testing.T, handler http.Handler, issue model.Issue, count func(save func()) uint64) {
+	t.Helper()
+	// send runs one save through a handler: the window of its ServeHTTP alone when counting.
+	send := func(save func(http.Handler)) uint64 {
+		if count == nil {
+			save(handler)
+			return 0
+		}
+		var counted uint64
+		save(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			counted = count(func() { handler.ServeHTTP(w, r) })
+		}))
+		return counted
+	}
+	ladder := func(t *testing.T, what string, sizes []int, counted func(size int) uint64) {
+		t.Helper()
+		if count == nil {
+			for _, size := range sizes {
+				counted(size)
+			}
+			return
+		}
+		growsLinearly(t, what, sizes, counted)
+	}
+	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	documents := 0
+	for _, test := range []struct {
+		shape string
+		sizes []int
+	}{
+		{"a_", []int{1 << 10, 64 << 10, 1 << 20}},
+		{"a_b*", []int{2 << 10, 128 << 10, 1 << 20}},
+		{")_", []int{256, 16 << 10, 256 << 10}},
+	} {
+		t.Run("document "+test.shape, func(t *testing.T) {
+			ladder(t, "saving a document of `"+test.shape+"`", test.sizes, func(size int) uint64 {
+				documents++
+				const fence = "```\n"
+				body := fence + strings.Repeat(test.shape, (size-2*len(fence)-1)/len(test.shape)) + "\n" + fence
+				fields := map[string]string{"name": fmt.Sprintf("counted-%d.md", documents)}
+				return send(func(handler http.Handler) {
+					response := multipartRequest(t, handler, owner, fields, "body.md", "text/markdown", []byte(body), "alice")
+					if response.Code != http.StatusCreated {
+						t.Fatalf("upload %s of %q: status=%d body=%.200s", sizeText(size), test.shape, response.Code, response.Body.String())
+					}
+				})
+			})
+		})
+	}
+	t.Run("comment a_", func(t *testing.T) {
+		const shape = "a_"
+		sizes := []int{contracts.DispatchBlockUnits / 32, contracts.DispatchBlockUnits / 4, contracts.DispatchBlockUnits}
+		ladder(t, "writing a comment of `"+shape+"`", sizes, func(size int) uint64 {
+			body := strings.Repeat(shape, size/len(shape))
+			return send(func(handler http.Handler) {
+				response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": body}, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("comment of %s of %q: status=%d body=%.200s", sizeText(size), shape, response.Code, response.Body.String())
+				}
+			})
+		})
+	})
+	t.Run("replacing many blocks", func(t *testing.T) {
+		const from, to = "> #\n", "> ***\n"
+		ladder(t, "replacing a quote of headings with a quote of rules", []int{2_184 * len(to), 10_922 * len(to), 21_844 * len(to)}, func(size int) uint64 {
+			blocks := size / len(to)
+			documents++
+			name := fmt.Sprintf("counted-blocks-%d.md", documents)
+			upload := func(handler http.Handler, fields map[string]string, body string) {
+				response := multipartRequest(t, handler, owner, fields, "body.md", "text/markdown", []byte(body), "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("upload %d blocks of %q: status=%d body=%.200s", blocks, body[:len(from)], response.Code, response.Body.String())
+				}
+			}
+			upload(handler, map[string]string{"name": name}, strings.Repeat(from, blocks))
+			fields := map[string]string{"name": name, "precondition": encodeUploadBase(t, uploadBaseNamed(t, handler, owner, name))}
+			return send(func(handler http.Handler) { upload(handler, fields, strings.Repeat(to, blocks)) })
+		})
+	})
+}
+
+// growthAllowance is the permitted variation in instructions per input byte from the first rung,
+// main's allowance for time per byte: a linear save executes no more instructions per input byte
+// as it grows, so each later rung may execute four times the first rung's per byte. Quadratic
+// growth exceeds that headroom across these ladders' input ratios.
+const growthAllowance = 4
+
+// growsLinearly counts a three-rung ladder and compares each later rung with the first, as main's
+// check compares times. The first size, where the request's own work is most of the count, is
+// counted three times before the second size and three times after it, and the least of the six
+// kept, so the first save's one-time work does not count as that work. A rung over the bound is
+// counted again and keeps the lesser count.
+func growsLinearly(t *testing.T, what string, sizes []int, counted func(size int) uint64) {
+	t.Helper()
+	firstSize, secondSize, thirdSize := sizes[0], sizes[1], sizes[2]
+	first := func() uint64 { return min(counted(firstSize), counted(firstSize), counted(firstSize)) }
+	firstCount := first()
+
+	secondCount := counted(secondSize)
+	firstCount = min(firstCount, first())
+	checkLinearGrowth(t, what, firstSize, firstCount, secondSize, secondCount, counted)
+
+	thirdCount := counted(thirdSize)
+	checkLinearGrowth(t, what, firstSize, firstCount, thirdSize, thirdCount, counted)
+}
+
+func checkLinearGrowth(t *testing.T, what string, firstSize int, firstCount uint64, size int, count uint64, counted func(size int) uint64) {
+	t.Helper()
+	growth := size / firstSize
+	bound := uint64(growthAllowance*growth) * firstCount
+	if count > bound {
+		t.Logf("%s: %d instructions at %s against %d at %s is over the bound; counting it again", what, count, sizeText(size), firstCount, sizeText(firstSize))
+		count = min(count, counted(size))
+	}
+	ratio := float64(count) / float64(firstCount)
+	if count > bound {
+		t.Fatalf("%s executed %d instructions at %s, %.0f times the %d it executed at %s: the input grew %d times, and a save linear in it may grow %d times at most (growthAllowance)",
+			what, count, sizeText(size), ratio, firstCount, sizeText(firstSize), growth, growthAllowance*growth)
+	}
+	t.Logf("%s: %d instructions at %s, %d at %s, %.1f times for an input %d times larger (at most %d)", what, firstCount, sizeText(firstSize), count, sizeText(size), ratio, growth, growthAllowance*growth)
 }
 
 // manyBlocksMarker is the text of the paragraph that begins the row's document number n of many

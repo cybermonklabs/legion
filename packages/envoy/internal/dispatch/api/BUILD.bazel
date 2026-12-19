@@ -2252,6 +2252,7 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/insncount",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -2452,6 +2453,24 @@ go_test_part(
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = ["exclusive"],
+)
+
+# The growth bound of TestSavingAPathologicalBodyIsBounded's counted saves, on the instructions
+# each save executes under the counter (internal/insncount), which the test fails without. It is
+# race-off on every CPU: a race build's instrumentation would be counted, and on arm64 its
+# ThreadSanitizer refuses qemu-aarch64's 39-bit address space at start. api_test's race-on parts
+# run the same saves natively and check their answers alone.
+# keep
+go_test_part(
+    name = "api_pathological_counted_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        "^TestSavingAPathologicalBodyIsBounded$$/^counted_saves$$",
+    ],
+    deadline = 900,
+    race = "off",
+    tools = ["qemu_counter"],
 )
 
 # The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements

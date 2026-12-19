@@ -306,6 +306,13 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	// MentionRefreshClock is what the mention sender's claim refreshes run on: keepClaims writes
+	// its claims again every mentionClaimRefresh on this clock (newMentionSenderOn's refreshes).
+	// Nil is clock.Real(), as a deployment leaves it; only a test sets another, a clocktest fake
+	// on which no refresh runs until the test moves it, so a test that counts the work of a request
+	// has no refresh run beside it. It is not Clock, so a test that holds the server's clock still
+	// has its claims refreshed on the wall clock.
+	MentionRefreshClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
 	// before it reads its change cursor or takes its feed again (intake, seedEvents), and a boot's

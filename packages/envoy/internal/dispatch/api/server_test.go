@@ -313,6 +313,10 @@ type testServerOptions struct {
 	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
 	// a fake standing at the moment it judges it from.
 	bodyDrainClock clock.Clock
+	// mentionRefreshClock is the server's Deps.MentionRefreshClock, which the mention sender's
+	// claim refreshes run on: nil is clock.Real(), and a test that counts a request's work passes
+	// clocktest.Held(), so no refresh runs beside it.
+	mentionRefreshClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
@@ -703,6 +707,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.MentionRefreshClock = options.mentionRefreshClock
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}
