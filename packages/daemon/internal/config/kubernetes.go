@@ -376,6 +376,9 @@ type SandboxConfig struct {
 	// pod runs in a microVM (AnyMicroVM). A block while none does is kept and does nothing, so a
 	// revert that empties the canary list may leave the block's lines in place.
 	MicroVM *MicroVMConfig
+	// Virtual is `runtime.kubernetes.sandbox.virtual`; nil when the file names none, under which no
+	// issue pod mounts a virtual workspace (VirtualWorkspace).
+	Virtual *VirtualConfig
 }
 
 // MicroVMConfig is `runtime.kubernetes.sandbox.microvm`.
@@ -412,6 +415,48 @@ type MicroVMConfig struct {
 type MetadataConfig struct {
 	WorkloadPool     string
 	IdentityProvider string
+}
+
+// VirtualConfig is `runtime.kubernetes.sandbox.virtual`: which microVM issue pods mount a virtual
+// workspace (VirtualWorkspace), the size of each such pod's raw block device, and how its lower
+// layer lists a commit's tree.
+type VirtualConfig struct {
+	// Issues are exact issue keys.
+	Issues []string
+	// Repositories are `owner/name`s as the file wrote them; every issue of each is virtual.
+	Repositories []string
+	// DiskSize is a positive Kubernetes quantity as the file wrote it.
+	DiskSize string
+	Listing  VirtualListing
+}
+
+// VirtualListing is how a virtual workspace's lower layer lists a commit's tree.
+type VirtualListing string
+
+const (
+	// VirtualListingWhole lists the whole tree when the workspace mounts.
+	VirtualListingWhole VirtualListing = "whole"
+	// VirtualListingLazy lists each directory on its first lookup.
+	VirtualListingLazy VirtualListing = "lazy"
+)
+
+// VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:
+// the block names the issue's exact key or the repository in any case, and the pod runs in a
+// microVM. The loader refuses a named issue whose pod runs in gVisor; it cannot tell the
+// repository of a canary a microVM project moves into gVisor, which this answers false for.
+func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
+	v := c.Virtual
+	if v == nil || !c.runsInMicroVM(issue) {
+		return false
+	}
+	return slices.Contains(v.Issues, issue) ||
+		slices.ContainsFunc(v.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
+}
+
+// runsInMicroVM is whether issue's pod runs in a microVM: Type, or the other sandbox where
+// CanaryIssues names the issue's exact key, as internal/runtime/sandbox's SandboxConfig.Of reads it.
+func (c SandboxConfig) runsInMicroVM(issue string) bool {
+	return (c.Type == SandboxMicroVM) != slices.Contains(c.CanaryIssues, issue)
 }
 
 // AnyMicroVM reports whether a pod may run in a microVM: Type is microvm, under which the
@@ -1209,12 +1254,11 @@ var (
 	metadataVariables = []string{"GCE_METADATA_HOST", "GCE_METADATA_IP"}
 )
 
-// readSandbox reads `runtime.kubernetes.sandbox`, settled: gVisor, no canary and no microvm block
-// when absent. type is one of the two words; each canary_issues entry is an issue key, named once,
-// and an entry that is none is named as written only where it has a key's shape (entryNamed); the
-// microvm block is read whether or not an issue pod uses it, and is required with its
-// compute_class while one does. storageClass is `runtime.kubernetes.storage_class`, a microVM
-// issue pod's storage class when the block names none.
+// readSandbox reads `runtime.kubernetes.sandbox`, settled: gVisor, no canary, no microvm block and
+// no virtual block when absent. type is one of the two words; canary_issues is a list of issue keys
+// (readIssueKeys); the microvm block is read whether or not an issue pod uses it, and is required
+// with its compute_class while one does. storageClass is `runtime.kubernetes.storage_class`, a
+// microVM issue pod's storage class when the block names none.
 func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 	settled := SandboxConfig{Type: SandboxGVisor}
 	if value == nil {
@@ -1240,24 +1284,8 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 		}
 	}
 	if issues := fields["canary_issues"]; issues != nil {
-		const key = sandboxKey + ".canary_issues"
-		named, err := readStrings(issues, key)
-		if err != nil {
+		if settled.CanaryIssues, err = readIssueKeys(issues, sandboxKey+".canary_issues"); err != nil {
 			return SandboxConfig{}, err
-		}
-		for index, issue := range named {
-			earlier := slices.Index(settled.CanaryIssues, issue)
-			switch {
-			case !claim.IsIssueKey(issue):
-				return SandboxConfig{}, fmt.Errorf("%s is not an issue key, such as LEGION-208", entryNamed(key, index, issue))
-			case earlier >= 0 && tokenShaped(issue):
-				// An issue key takes capitals and no bound on its length, so an upper-case token
-				// with a "-" and a number after it fits it: such an entry is named by its place.
-				return SandboxConfig{}, fmt.Errorf("%s entry %d names the issue entry %d names: an issue is named once", key, index+1, earlier+1)
-			case earlier >= 0:
-				return SandboxConfig{}, fmt.Errorf("%s names %s twice", key, issue)
-			}
-			settled.CanaryIssues = append(settled.CanaryIssues, issue)
 		}
 	}
 	if block := fields["microvm"]; block != nil {
@@ -1269,7 +1297,114 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 		return SandboxConfig{}, fmt.Errorf("%s.compute_class is required while %s.type is microvm or %s.canary_issues names an issue: the ComputeClass whose nodes run the microVM pods",
 			microVMKey, sandboxKey, sandboxKey)
 	}
+	if block := fields["virtual"]; block != nil {
+		if settled.Virtual, err = readVirtual(block, settled); err != nil {
+			return SandboxConfig{}, err
+		}
+	}
 	return settled, nil
+}
+
+// readIssueKeys reads a list of issue keys, each named once. An entry that is no key is named as
+// written only where it has a key's shape (entryNamed).
+func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
+	named, err := readStrings(value, key)
+	if err != nil {
+		return nil, err
+	}
+	var issues []string
+	for index, issue := range named {
+		earlier := slices.Index(issues, issue)
+		switch {
+		case !claim.IsIssueKey(issue):
+			return nil, fmt.Errorf("%s is not an issue key, such as LEGION-208", entryNamed(key, index, issue))
+		case earlier >= 0 && tokenShaped(issue):
+			// An issue key takes capitals and no bound on its length, so an upper-case token
+			// with a "-" and a number after it fits it: such an entry is named by its place.
+			return nil, fmt.Errorf("%s entry %d names the issue entry %d names: an issue is named once", key, index+1, earlier+1)
+		case earlier >= 0:
+			return nil, fmt.Errorf("%s names %s twice", key, issue)
+		}
+		issues = append(issues, issue)
+	}
+	return issues, nil
+}
+
+const (
+	virtualKey             = sandboxKey + ".virtual"
+	defaultVirtualDiskSize = "64Gi"
+)
+
+// readVirtual reads `runtime.kubernetes.sandbox.virtual` beside the rest of the block, settled in
+// sandbox, and refuses a virtual workspace where an issue's pod runs in gVisor: a named issue, or
+// a repository on a gVisor project. A repository is named as written only where a refusal may name
+// it (repositoryNamed).
+func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error) {
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping", virtualKey)
+	}
+	fields, err := describedMembers(value, virtualKey, virtualKey)
+	if err != nil {
+		return nil, err
+	}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole}
+	if issues := fields["issues"]; issues != nil {
+		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
+			return nil, err
+		}
+	}
+	for index, issue := range block.Issues {
+		if sandbox.runsInMicroVM(issue) {
+			continue
+		}
+		const why = ", whose pod runs in gVisor: a virtual workspace runs only in a microVM (" + sandboxKey + ".type microvm, or canary_issues naming the issue on a gVisor project)"
+		if tokenShaped(issue) {
+			return nil, fmt.Errorf("%s.issues entry %d names an issue%s", virtualKey, index+1, why)
+		}
+		return nil, fmt.Errorf("%s.issues names %s%s", virtualKey, issue, why)
+	}
+	if repositories := fields["repositories"]; repositories != nil {
+		const key = virtualKey + ".repositories"
+		named, err := readStrings(repositories, key)
+		if err != nil {
+			return nil, err
+		}
+		for index, written := range named {
+			if _, err := parseRepository(fmt.Sprintf("%s[%d]", key, index), written); err != nil {
+				return nil, err
+			}
+			earlier := slices.IndexFunc(block.Repositories, func(repository string) bool { return strings.EqualFold(repository, written) })
+			switch {
+			case earlier >= 0 && !repositoryNamed(written):
+				return nil, fmt.Errorf("%s[%d] names the repository entry [%d] names: a repository is named once", key, index, earlier)
+			case earlier >= 0:
+				return nil, fmt.Errorf("%s names %s twice", key, block.Repositories[earlier])
+			}
+			block.Repositories = append(block.Repositories, written)
+		}
+	}
+	if len(block.Repositories) > 0 && sandbox.Type != SandboxMicroVM {
+		return nil, fmt.Errorf("%s.repositories names a repository while %s.type is %s: a virtual workspace runs only in a microVM, and every issue of a named repository but a canary runs in gVisor",
+			virtualKey, sandboxKey, sandbox.Type)
+	}
+	size, err := readQuantity(fields["disk_size"], virtualKey+".disk_size")
+	if err != nil {
+		return nil, err
+	}
+	block.DiskSize = cmp.Or(size, block.DiskSize)
+	listing, err := readString(fields["listing"], virtualKey+".listing")
+	if err != nil {
+		return nil, err
+	}
+	if listing != nil {
+		switch VirtualListing(*listing) {
+		case VirtualListingWhole, VirtualListingLazy:
+			block.Listing = VirtualListing(*listing)
+		default:
+			return nil, fmt.Errorf("%s.listing must be '%s' or '%s'", virtualKey, VirtualListingWhole, VirtualListingLazy)
+		}
+	}
+	return block, nil
 }
 
 // readMicroVM reads `runtime.kubernetes.sandbox.microvm`: its compute_class, which readSandbox

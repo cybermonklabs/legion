@@ -455,6 +455,43 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 	}
 }
 
+// `legion launcher --workspace <dir>`, which the roles container of a pod that mounts a virtual
+// workspace runs, hands the launcher that workspace as Config.Workspace, which it reads in place of
+// its working directory, /legion. The control is the same command line without the flag, which
+// hands it none. The command is the one `legion launcher` runs, handed a stand-in for
+// launcher.Run that records what it is given (newLauncherCommandRunning).
+func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
+	t.Parallel()
+	const workspace = "/vws/workspaces/acme/widgets/legion-208"
+	base := []string{"--connect", "tcp://127.0.0.1:1", "--sandbox", "legion-legion-legion-208", "--roles-dir", "/var/run/legion/roles", "--role", "tester"}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"told the workspace": {append(slices.Clone(base), "--workspace", workspace), workspace},
+		"told none":          {base, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var read *launcher.Config
+			var stdout, stderr bytes.Buffer
+			cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+				read = &cfg
+				return nil
+			})
+			cmd.SetArgs(tc.args)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			if err := cmd.ExecuteContext(context.Background()); err != nil || read == nil {
+				t.Fatalf("legion launcher %q: %v, %q; want it read and handed on", tc.args, err, stderr.String())
+			}
+			if read.Workspace != tc.want {
+				t.Errorf("legion launcher %q hands the launcher the workspace %q, want %q", tc.args, read.Workspace, tc.want)
+			}
+		})
+	}
+}
+
 // The command line the launcher runs its workspace read with is read by `legion launcher
 // workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
 // builds): the cover, in a microVM pod --microvm, the all-head scope, each merged head the read

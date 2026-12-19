@@ -1,0 +1,16 @@
+kind: Added
+custom:
+  Issue: INFRA-759
+body: |-
+  A microVM issue pod can mount a virtual workspace in place of a checkout. Set
+  `runtime.kubernetes.sandbox.virtual`: `issues` (exact issue keys, each in a microVM),
+  `repositories` (every issue of each, only with `type: microvm`), `disk_size` (default `64Gi`)
+  and `listing` (`whole`, the default, or `lazy`). Such a pod carries the label
+  `legion.dev/workspace: virtual` and runs a privileged native sidecar `vws`
+  (`/opt/lattice/bin/vwsd pod`, which the image must hold) on a raw block claim `vws-disk` of
+  `disk_size` on the microvm `storage_class`; `workspace-init provision` is told `--virtual`, the
+  launcher `--workspace`, and every role's `LEGION_WORKSPACE` is
+  `/vws/workspaces/<owner>/<repo>/<issue>`. A change of the block applies to each issue's next pod:
+  a role started in a live pod is told the workspace that pod was built with. A pod volume named
+  `vws` or `vws-disk`, or a pod mount at `/vws`, is now refused. Daemon API contract entry
+  20261219182905 (`virtual-workspace-pod`).

@@ -17,8 +17,17 @@ import (
 
 // newLauncherCommand has no workflow policy.
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
+	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
+		defer podLogs(stderr)()
+		return launcher.Run(ctx, cfg)
+	})
+}
+
+// run is launcher.Run with the process's standard logger pointed at stderr, but in the test that
+// reads the configuration back from the launcher's own command line, where nothing may connect.
+func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
+		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir>] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
@@ -32,6 +41,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	podUID := flags.String("pod-uid", os.Getenv("POD_UID"), "the current Kubernetes pod UID (POD_UID by default)")
 	privateDir := flags.String("private-dir", "", "the controller container's own memory-backed directory for each generation's credentials")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")
+	workspace := flags.String(launcher.WorkspaceFlag, "", "the issue's workspace the launcher reads and whose clone it sweeps, an absolute path, for a pod whose container works outside it (a virtual workspace); the launcher's own working directory when unset")
 	sessionInstance := flags.String("session-instance", "", "the Cloud SQL instance holding the session database: project:region:instance")
 	sessionDatabase := flags.String("session-database", "", "the session database in that instance")
 	sessionUser := flags.String("session-user", "", "the IAM login this pod signs in to the session database as")
@@ -43,10 +53,9 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	metadataPool := flags.String("metadata-workload-pool", "", "serve the pod-local metadata endpoint of a microVM pod's container, with --microvm, for this Workload Identity pool, <project>.svc.id.goog, given with --metadata-identity-provider")
 	metadataProvider := flags.String("metadata-identity-provider", "", "the cluster's identity provider the metadata endpoint exchanges the pod's ServiceAccount token with: https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
-		defer podLogs(stderr)()
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
-			Stdout: stdout, Stderr: stderr, MicroVM: *microVM,
+			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
 			// Set in either form, so a disk given without the test database is refused rather
 			// than dropped.
 			TestPostgresDisk: *testPostgresDisk,
@@ -85,7 +94,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 			}
 			cfg.Token, cfg.PrivateDir = strings.TrimSpace(string(token)), *privateDir
 		}
-		if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
+		if err := run(ctx, cfg); err != nil && ctx.Err() == nil {
 			// Run's error names itself (`launcher: …`), so it is written as it is, through the
 			// URL rule.
 			fmt.Fprintln(stderr, redact.URLCredentials(err.Error()))

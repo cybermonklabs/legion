@@ -99,8 +99,10 @@ type Config struct {
 	// it; "" is leakguard.InstallDir, the one directory every role's shim reads it from. A test
 	// names a temporary one.
 	LeakCheckDir string
-	// Workspace is the issue workspace the launcher reads when the daemon asks (readWorkspace); ""
-	// is the launcher's own working directory, which the pod sets to the issue's workspace
+	// Workspace is the issue workspace the launcher reads when the daemon asks (readWorkspace) and
+	// whose clone its git lock sweep works (newGitLockSweep): WorkspaceFlag, which a pod that
+	// mounts a virtual workspace names because its container works outside the overlay; "" is the
+	// launcher's own working directory, which every other issue pod sets to the issue's workspace
 	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A test names a workspace of its
 	// own.
 	Workspace string
@@ -112,6 +114,9 @@ type Config struct {
 	// <RolesDir>/<role>/gh in a pod.
 	GHDir string
 }
+
+// WorkspaceFlag is the flag of `legion launcher` that names Config.Workspace.
+const WorkspaceFlag = "workspace"
 
 // reconnectDelay is the pause between daemon connections. A lost connection never stops the
 // child: a daemon restart re-adopts the role process the launcher still owns.

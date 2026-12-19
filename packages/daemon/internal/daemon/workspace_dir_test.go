@@ -15,7 +15,8 @@ import (
 )
 
 // The engine names, in the working copy line each task opens with, the directory the runtime the
-// daemon runs starts the issue's agents in: the pod's WorkspaceDir under Kubernetes, the pane's
+// daemon runs starts the issue's agents in: the pod's WorkspaceDir under Kubernetes, its
+// VirtualWorkspaceDir where runtime.kubernetes.sandbox.virtual names the issue, the pane's
 // under tmux, for the repository the issue's record names
 // (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
 // TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
@@ -41,6 +42,11 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	virtualPod, err := sandbox.VirtualWorkspaceDir(repo, issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	virtual := &config.Kubernetes{Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, Virtual: &config.VirtualConfig{Issues: []string{issue.Key}}}}
 	const branchAlone = "Working copy: branch legion/LEGION-208."
 	for name, tc := range map[string]struct {
 		cfg  config.Config
@@ -49,6 +55,7 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 		unnamed string
 	}{
 		"kubernetes": {config.Config{Runtime: config.Runtime{Name: "kubernetes"}, StateDir: stateDir}, pod, branchAlone},
+		"kubernetes, an issue the virtual block names": {config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: virtual}, StateDir: stateDir}, virtualPod, branchAlone},
 		"tmux": {config.Config{Runtime: config.Runtime{Name: "tmux"}, StateDir: stateDir}, pane,
 			"Working copy: branch legion/LEGION-208, directory " + unnamedPane + "."},
 	} {

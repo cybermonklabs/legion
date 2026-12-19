@@ -103,6 +103,7 @@ go_library(
         "contract_20261217042417_failed-inputs-on-main.go",
         "contract_20261218203636_parked-tree-adoption.go",
         "contract_20261219121232_repository-cache-tls.go",
+        "contract_20261219182905_virtual-workspace-pod.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

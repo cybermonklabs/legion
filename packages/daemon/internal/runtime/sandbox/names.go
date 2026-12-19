@@ -400,6 +400,29 @@ const (
 	volumeKept  = "kept"
 )
 
+// labelWorkspace marks the pod of an issue that mounts a virtual workspace with the one value
+// workspaceVirtual; a checkout pod carries none. Like labelSandbox it is on the pod template
+// alone. A launch that keeps a live pod reads it there for the workspace that pod was built with
+// (keptBy), and the admission policy that lets the pod's vws sidecar run privileged selects it.
+const (
+	labelWorkspace   = "legion.dev/workspace"
+	workspaceVirtual = "virtual"
+)
+
+// The parts of a pod that mounts a virtual workspace: the vws sidecar, which runs lattice's vwsd
+// at the path agent-infra's worker images copy it to; the shared volume VWSRoot, where vwsd
+// mounts each workspace (VirtualWorkspaceDir) and serves its sockets under vwsRunDir; and the raw
+// block device it formats for the workspace's record of changes and its object cache.
+const (
+	vwsContainer  = "vws"
+	vwsVolume     = "vws"
+	vwsDiskVolume = "vws-disk"
+	VWSRoot       = "/vws"
+	vwsRunDir     = VWSRoot + "/run"
+	vwsDiskDevice = "/dev/vws-disk"
+	vwsdBinary    = "/opt/lattice/bin/vwsd"
+)
+
 // volumeResetAnnotation is the reset mark on the Sandbox of an issue's kept volume. Its value names
 // the init container that failed on the volume for a cause local to it (localInitFailure), its exit
 // code and the uid of its pod (volumeFault). ReplacePod and the release write it in the patch that

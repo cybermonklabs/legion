@@ -230,7 +230,7 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
-		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
+		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -265,7 +265,7 @@ func legionMountPaths(exchange bool) []string {
 	paths := []string{
 		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
-		ControllerWorkloadIdentityDir, TestPGLogFile,
+		ControllerWorkloadIdentityDir, TestPGLogFile, VWSRoot,
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
@@ -291,6 +291,9 @@ type launch struct {
 	kind podKind
 	// Nil for a gVisor pod; ignored when starting a role in a kept pod.
 	microVM *MicroVM
+	// Nil for a checkout pod: an issue pod that runs in a microVM where the virtual block names its
+	// issue or repository (SandboxConfig.VirtualWorkspace) is built to mount a virtual workspace.
+	virtual *Virtual
 	// The kind's roles and, for an issue pod, the slots issueSlots adds.
 	roles []claim.Role
 	// The role of each plan agent that gets a slot, by its name: it picks the App the slot holds
@@ -338,6 +341,30 @@ func (l launch) reviewRole() bool {
 	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
 }
 
+// workingDir is the launchers' container's working directory: the workspace, but TreeRoot for a
+// pod that mounts a virtual workspace, where a launcher working in the overlay would hold it busy
+// for the pod's life.
+func (l launch) workingDir() string {
+	if l.virtual != nil {
+		return TreeRoot
+	}
+	return l.workspace
+}
+
+// keepWorkspace points a launch that keeps an issue pod at the workspace that pod was built with,
+// virtual or a checkout, which a change of the virtual block since then does not move.
+func (l *launch) keepWorkspace() error {
+	if _, issue := l.kind.(issuePod); !issue || l.kept.virtual == (l.virtual != nil) {
+		return nil
+	}
+	dir, err := issueWorkspaceDir(l.spec.Repository, l.spec.Issue, l.kept.virtual)
+	if err != nil {
+		return err
+	}
+	l.workspace = dir
+	return nil
+}
+
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
 // it. A pod that has drifted from the configuration is not replaced by the launch that finds it but
 // by an update round or a release, so the launch starts its role as that pod was built: the role
@@ -359,6 +386,8 @@ type keptPod struct {
 	// recorded is whether the pod records a checker at all; a pod that records none was built
 	// under no setting, or by a daemon before the record.
 	recorded bool
+	// virtual is whether the pod mounts a virtual workspace, as its template's labelWorkspace says.
+	virtual bool
 }
 
 // Records the leak-check manifest digest a pod was built under. A pod's install is made once at
@@ -626,6 +655,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
+		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+			l.virtual = r.sandboxConfig.Virtual
+		}
 	}
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
@@ -918,6 +950,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
+	}
+	if l.virtual != nil {
+		labels[labelWorkspace] = workspaceVirtual
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
