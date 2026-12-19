@@ -251,7 +251,7 @@ func eventBody(t *testing.T, route delivery.Route) []byte {
 	if route == delivery.Slack {
 		return []byte(slackEvent)
 	}
-	return intaketest.GitHubFixture(t, "issue-comment-created.json")
+	return intaketest.GitHubFixture(t, "recorded/issue_comment-created.json")
 }
 
 // publishing is a configuration whose store answers each publish with err.

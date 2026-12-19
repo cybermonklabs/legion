@@ -101,7 +101,7 @@ func requireSame(t *testing.T, want, got delivery.Delivery) {
 // content, whatever the id holds, and in no header, subject or object name.
 func TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt(t *testing.T) {
 	t.Parallel()
-	issueComment := intaketest.GitHubFixture(t, "issue-comment-created.json")
+	issueComment := intaketest.GitHubFixture(t, "recorded/issue_comment-created.json")
 	zoned := whole(delivery.GitHub, "72d3162e-cc78-11e3-81ab-4c9367dc0909", hook, "issue_comment", issueComment)
 	zoned.Received = time.Now().In(time.FixedZone("UTC+1", 3600))
 	for _, row := range []struct {
@@ -159,7 +159,7 @@ func TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt(t *testin
 // whose body is not the one its digest and size name.
 func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 	t.Parallel()
-	issueComment := intaketest.GitHubFixture(t, "issue-comment-created.json")
+	issueComment := intaketest.GitHubFixture(t, "recorded/issue_comment-created.json")
 	const id = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
 	inline := func() delivery.Delivery { return whole(delivery.GitHub, id, hook, "issue_comment", issueComment) }
 	large := func() delivery.Delivery {
