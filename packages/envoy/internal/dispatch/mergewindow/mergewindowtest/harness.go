@@ -58,7 +58,8 @@ type PullStack struct {
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
+// the reviews incomplete by answering no pull request for their next page.
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -66,6 +67,7 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
+	MoreReviewPages               bool
 	Mergeable                     string
 }
 
@@ -575,18 +577,52 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 }
 
-// Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
+// Issue writes issue key of project, open, at priority (none for a negative priority) and board
+// rank rank, as a new issue or over the one there. The window ranks it by that board rank, then
+// its creation time, then its key; its priority orders nothing.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
 	if err != nil {
 		h.t.Fatalf("issue key %q has no number", key)
 	}
+	var stored *int
+	if priority >= 0 {
+		stored = &priority
+	}
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
 	h.Exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
-		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, priority, rank)
+		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, stored, rank)
+}
+
+// BlockedBy records issue as blocked by each of targets: each target is a start prerequisite of
+// issue, and inherits its rank while both are unfinished.
+func (h *Harness) BlockedBy(issue string, targets ...string) {
+	h.t.Helper()
+	h.Exec(`insert into issue_links (issue_key, kind, target_key) select $1, 'blocked_by', unnest($2::text[])`, issue, targets)
+}
+
+// Done closes issue key: a link to or from it lends no rank any more.
+func (h *Harness) Done(key string) {
+	h.t.Helper()
+	h.Exec(`update issues set status = 'done', closed_at = now() where key = $1`, key)
+}
+
+// Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
+// blocked by issue: issue's unfinished dependency closure holds them all, so with n past
+// deliveryrank.MaxClosure the window reads no rank of issue.
+func (h *Harness) Dependents(issue, project string, n int) {
+	h.t.Helper()
+	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
+	h.Exec(`
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
+		from generate_series(1, $2::int) n`, project, n)
+	h.Exec(`
+		insert into issue_links (issue_key, kind, target_key)
+		select $1::text || '-' || n, 'blocked_by', $3::text from generate_series(1, $2::int) n`, project, n, issue)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
@@ -1255,7 +1291,7 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		node["mergeable"] = p.Mergeable
 	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
-		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
 	}
 	return node
