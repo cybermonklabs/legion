@@ -51,7 +51,9 @@ const eventModelPackage = "github.com/sjawhar/envoy/internal/dispatch/model"
 // place, so no writer passes unseen: follow the new shape here, or set the type from a constant.
 // The census does not see a value written through a pointer (a row's Scan into &v), which is no
 // store, nor an element of a slice literal written without its keys and without its type
-// (`[]T{{"a.b"}}`), which names no field; no writer on this tree sets a type either way.
+// (`[]T{{"a.b"}}`), which names no field; no writer on this tree sets a type either way. Nor does
+// it see an argument another module passes, through an interface, to a method that a call in the
+// source also reaches: it follows the calls in the source alone.
 //
 // The empty string is no type: a writer that only takes an event owner's lock may build an event
 // with none (owner.event("", ...) before events.Broker.LockOwners), and never appends it.
@@ -116,16 +118,42 @@ func TestTheEventTypeCensusFollowsEveryShape(t *testing.T) {
 		t.Errorf("following the fmt.Sprintf call at %s finds %v and the faults %v, want one fault and no "+
 			"string: the census no longer reports a value it cannot follow", census.probeAt, census.probe.texts, census.probe.faults)
 	}
+	// A function literal's parameter: the census follows no call of a literal, so it refuses the
+	// parameter even where a store in it would give a string (typeTracer.probeLiteralParameter).
+	switch {
+	case census.literalProbeAt == "":
+		t.Error("the server's source holds no function literal parameter to probe the census with")
+	case census.literalProbeFollowed || len(census.literalProbe.texts) != 0:
+		t.Errorf("the census follows the function literal parameter at %s through a planted store (%v): "+
+			"it no longer refuses a literal's parameter", census.literalProbeAt, census.literalProbe.texts)
+	}
+	// A parameter of a function the source also uses as a value: the census names the fault that it
+	// does not follow that function's calls (typeTracer.probeParameterOfAValue).
+	switch {
+	case census.valueProbeAt == "":
+		t.Error("the server's source uses no declared function with a parameter as a value to probe the census with")
+	case !slices.ContainsFunc(census.valueProbe.faults, func(fault string) bool {
+		return strings.Contains(fault, "which the source also uses as a value")
+	}):
+		t.Errorf("following a parameter of the function at %s finds the faults %v, want the fault that "+
+			"the function is also used as a value", census.valueProbeAt, census.valueProbe.faults)
+	}
 }
 
 // eventTypeCensus is what the census finds: each type the server can set, with each place that
-// sets it and where its string comes from, and each value it cannot follow; and, at probeAt, what
-// following a value it cannot follow found (typeTracer.probeUnfollowable).
+// sets it and where its string comes from, and each value it cannot follow; and what each probe of
+// a branch that refuses a value found (typeTracer.probeUnfollowable, probeLiteralParameter and
+// probeParameterOfAValue).
 type eventTypeCensus struct {
-	types   map[string][]string
-	faults  []string
-	probeAt string
-	probe   traced
+	types                map[string][]string
+	faults               []string
+	probeAt              string
+	probe                traced
+	literalProbeAt       string
+	literalProbeFollowed bool
+	literalProbe         traced
+	valueProbeAt         string
+	valueProbe           traced
 }
 
 // sharedEventTypeCensus is the census both tests read, taken once per test binary from the
@@ -182,6 +210,9 @@ func censusEventTypes(graph *lockGraph) (eventTypeCensus, error) {
 	slices.Sort(census.faults)
 	census.faults = slices.Compact(census.faults)
 	census.probeAt, census.probe = tracer.probeUnfollowable()
+	census.valueProbeAt, census.valueProbe = tracer.probeParameterOfAValue()
+	// Last: the literal probe plants a store in the parameter it follows.
+	census.literalProbeAt, census.literalProbeFollowed, census.literalProbe = tracer.probeLiteralParameter()
 	return census, nil
 }
 
@@ -204,6 +235,65 @@ func (tr *typeTracer) probeUnfollowable() (string, traced) {
 			var found traced
 			tr.follow(located{expr: probe, source: source}, &found)
 			return tr.graph.line(source, probe), found
+		}
+	}
+	return "", traced{}
+}
+
+// probeLiteralParameter plants a stored string in the first parameter of a function literal in the
+// source and follows that parameter: the census follows no call of a literal, so it must answer
+// that it cannot follow the parameter, and must not read the planted string.
+func (tr *typeTracer) probeLiteralParameter() (string, bool, traced) {
+	for _, source := range tr.graph.sources {
+		var param *types.Var
+		var name *ast.Ident
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			literal, ok := node.(*ast.FuncLit)
+			if !ok || param != nil {
+				return param == nil
+			}
+			for _, field := range literal.Type.Params.List {
+				for _, each := range field.Names {
+					if v, ok := tr.graph.info.Defs[each].(*types.Var); ok && param == nil {
+						param, name = v, each
+					}
+				}
+			}
+			return param == nil
+		})
+		if param == nil {
+			continue
+		}
+		at := tr.graph.line(source, name)
+		tr.writes[param] = append(tr.writes[param], located{
+			expr:   &ast.BasicLit{ValuePos: name.Pos(), Kind: token.STRING, Value: `"planted.literal_parameter"`},
+			source: source,
+		})
+		var found traced
+		followed := tr.followObject(param, at, &found)
+		return at, followed, found
+	}
+	return "", false, traced{}
+}
+
+// probeParameterOfAValue follows the first parameter of the first declared function the source
+// also uses as a value: the census must name the fault that it does not follow that function's
+// calls.
+func (tr *typeTracer) probeParameterOfAValue() (string, traced) {
+	for _, source := range tr.graph.sources {
+		for _, declared := range source.file.Decls {
+			decl, ok := declared.(*ast.FuncDecl)
+			if !ok || decl.Body == nil {
+				continue
+			}
+			fn, ok := tr.graph.info.Defs[decl.Name].(*types.Func)
+			if !ok || !tr.asValues[fn] || fn.Signature().Params().Len() == 0 {
+				continue
+			}
+			at := tr.graph.line(source, decl.Name)
+			var found traced
+			tr.followObject(fn.Signature().Params().At(0), at, &found)
+			return at, found
 		}
 	}
 	return "", traced{}
