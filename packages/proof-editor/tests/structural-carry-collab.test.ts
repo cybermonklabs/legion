@@ -6615,6 +6615,7 @@ function watchReplacement<T>(
 ): () => Replaced<T> | undefined {
   const element = elementById(page.doc, unitId);
   const item = element._item;
+  const clients = carryClients(page);
   let held: { readonly live: readonly Token[]; readonly before: T } | undefined;
   let replaced: Replaced<T> | undefined;
   // A state answer cut into messages reads as the page's carry reads it, through the same
@@ -6627,7 +6628,7 @@ function watchReplacement<T>(
   page.doc.on("afterTransaction", (transaction: Y.Transaction) => {
     if (transaction.local || replaced !== undefined || item === null || held === undefined) return;
     if (!Y.isDeleted(transaction.deleteSet, item.id)) return;
-    const reading = carryRead.answerReading(transaction, page.series, carryClients(page));
+    const reading = carryRead.answerReading(transaction, page.series, clients);
     const frame = room.applying();
     const deletes = frame === undefined ? undefined : Y.decodeUpdate(frame).ds;
     replaced = {
@@ -8050,12 +8051,8 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     readonly copyItems: ReadonlySet<string>;
     readonly scenario: string;
   }
-  /**
-   * Plays seed `run`, with Alice's structural edit or without it; `answer` is how a reconnect's
-   * state answer reaches Bob, as ygo cuts it unless a control says otherwise.
-   */
-  async function sawPlay(run: number, structural: boolean, answer?: Answer): Promise<SawPlayed> {
-    let played: SawPlayed | undefined;
+  /** What seed `run` draws before its room opens. */
+  function drawSaw(run: number) {
     const pick = seeded(run);
     const word = LETTERS.slice(0, 3 + pick(5));
     const relay: Relay = pick(2) === 0 ? "sender" : "room";
@@ -8070,14 +8067,39 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     )[pick(3)];
     const yAt = pick(word.length + 1);
     const undoneAt = pick(word.length + 1);
+    return { breakAts, clients, deletes, later, order, relay, replaces, undoneAt, via, word, yAt };
+  }
+  /**
+   * What a control adds to a play: `answer` is how a reconnect's state answer reaches Bob, as ygo
+   * cuts it unless it says otherwise; `before` is what the room sends before it, as the seed
+   * chooses unless the row says otherwise, with no drop where the row gives it; `marker`, where
+   * false, is a server process that writes no answer-start marker; `main` turns every page's carry
+   * off before Alice's writes, as at main.
+   */
+  interface SawControls {
+    readonly answer?: Answer;
+    readonly before?: BeforeTheAnswer;
+    readonly main?: boolean;
+    readonly marker?: boolean;
+  }
+  /** Plays seed `run`, with Alice's structural edit or without it, with the test-only `controls`. */
+  async function sawPlay(
+    run: number,
+    structural: boolean,
+    { answer, before, main = false, marker = true }: SawControls = {}
+  ): Promise<SawPlayed> {
+    let played: SawPlayed | undefined;
+    const { breakAts, clients, deletes, later, order, relay, replaces, undoneAt, via, word, yAt } =
+      drawSaw(run);
     const markdown = listSeed(word);
     resetCarryWork();
     const options: RoomOptions = {
-      beforeTheAnswer: beforeTheAnswerOf(run),
-      dropsFirst: dropsFirstOf(run),
+      beforeTheAnswer: before ?? beforeTheAnswerOf(run),
+      dropsFirst: before === undefined && dropsFirstOf(run),
       clients,
       relay,
       undo: "local" as const,
+      ...(marker ? {} : { marker }),
     };
     await withRoom(markdown, options, async (room) => {
       const { alice, bob } = room;
@@ -8115,6 +8137,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
       room.sync();
       await room.settle();
       const replaced = watchReplacement(room, bob, unitId, () => undefined);
+      if (main) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
       const shared = new Set(liveTokens(alice.doc, unitId).map(({ id }) => id));
       const breakIds = liveTokens(alice.doc, unitId)
         .filter(({ letter }) => letter === undefined)
@@ -8353,10 +8376,17 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     failures.push(...unlikeFaults(head));
     return { failures, head, scenario: head.scenario, trace };
   }
+  const looks = (played: SawPlayed) => played.reads.map((read) => read.map(({ look }) => look));
   for (let run = 1; run <= 120; run++) {
     test(`seed ${run}`, async () => {
       const { failures, scenario } = await sawRun(run);
       expect(failures, scenario).toEqual([]);
+    });
+    if (drawSaw(run).via !== "a reconnect") continue;
+    test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, and every surface reads as at main`, async () => {
+      const unmarked = { before: "nothing", marker: false } as const;
+      const main = await sawPlay(run, true, { ...unmarked, main: true });
+      expect(looks(await sawPlay(run, true, unmarked))).toEqual(looks(main));
     });
   }
   test("seed 92, whose reconnect brings the last batch's updates and an awareness frame before the answer, reads bcdf, a break, Yg, and fails where the carry puts Bob's carried Y at the start of the text: reading the reconnect's frames as the room relayed them excuses no misplaced letter (a control)", async () => {
@@ -8384,12 +8414,11 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
   });
   test("seed 94, whose reconnect first drops after the answer's first part, with the last batch's updates, Alice's frames, before that answer as the room relayed them, reads bcdf on every surface, as the answer in one frame after the same frames: the answer's marker begins its series after them, so each reads as a live frame, on its own; with the series begun at Bob's SyncStep1 (a control), they read as parts of the answer, and three hard breaks stand where Alice deleted both of Bob's and he undid his own: bc, three breaks, df", async () => {
     expect([beforeTheAnswerOf(94), dropsFirstOf(94)]).toEqual(["the last batch's updates", true]);
-    const looks = (played: SawPlayed) => played.reads.map((read) => read.map(({ look }) => look));
     const { failures, head, scenario } = await sawRun(94);
     expect(scenario).toContain("a reconnect");
     expect(failures).toEqual([]);
     expect(head.reads.map(textFrom)).toEqual(Array(3).fill("bcdf"));
-    expect(looks(head)).toEqual(looks(await sawPlay(94, true, "in one frame")));
+    expect(looks(head)).toEqual(looks(await sawPlay(94, true, { answer: "in one frame" })));
     const control = await withTheSeriesFromTheSyncStep1(() => sawRun(94));
     expect(control.head.reads.map(textFrom)).toEqual(
       Array(3).fill("bc<hardbreak><hardbreak><hardbreak>df")
@@ -12513,6 +12542,34 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         report.join("\n")
       ).toEqual([]);
       expect(worse.length > 0 ? [...head.failures, ...worse] : [], report.join("\n")).toEqual([]);
+    });
+  }
+
+  /**
+   * Seeds :bun_test runs past its count with each reconnect reading its answer from a server
+   * process that writes no marker (`seedRuns`): 278, which reads worse than main where the carry
+   * plans for an element whose copy such an answer brought.
+   */
+  const UNMARKED_PINNED: readonly number[] = [278];
+  // A seed in which no page reconnects reads no answer, so no marker changes it.
+  const unmarkedSeeds = seedRuns("STRUCTURAL_CARRY", 60, [
+    ...STATED.map(([run]) => run),
+    ...PINNED,
+    ...UNMARKED_PINNED,
+  ]).filter((run) => {
+    const { carolSees, via } = drawTrace(run);
+    return via === "a reconnect" || carolSees === "neither";
+  });
+  for (const run of unmarkedSeeds) {
+    test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, and no surface reads worse than main`, async () => {
+      const { head, verdict, worse } = await judgeSeed(run, undefined, {
+        before: "nothing",
+        marker: false,
+      });
+      expect(
+        worse.filter((each) => each.startsWith("(1)")),
+        [...head.report, `verdict: ${verdict}`].join("\n")
+      ).toEqual([]);
     });
   }
 

@@ -66,6 +66,40 @@ bun_test(
     tags = ["merge-group-placement"],
 )
 
+# The collab file's other writers' generator with each reconnect's answer from a server process
+# that writes no marker, at 1,500 seeds: :bun_test runs the seeds of its first 60, of its stated and
+# pinned seeds and 278 in which a page reconnects, and the merge group runs those of seeds 61 to
+# 1,500 here before each merge, in a target of its own, so the target above runs no longer. Its 715
+# rows took 197 s, in batches on a pod of 2.5 CPUs: more than half the moderate budget, so it takes
+# the long one, 900 s.
+bun_test(
+    name = "bun_test_structural_carry_no_marker_sweep",
+    timeout = "long",
+    srcs = ["tests/structural-carry-collab.test.ts"],
+    bun_args = [
+        "--timeout",
+        "47000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "tests/structural-carry-collab.test.ts",
+        "-t",
+        "generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*no.surface.reads.worse.than.main$$",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    env = {
+        "STRUCTURAL_CARRY_SEEDS": "1500",
+        "STRUCTURAL_CARRY_SEEDS_FROM": "61",
+    },
+    script = None,
+    tags = ["merge-group-placement"],
+)
+
 # The collab file's break generator at 1,150 seeds: :bun_test runs its first 150 and its pinned
 # seeds, and the merge group runs seeds 151 to 1,150 here before each merge, leaving out the
 # pinned 1038 and 1040, which :bun_test plays, as the target above does for the other writers'
