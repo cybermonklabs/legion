@@ -26,10 +26,11 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // answer only from the server `TMUX` names, and only for a pane whose own process is one of this
 // process's ancestors, so a set of variables with no pane behind it is refused.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
-// card-delivery-omp.test.ts (`ompNatsGuard`); LEGION_TEST_TMUX names the tmux, the third thing
-// this file needs, and it is guarded the same way. A run without all three skips the rows that run
-// the binary, except on GitHub Actions, where the target declares them: the omp and tmux tools
-// (the tmux tool sets LEGION_TEST_TMUX) and its own NATS service.
+// card-delivery-omp.test.ts (`ompNatsGuard`); LEGION_TEST_TMUX names the tmux, which the row in a
+// pane needs, and it is guarded the same way. A run without the binary or the server skips both
+// rows, and one without the tmux skips the row in a pane, except on GitHub Actions, where the
+// target declares all three: the omp and tmux tools (the tmux tool sets LEGION_TEST_TMUX) and its
+// own NATS service. The row outside tmux runs no tmux, so it needs none.
 // The case runs that one tmux binary for every command it sends, and the session in the pane
 // finds it as `tmux`, through a directory holding only a link to it, first on the pane's PATH.
 // Only the explicit LEGION_TEST_TMUX is resolved on the caller's PATH (or against its working
@@ -45,7 +46,8 @@ const namedTmux = process.env.LEGION_TEST_TMUX;
 const tmuxBinary = namedTmux ? path.resolve(Bun.which(namedTmux) ?? namedTmux) : null;
 const skip = ompNats.skip || (tmuxBinary === null && !ompNats.onActions);
 
-/** The binary, NATS server and tmux a case runs against; throws on GitHub Actions without them. */
+/** The binary, NATS server and tmux the row in a pane runs against; throws on GitHub Actions
+ *  without them. */
 function setup(): { readonly binary: string; readonly nats: string; readonly tmux: string } {
   const run = ompNats.setup();
   if (tmuxBinary === null) throw new Error("LEGION_TEST_TMUX names no tmux on GitHub Actions");
@@ -442,8 +444,8 @@ test.skipIf(skip)(
 // nothing to report. The place is left off the body rather than sent empty: the listener builds
 // its entry fresh from each registration, so a body carrying no place leaves the session with
 // none, which is what a session outside tmux is.
-test.skipIf(skip)("a session outside tmux registers no place at all", async () => {
-  const { binary, nats } = setup();
+test.skipIf(ompNats.skip)("a session outside tmux registers no place at all", async () => {
+  const { binary, nats } = ompNats.setup();
   const { home, workspace, sessions } = await ompRoot(binary, "tmux-place-outside-omp-", cleanup);
   const { requests, base } = await standin(home, workspace);
 

@@ -636,14 +636,16 @@ bun run build
 
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
 binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; the
-tmux place test (`extensions/tmux-place-omp.test.ts`) also needs `LEGION_TEST_TMUX`, the tmux it runs
-and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the old form). It
-resolves a bare command name on the caller's PATH, or a relative path against the caller's working
-directory, before it links that absolute path into the session's PATH. On GitHub Actions they never
-skip:
+tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs `LEGION_TEST_TMUX`,
+the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
+old form). It resolves a bare command name on the caller's PATH, or a relative path against the
+caller's working directory, before it links that absolute path into the session's PATH. On GitHub
+Actions they never skip. The two package scripts run them as CI does, each in a process of its
+own, under the one `--timeout 266000` and the row-deadline preload:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun test ./extensions/*-omp.test.ts
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:answers-omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:delivery-omp
 ```
 
 `bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
