@@ -610,9 +610,11 @@ func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchPr
 		if key == "limit" {
 			values = append(values, "0", "1001")
 		}
+		// A repeated paging key is refused like any other repeated key: the route layer
+		// (refuseRepeatedQueryKeys) answers 400 INVALID_QUERY before the handler reads it.
 		duplicate := window.query()
 		duplicate[key] = []string{"1", "2"}
-		proof.request(t, process, version+"-duplicate-"+key, "/api/"+version+"/projects/HISA/legion/observations?"+duplicate.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_"+strings.ToUpper(key))
+		proof.request(t, process, version+"-duplicate-"+key, "/api/"+version+"/projects/HISA/legion/observations?"+duplicate.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_QUERY")
 		for _, value := range values {
 			query := window.query()
 			query.Set(key, value)

@@ -567,7 +567,7 @@ var (
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
-	// not declare (QueryKeyUnknown).
+	// not declare (QueryKeyUnknown when named once, InvalidQuery when named more than once).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
 	// check state its results changed: nothing is recorded. This build never answers it: its test

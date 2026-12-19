@@ -16,8 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"The response is {items,total,limit,offset}, with items always an array, total counting the full matching union before SQL paging, limit 1 to 1000 (default 1000), and offset 0 or more (default 0). " +
 			"An empty or out-of-range page retains total and items []. The count and page use separate read-committed statements, not a shared snapshot across counts or requests; late inserts can shift offset pages. " +
 			"For completeness, restart the same bounded window and deduplicate by (issue,field,observed_at). This returns recorded changes only, with no automatic opening snapshot or invented state. " +
-			"400 INVALID_QUERY for missing, empty, malformed or reversed windows, an incomplete comparison pair, malformed query encoding or repeated window/filter keys; " +
-			"400 INVALID_LIMIT or INVALID_OFFSET for invalid or repeated paging; 400 INVALID_PROJECT for a malformed project key, and 404 PROJECT_NOT_FOUND for an unknown project.",
+			"400 INVALID_QUERY for missing, empty, malformed or reversed windows, an incomplete comparison pair or malformed query encoding; " +
+			"400 INVALID_LIMIT or INVALID_OFFSET for an invalid limit or offset; 400 INVALID_QUERY for any repeated key; 400 INVALID_PROJECT for a malformed project key, and 404 PROJECT_NOT_FOUND for an unknown project.",
 		Handler:    s.listLegionObservations,
 		Query:      legionObservationsQuery{},
 		Shape:      routeShape{Status: http.StatusOK, Response: page[legionObservationItem]{}},

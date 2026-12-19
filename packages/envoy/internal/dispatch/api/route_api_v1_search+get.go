@@ -55,7 +55,10 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).search,
 	Successor: deletedFor(http.MethodGet, "/search-results"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
-	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
+	Shape: routeShape{
+		Status: http.StatusOK, Response: displaymodel.SearchResponse{},
+		Params: searchRouteQuery{}, AcceptedParams: searchResultsRouteQuery{},
+	},
 })
 
 // searchTimingDescription states the deployment's bounds: a server the deployment builds sets no
