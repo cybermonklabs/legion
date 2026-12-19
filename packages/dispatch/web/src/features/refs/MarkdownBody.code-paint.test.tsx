@@ -34,7 +34,7 @@ function colouredBlock(container: HTMLElement): Promise<HTMLElement> {
   });
 }
 
-test("a code block coloured after its body painted is a new block the highlighter builds, carrying the body's identifier", async () => {
+test("a code block coloured after its body painted keeps its tagged pre, so its first paint stands: only its code is replaced, and nothing is tagged again", async () => {
   const colours = Promise.withResolvers<void>();
   addOnAnswers.colours = colours.promise;
   const view = render(
@@ -46,14 +46,15 @@ test("a code block coloured after its body painted is a new block the highlighte
     const body = view.container.querySelector<HTMLElement>(".dispatch-markdown") as HTMLElement;
     const plain = body.querySelector("pre");
     const identifier = plain?.getAttribute("elementtiming");
+    const plainCode = plain?.querySelector("code");
     expect(identifier).toStartWith(inboxOpenPrefix("0", "thread-1"));
     const watch = watchPaint(body);
     await act(async () => colours.resolve());
     const coloured = await colouredBlock(view.container);
     watch.taskEnded();
-    expect(coloured === plain).toBe(false);
-    expect(plain?.isConnected).toBe(false);
+    expect(coloured === plain, "the coloured block is the pre that painted").toBe(true);
     expect(coloured.getAttribute("elementtiming")).toBe(identifier as string);
+    expect(coloured.querySelector("code") === plainCode, "the code the pre held").toBe(false);
     expect(watch.retagged()).toEqual([]);
     watch.stop();
   } finally {
