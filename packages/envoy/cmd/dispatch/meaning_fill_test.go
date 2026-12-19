@@ -36,6 +36,11 @@ func (row meaningFillRow) String() string {
 // requiring a backup, and recording none.
 var awaitingBackup = meaningFillRow{Paused: true, RequiresBackup: true}
 
+// startedWith is awaitingBackup after a first start that recorded reference.
+func startedWith(reference string) meaningFillRow {
+	return meaningFillRow{RequiresBackup: true, BackupRef: new(reference)}
+}
+
 type meaningFillRun struct {
 	code           int
 	stdout, stderr string
@@ -101,8 +106,8 @@ func (rig meaningFillRig) expect(what string, want meaningFillRow) {
 
 func (rig meaningFillRig) expectRefused(what string, run meaningFillRun, found meaningFillRow, words ...string) {
 	rig.t.Helper()
-	if run.code != 1 || !strings.Contains(run.stderr, "refused: ") {
-		rig.t.Fatalf("%s: %v, want exit 1 and a refusal", what, run)
+	if run.code != 1 || !strings.Contains(run.stderr, "refused: ") || !strings.Contains(run.stdout, "meaning-fill: found "+found.String()+"\n") {
+		rig.t.Fatalf("%s: %v, want exit 1, a refusal and the row found as %v", what, run, found)
 	}
 	for _, word := range words {
 		if !strings.Contains(run.stderr, word) {
@@ -121,6 +126,66 @@ func (rig meaningFillRig) expectChanged(what string, run meaningFillRun, from, t
 	rig.expect(what, to)
 }
 
+// namedEnv is the command's settings with its connections carrying application as their
+// application name, so awaitQueued can watch its own backend and no other session.
+func (rig meaningFillRig) namedEnv(application string) settingValues {
+	rig.t.Helper()
+	named, err := url.Parse(rig.database.Pool.Config().ConnString())
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	query := named.Query()
+	query.Set("application_name", application)
+	named.RawQuery = query.Encode()
+	return envGetter(map[string]string{"DATABASE_URL": named.String()})
+}
+
+// awaitQueued waits until a backend named application queues behind holder's lock, and fails the
+// test if the command it started answers first, since such a command never reached the row.
+func (rig meaningFillRig) awaitQueued(holder pgx.Tx, application string, answered <-chan meaningFillRun) {
+	rig.t.Helper()
+	testwait.Until(rig.t, fmt.Sprintf("a backend named %q to queue behind the row's lock", application), func() ([]uint32, bool) {
+		select {
+		case run := <-answered:
+			rig.t.Fatalf("the command answered while the row was locked, so it never reached the row: %v", run)
+		default:
+		}
+		rows, err := rig.database.Pool.Query(rig.ctx,
+			`select pid from pg_stat_activity where datname = current_database() and application_name = $1`, application)
+		if err != nil {
+			rig.t.Fatal(err)
+		}
+		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			rig.t.Fatal(err)
+		}
+		for _, pid := range pids {
+			queued, err := storetest.QueuedBehind(rig.ctx, holder, pid)
+			if err != nil {
+				rig.t.Fatal(err)
+			}
+			if queued {
+				return pids, true
+			}
+		}
+		return pids, false
+	})
+}
+
+// lock begins a transaction that holds the progress row's lock until the caller ends it.
+func (rig meaningFillRig) lock() pgx.Tx {
+	rig.t.Helper()
+	holder, err := rig.database.Pool.Begin(rig.ctx)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	rig.t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(rig.ctx, `select 1 from meaning_vectors_fill where singleton for update`); err != nil {
+		rig.t.Fatal(err)
+	}
+	return holder
+}
+
 // `meaning-fill` and `meaning-fill status` print the row and one sentence that names the state and
 // the next step, and write nothing. An operation, a flag or an argument it does not take, a
 // missing DATABASE_URL and a missing progress row exit 2; the control for each is the status read
@@ -129,33 +194,40 @@ func TestMeaningFillStatusSaysWhereTheFillStandsAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newMeaningFillRig(t)
 	for _, state := range []struct {
-		name     string
-		row      meaningFillRow
-		sentence string
-		not      string
+		name string
+		row  meaningFillRow
+		says []string
+		not  string
 	}{
-		{"production's row, paused for its backup", awaitingBackup, "resume --backup-ref '<backup identifier and time>'", ""},
+		{"production's row, paused for its backup", awaitingBackup,
+			[]string{"The fill is paused until a backup is recorded", "`envoy-dispatch meaning-fill resume --backup-ref '<backup identifier and time>'`"}, ""},
 		{"a fill paused after its first start", meaningFillRow{Paused: true, RequiresBackup: true,
 			BackupRef: new("snapshot-1 at 2026-12-19T01:00:00Z"), Kind: "issue", ID: "ACME-7"},
-			"The fill is paused; `envoy-dispatch meaning-fill resume` resumes it", "--backup-ref"},
+			[]string{"The fill is paused;", "`envoy-dispatch meaning-fill resume` resumes it"}, "--backup-ref"},
 		{"a running fill", meaningFillRow{RequiresBackup: true, BackupRef: new("snapshot-1"), Kind: "comment_block", ID: "c-1#2"},
-			"The fill is running", ""},
-		{"a fill done", meaningFillRow{Done: true}, "The fill is done, and each partition's first graph build runs", ""},
-		{"a fill done and paused", meaningFillRow{Done: true, Paused: true}, "The fill is done and paused", "--backup-ref"},
+			[]string{"The fill is running", "`envoy-dispatch meaning-fill pause` pauses it"}, ""},
+		{"a fill done", meaningFillRow{Done: true},
+			[]string{"The fill is done, and each partition's first graph build runs", "`envoy-dispatch meaning-fill pause` pauses those builds"}, ""},
+		{"a fill done and paused", meaningFillRow{Done: true, Paused: true},
+			[]string{"The fill is done and paused", "`envoy-dispatch meaning-fill resume` resumes it"}, "--backup-ref"},
 	} {
 		rig.set(state.row)
 		for _, args := range [][]string{nil, {"status"}} {
 			run := rig.run(args...)
 			if run.code != 0 || !strings.Contains(run.stdout, "meaning-fill: "+state.row.String()+"\n") ||
-				!strings.Contains(run.stdout, state.sentence) || (state.not != "" && strings.Contains(run.stdout, state.not)) {
-				t.Errorf("meaning-fill %v on %s: %v, want exit 0, the row %v and a sentence holding %q and not %q",
-					args, state.name, run, state.row, state.sentence, state.not)
+				(state.not != "" && strings.Contains(run.stdout, state.not)) {
+				t.Errorf("meaning-fill %v on %s: %v, want exit 0 and the row %v, and no %q", args, state.name, run, state.row, state.not)
+			}
+			for _, says := range state.says {
+				if !strings.Contains(run.stdout, says) {
+					t.Errorf("meaning-fill %v on %s: stdout %q does not say %q", args, state.name, run.stdout, says)
+				}
 			}
 			rig.expect(fmt.Sprintf("meaning-fill %v on %s", args, state.name), state.row)
 		}
 	}
 
-	running := meaningFillRow{RequiresBackup: true, BackupRef: new("snapshot-1")}
+	running := startedWith("snapshot-1")
 	rig.set(running)
 	for _, args := range [][]string{{"frobnicate"}, {"status", "extra"}, {"pause", "--backup-ref", "snapshot-2"}, {"--backup-ref", "snapshot-2"}} {
 		if run := rig.run(args...); run.code != 2 || !strings.Contains(run.stderr, "usage: envoy-dispatch meaning-fill") {
@@ -178,6 +250,46 @@ func TestMeaningFillStatusSaysWhereTheFillStandsAndWritesNothing(t *testing.T) {
 	}
 }
 
+// `meaning-fill status` migrates nothing: on a database that holds no table it exits 2 naming the
+// progress row, and the database still has no migration table. The control: once the database is
+// migrated, the probe sees the migration table and the same command reads the row.
+func TestMeaningFillMigratesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	databaseURL := storetest.Empty(t)
+	env := envGetter(map[string]string{"DATABASE_URL": databaseURL})
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Pool.Close()
+	migrated := func() bool {
+		t.Helper()
+		var versionTable *string
+		if err := database.Pool.QueryRow(ctx, `select to_regclass('public.schema_migrations')::text`).Scan(&versionTable); err != nil {
+			t.Fatal(err)
+		}
+		return versionTable != nil
+	}
+
+	if run := runMeaningFill(ctx, env, "status"); run.code != 2 || !strings.Contains(run.stderr, "progress row") {
+		t.Errorf("meaning-fill status on an empty database: %v, want exit 2 naming the progress row", run)
+	}
+	if migrated() {
+		t.Fatal("meaning-fill status on an empty database created the migration table")
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !migrated() {
+		t.Fatal("the control: the probe reads no migration table on a migrated database")
+	}
+	if run := runMeaningFill(ctx, env, "status"); run.code != 0 || !strings.Contains(run.stdout, "meaning-fill: done=") {
+		t.Errorf("the control, meaning-fill status on the migrated database: %v, want exit 0 and the row", run)
+	}
+}
+
 // From production's row, `resume --backup-ref` records the reference and unpauses the fill, and
 // prints the row before and after.
 func TestMeaningFillResumeRecordsTheBackupAndUnpauses(t *testing.T) {
@@ -185,44 +297,50 @@ func TestMeaningFillResumeRecordsTheBackupAndUnpauses(t *testing.T) {
 	rig := newMeaningFillRig(t)
 	rig.set(awaitingBackup)
 	const reference = "snapshot-1 at 2026-12-19T01:00:00Z"
-	started := awaitingBackup
-	started.Paused, started.BackupRef = false, new(reference)
 	run := rig.run("resume", "--backup-ref", reference)
-	rig.expectChanged("resume --backup-ref from production's row", run, awaitingBackup, started)
+	rig.expectChanged("resume --backup-ref from production's row", run, awaitingBackup, startedWith(reference))
 	if !strings.Contains(run.stdout, "The fill is running") {
 		t.Errorf("resume --backup-ref from production's row: stdout %q does not say the fill is running", run.stdout)
 	}
 }
 
-// Either form of resume refuses a fill that is not paused and writes nothing. The control: the
-// same command succeeds once the one column that differs, paused, is true.
+// Either form of resume refuses a fill that is not paused, names the state and the next step, and
+// writes nothing. The control, for each row and each form: the same command succeeds on the same
+// row paused, and, for --backup-ref, with no reference recorded, which that form also needs.
 func TestMeaningFillResumeRefusesAFillThatIsNotPaused(t *testing.T) {
 	t.Parallel()
 	rig := newMeaningFillRig(t)
 	for _, running := range []meaningFillRow{
 		{RequiresBackup: false},
 		{RequiresBackup: true, BackupRef: new("first"), Kind: "issue", ID: "ACME-7"},
+		{Done: true},
 	} {
+		says := []string{"already running", "`envoy-dispatch meaning-fill pause` pauses it"}
+		if running.Done {
+			says = []string{"done and not paused", "nothing to resume"}
+		}
 		for _, args := range [][]string{{"resume", "--backup-ref", "second"}, {"resume"}} {
 			rig.set(running)
-			rig.expectRefused(fmt.Sprintf("meaning-fill %v on the running row %v", args, running), rig.run(args...), running, "already running")
+			rig.expectRefused(fmt.Sprintf("meaning-fill %v on the running row %v", args, running), rig.run(args...), running, says...)
+
+			control := running
+			control.Paused = true
+			resumed := control
+			resumed.Paused = false
+			if len(args) > 1 {
+				control.BackupRef = nil
+				resumed.BackupRef = new("second")
+			}
+			rig.set(control)
+			rig.expectChanged(fmt.Sprintf("the control, meaning-fill %v on %v", args, control), rig.run(args...), control, resumed)
 		}
 	}
-	done := meaningFillRow{Done: true}
-	rig.set(done)
-	rig.expectRefused("meaning-fill resume on a fill done and not paused", rig.run("resume"), done, "nothing to resume")
-
-	paused := meaningFillRow{Paused: true}
-	started := meaningFillRow{BackupRef: new("second")}
-	rig.set(paused)
-	rig.expectChanged("the control, resume --backup-ref on the same row paused", rig.run("resume", "--backup-ref", "second"), paused, started)
-	rig.set(paused)
-	rig.expectChanged("the control, resume on the same row paused", rig.run("resume"), paused, meaningFillRow{})
 }
 
 // `resume --backup-ref` never overwrites a recorded reference, not even with the same value: it
 // refuses, names the reference it found and the next step, and the reference is unchanged. The
-// control: the same command succeeds from production's row, which differs only in recording none.
+// control, for each value: the same command succeeds from production's row, which differs only in
+// recording none.
 func TestMeaningFillResumeNeverOverwritesARecordedBackup(t *testing.T) {
 	t.Parallel()
 	rig := newMeaningFillRig(t)
@@ -231,11 +349,46 @@ func TestMeaningFillResumeNeverOverwritesARecordedBackup(t *testing.T) {
 		rig.set(recorded)
 		rig.expectRefused(fmt.Sprintf("resume --backup-ref %q on a row that records \"first\"", value),
 			rig.run("resume", "--backup-ref", value), recorded, `("first")`, "with no --backup-ref")
+		rig.set(awaitingBackup)
+		rig.expectChanged(fmt.Sprintf("the control, resume --backup-ref %q from production's row", value),
+			rig.run("resume", "--backup-ref", value), awaitingBackup, startedWith(value))
 	}
+}
+
+// A resume decides from the row as it stands once it holds the row's lock, not from a read taken
+// before: a `resume --backup-ref` that waits behind another writer which records a backup refuses
+// once that writer commits, and the other writer's reference stands. The control: the same command,
+// waiting the same way behind a writer that changes nothing, succeeds.
+func TestMeaningFillResumeDecidesFromTheRowItLocked(t *testing.T) {
+	t.Parallel()
+	rig := newMeaningFillRig(t)
+	const application = "meaning-fill-waiting"
+	behind := func(change string) meaningFillRun {
+		t.Helper()
+		holder := rig.lock()
+		env := rig.namedEnv(application)
+		answered := make(chan meaningFillRun, 1)
+		go func() { answered <- runMeaningFill(rig.ctx, env, "resume", "--backup-ref", "second") }()
+		rig.awaitQueued(holder, application, answered)
+		if change != "" {
+			if _, err := holder.Exec(rig.ctx, change); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := holder.Commit(rig.ctx); err != nil {
+			t.Fatal(err)
+		}
+		return testwait.Receive(t, "the waiting resume to answer", answered)
+	}
+
 	rig.set(awaitingBackup)
-	started := awaitingBackup
-	started.Paused, started.BackupRef = false, new("second")
-	rig.expectChanged("the control, resume --backup-ref from production's row", rig.run("resume", "--backup-ref", "second"), awaitingBackup, started)
+	rig.expectChanged("the control, resume --backup-ref behind a writer that changes nothing", behind(""), awaitingBackup, startedWith("second"))
+
+	rig.set(awaitingBackup)
+	recorded := awaitingBackup
+	recorded.BackupRef = new("first")
+	rig.expectRefused("resume --backup-ref behind a writer that records a backup",
+		behind(`update meaning_vectors_fill set backup_ref = 'first'`), recorded, `("first")`, "with no --backup-ref")
 }
 
 // `resume` with no `--backup-ref` refuses a row that requires a backup and records none, naming the
@@ -248,8 +401,7 @@ func TestMeaningFillResumeWithNoBackupRefNeedsARecordedBackup(t *testing.T) {
 	rig.expectRefused("resume with no --backup-ref on production's row", rig.run("resume"), awaitingBackup,
 		"requires a backup and carries no reference", "resume --backup-ref")
 
-	started := awaitingBackup
-	started.Paused, started.BackupRef = false, new("snapshot-1")
+	started := startedWith("snapshot-1")
 	rig.expectChanged("the first start", rig.run("resume", "--backup-ref", "snapshot-1"), awaitingBackup, started)
 	paused := started
 	paused.Paused = true
@@ -281,77 +433,35 @@ func TestMeaningFillPausePausesARunningFill(t *testing.T) {
 }
 
 // A blank `--backup-ref`, the empty one among them, is refused before the command reads or writes
-// the row: it answers while another transaction holds the row's lock. The control: under the same
-// lock the same command with a reference has its own backend queue behind it, so a command that
-// reached the row could not have answered, and it succeeds once the lock is let go.
+// the row: it answers while another transaction holds the row's lock, and prints no row, since it
+// read none. The control: under the same lock the same command with a reference has its own
+// backend queue behind it, so a command that reached the row could not have answered, and it
+// succeeds once the lock is let go.
 func TestMeaningFillRefusesABlankBackupRefBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 	rig := newMeaningFillRig(t)
-	ctx := rig.ctx
 	rig.set(awaitingBackup)
-	holder, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, `select 1 from meaning_vectors_fill where singleton for update`); err != nil {
-		t.Fatal(err)
-	}
+	holder := rig.lock()
 	for _, blank := range []string{"", " ", "\t \n"} {
 		var run meaningFillRun
 		testwait.Returns(t, fmt.Sprintf("resume --backup-ref %q to answer while the row is locked", blank), func() {
-			run = runMeaningFill(ctx, rig.env, "resume", "--backup-ref", blank)
+			run = runMeaningFill(rig.ctx, rig.env, "resume", "--backup-ref", blank)
 		})
-		rig.expectRefused(fmt.Sprintf("resume --backup-ref %q", blank), run, awaitingBackup, "--backup-ref", "nothing but spaces")
-		if run.stdout != "" {
-			t.Errorf("resume --backup-ref %q printed %q, want no row, since it read none", blank, run.stdout)
+		if run.code != 1 || run.stdout != "" || !strings.Contains(run.stderr, "refused: --backup-ref") ||
+			!strings.Contains(run.stderr, "nothing but spaces") {
+			t.Errorf("resume --backup-ref %q: %v, want exit 1, no row, and a refusal naming --backup-ref", blank, run)
 		}
+		rig.expect(fmt.Sprintf("resume --backup-ref %q", blank), awaitingBackup)
 	}
 
-	// The control's connections carry an application name of their own, so the wait below watches
-	// the control's backend and no other session.
 	const application = "meaning-fill-control"
-	controlURL, err := url.Parse(rig.database.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := controlURL.Query()
-	query.Set("application_name", application)
-	controlURL.RawQuery = query.Encode()
+	env := rig.namedEnv(application)
 	answered := make(chan meaningFillRun, 1)
-	go func() {
-		answered <- runMeaningFill(ctx, envGetter(map[string]string{"DATABASE_URL": controlURL.String()}), "resume", "--backup-ref", "snapshot-1")
-	}()
-	testwait.Until(t, "the control's backend to queue behind the row's lock", func() ([]uint32, bool) {
-		select {
-		case run := <-answered:
-			t.Fatalf("the control answered while the row was locked, so it never reached the row: %v", run)
-		default:
-		}
-		rows, err := rig.database.Pool.Query(ctx,
-			`select pid from pg_stat_activity where datname = current_database() and application_name = $1`, application)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, pid := range pids {
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if queued {
-				return pids, true
-			}
-		}
-		return pids, false
-	})
-	if err := holder.Rollback(ctx); err != nil {
+	go func() { answered <- runMeaningFill(rig.ctx, env, "resume", "--backup-ref", "snapshot-1") }()
+	rig.awaitQueued(holder, application, answered)
+	if err := holder.Rollback(rig.ctx); err != nil {
 		t.Fatal(err)
 	}
-	started := awaitingBackup
-	started.Paused, started.BackupRef = false, new("snapshot-1")
-	rig.expectChanged("the control, resume --backup-ref once the lock is let go", testwait.Receive(t, "the control to answer", answered), awaitingBackup, started)
+	rig.expectChanged("the control, resume --backup-ref once the lock is let go",
+		testwait.Receive(t, "the control to answer", answered), awaitingBackup, startedWith("snapshot-1"))
 }
