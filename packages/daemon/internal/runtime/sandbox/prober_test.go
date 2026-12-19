@@ -12,9 +12,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -277,16 +280,62 @@ type bubbleProbeRig struct{ *probeRig }
 const bubbleWait = time.Minute
 
 // newBubbleProbeRig is newProbeRig(t, nil, withTestBootTimeout()) for a test that builds it inside a
-// synctest.Test bubble: it starts the runtime with startWatchedInBubble, since newRig's wait
-// (startWatched) reads t.Deadline, and a boot timeout of its own, since withWaitsToTheDeadline reads
-// it too.
+// synctest.Test bubble. It copies newRig's assembly of the rig and newProbeRig's stand-ins, and calls
+// neither: newRig waits for its runtime's informers with testwait (awaitWatches), which reads
+// t.Deadline, and the bubble's t panics there, so the copy waits with startWatchedInBubble. A change
+// to what newRig or newProbeRig build belongs here too.
 func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	t.Helper()
-	g, opts := assembleRig(t, nil, withoutAutoStart(), withTestBootTimeout())
-	b := bubbleProbeRig{&probeRig{rig: g, finishedUID: map[types.UID]bool{}}}
-	b.startWatchedInBubble(func() error { return g.startRuntime(opts) })
+	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewClientset()}
+	start := rigNow
+	g.now.Store(&start)
+	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
+	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
+		client.PrependReactor("*", "*", g.record)
+	}
+	opts := testOptions()
+	opts.Conns = g.conns
+	opts.Now = func() time.Time { return *g.now.Load() }
+	withTestBootTimeout()(g, &opts)
+	g.ctx, g.stop = context.WithCancel(context.Background())
+	t.Cleanup(g.stop)
+	g.store, _ = opts.Store.(*fakeStore)
+	g.opts = opts
+	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: g.dyn, kube: g.kube}}
+	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
+	p := &probeRig{rig: g, finishedUID: map[types.UID]bool{}}
+	b := bubbleProbeRig{p}
+	b.startWatchedInBubble(func() error {
+		r, err := configure(opts)
+		if err != nil {
+			return err
+		}
+		g.r = r
+		return r.start(g.ctx, g.clients)
+	})
 	go g.control()
-	b.standIn()
+
+	p.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if action.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.logErr != nil {
+			return true, nil, p.logErr
+		}
+		return true, &k8sruntime.Unknown{Raw: []byte(p.log)}, nil
+	})
+	p.dyn.PrependReactor("create", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		p.creates.Add(1)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.createErr != nil {
+			return true, nil, p.createErr
+		}
+		return false, nil, nil
+	})
+	go p.containerAndCollector()
 	return b
 }
 

@@ -1074,27 +1074,14 @@ func (h *heldEvents) Stop() {
 	})
 }
 
-// newRig builds a runtime over its fakes (assembleRig), starts it (startRuntime), waits until its
-// informers have opened their watches (startWatched), and starts the controller stand-in unless
-// withoutController turned it off.
+// newRig builds a runtime over its fakes. It clears testOptions' boot timeout, applies the caller's
+// options, and only where none set a finite BootTimeout gives the runtime's waits the test binary's
+// deadline (withWaitsToTheDeadline). Its context parent is testwait.Context (30 s before that
+// deadline) unless withTestBootTimeout or withMeasuredBootTimeout cleared deadlineWaits, in which
+// case it is context.Background with no earlier deadline, so a finite-timeout row can assert its own
+// bound even under a short -timeout. A finite BootTimeout set through withOptions keeps
+// testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
-	t.Helper()
-	g, opts := assembleRig(t, objects, options...)
-	g.startWatched(func() error { return g.startRuntime(opts) })
-	if !g.noController {
-		go g.control()
-	}
-	return g
-}
-
-// assembleRig is newRig's rig and options before its runtime starts. It clears testOptions' boot
-// timeout, applies the caller's options, and only where none set a finite BootTimeout gives the
-// runtime's waits the test binary's deadline (withWaitsToTheDeadline). Its context parent is
-// testwait.Context (30 s before that deadline) unless withTestBootTimeout or
-// withMeasuredBootTimeout cleared deadlineWaits, in which case it is context.Background with no
-// earlier deadline, so a finite-timeout row can assert its own bound even under a short -timeout. A
-// finite BootTimeout set through withOptions keeps testwait.Context.
-func assembleRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) (*rig, Options) {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured
 	var kubeObjects []k8sruntime.Object
@@ -1153,32 +1140,31 @@ func assembleRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption
 	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
-	return g, opts
-}
-
-// startRuntime builds the rig's runtime from opts, with newProber where asProber set prober, and
-// starts its informers on the rig's clients.
-func (g *rig) startRuntime(opts Options) error {
+	opened := g.openedWatches()
 	if g.prober {
-		p, err := newProber(g.ctx, g.clients, opts)
+		p, err := newProber(ctx, g.clients, opts)
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
 		g.p, g.r = p, p.r
-		return nil
+	} else {
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.cacheDial != nil {
+			r.cacheDial = g.cacheDial
+		}
+		if err := r.start(ctx, g.clients); err != nil {
+			t.Fatal(err)
+		}
+		g.r = r
 	}
-	r, err := configure(opts)
-	if err != nil {
-		return err
+	g.awaitWatches(opened)
+	if !g.noController {
+		go g.control()
 	}
-	if g.cacheDial != nil {
-		r.cacheDial = g.cacheDial
-	}
-	if err := r.start(g.ctx, g.clients); err != nil {
-		return err
-	}
-	g.r = r
-	return nil
+	return g
 }
 
 // informerResources are the resources every runtime's informers watch (startInformers).
