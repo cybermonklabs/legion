@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -23,9 +22,12 @@ import (
 
 func supersedeTestDatabase(t *testing.T) *pgx.Conn {
 	t.Helper()
-	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if server == "" {
-		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must name the isolated test server")
+	server, set, err := testdb.Server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set {
+		testdb.SkipOutsideCI(t, "%s must name the isolated test server", testdb.ServerVariable())
 	}
 	database := testdb.DatabaseOn(t, server, "", "supersede_case")
 	config, err := pgxpool.ParseConfig(database)

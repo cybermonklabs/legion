@@ -22,7 +22,10 @@
  *  process must read the environment the first one found. Playwright's UI mode is that process:
  *  a re-run tears the stacks down and starts them again without leaving the runner
  *  (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:6896-6915),
- *  and a manifest left behind would name the stopped stacks' ports and databases. */
+ *  and a manifest left behind would name the stopped stacks' ports and databases. It removes the
+ *  directory of the run's Chromium library too (e2e/chromium-network.ts), which a second setup
+ *  makes and builds again. */
+import { removeChromiumNetlinkLibrary } from "./chromium-network";
 import { stopStacks } from "./harness-pool";
 import { stacksVariable } from "./harness-ports";
 import { runPassed } from "./run-outcome";
@@ -33,5 +36,6 @@ export default async function globalTeardown(): Promise<void> {
   } finally {
     // A fixture's post-suite verdict can fail after all stacks have stopped.
     delete process.env[stacksVariable];
+    removeChromiumNetlinkLibrary();
   }
 }

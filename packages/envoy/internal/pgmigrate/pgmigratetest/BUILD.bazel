@@ -42,6 +42,9 @@ go_test(
         "supersede_witness_test.go",
     ],
     embed = [":pgmigratetest"],
+    # Its supersede witness and real-pair tests use the Postgres server its services start
+    # (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/fixtureenv",

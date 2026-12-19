@@ -29,6 +29,11 @@ type Store struct {
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.
 	IssueSessionsFillRows int
+	// SearchItemsWorkerIdle is the idle_in_transaction_session_timeout each worker batch sets for
+	// its own transaction (TryDrainSearchItemsQueue). Zero, as Open leaves it and as production
+	// runs, is SearchItemsWorkerIdleTimeout (30 s). A test sets a shorter one, on the store of the
+	// process whose batch it freezes, so Postgres ends that batch's session sooner.
+	SearchItemsWorkerIdle time.Duration
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate

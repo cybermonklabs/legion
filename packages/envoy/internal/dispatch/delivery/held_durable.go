@@ -50,9 +50,10 @@ const standbyLogEvery = 30 * time.Second
 // standby can take it. A holder that dies is to be replaced within intakeHoldTTL plus one
 // durableBindInterval of its death. No code holds that bound:
 // TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase asserts it at the worst phase
-// (worstPhasePoll). The bound holds only while Postgres answers the take-over's statements. The
-// holder checks that the durable still delivers to it on the same interval it renews
-// (heldDurable.check).
+// (worstPhasePoll), on the standby's hold clock (holdClock), which counts the waits the take-over
+// makes on that clock and not the time Postgres and NATS take to answer its statements. The bound
+// holds only while they answer promptly. The holder checks that the durable still delivers to it on
+// the same interval it renews (heldDurable.check).
 const (
 	intakeHoldTTL    = 15 * time.Second
 	intakeHoldRenew  = 5 * time.Second
@@ -290,7 +291,8 @@ type heldDurable struct {
 	// its loss deadline (duty.HoldOptions.Clock, duty.Hold.Deadline), every reading of whether it
 	// still holds the hold (holds, intakeDelivery.holdCovers, retryHeld), the budget its handlers are
 	// given when the hold is lost or the durable is found elsewhere (stopDeliveringWithin), the
-	// take-over's bound and its waits between tries (finishTakeOver, keepDurable, retryHeld), and the
+	// take-over's bound, the step it runs before it changes the durable and its waits between tries
+	// (finishTakeOver, runBeforeTakeOver, keepDurable, retryHeld), and the
 	// flushes that confirm its hand-backs, the waits between them and their bounds
 	// (finalizeHandBacks, watchLoss, lostWith, flushHandBacks). clock.Real, which newHeldDurable gives
 	// it, and a test's clocktest.Fake, set before Run. Whether another process may take the hold is
@@ -534,10 +536,11 @@ const heldElsewhere = "dispatch delivery: NATS consumer held by another process;
 // otherwise. duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's
 // token is read first (duty.HoldToken), in the read that says how long the hold has left. The read
 // and the take are bounded together by intakeHoldRenew on the hold's clock (holdClock), the clock
-// the try runs on.
+// the try runs on, or by a test process's deadline in its place (intakeTuning.takeDeadline). A read
+// that fails is logged at ERROR and tried again at the next poll.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	holdName := intakeHoldName(d.name)
-	bounded, cancel := d.holdClock.WithTimeout(ctx, intakeHoldRenew)
+	bounded, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, intakeHoldRenew)
 	defer cancel()
 	token, left, err := duty.HoldToken(bounded, d.leases, holdName)
 	switch {

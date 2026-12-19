@@ -207,9 +207,12 @@ func TestFixtureBrowserPreparationRefusesUnsafeNativeHostsBeforeEffects(t *testi
 	}
 	// A reachable local primary must not hide a remote fallback. The real disposable database
 	// remains empty, not merely free of the driver marker.
-	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if server == "" {
-		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must name the isolated server for the database-effects control")
+	server, set, err := testdb.Server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set {
+		testdb.SkipOutsideCI(t, "%s must name the isolated server for the database-effects control", testdb.ServerVariable())
 	}
 	database := testdb.DatabaseOn(t, server, "", "supersede_fence")
 	config, err := pgx.ParseConfig(database)

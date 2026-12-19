@@ -93,6 +93,12 @@ declare module "@oh-my-pi/pi-coding-agent/extensibility/settings" {
   export const cfgSkills: { get(settings: Settings): Record<string, unknown> };
 }
 
+/** Upstream Oh My Pi's text measure (`packages/tui/src/text/width.ts` at v19.8.2); our fork has no
+ * such module, so pi-envoy imports it only dynamically. */
+declare module "@oh-my-pi/pi-tui/text/width" {
+  export function visibleWidth(text: string): number;
+}
+
 /** The host's error classifiers (`packages/ai/src/error/` of cybermonklabs/oh-my-pi, the `./error`
  * subpath of its package). */
 declare module "@oh-my-pi/pi-ai/error" {

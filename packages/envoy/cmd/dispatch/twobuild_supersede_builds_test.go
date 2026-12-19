@@ -34,20 +34,23 @@ import (
 // lands onto. That is a pull request's base branch head, a stacked branch's parent before it is
 // retargeted, and main once it is retargeted or merges main forward. Where it is unset, the base is
 // the previous build that a release dispatch names (previousCommitVariable), as at a release tag
-// the change base is the tag itself, else the change base CI's test legs pass to the two-build
-// targets (changeBaseVariable, which .github/scripts/edited-migrations-base.sh writes), as the
-// store's apply-order test reads it. No build of this tree stands in for it: with none of the
+// the change base is the tag itself, else the change base CI's test legs pass to
+// dispatch_twobuild_supersede_test (changeBaseVariable, which
+// .github/scripts/edited-migrations-base.sh writes), as the store's apply-order test reads it. No
+// build of this tree stands in for it: with none of the
 // three set, the row skips outside CI and fails in CI (testdb.SkipOutsideCI), as the apply-order
 // test does; set but empty, or naming no commit that is a base of this tree, it fails. An explicit
 // supersede run's fixture names its own base, which the variable, where set, must name too.
 const migrationBaseVariable = "DISPATCH_MIGRATION_BASE"
 
 // previousCommitVariable is the commit or tag a release dispatch of ci.yaml names as the previous
-// build (two-builds-previous), which dispatch_twobuild_previous_test inherits.
+// build (two-builds-previous). No Bazel target hands it to this row: dispatch_twobuild_supersede_test
+// holds the pinned previous release and inherits LEGION_BASE_SHA, not this, and every other twobuild
+// scenario skips the row. A run outside Bazel may set it.
 const previousCommitVariable = "TWO_BUILDS_PREVIOUS"
 
 // changeBaseVariable is the commit the change lands onto, which each test leg of CI exports
-// (.github/scripts/with-legion-base.sh) and the two-build targets inherit.
+// (.github/scripts/with-legion-base.sh) and dispatch_twobuild_supersede_test inherits.
 const changeBaseVariable = "LEGION_BASE_SHA"
 
 // supersedeRelease is one build the row boots: what a log line and a failure call it, its
