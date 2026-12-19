@@ -4763,8 +4763,8 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 		// The member's step starts again with the tree, whatever the promotion starts of it: a
 		// phase worker's start above is handed to the workflow core, whose entry opens its run at
-		// the fact's settle (StartPromotedWorker), so no run of that task is begun here
-		// (INFRA-3570 S2); accepting's (whose agent is the owner of the member's acceptance, its own
+		// the fact's settle (StartPromotedWorker), so no run of that task is begun here;
+		// accepting's (whose agent is the owner of the member's acceptance, its own
 		// architect, record.OwnerClaim, which the catch-up at that architect's launch tells the
 		// acceptance), held's (whose hold starts none) and a role workflow.StartFor finds already
 		// started begin it here. The store's run mark decides (workflow's StartStepRecord): a run

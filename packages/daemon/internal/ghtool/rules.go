@@ -275,8 +275,8 @@ func canonicalRefusal(words, command []string, usage string) string {
 // for a review, head, the head the agent's recorded round read (Agent.Head), and "" for a comment,
 // whose footer names none; and the answer key, <question>.<seq>, by which a restart finds it
 // (Lookup). The daemon reads neither the session nor the head from a footer: it records whose
-// review it is, and at which head, where the review is submitted (INFRA-3570). json.Marshal escapes
-// `>`, so nothing in it ends the comment early.
+// review it is, and at which head, where the review is submitted. json.Marshal escapes `>`, so
+// nothing in it ends the comment early.
 func footer(agent Agent, question string, seq int, head string) string {
 	encoded, err := json.Marshal(struct {
 		Session string `json:"session"`
