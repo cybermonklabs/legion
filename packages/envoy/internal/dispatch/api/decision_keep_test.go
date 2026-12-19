@@ -164,6 +164,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("the decision_keeps row of d1 = %+v, want the projection of the two appends: sum %s, alice, at %s, at the version %d that last changed d1's text",
 			kept, before.TextSHA256, keptBy[0].At, changed)
 	}
+	probeAwaitOutboxRecord(t, database, events[0])
 	for what, xmin := range map[string]string{
 		"the kept_by tuple": transactionOf("graph_tuples", keptBy[0].Seq), "the kept_text_sum value": transactionOf("graph_tuples", keptSum[0].Seq),
 		"the decision.kept event": transactionOf("events", events[0]),
