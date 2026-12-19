@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v52`, replacing
+    `leak-check-v51`. `legion gh`'s read rule is proven against the new tag.
+    The check's gh guard now finds the repository that `-R` or `--repo` names in a
+    `gh run rerun` or `gh run cancel` write when a flag stands before it, such as
+    `gh run rerun <run id> --failed -R <owner>/<repo>`. Before, the flag took `-R` as its value;
+    in a pod whose token cannot read the check's held fuzz target list, outside a checkout that
+    names a GitHub repository, the check refused such a write as one whose destination is not known.
+    It also drops the `=` of `-R=<owner>/<repo>` written before a command's subcommand, as gh does,
+    so `gh pr -R=<owner>/<repo> edit` and the like are no longer refused for that reason.
+    Without the list, the check still refuses a write to one of the four public OSS Verify
+    repositories and a write whose destination it cannot name.
+    The `gh` read classification, visibility and fork-parent lookups, `--help` output and install
+    command forms are unchanged.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v52`'s
+    manifest digest, `1aa601a6bd4974bd67169eda7fa9c250f058875a1f49db839ef32dcba3c5c7cf`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-19T13:58:32Z
+custom:
+    Issue: INFRA-9238
