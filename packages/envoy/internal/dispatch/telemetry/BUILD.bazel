@@ -34,6 +34,7 @@ CONTAINERS = [
     "TestGithubUseViewsGiveTheHandCount",
     "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
     "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
+    "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
     "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
     "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     "TestOneRecord",
