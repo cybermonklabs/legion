@@ -848,13 +848,11 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	}
 	input := v2Body[editAskV2Input](r)
 	written := s.newWrittenAskV2(r)
-	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
-	switch {
-	case input.AskedOf != nil && reword:
-		// Two writes of two transactions under one key could leave the first standing where the
-		// second is refused, so a request makes one of them.
-		writeError(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+	if err := askEditShapeRefusal(input); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
+	}
+	switch {
 	case input.AskedOf != nil:
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
@@ -869,6 +867,17 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	written.write(w, r, http.StatusOK)
+}
+
+// askEditShapeRefusal is editAskV2's refusal of a body that both rewords the ask and hands it on
+// (asked_of): two writes of two transactions under one key could leave the first standing where
+// the second is refused, so a request makes one of them.
+func askEditShapeRefusal(input editAskV2Input) error {
+	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
+	if input.AskedOf != nil && reword {
+		return errorf(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+	}
+	return nil
 }
 
 // putAskStateV2 answers PUT /api/v2/asks/{id}/state: each state's arm runs its /api/v1 route's
@@ -913,13 +922,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			sent, current := body, body
-			if sent.Text != nil {
-				lined := pmdoc.LineFeeds(*sent.Text)
-				sent.Text = &lined
-			}
-			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
-			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
+			if answerChangesNothing(ask, body, actor) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -932,16 +935,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
-			// The reasons compared with line feeds alone: the sent one as recordResolution stores
-			// it, trimmed, and the stored one as every reader of it reads it, so a reason an
-			// earlier write stored with its carriage returns is still the reason sent again.
-			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
-				written.writeUnchanged(w, r, http.StatusOK, id)
-				return
-			}
+		if resolveChangesNothing(ask, body, actor) {
+			written.writeUnchanged(w, r, http.StatusOK, id)
+			return
 		}
 		if _, ok := s.recordResolution(w, r, actor, body.State, body.Reason, written.readBack); !ok {
 			return
@@ -953,17 +949,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
-			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
-			// write stored with its carriage returns is still the note sent again.
-			note := ""
-			if body.Reason != nil {
-				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
-			}
-			stored := pmdoc.LineFeeds(resolution.Reason)
-			sent, current := body, body
-			sent.Reason, current.Reason = &note, &stored
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
+			if declineChangesNothing(ask, body, actor) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -976,6 +962,53 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written.write(w, r, http.StatusOK)
+}
+
+// answerChangesNothing is putAskStateV2's no-op of an answer body by actor to ask, which holds an
+// answer: the answer it holds, given by actor (putChangesNothing), the sent text read with line
+// feeds alone as recordAnswer stores it.
+func answerChangesNothing(ask model.Ask, body answerAskStateInput, actor model.Actor) bool {
+	sent, current := body, body
+	if sent.Text != nil {
+		lined := pmdoc.LineFeeds(*sent.Text)
+		sent.Text = &lined
+	}
+	current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
+	return putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID)
+}
+
+// resolveChangesNothing is putAskStateV2's no-op of a resolve or a retraction body by actor: ask
+// resolved with the body's state and its reason, by actor (putChangesNothing). The reasons are
+// compared with line feeds alone: the sent one as recordResolution stores it, trimmed, and the
+// stored one as every reader of it reads it, so a reason an earlier write stored with its carriage
+// returns is still the reason sent again.
+func resolveChangesNothing(ask model.Ask, body resolveAskStateInput, actor model.Actor) bool {
+	resolution := ask.Resolution
+	if ask.State != "resolved" || resolution == nil || resolution.Kind != body.State {
+		return false
+	}
+	sent, current := body, body
+	sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
+	return putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor))
+}
+
+// declineChangesNothing is putAskStateV2's no-op of a decline body by actor: ask declined with the
+// body's note, by actor (putChangesNothing). The notes are compared with line feeds alone: the
+// sent one as recordDecline stores it, trimmed, and the stored one as every reader of it reads it,
+// so a note an earlier write stored with its carriage returns is still the note sent again.
+func declineChangesNothing(ask model.Ask, body declineAskStateInput, actor model.Actor) bool {
+	resolution := ask.Resolution
+	if ask.State != "resolved" || resolution == nil || resolution.Kind != model.AskResolutionDeclined {
+		return false
+	}
+	note := ""
+	if body.Reason != nil {
+		note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
+	}
+	stored := pmdoc.LineFeeds(resolution.Reason)
+	sent, current := body, body
+	sent.Reason, current.Reason = &note, &stored
+	return putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor))
 }
 
 // actorIdentity is the writer an actor names, as putChangesNothing compares a setter with a

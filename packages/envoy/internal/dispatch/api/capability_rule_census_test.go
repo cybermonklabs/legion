@@ -492,7 +492,7 @@ var capabilityCensusLiteralStops = []struct{ in, code, reason string }{
 // at, which the route's judge must name.
 var capabilityCensusRouteStops = map[string]map[string]routeStop{
 	"PATCH /api/v2/issues/{key}":           censusIssuePatchStops,
-	"PATCH /api/v2/asks/{id}":              censusRunOnlyWrites,
+	"PATCH /api/v2/asks/{id}":              withStops(censusRunOnlyWrites, censusAskRewordStops),
 	"PATCH /api/v2/comments/{id}":          censusRunOnlyWrites,
 	"DELETE /api/v2/comments/{id}":         censusRunOnlyWrites,
 	"PATCH /api/v2/messages/{id}":          withStops(censusRunOnlyWrites, censusMessageCorrectionStops),
@@ -500,8 +500,8 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 	"POST /api/v2/issues/{key}/comments":   withStops(censusCommentNodeWrites, censusAnchorWrites),
 	"POST /api/v2/issues":                  censusIssueCreateStops,
 	"POST /api/v2/artifacts/{id}/comments": withStops(censusCommentNodeWrites, censusAnchorWrites),
-	"POST /api/v2/issues/{key}/asks":       censusAnchorWrites,
-	"POST /api/v2/artifacts/{id}/asks":     censusAnchorWrites,
+	"POST /api/v2/issues/{key}/asks":       withStops(censusAnchorWrites, censusAskCreateStops),
+	"POST /api/v2/artifacts/{id}/asks":     withStops(censusAnchorWrites, censusAskCreateStops),
 	"PUT /api/v2/asks/{id}/state": {
 		"graphstore.QueueCaused":          {reason: censusAskTransitionReason},
 		"asks.Settled.Queue":              {reason: censusAskTransitionReason},
@@ -509,6 +509,18 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 		"docs.WriteAskResolutionAt":       {reason: censusAskTransitionReason},
 		"docs.Service.KeepAskBlockInStep": {reason: censusStoredDocumentReason},
 		"docs.Service.SettleCopiesOf":     {reason: censusStoredDocumentReason},
+		"docs.Ledger.Commit":              {reason: censusAskTransitionCommitReason},
+		"docs.Ledger.CommitReading":       {reason: censusAskTransitionCommitReason},
+		"specform.ExtractDocument": {reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
+			"its refusals are over stored version text the parser refuses, stored state no write of this server produces"},
+	},
+	"PUT /api/v2/asks/{id}/followers/{session_id}": {
+		"asks.Follow":            {reason: censusAskFollowReason},
+		"graphstore.QueueCaused": {reason: censusAskFollowReason},
+	},
+	"DELETE /api/v2/asks/{id}/followers/{session_id}": {
+		"asks.Follow":            {reason: "only a follow reaches it (writeAskFollower's follow branch); an unfollow never does"},
+		"graphstore.QueueCaused": {reason: "the retraction an unfollow states on the ask's node, over nodes the server builds from the path's ask and session"},
 	},
 	"POST /api/v2/issues/{key}/results": {
 		"api.server.refuseUnknownCommit":         censusAfterProvedByCI,
@@ -709,6 +721,33 @@ const (
 const (
 	censusAskTransitionReason  = "a graph write of the ask transition (QueueCaused over the held facts, the asks' node writes), over a node and words the server builds"
 	censusStoredDocumentReason = "an ask transition's write to the live document, whose 4xx answers a step can meet are only 409 DOCUMENT_UNLOADABLE and 409 DOC_NEWER_CONTENT over a stored document, which no write of this server produces"
+)
+
+// censusAskCreateStops are the entries of an ask create that no input of a step and no row a write
+// of this server stores can make refuse: the ask's node and the asker's follow, which the server
+// builds, and the ledger's commit, which writes a document only for an anchored ask.
+var censusAskCreateStops = map[string]routeStop{
+	"graphstore.QueueNodes":     {reason: censusAskCreateNodesReason},
+	"graphstore.QueueCaused":    {reason: censusAskCreateNodesReason},
+	"asks.PlannedFollow.Queue":  {reason: "the asker's follow of the ask it opened, over the writer the server resolves and the ask's node it builds"},
+	"docs.Ledger.Commit":        {reason: censusAskCreateCommitReason},
+	"docs.Ledger.CommitReading": {reason: censusAskCreateCommitReason},
+}
+
+// censusAskRewordStops are the ledger's commits of PATCH /api/v2/asks/{id}, which write a document
+// only for a block ask's reword.
+var censusAskRewordStops = map[string]routeStop{
+	"docs.Ledger.Commit":        {reason: censusAskRewordCommitReason},
+	"docs.Ledger.CommitReading": {reason: censusAskRewordCommitReason},
+}
+
+const (
+	censusAskCreateNodesReason      = "the ask's node and the asker's follow, which the server builds from the ask it draws, the owner the path names and the writer it resolves; the ask's body sets no value of either"
+	censusAskCreateCommitReason     = "the ledger commits a document only for an anchored ask, its snapshot, which the write reaches only past docs.Service.MarkQuote or docs.Service.VerifyMark, each named at-call on the anchor that reaches it; an unanchored ask commits none"
+	censusAskRewordCommitReason     = "the ledger commits a document only for a block ask's reword, its block's text, which the write reaches only past docs.Service.SetAskBlockText, named at-call on a block ask; any other reword and a hand-on commit none"
+	censusAskTransitionCommitReason = "the ledger commits the documents a transition writes: a block ask's block and its copies (docs.Service.KeepAskBlockInStep, docs.Service.SettleCopiesOf, stops of this route over a stored document) " +
+		"and an approval's reviews, whose refusals are those over a stored document no write of this server produces"
+	censusAskFollowReason = "the follower's node and the followed_by the follow states on the ask's node, which the server builds from the path's ask and session; the route's body sets no value of either"
 )
 
 // censusAfterProvedByCI is a rule of the results route its handler runs only after
