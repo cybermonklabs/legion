@@ -76,6 +76,33 @@ func movePastThePause(t *testing.T, fake *clocktest.Fake, attempt int) {
 	fake.Advance(retryPause(attempt))
 }
 
+// movePastThePauseOrFail is movePastThePause for a test that runs the runner itself, its result
+// on result, where the attempt could end in an error the runner does not retry: a deadlock
+// (40P01) among them, which the runner returns at once, arming no pause, so movePastThePause
+// would wait for that pause until the test binary's deadline. This waits for whichever comes
+// first. Where the pause is armed, it moves fake past it, as movePastThePause does; where the
+// runner returned first, it fails t at once with what the runner returned.
+func movePastThePauseOrFail(t *testing.T, fake *clocktest.Fake, attempt int, result <-chan error) {
+	t.Helper()
+	at := fake.Now().Add(retryPause(attempt))
+	var returned error
+	ended := false
+	testwait.Until(t, fmt.Sprintf("the runner's pause after its attempt %d timed out, armed for %s, or the runner's return", attempt, at.Format(time.RFC3339Nano)), func() (string, bool) {
+		select {
+		case returned = <-result:
+			ended = true
+			return "the runner returned", true
+		default:
+		}
+		armed := fake.Armed()
+		return fmt.Sprintf("armed %v", armed), slices.ContainsFunc(armed, at.Equal)
+	})
+	if ended {
+		t.Fatalf("the runner returned before it armed its pause after attempt %d, so that attempt ended in an error the runner does not retry rather than at a lock timeout: %v", attempt, returned)
+	}
+	fake.Advance(retryPause(attempt))
+}
+
 // movePastEveryPause moves fake past the runner's pause after each attempt but the last
 // (movePastThePause), so the runner makes every attempt threeAttempts allows on the store, whose
 // clock is fake: threeAttemptCount.

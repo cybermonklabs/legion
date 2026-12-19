@@ -19,8 +19,10 @@ const (
 
 // rankOrderFiles and rankOrderCarryFiles are the forward migration files of the two, as the
 // embedded set names them. rankRevisionSettingFiles are the files of a later migration of this
-// tree that puts a trigger on project_rank_orders: the release before does not hold it either, and
-// it cannot run before the table exists, so the Migrate a test calls applies it after the two.
+// tree that puts a trigger on project_rank_orders, and rankOrderRowSecurityFiles the one that gives
+// that table row security: the release before holds neither, and neither can
+// run before the table exists, so the Migrate a test calls applies them after the two, as the next
+// release's boot applies every version it lacks in version order (store/README.md).
 var (
 	rankOrderFiles           = []string{"migrations/20261201141645_project_rank_order.up.sql"}
 	rankOrderCarryFiles      = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
@@ -28,6 +30,7 @@ var (
 		"migrations/20261212070554_delivery_rank_setting_trigger.up.sql",
 		"migrations/20261212070554_delivery_rank_setting_trigger.down.sql",
 	}
+	rankOrderRowSecurityFiles = []string{"migrations/20261216193745_row_security_project_rank_orders.up.sql"}
 )
 
 // rankOrderFirstText is the first text of 20261201141645, which added projects.rank_order, byte for
@@ -49,7 +52,8 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 
 // openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
 // does not hold this tree's two migrations of the setting left it. It applies every embedded
-// migration but the carry's and the delivery-rank setting trigger's (rankRevisionSettingFiles)
+// migration but the carry's, the delivery-rank setting trigger's (rankRevisionSettingFiles) and the
+// table's row security (rankOrderRowSecurityFiles)
 // and, of rankOrderVersion, either none (first false), as production holds it, having never run
 // that version though it ran versions after it, or the first text (first true,
 // rankOrderFirstText), as a database that ran the column holds it. A test writes the rows that
@@ -61,14 +65,15 @@ func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
 	set := migrationsThrough(t, latestVersion)
 	both := slices.Concat(rankOrderFiles, rankOrderCarryFiles)
-	for _, name := range slices.Concat(both, rankRevisionSettingFiles) {
+	later := slices.Concat(rankRevisionSettingFiles, rankOrderRowSecurityFiles)
+	for _, name := range slices.Concat(both, later) {
 		if set[name] == nil {
 			t.Fatalf("the embedded set holds no %s", name)
 		}
 	}
-	leftOut := slices.Concat(rankOrderCarryFiles, rankRevisionSettingFiles)
+	leftOut := slices.Concat(rankOrderCarryFiles, later)
 	if !first {
-		leftOut = slices.Concat(both, rankRevisionSettingFiles)
+		leftOut = slices.Concat(both, later)
 	}
 	for _, name := range leftOut {
 		delete(set, name)

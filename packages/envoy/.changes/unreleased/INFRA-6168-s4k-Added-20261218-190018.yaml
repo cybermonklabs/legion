@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Every document and every row a document owns now stores the document's key, so a later release
+  can decide what a request reads from the row itself. A document's key is its new
+  `subject_project`, its project for an issue's or a project's document and its session's project
+  for a conversation file, or, for a conversation file of a session of no project, an owner and
+  parties; `project_key` keeps building the document's address, so no conversation file moves or
+  joins a project's list. Each of the 28 tables a document owns gains `project_key`, `owner` and
+  `parties`, and block references also store their target's project. A `before insert` trigger on
+  each table keys every new row, this release's and the one before's alike; the key fill keys the
+  rows stored before the migration, documents first. The keys follow later writes: a session
+  placed in a project or tied to a person after its files were written, with the suggestions whose
+  source is on those files; a citation of a document, an issue or a component written before it;
+  and a document renamed, removed or written again under a removed one's id. A citation written
+  beside its target's write waits for it, or it for the citation, on a lock of the target's name,
+  so neither commits a stale target. A one-time pass of the fill mends the suggestions that went
+  stale before these re-reads existed. No policy reads a key yet, so no answer changes and no
+  reader loses a row. `envoy-dispatch key-census` reads the new tables too.
+time: 2026-12-18T19:00:18Z
+custom:
+  Issue: INFRA-6168

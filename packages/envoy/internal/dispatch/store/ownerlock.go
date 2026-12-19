@@ -186,22 +186,45 @@ const (
 	ownerRowsArtifacts = `select id::text from artifacts where id = any($1::uuid[]) order by id`
 	ownerRowsIssues    = `select key from issues where key = any($1::text[]) order by key collate "C"`
 	ownerRowsProjects  = `select key from projects where key = any($1::text[]) order by key collate "C"`
+	// ownerRowsArtifactsTry is ownerRowsArtifacts with each conversation file's session key lock
+	// tried shared (dispatch_try_share_session_key) in the row's filter, so a file whose session a
+	// placement or tie holds is left out with its row, as a row another transaction holds is. The
+	// filter runs before `skip locked`, so a file whose try succeeds and whose row another
+	// transaction holds is skipped with the session lock still held until this transaction ends: a
+	// placement of that session waits on the pass, which waits on nothing of the placement's, so no
+	// cycle forms.
+	ownerRowsArtifactsTry = `select id::text from artifacts where id = any($1::uuid[]) and public.dispatch_try_share_session_key(project_key, session_id) order by id`
 )
 
-// ownerLockLevel is a level a read phase takes its owners' locks at, with both locks the level
-// decides in one value, so that the advisory lock and the row lock of one level cannot drift
-// apart: statement, the owner lock statement above that takes the owners' advisory locks at it,
-// and rowLocks, by kind, the statements that take the owners' rows at it beside an earlier build
-// (lockOwnerRows), each with the clause that build takes the row with for the same work. At a
-// level that skips, an owner whose lock or row another transaction holds is left out of what the
-// lock answers rather than waited for. named is what the level's failures say after the owners
+// ownerRowsArtifactsSessionKeys takes, for each conversation file among the artifact owners named
+// by $1, its session's key lock shared (dispatch_share_session_key), in the order the row lock
+// takes the rows, before lockOwnerRows takes those rows at a level that waits (its beforeRows). A
+// placement or a tie of the session takes that lock exclusive and then updates the file's key
+// columns, so a writer that took the file's row first and its session's lock second, in the key
+// trigger of the first row it writes under the file, could deadlock with it; taken this way, both
+// take the session's lock first. The level that skips takes it with its row lock instead
+// (ownerRowsArtifactsTry): it must not wait, and an owner whose session lock it cannot take it
+// leaves out, since the key trigger of any row it then wrote would wait on that lock while holding
+// the file. It stays a statement of its own rather than a filter of the row lock, as the try is:
+// without a sort between them the order the filter takes the locks in is the plan's, not the ids'.
+const ownerRowsArtifactsSessionKeys = `select public.dispatch_share_session_key(project_key, session_id) from public.artifacts where id = any($1::uuid[]) order by id`
+
+// ownerLockLevel is a level a read phase takes its owners' locks at, with every lock the level
+// decides in one value, so that the advisory lock and the row locks of one level cannot drift
+// apart: statement, the owner lock statement above that takes the owners' advisory locks at it;
+// rowLocks, by kind, the statements that take the owners' rows at it beside an earlier build
+// (lockOwnerRows), each with the clause that build takes the row with for the same work; and
+// beforeRows, by kind, a statement lockOwnerRows runs before a kind's row lock, with the same keys.
+// At a level that skips, an owner whose lock or row another transaction holds is left out of what
+// the lock answers rather than waited for. named is what the level's failures say after the owners
 // they name. Every read-phase owner lock runs at one of the three levels below, through
 // lockOwnersAt.
 type ownerLockLevel struct {
-	statement string
-	rowLocks  map[OwnerKind]string
-	skips     bool
-	named     string
+	statement  string
+	rowLocks   map[OwnerKind]string
+	beforeRows map[OwnerKind]string
+	skips      bool
+	named      string
 }
 
 // The three levels. Each spells its row locks whole, a kind's head and the level's clause in one
@@ -216,6 +239,7 @@ var (
 			OwnerIssue:    ownerRowsIssues + " for no key update",
 			OwnerProject:  ownerRowsProjects + " for no key update",
 		},
+		beforeRows: map[OwnerKind]string{OwnerArtifact: ownerRowsArtifactsSessionKeys},
 	}
 	ownerLockShared = &ownerLockLevel{
 		statement: ownersLockShared,
@@ -224,12 +248,13 @@ var (
 			OwnerIssue:    ownerRowsIssues + " for share",
 			OwnerProject:  ownerRowsProjects + " for share",
 		},
-		named: " for share",
+		beforeRows: map[OwnerKind]string{OwnerArtifact: ownerRowsArtifactsSessionKeys},
+		named:      " for share",
 	}
 	ownerLockTry = &ownerLockLevel{
 		statement: ownersTryLock,
 		rowLocks: map[OwnerKind]string{
-			OwnerArtifact: ownerRowsArtifacts + " for no key update skip locked",
+			OwnerArtifact: ownerRowsArtifactsTry + " for no key update skip locked",
 			OwnerIssue:    ownerRowsIssues + " for no key update skip locked",
 			OwnerProject:  ownerRowsProjects + " for no key update skip locked",
 		},
@@ -513,6 +538,7 @@ func lockKeys(owners []Owner) []string {
 type ownerRowLock struct {
 	kind      OwnerKind
 	statement string
+	before    string
 	keys      []string
 }
 
@@ -538,7 +564,7 @@ func ownerRowLocks(owners []Owner, level *ownerLockLevel) []ownerRowLock {
 			}
 		}
 		if len(keys) > 0 {
-			locks = append(locks, ownerRowLock{kind: kind, statement: level.rowLocks[kind], keys: keys})
+			locks = append(locks, ownerRowLock{kind: kind, statement: level.rowLocks[kind], before: level.beforeRows[kind], keys: keys})
 		}
 	}
 	return locks
@@ -573,7 +599,7 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 	if len(locks) > 0 || read != nil {
 		batch := &pgx.Batch{}
 		for _, lock := range locks {
-			batch.Queue(lock.statement, lock.keys)
+			lock.queue(batch)
 		}
 		if read != nil {
 			batch.Queue(read.sql, read.args...)
@@ -607,10 +633,25 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 	return held, nil
 }
 
-// take reads the row lock's answer at level, the next result of results. At a level that waits,
-// whose statement takes every row it names, the answer is left unread and taken is nil; at one
-// that skips, every row the statement took is marked in taken.
+// queue queues l's statements into batch: its before statement, where its level has one for its
+// kind, and its row lock, each with l's keys.
+func (l ownerRowLock) queue(batch *pgx.Batch) {
+	if l.before != "" {
+		batch.Queue(l.before, l.keys)
+	}
+	batch.Queue(l.statement, l.keys)
+}
+
+// take reads the answers of l's statements at level, the next results of results: its before
+// statement's, where it has one, and then its row lock's. At a level that waits, whose statement
+// takes every row it names, the row lock's answer is left unread and taken is nil; at one that
+// skips, every row the statement took is marked in taken.
 func (l ownerRowLock) take(results pgx.BatchResults, level *ownerLockLevel, taken map[Owner]bool) error {
+	if l.before != "" {
+		if _, err := results.Exec(); err != nil {
+			return fmt.Errorf("before the row lock: %w", err)
+		}
+	}
 	if !level.skips {
 		_, err := results.Exec()
 		return err

@@ -19,7 +19,7 @@ import (
 // writeDocuments writes every document and its versions. The latest is always indexed;
 // expert-press also indexes recent historical versions for block-text history.
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
+	return r.inBatches(ctx, "documents", len(r.plan.documents), nameLockBatch(batchDocuments, documentNameLocks),
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
 				if err := r.writeDocument(ctx, tx, index); err != nil {

@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Open a question ask on a project document, a " +
 			"bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high " +
 			"or blocking. asked_of names a signed-in person's email; otherwise the project default receives the ask. " +

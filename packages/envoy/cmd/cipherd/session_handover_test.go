@@ -276,7 +276,7 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		}
 		answer := live.introspected(t, token, apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
-			Session: handoverPrimary, Service: podAccount, ProjectScope: "named", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			Session: handoverPrimary, Service: podAccount, ProjectScope: "named", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, IssuedAt: answer.IssuedAt}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("handed-over token identity = %+v; want %+v", answer, want)
 		}
