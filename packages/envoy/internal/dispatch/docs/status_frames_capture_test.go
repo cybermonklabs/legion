@@ -766,7 +766,7 @@ func scriptedStatusRoom(t *testing.T, room, payload string) *gws.Conn {
 			t.Errorf("upgrade the page's socket: %v", err)
 			return
 		}
-		defer connection.Close()
+		defer func() { _ = connection.Close() }()
 		doc := crdt.New()
 		write := func(kind uint64, body []byte) bool {
 			if err := connection.WriteMessage(gws.BinaryMessage, documentMessage(room, kind, body)); err != nil {
