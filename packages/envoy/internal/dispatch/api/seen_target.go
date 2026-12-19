@@ -43,11 +43,8 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.withResolvedCaller(r)
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
-			return
-		}
+		// CONTROL, not for merge: a caller whose credential does not resolve reaches the viewer read.
+		caller, _, _ := s.optionalActor(r)
 		r = requestWithViewer(r, caller)
 		viewer, err := s.requestViewer(r.Context())
 		if err != nil {
