@@ -276,7 +276,7 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 // the one its record holds, the row publishes nothing and waits, the reviewer is started again at
 // the record's head, and the row publishes once that process is ready. The reviewer here is
 // re-adopted from a row that records no launch head, as an earlier release's launch leaves it
-// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the deployment
+// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the issue's plan
 // defines is held to the same rule: its process stands at the old head, and it is started again at
 // the record's head before the row publishes.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
@@ -284,14 +284,12 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
 }
 
-func TestHeldLandedMessagesWaitForCustomReviewRoleHeads(t *testing.T) {
+func TestHeldLandedMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
-			deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
-			deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
-			testHeldReviewMessageAtHead(t, role, deployment.CommitsOf(nil))
+			testHeldReviewMessageAtHead(t, role, roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{role: stepplan.TypeReview}, nil)))
 		})
 	}
 }

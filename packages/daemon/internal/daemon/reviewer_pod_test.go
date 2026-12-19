@@ -106,14 +106,15 @@ func madePods(made sandbox.PodContract) podRolesRuntime {
 // the capability.
 func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
-	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-	for _, role := range []string{"security-reviewer", "critic"} {
-		deployment.Roles[role] = planwords.RoleDef{Name: role, Type: planwords.TypeReview}
-	}
+	commits := roleCommits(planRolesFixture(podUpdateIssue,
+		map[claim.Role]planwords.Type{"security-reviewer": planwords.TypeReview, "critic": planwords.TypeReview}, nil))
 	for _, role := range []claim.Role{"security-reviewer", "critic", claim.RoleReviewer, claim.RoleTester} {
 		pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, quietLogger())
 		c := supervise.Claim{Role: role, Issue: podUpdateIssue, State: supervise.StateReady}
-		reviews := deployment.ReviewsRecordedHead(role, nil)
+		reviews, err := commits.ReviewsRecordedHead(t.Context(), podUpdateIssue, role)
+		if err != nil {
+			t.Fatalf("read whether the %s reviews a recorded head: %v", role, err)
+		}
 		want := role == "security-reviewer" || role == "critic"
 		if err := pods.waits(c, reviews, "row 1"); (err != nil) != want {
 			t.Fatalf("%s waits = %v, want wait=%t above the unchanged general floor", role, err, want)
@@ -165,7 +166,6 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T) {
 	t.Parallel()
 	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
 	logs := &testlog.Buffer{}
 	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, slog.New(slog.NewJSONHandler(logs, nil)))
 	review := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, "critic"), Role: "critic", Issue: podUpdateIssue, State: supervise.StateReady}
@@ -224,9 +224,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
 			runner, sup, _ := reviewStepRunner(t, role, publisher)
-			deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-			deployment.Roles[string(role)] = planwords.RoleDef{Name: string(role), Type: planwords.TypeReview}
-			sup.deps.RoleCommits = deployment.CommitsOf(nil)
+			sup.deps.RoleCommits = roleCommits(planRolesFixture("LEGION-208", map[claim.Role]planwords.Type{role: planwords.TypeReview}, nil))
 			pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 			sup.deps.DeliveryWaits = pods.waits
 			sup.deps.ReviewHead = (&pullRequestHead{head: "sha-2"}).read
@@ -308,7 +306,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 
 // A conflict notice addressed to a numbered agent of a review role is held by the claim's role, as
 // every message to a review role is (deliverHeld). On the issue's plan `critic critic`, of the
-// deployment's critic of type review, the running step 2 is the second agent's of the role,
+// plan's critic of type review, the running step 2 is the second agent's of the role,
 // critic-2 (record.NameAgents), which works it on a claim of its own, and the record owes that
 // claim the notice of the conflict of the pull request's head sha-2 (workflow.ConflictNoticeAt).
 // The notice is judged by the claim's role, critic, as the claim's machine and the pod-update sweep
@@ -349,9 +347,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
 	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, quietLogger())
-	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
-	sup.deps.RoleCommits = deployment.CommitsOf(nil)
+	sup.deps.RoleCommits = roleCommits(planRolesFixture(key, map[claim.Role]planwords.Type{"critic": planwords.TypeReview}, nil))
 	recorded := &pullRequestHead{head: "sha-2"}
 	sup.deps.ReviewHead = recorded.read
 	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}

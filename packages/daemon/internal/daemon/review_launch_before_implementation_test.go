@@ -79,24 +79,37 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 				Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 			putOutboxIssue(t, pool, records, issue)
-			deployment := cfg.Deployment()
-			if tc.planned != "" {
-				deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: tc.planned}
+			owner, err := claim.NewToken("capture", key, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if _, defined := deployment.Roles["critic"]; !defined {
-				deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
+			// The owner's plan names the critic beside the implementer and defines it, of its planned
+			// type, of type review for the built-in reviewer's cases; the project's default steps
+			// name Legion's roles alone, so the run starts on this plan.
+			critic := tc.planned
+			if critic == "" {
+				critic = planwords.TypeReview
+			}
+			types := map[string]planwords.Type{"critic": critic, "implementer": planwords.TypeImplementation}
+			planned := make([]record.PlanStep, len(steps))
+			for i, step := range steps {
+				planned[i] = record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: i + 1, Role: step.Role, Type: types[step.Role], AgentKey: step.Key}
 			}
 			engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-				Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: deployment}, quietLogger())
+				Steps: config.DesignGateOff.Steps(), Deployment: cfg.Deployment()}, quietLogger())
 			factCtx := engine.OpenFact(ctx)
 			if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+					ArtifactID: "plan-artifact", GivenBy: owner, GivenAt: time.Now().UTC()}
+				task := record.PlanTask{Issue: key, Generation: 1, Task: "default", PlanVersion: 1, BlockText: "Critique and implement the widget.", State: record.TaskWaiting}
+				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, planned)); err != nil {
 					return err
 				}
-				if tc.planned != "" {
-					if err := records.PutPlanRoles(ctx, tx, key, 1, 0, []record.PlanRole{{Issue: key, Generation: 1, Role: "critic", Type: tc.planned, Prompt: "# Critic"}}); err != nil {
-						return err
-					}
+				if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1, Role: "critic", Type: critic, Prompt: "# Critic"}}); err != nil {
+					return err
+				}
+				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+					return err
 				}
 				return engine.SettleFact(ctx, tx)
 			}); err != nil {
@@ -211,12 +224,12 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), "replace the role's type before its next launch"); err != nil {
 					return err
 				}
-				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
-					ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now()}
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, Source: record.PlanSourceOwner,
+					ArtifactID: "plan-artifact", GivenBy: owner, GivenAt: time.Now()}
 				if err := records.PutPlan(ctx, tx, version, nil, nil); err != nil {
 					return err
 				}
-				if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1,
+				if err := records.PutPlanRoles(ctx, tx, key, 1, 2, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 2,
 					Role: "critic", Type: tc.next, Prompt: "# Critic"}}); err != nil {
 					return err
 				}

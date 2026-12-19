@@ -601,9 +601,8 @@ func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%s", role, shape.name), func(t *testing.T) {
 				t.Parallel()
 				rig := newBackgroundRig(t)
-				deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
-				deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
-				rig.sup.deps.RoleCommits = deployment.CommitsOf(nil)
+				rig.sup.deps.RoleCommits = roleCommits(planRolesFixture(issue,
+					map[claim.Role]stepplan.Type{"security-reviewer": stepplan.TypeReview, "critic": stepplan.TypeReview}, nil))
 				var token claim.Token
 				var holder *supervise.Machine
 				if shape.started {
