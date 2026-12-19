@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -176,7 +177,10 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 // identifierReadyLeadMargin (identifierSettleReadyLead, r4AwaitListenerReady), none where the
 // window opens inside another, and the window then waits until no Dispatch process holds a broker
 // answer (identifierBrokerCacheWait), introspection included, since the window cannot see whether
-// its request presents a broker token: each side's request then asks the broker itself.
+// its request presents a broker token: each side's request then asks the broker itself. Right
+// before each opening snapshot the window reads once more what its settle waited for outside
+// another window, the agent wakes the stack's listener owes, and each fact a case waited for before
+// its windows on the database (r4RequireOpeningFacts), and fails the case naming what is pending.
 func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound time.Duration) *identifierR4Window {
 	t.Helper()
 	return openR4Window(t, pool, label, true, bound)
@@ -202,9 +206,13 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool), serving: identifierStackOfPool(pool), bound: bound}
 	database := pool.Config().ConnString()
+	var owes *identifierRoleStack
 	if s := w.serving; s != nil {
 		database = s.DatabaseURL
 		nested := s.windowOpenOnDatabase()
+		if !nested {
+			owes = s
+		}
 		readiness := s.windowReadiness(t, func(t *testing.T, label string) {
 			r4AwaitDuePasses(t, s, label, identifierSettleReadyLead(nested, bound))
 			if w.stack != nil {
@@ -234,8 +242,10 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 			}
 		}
 	}
+	r4RequireOpeningFacts(t, label, pool, owes)
 	w.before = w.snapshot(t)
 	if awaitCursors && r4AwaitCursors(t, pool, label, w.before) {
+		r4RequireOpeningFacts(t, label, pool, owes)
 		w.before = w.snapshot(t)
 	}
 	images, err := identifierWindowImages(pool.Config().ConnString(), w.before)
@@ -267,13 +277,15 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // (identifierSpecVectorsBusy, its hasSpecMarks wait), each delivery attempt something running
 // ends (identifierDeliveryOwedSQL) but those the case holds (identifierPendingDeliveriesBusy), and
 // each related-terms refresh a check started committing its project's totals
-// (identifierTermStatsRefreshesOwed). The suggestion outcome sweep is held apart (openR4Window). A
-// pass that does not come within r4WindowSettleBound fails the case, named. It then waits for each
-// document compaction the stack's serving process will make within lead
-// (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather than
-// r4WindowSettleBound, since a run of compactions lasts as long as the run. A compaction writes only
-// doc_updates and doc_compaction_owed, which carry no trigger, so it starts none of those passes
-// again. A lead of 0, a window's inside another, waits for none.
+// (identifierTermStatsRefreshesOwed), and, outside another window, each agent wake the stack's
+// listener owes for earlier work (r4OwedWakesPending), which it stores after the 9 s it holds a copy
+// left to a live session's consumer, long after the step that sent it. The suggestion outcome sweep
+// is held apart (openR4Window). A pass that does not come within r4WindowSettleBound fails the case,
+// named. It then waits for each document compaction the stack's serving process will make within
+// lead (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather
+// than r4WindowSettleBound, since a run of compactions lasts as long as the run. A compaction writes
+// only doc_updates and doc_compaction_owed, which carry no trigger, so it starts none of those
+// passes again. A lead of 0, a window's inside another, waits for none of the wakes or compactions.
 func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
 	partitions, err := s.settlePartitions(context.Background())
@@ -281,6 +293,7 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 	if err != nil {
 		t.Fatalf("%s R4 window: %v", label, err)
 	}
+	held := map[uint64]r4AgentCopy{}
 	r4PreparedPoll(t, label+" background passes due before the R4 window", r4WindowSettleBound, func() (string, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 		defer cancel()
@@ -362,11 +375,24 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 				busy = append(busy, reason)
 			}
 		}
+		if lead > 0 {
+			owed, copies, err := r4OwedWakesPending(ctx, s)
+			if err != nil {
+				t.Fatalf("%s R4 window: %v", label, err)
+			}
+			if owed != "" {
+				busy = append(busy, owed)
+			}
+			for _, c := range copies {
+				held[c.seq] = c
+			}
+		}
 		return strings.Join(busy, "; "), len(busy) == 0
 	})
 	if lead <= 0 {
 		return
 	}
+	r4LogOwedWakes(t, s, label, held)
 	serving, err := s.servingSince()
 	if err != nil {
 		t.Fatalf("%s R4 window: %v", label, err)
@@ -903,6 +929,187 @@ func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, le
 		logged, _ := latestListenerReadyLog(s.Listener.Output.String())
 		return fmt.Sprintf("listener_ready reports=%d", logged), logged > count
 	})
+}
+
+// r4OwedWakesPending is each agent wake s's listener owes for work done before now, and each
+// decision it owes that may store one: every send since the stack started that owes its target's
+// agent wake (identifierSendOwesWake) with no acknowledged publish of it, counted by target as
+// awaitOwedWakes counts them (identifierWakesUnacked), and each message the listener's durable has
+// yet to decide (r4ListenerCopiesPending), which names the wakes of the copies Dispatch's outbox
+// stored on a session's agent subject under dispatch-<event id>, which no send names. A stack whose
+// probes name no listener durable (Probes.ListenerDurable) is read for its sends alone. It is empty
+// once nothing is owed, and answers the agent copies whose wakes it names.
+func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []r4AgentCopy, error) {
+	var pending []string
+	var held []r4AgentCopy
+	if s.runsListener() && s.Probes != nil && s.Probes.ListenerDurable != "" && s.Probes.NATSJetStream != nil {
+		copies, owed, err := r4ListenerCopiesPending(ctx, s.Probes.NATSJetStream, s.Probes.ListenerDurable)
+		if err != nil {
+			return "", nil, fmt.Errorf("%s: %w", s.Role, err)
+		}
+		if copies != "" {
+			pending = append(pending, copies)
+		}
+		held = owed
+	}
+	if s.wakesObserved() {
+		sends, _ := s.Probes.ListenerProxy.Sends(0)
+		wakes, _ := s.Probes.ListenerNATS.WakePublishes(0)
+		owed := map[string]int{}
+		for _, send := range sends {
+			if send.Target == "" {
+				continue
+			}
+			owes, err := identifierSendOwesWake(send.Status, send.Answer)
+			if err != nil {
+				return "", nil, fmt.Errorf("%s: %w", s.Role, err)
+			}
+			if owes {
+				owed[send.Target]++
+			}
+		}
+		for _, target := range slices.Sorted(maps.Keys(owed)) {
+			missing := identifierWakesUnacked(map[string]int{target: owed[target]}, wakes)
+			if missing == 0 {
+				continue
+			}
+			shown := target
+			if r4PreparedHoldsLoneCR(target) {
+				shown = r4PreparedShape(target)
+			}
+			pending = append(pending, fmt.Sprintf("the listener's sends to session %s owe %d agent wakes (legion.wake.agent.<session>.<send dedupe key>), %d with no acknowledged publish", shown, owed[target], missing))
+		}
+	}
+	return strings.Join(pending, "; "), held, nil
+}
+
+// r4ListenerConsumerHold is the file of the listener build that holds a copy left to a session's
+// own consumer for consumerCopyHold and then reports the session's wake where the consumer did not
+// take it, which W's build has none of.
+const r4ListenerConsumerHold = "packages/envoy/cmd/listener/consumer_hold.go"
+
+// r4OwedWakeLogged is each stack and case whose listener build holds no copies that the owed-wake
+// line has said so for, so each says it once.
+var r4OwedWakeLogged sync.Map
+
+// r4LogOwedWakes logs, for list v3's held-copy wake entry, each agent wake the settle before a
+// window on s saw owed (held, by stream sequence) and then waited for: its key and the seconds
+// from the copy's store to the wake's, both on the stream's clock, or that the copy was decided
+// with no wake. Where s's listener build has no consumer copy hold (r4ListenerConsumerHold, read
+// from the build's verified source), it says once per case that nothing held is owed there.
+func r4LogOwedWakes(t *testing.T, s *identifierRoleStack, label string, held map[uint64]r4AgentCopy) {
+	t.Helper()
+	if r4ListenerHoldsNoCopies(s) {
+		if _, logged := r4OwedWakeLogged.LoadOrStore(s.Role+"\x00"+t.Name(), true); !logged {
+			t.Logf("owed-wake: role=%s case=%s listener holds no copies (its build has no %s), so no held-copy wake is owed", s.Role, t.Name(), r4ListenerConsumerHold)
+		}
+		return
+	}
+	if len(held) == 0 || s.Probes == nil || s.Probes.NATSJetStream == nil {
+		return
+	}
+	keys := map[string]bool{}
+	from := uint64(0)
+	for seq, c := range held {
+		if c.key != "" {
+			keys[c.key] = true
+		}
+		if from == 0 || seq < from {
+			from = seq
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	stored, err := r4StoredWakes(ctx, s.Probes.NATSJetStream, from, keys)
+	if err != nil {
+		t.Fatalf("%s R4 window: read the owed wakes it waited for: %v", label, err)
+	}
+	for _, seq := range slices.Sorted(maps.Keys(held)) {
+		c := held[seq]
+		after := "none (decided with no wake)"
+		if at, ok := stored[c.key]; ok && c.key != "" {
+			after = fmt.Sprintf("%.1fs", at.Sub(c.at).Seconds())
+		}
+		t.Logf("owed-wake: role=%s case=%s label=%q key=%s after=%s", s.Role, t.Name(), label, c.shown, after)
+	}
+}
+
+// r4ListenerHoldsNoCopies is whether s's build, read from its verified source tree, has no
+// consumer copy hold (r4ListenerConsumerHold); false where its source cannot be read.
+func r4ListenerHoldsNoCopies(s *identifierRoleStack) bool {
+	if s.Input.SourceTree.Dir == "" || s.Input.SourceTree.verify() != nil {
+		return false
+	}
+	_, err := s.Input.SourceTree.readFile(r4ListenerConsumerHold)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// r4OpeningFact is background work a case waited for before the windows on one database
+// (r4RequireAtWindows).
+type r4OpeningFact struct {
+	what    string
+	pending func(ctx context.Context) (string, error)
+}
+
+// r4OpeningFacts is, by the pool a window opens on, each fact a case waited for before its windows
+// there (r4RequireAtWindows).
+var (
+	r4OpeningFactsMu sync.Mutex
+	r4OpeningFacts   = map[*pgxpool.Pool][]*r4OpeningFact{}
+)
+
+// r4RequireAtWindows holds every window opened on pool, from now until release or t's end, to
+// pending, read right before its opening snapshot: a window that opens while what names stays
+// owed fails, named, rather than catching that work inside it.
+func r4RequireAtWindows(t testing.TB, pool *pgxpool.Pool, what string, pending func(ctx context.Context) (string, error)) (release func()) {
+	fact := &r4OpeningFact{what: what, pending: pending}
+	r4OpeningFactsMu.Lock()
+	r4OpeningFacts[pool] = append(r4OpeningFacts[pool], fact)
+	r4OpeningFactsMu.Unlock()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			r4OpeningFactsMu.Lock()
+			defer r4OpeningFactsMu.Unlock()
+			r4OpeningFacts[pool] = slices.DeleteFunc(r4OpeningFacts[pool], func(each *r4OpeningFact) bool { return each == fact })
+			if len(r4OpeningFacts[pool]) == 0 {
+				delete(r4OpeningFacts, pool)
+			}
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// r4RequireOpeningFacts reads once more, right before a window's opening snapshot, what the window
+// waited for: the agent wakes owed on owes, the stack its settle readied outside another window
+// (r4OwedWakesPending), and each fact a case waited for before its windows on pool
+// (r4RequireAtWindows). Work still owed fails t, named.
+func r4RequireOpeningFacts(t *testing.T, label string, pool *pgxpool.Pool, owes *identifierRoleStack) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	if owes != nil {
+		pending, _, err := r4OwedWakesPending(ctx, owes)
+		if err != nil {
+			t.Fatalf("%s R4 window: %v", label, err)
+		}
+		if pending != "" {
+			t.Fatalf("%s R4 window opens while agent wakes are owed: %s", label, pending)
+		}
+	}
+	r4OpeningFactsMu.Lock()
+	facts := slices.Clone(r4OpeningFacts[pool])
+	r4OpeningFactsMu.Unlock()
+	for _, fact := range facts {
+		pending, err := fact.pending(ctx)
+		if err != nil {
+			t.Fatalf("%s R4 window: read %s: %v", label, fact.what, err)
+		}
+		if pending != "" {
+			t.Fatalf("%s R4 window opens before %s: %s", label, fact.what, pending)
+		}
+	}
 }
 
 // r4WindowKeys are, by rig, the keys that verify what a stack of the rig signs, as the core's

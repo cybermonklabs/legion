@@ -1177,6 +1177,34 @@ func r4PreparedPoll(t *testing.T, what string, bound time.Duration, read func() 
 	}
 }
 
+// r4PreparedAwaitRankCutover waits, on a build that makes the delivery rank cutover (its migration,
+// r4RankCutoverMigration, applied), until the cutover's check holds and the outbox has published
+// every event (r4RankCutoverPending). The startup announcer makes the cutover again on its next
+// pass, every 5 s, once a project seeded by SQL lacks its project_rank_orders row, and appends that
+// project's project.updated then, inside whichever window the pass falls in. Every later window on s
+// is held to the cutover staying made with its events published (r4RankCutoverEventPending,
+// r4RequireAtWindows). A build without the migration makes no cutover, and is not waited for.
+func r4PreparedAwaitRankCutover(t *testing.T, s *r4PreparedStack) {
+	t.Helper()
+	var cuts bool
+	if err := s.Pool.QueryRow(context.Background(), `select exists (select 1 from schema_migrations where version = $1)`, r4RankCutoverMigration).Scan(&cuts); err != nil {
+		t.Fatalf("%s read whether the delivery rank cutover's migration is applied: %v", s.Role, err)
+	}
+	if !cuts {
+		return
+	}
+	r4PreparedPoll(t, s.Role+" delivery rank cutover made and every event published", r4PreparedWait, func() (string, bool) {
+		pending, err := r4RankCutoverPending(context.Background(), s.Pool)
+		if err != nil {
+			t.Fatalf("%s: %v", s.Role, err)
+		}
+		return pending, pending == ""
+	})
+	r4RequireAtWindows(t, s.Pool, "the delivery rank cutover is made and its events published", func(ctx context.Context) (string, error) {
+		return r4RankCutoverEventPending(ctx, s.Pool)
+	})
+}
+
 // r4PreparedLogCount counts the process's log lines that hold every part.
 func r4PreparedLogCount(s *r4PreparedStack, parts ...string) int {
 	return len(s.Process.logLines(parts...))

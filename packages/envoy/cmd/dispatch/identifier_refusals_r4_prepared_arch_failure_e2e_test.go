@@ -598,6 +598,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		r4PreparedArchRememberWrites(t, obs, s, "the sources' seed", seeded, sources, r4PreparedArchWatch{
 			table: "architecture_sources", selectors: map[string]any{"project_key": r4PreparedArchFailProject}, columns: []string{"created_at"},
 		})
+		r4PreparedAwaitRankCutover(t, s)
 		if name == "repeat" {
 			before := r4PreparedLastEventID(t, s)
 			r4PreparedSendArchSync(t, obs, "first", s, "", "", "")

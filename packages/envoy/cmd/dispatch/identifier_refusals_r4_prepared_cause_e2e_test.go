@@ -383,15 +383,19 @@ func r4PreparedSeedCauseFamily(t *testing.T, s *r4PreparedStack, family githubre
 			t.Fatalf("%s seed delivery_settings: %v", s.Role, err)
 		}
 	case githubreads.ArchitectureImport:
+		// The project's project_rank_orders row is the one every release's create inserts
+		// (r4PreparedSeedArchSource).
 		if _, err := s.Pool.Exec(ctx, `
 			insert into projects (key, name, default_assignee) values ('R4ARCH', 'R4ARCH', 'ada@example.test')
 			on conflict (key) do nothing;
+			insert into project_rank_orders (project_key) values ('R4ARCH') on conflict do nothing;
 			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 			values ('R4ARCH', 'acme/r4arch', 'main', 1, '{"kind":"session","id":"0195d1a0-3242-7000-8000-00000000e2e1"}')
 			on conflict do nothing;
 		`); err != nil {
 			t.Fatalf("%s seed architecture_sources: %v", s.Role, err)
 		}
+		r4PreparedAwaitRankCutover(t, s)
 	case githubreads.CIReconcile:
 		makeCIStateBucket(t, s.NATSURL)
 		if s.Input.DispatchCommit == s.harness.Inputs.Warning.DispatchCommit {
