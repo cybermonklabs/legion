@@ -1566,7 +1566,7 @@ func (p *dispatchPair) requireRunning(t *testing.T) {
 	for _, process := range []*dispatchProcess{p.a, p.b} {
 		select {
 		case <-process.Exited:
-			t.Errorf("process %s exited:\n%s", p.name(process), process.Output.String())
+			t.Errorf("process %s exited:\n%s", p.name(process), printOutput(process))
 		default:
 		}
 	}
@@ -3924,20 +3924,20 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	}
 }
 
-// readDurableBinding reads one durable's binding from the NATS server and its hold from Postgres
-// (readBinding), and fails the test where a read fails.
+// readDurableBinding reads one durable's binding from the NATS server and its hold from Postgres,
+// and fails the test where a read fails.
 func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) durableBinding {
 	t.Helper()
-	binding, err := readBinding(t.Context(), pair, js, durable)
+	binding, err := tryReadDurableBinding(t.Context(), pair, js, durable)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return binding
 }
 
-// readBinding reads one durable's binding from the NATS server and its hold from Postgres, for a
-// wait that must end where a read fails rather than fail inside itself.
-func readBinding(ctx context.Context, pair *dispatchPair, js natsgo.JetStreamContext, durable string) (durableBinding, error) {
+// tryReadDurableBinding is readDurableBinding for a wait: it answers the failure as its error and
+// never fails the test.
+func tryReadDurableBinding(ctx context.Context, pair *dispatchPair, js natsgo.JetStreamContext, durable string) (durableBinding, error) {
 	var binding durableBinding
 	info, err := js.ConsumerInfo(bus.Stream, durable)
 	switch {
@@ -3946,31 +3946,32 @@ func readBinding(ctx context.Context, pair *dispatchPair, js natsgo.JetStreamCon
 		return binding, fmt.Errorf("read %s: %w", durable, err)
 	default:
 		binding.exists, binding.subject, binding.pushBound = true, info.Config.DeliverSubject, info.PushBound
-		if binding.subscribers, err = listSubscribers(ctx, pair.natsServer, info.Config.DeliverSubject); err != nil {
+		if binding.subscribers, err = tryNatsSubscribers(ctx, pair.natsServer, info.Config.DeliverSubject); err != nil {
 			return binding, err
 		}
 	}
-	binding.hold, err = readHold(pair.database, durable)
+	binding.hold, err = tryReadDurableHold(ctx, pair.database, durable)
 	return binding, err
 }
 
-// natsSubscribers names every client connection the NATS server has a subscription to subject on
-// (listSubscribers), and fails the test where the listing cannot be read.
+// natsSubscribers names every client connection the NATS server has a subscription to subject on,
+// from the server's own connection listing (/connz) rather than from what a process logged: a
+// second process delivering from a durable is a second connection here, whatever either wrote. It
+// fails the test where the listing cannot be read.
 func natsSubscribers(t *testing.T, server *testnats.Server, subject string) []string {
 	t.Helper()
-	subscribers, err := listSubscribers(t.Context(), server, subject)
+	// t.Context bounds the GET, so a monitor that answers late on a loaded machine costs the test
+	// time, and only the binary's -timeout ends one that never answers.
+	subscribers, err := tryNatsSubscribers(t.Context(), server, subject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return subscribers
 }
 
-// listSubscribers names every client connection the NATS server has a subscription to subject on,
-// from the server's own connection listing (/connz) rather than from what a process logged: a
-// second process delivering from a durable is a second connection here, whatever either wrote.
-// The GET has no span of its own: ctx is the test's (t.Context), so a monitor that answers late on
-// a loaded machine costs the test time, and only the binary's -timeout ends one that never answers.
-func listSubscribers(ctx context.Context, server *testnats.Server, subject string) ([]string, error) {
+// tryNatsSubscribers is natsSubscribers for a wait, bounded by ctx: it answers the failure as its
+// error and never fails the test.
+func tryNatsSubscribers(ctx context.Context, server *testnats.Server, subject string) ([]string, error) {
 	endpoint := server.MonitorURL() + "/connz?subs=1&limit=4096"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -4000,21 +4001,22 @@ func listSubscribers(ctx context.Context, server *testnats.Server, subject strin
 	return subscribers, nil
 }
 
-// readDurableHold reads the row of the durable's hold, or the absence of one (readHold), and fails
-// the test where the read fails.
+// readDurableHold reads the row of the durable's hold, or the absence of one, and fails the test
+// where the read fails.
 func readDurableHold(t *testing.T, database *store.Store, durable string) durableHold {
 	t.Helper()
-	hold, err := readHold(database, durable)
+	hold, err := tryReadDurableHold(t.Context(), database, durable)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return hold
 }
 
-// readHold reads the row of the durable's hold, or the absence of one.
-func readHold(database *store.Store, durable string) (durableHold, error) {
+// tryReadDurableHold is readDurableHold on ctx: it answers the failure as its error and never fails
+// the test.
+func tryReadDurableHold(ctx context.Context, database *store.Store, durable string) (durableHold, error) {
 	hold := durableHold{name: "delivery-intake-" + durable}
-	err := database.Pool.QueryRow(context.Background(),
+	err := database.Pool.QueryRow(ctx,
 		`select holder::text, token, expires_at > now() from duty_holds where name = $1`,
 		hold.name).Scan(&hold.holder, &hold.token, &hold.live)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -4067,39 +4069,21 @@ func boundBy(pair *dispatchPair, durable string) []*dispatchProcess {
 //
 // It has no span of its own (testwait.Until): both processes poll their durables every two seconds
 // (delivery.durableBindInterval) from the moment each has read the delivery settings, and the first
-// of them to take a durable's hold binds it on that poll, however late a loaded machine runs it. A
-// process that has exited ends the wait at once, since a binding it never made will not arrive,
-// and the row fails at its own line with both processes' whole output (buffers), as it does
-// where a read fails; the read inside the wait only notes either, since a t.Fatalf there would
-// name this helper's line instead. A wait that gives up prints what it last read, and the outputs
-// are the row's to print (logOutputsOnFailure).
+// of them to take a durable's hold binds it on that poll, however late a loaded machine runs it.
+// One process exiting ends the wait (waitForPairFact's endAt is 1), since a binding the other has
+// not made will not arrive, and the row fails at its own line with both processes' output.
 func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) (durableBinding, *dispatchProcess) {
 	t.Helper()
 	var binding durableBinding
-	var bound, gone []*dispatchProcess
-	var readErr error
-	read := testwait.Until(t, fmt.Sprintf("%s to be one process's to deliver from: a process polls its durables every two seconds, the delivery intake's once its settings cache's first read has answered, and the first of the two to take the durable's hold binds it", durable), func() (string, bool) {
-		// Whether each has exited is read before the servers and the logs, since Exited closes
-		// only once the output is whole: what is read after that flag is that process's last
-		// word, and what is read before it may yet be added to.
-		gone = nil
-		for _, process := range []*dispatchProcess{pair.a, pair.b} {
-			if hasExited(process) {
-				gone = append(gone, process)
-			}
+	var bound []*dispatchProcess
+	waitForPairFact(t, pair, fmt.Sprintf("%s to be one process's to deliver from: a process polls its durables every two seconds, the delivery intake's once its settings cache's first read has answered, and the first of the two to take the durable's hold binds it", durable), 1, func() (string, bool, error) {
+		b, err := tryReadDurableBinding(t.Context(), pair, js, durable)
+		if err != nil {
+			return "", false, err
 		}
-		if binding, readErr = readBinding(t.Context(), pair, js, durable); readErr != nil {
-			return readErr.Error(), true
-		}
-		bound = boundBy(pair, durable)
-		return fmt.Sprintf("NATS has %s %s, and %s logged a bind of it", durable, binding, processNames(pair, bound)), binding.bound() && len(bound) == 1 || len(gone) > 0
+		binding, bound = b, boundBy(pair, durable)
+		return fmt.Sprintf("NATS has %s %s, and %s logged a bind of it", durable, binding, processNames(pair, bound)), binding.bound() && len(bound) == 1, nil
 	})
-	switch {
-	case readErr != nil:
-		t.Fatalf("waiting for %s to be one process's to deliver from: %v.\n%s", durable, readErr, pair.buffers())
-	case !binding.bound() || len(bound) != 1:
-		t.Fatalf("%s exited before %s was one process's to deliver from: %s.\n%s", processNames(pair, gone), durable, read, pair.buffers())
-	}
 	return binding, bound[0]
 }
 
@@ -4394,11 +4378,13 @@ func waitForPairLines(t *testing.T, pair *dispatchPair, what string, each bool, 
 
 // waitForPairFact waits, with no span of its own (testwait.Until), for fact to hold: a fact either
 // process of the pair brings about, which reads what it saw and whether it holds. Each process's
-// exit is read before the fact, since Exited closes only once the output is whole. Once both have
-// exited without the fact, or a read of it fails, the wait ends and the row fails at its own line
-// with both processes' output (buffers); the read inside the wait only notes either, since a
-// t.Fatalf there would name this helper's line instead.
-func waitForPairFact(t *testing.T, pair *dispatchPair, what string, fact func() (string, bool, error)) {
+// exit is read before the fact, since an exited process makes nothing more happen, so a fact read
+// after the exits that end the wait is final. endAt is how many exits without the fact end it: 1
+// where either process alone could bring it about, 2 where it needs them both. Once the fact holds,
+// or endAt processes have exited without it, or a read of it fails, the wait ends and the row fails
+// at its own line with both processes' output (buffers); the read inside the wait only notes
+// either, since a t.Fatalf there would name this helper's line instead.
+func waitForPairFact(t *testing.T, pair *dispatchPair, what string, endAt int, fact func() (string, bool, error)) {
 	t.Helper()
 	var held bool
 	var gone []*dispatchProcess
@@ -4415,7 +4401,7 @@ func waitForPairFact(t *testing.T, pair *dispatchPair, what string, fact func() 
 		if readErr != nil {
 			return readErr.Error(), true
 		}
-		return saw, held || len(gone) == 2
+		return saw, held || len(gone) >= endAt
 	})
 	switch {
 	case readErr != nil:
@@ -4525,7 +4511,7 @@ func lockTables(t *testing.T, database *store.Store, mode string, tables ...stri
 func waitForPassBehind(t *testing.T, pair *dispatchPair, holder pgx.Tx, pass, fragment string) {
 	t.Helper()
 	ctx := context.Background()
-	waitForPairFact(t, pair, fmt.Sprintf("%s to take its lease and queue behind the lock this row holds, running a statement carrying %q", pass, fragment), func() (string, bool, error) {
+	waitForPairFact(t, pair, fmt.Sprintf("%s to take its lease and queue behind the lock this row holds, running a statement carrying %q", pass, fragment), 2, func() (string, bool, error) {
 		rows, err := pair.database.Pool.Query(ctx, `
 			select pid from pg_stat_activity
 			where datname = current_database() and pid <> pg_backend_pid() and position($1 in query) > 0
@@ -4678,7 +4664,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	// made. The other process's skip is no proof either, since a tick that lands in the next
 	// period passes rather than skipping, and waiting for a skip here failed for exactly that
 	// reason - two honest passes, each in a period of its own, and no skip at all (INFRA-985).
-	waitForPairFact(t, pair, "a webhook delivery listing to reach the fake, so a redelivery pass is inside its GitHub call", func() (string, bool, error) {
+	waitForPairFact(t, pair, "a webhook delivery listing to reach the fake, so a redelivery pass is inside its GitHub call", 2, func() (string, bool, error) {
 		listings := fake.deliveryListings()
 		return fmt.Sprintf("the fake counted %d listings", listings), listings > 0, nil
 	})

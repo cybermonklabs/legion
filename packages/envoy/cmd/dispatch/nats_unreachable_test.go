@@ -338,7 +338,7 @@ func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
 	t.Helper()
 	lines := p.logLines(parts...)
 	if len(lines) == 0 {
-		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
+		t.Fatalf("the process logged no line holding %v:\n%s", parts, printOutput(p))
 	}
 	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
 	at, err := time.Parse(time.RFC3339Nano, stamp)
@@ -361,11 +361,11 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 			if p.logged(parts...) {
 				return
 			}
-			t.Fatalf("the process exited without a line holding %v:\n%s", parts, p.Output.String())
+			t.Fatalf("the process exited without a line holding %v:\n%s", parts, printOutput(p))
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no line holding %v within %v:\n%s", parts, within, p.Output.String())
+			t.Fatalf("no line holding %v within %v:\n%s", parts, within, printOutput(p))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
