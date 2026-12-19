@@ -45,6 +45,10 @@
       "types": "./src/refusal-text.ts",
       "bun": "./src/refusal-text.ts"
     },
+    "./settings-file": {
+      "types": "./src/settings-file.ts",
+      "bun": "./src/settings-file.ts"
+    },
     "./signins": {
       "types": "./src/signins.ts",
       "bun": "./src/signins.ts"
