@@ -87,6 +87,28 @@ test(
   rowLimit("short")
 );
 
+test(
+  "a machine with no docker is told the run needs Docker, before anything starts",
+  async () => {
+    // A runner that sets the leg up without Docker (one that gives the host targets the pinned
+    // image's own PostgreSQL) still cannot run this target: it runs Playwright inside the pinned
+    // browser container. PATH holds no program at all, so the check is the script's first step.
+    const empty = mkdtempSync(join(stubs, "no-docker-"));
+    const run = await runBounded({
+      argv: ["/bin/sh", "e2e/visual-run.sh"],
+      bound: "short",
+      cwd: dispatchPackage,
+      env: { HOME: process.env.HOME, PATH: empty, TMPDIR: stubs },
+      from: import.meta.url,
+    });
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(
+      "e2e/visual-run.sh: needs docker on PATH, since it runs Playwright inside the pinned browser container"
+    );
+  },
+  rowLimit("short")
+);
+
 /** The line a failed run ends with, naming `directory` as the run prints it: from the repository
  *  root, where a reader of a CI log and the job's upload start. */
 const shotsUnder = (directory: string) =>

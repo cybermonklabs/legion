@@ -120,9 +120,9 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
 }
 
 /** The buses of a run whose own directory is `dir`: stack `index`'s JetStream store is
- *  `<dir>/worker-<index>/nats-store`, beside the data directory the binaries Postgres provider
- *  gives that stack (e2e/harness-postgres.ts). natsd is resolved once, by the first stack to
- *  start, and every other stack waits for that one binary. */
+ *  `<dir>/worker-<index>/nats-store`, beside the stack's logs; its Postgres socket, and the
+ *  binaries provider's data, are in `<dir>/pg-<index>` (e2e/harness-postgres.ts). natsd is
+ *  resolved once, by the first stack to start, and every other stack waits for that one binary. */
 export function stackBus(options: {
   readonly dir: string;
   readonly env?: NodeJS.ProcessEnv;

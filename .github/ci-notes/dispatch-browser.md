@@ -858,8 +858,9 @@ The log glob is the run directory e2e/harness-pool.ts made under $TMPDIR, which 
 stack writes under `worker-<its index>/log`, so the glob matches them however many
 stacks ran.
 
-Each stack's Postgres log is collected beside them, from `worker-<its index>/postgres.log` (the
-binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
+Each stack's Postgres log is collected beside them, from `pg-<its index>/postgres.log` (the
+binaries provider's `-l`, e2e/harness-postgres.ts), into `workers/worker-<its index>/postgres.log`.
+It holds every reset's own lines - `reset:
 <phase> …`, each phase's time and the rows each table held at the reset's start (e2e/reset.ts) -
 and the plan auto_explain wrote of any statement of a reset that ran slow, so a reset that ran
 long names the statement it spent the time in. Those lines are in the server's log alone, at LOG.

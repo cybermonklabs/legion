@@ -1069,9 +1069,10 @@ test_suite(
 # leg-prepare:dispatch-host, on it and on each target below that runs Playwright on the host:
 # before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this package's Chromium
 # and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it, or takes a runner's own
-# installation of that image where the runner has no Docker (DISPATCH_E2E_PG_BIN), which each of
-# these targets inherits too (the leg's dispatch_host fact, which
-# .github/scripts/ci-targets/targets.py reads from the tag).
+# installation of that image where the runner has no Docker (DISPATCH_E2E_PG_BIN), which these
+# targets inherit too (the leg's dispatch_host fact, which .github/scripts/ci-targets/targets.py
+# reads from the tag). :e2e_visual is the one that does not: it runs Playwright inside the pinned
+# browser container under Docker, so a runner without Docker cannot run it at all.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1084,8 +1085,8 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
         "DISPATCH_BUILD_CACHE",
-        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_BIN",
+        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
         "HOME",
         "LANG",
@@ -1141,8 +1142,8 @@ step_test(
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_BIN",
+        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
         "HOME",
         "LANG",
@@ -1186,8 +1187,8 @@ step_test(
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY + inherit + [
             "DISPATCH_BUILD_CACHE",
-            "DISPATCH_E2E_PG_CONNECTIONS",
             "DISPATCH_E2E_PG_BIN",
+            "DISPATCH_E2E_PG_CONNECTIONS",
             "DISPATCH_E2E_PG_IMAGE",
             "HOME",
         ],
@@ -1272,8 +1273,8 @@ step_test(
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_BIN",
+        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
         "HOME",
         "LANG",
@@ -1310,8 +1311,8 @@ step_test(
     ],
     directory = "packages/dispatch",
     env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_BIN",
+        "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
         "HOME",
     ],

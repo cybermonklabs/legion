@@ -76,7 +76,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      Playwright target, whose contracts bundle the leg then builds;
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
-     pulls the pinned Postgres image); docs_chromium, true where one has the tag
+     pulls the pinned Postgres image, or takes a Docker-free runner's installation of that image,
+     .github/scripts/dispatch-e2e-prepare.sh); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
      DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has

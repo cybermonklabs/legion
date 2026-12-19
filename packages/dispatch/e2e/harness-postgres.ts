@@ -10,12 +10,13 @@
  *    `multiprocess` and `embedder` jobs of `.github/workflows/dispatch-browser.yaml`, and the
  *    ask-card and cross-build targets of ci.yaml's test-x86_64 legs
  *    (//packages/dispatch:e2e_ask_card, :e2e_cross_build_previous and
- *    :e2e_cross_build_first_rollout) - since the binaries of an image a job does not run in are no
- *    route for it.
+ *    :e2e_cross_build_first_rollout) where the runner has Docker.
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
  *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
  *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
- *    no Docker socket, and they name that installation's directory.
+ *    no Docker socket, and they name that installation's directory. A runner with no Docker
+ *    that sets a test-x86_64 leg up gives those host targets the pinned image's own installation
+ *    this way instead (.github/scripts/dispatch-e2e-prepare.sh holds it to the pinned image).
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's

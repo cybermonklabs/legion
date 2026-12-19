@@ -58,6 +58,13 @@
 # .github/scripts/check-ci-images.sh reads out of this file (its REACH list names it).
 set -eu
 
+# The run is Playwright inside the pinned container, so a machine with no docker stops here by
+# name rather than at the first command it lacks.
+command -v docker >/dev/null 2>&1 || {
+  echo "e2e/visual-run.sh: needs docker on PATH, since it runs Playwright inside the pinned browser container" >&2
+  exit 1
+}
+
 # CDPATH is emptied for each `cd` so a value in the caller's environment cannot land this
 # somewhere else and print that directory's path.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

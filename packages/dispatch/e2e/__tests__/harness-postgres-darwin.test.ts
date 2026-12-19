@@ -78,11 +78,16 @@ test("a socket directory holding a comma is refused, whatever its length", () =>
   );
 });
 
-test("both providers serve a stack on a socket of the same path, and the template on none longer", () => {
-  // The image provider's stack sockets were in pg-<i> and the binaries provider's in worker-<i>,
-  // four bytes longer, so a TMPDIR that fit the one could leave the other's socket past 107 bytes.
-  // Both now take stackSocketDirectory, and the binaries provider's template server, which only
-  // it starts, takes a name no longer than a stack's.
-  expect(stackSocketDirectory("/run", 3)).toBe("/run/pg-3");
-  expect(stackSocketDirectory("/run", 0).length).toBe(templateSocketDirectory("/run").length);
+test("the stack and template sockets fit the same 107-byte boundary", () => {
+  const root = directoryOf(88);
+  const stack = stackSocketDirectory(root, 0);
+  const template = templateSocketDirectory(root);
+  expect(stack).not.toBe(template);
+  for (const directory of [stack, template]) {
+    expect(Buffer.byteLength(join(directory, ".s.PGSQL.5432"))).toBe(107);
+    expect(() => socketUrl("postgres", "dispatch_e2e", directory)).not.toThrow();
+    expect(() => socketUrl("postgres", "dispatch_e2e", `${directory}x`)).toThrow(
+      "108 bytes, past the 107 a unix socket path holds"
+    );
+  }
 });

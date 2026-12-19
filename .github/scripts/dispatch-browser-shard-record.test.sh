@@ -2,7 +2,7 @@
 # Tests for `dispatch-browser-shard-record.sh`: the record a shard leg uploads is what a reader of
 # a failed row, or of a reset that ran slow, has after the runner is gone. Each case lays down a
 # $RUNNER_TEMP shaped as the browser step leaves it - a run directory with each stack's server logs
-# under worker-<n>/log/ and its Postgres log at worker-<n>/postgres.log, and the file store's log
+# under worker-<n>/log/ and its Postgres log at pg-<n>/postgres.log, and the file store's log
 # beside it - runs the script over it and reads what the record directory holds and what the
 # script printed.
 #
@@ -68,7 +68,7 @@ statement_copy() {
 echo "case: a leg of two stacks keeps each stack's server logs and its Postgres log"
 dir=$(fixture two-stacks)
 run="$dir/dispatch-e2e-run-abc123"
-mkdir -p "$run/worker-0/log" "$run/worker-1/log"
+mkdir -p "$run/worker-0/log" "$run/worker-1/log" "$run/pg-0" "$run/pg-1" "$run/pg-t"
 echo "worker-0 dispatch says" > "$run/worker-0/log/dispatch.log"
 echo "worker-1 dispatch says" > "$run/worker-1/log/dispatch.log"
 # Seven resets, in neither the order of their times nor the order their times have as text, so a
@@ -84,11 +84,12 @@ echo "worker-1 dispatch says" > "$run/worker-1/log/dispatch.log"
   reset_line 15 61000
   reset_line 16 5
   statement_copy 16
-} > "$run/worker-0/postgres.log"
+} > "$run/pg-0/postgres.log"
 {
   reset_line 20 40
   reset_line 21 12
-} > "$run/worker-1/postgres.log"
+} > "$run/pg-1/postgres.log"
+echo "template says" > "$run/pg-t/postgres.log"
 echo "weed says" > "$dir/weed.log"
 run_record "$dir"
 check "exits 0" "$(is "$status" 0)"
@@ -96,25 +97,26 @@ record="$dir/dispatch-e2e-record"
 check "keeps worker-0's server log" "$(is "$(cat "$record/workers/worker-0/dispatch.log")" "worker-0 dispatch says")"
 check "keeps worker-1's server log" "$(is "$(cat "$record/workers/worker-1/dispatch.log")" "worker-1 dispatch says")"
 check "keeps worker-0's Postgres log whole" \
-  "$(is "$(cat "$record/workers/worker-0/postgres.log")" "$(cat "$run/worker-0/postgres.log")")"
+  "$(is "$(cat "$record/workers/worker-0/postgres.log")" "$(cat "$run/pg-0/postgres.log")")"
 check "keeps worker-1's Postgres log whole" \
-  "$(is "$(cat "$record/workers/worker-1/postgres.log")" "$(cat "$run/worker-1/postgres.log")")"
+  "$(is "$(cat "$record/workers/worker-1/postgres.log")" "$(cat "$run/pg-1/postgres.log")")"
+check "collects no template log as a worker" "$(is "$(find "$record/workers" -name postgres.log | wc -l | tr -d ' ')" 2)"
 check "keeps the file store's log" "$(is "$(cat "$record/weed.log")" "weed says")"
 check "counts the server's reset lines and no copy of the block" \
-  "$(contains "$out" "worker-0/postgres.log (7 resets)")"
-check "counts a stack of fewer resets" "$(contains "$out" "worker-1/postgres.log (2 resets)")"
+  "$(contains "$out" "pg-0/postgres.log (7 resets)")"
+check "counts a stack of fewer resets" "$(contains "$out" "pg-1/postgres.log (2 resets)")"
 slowest=$(printf '%s\n' "$(reset_line 13 9)" "$(reset_line 14 120)" "$(reset_line 10 800)" \
   "$(reset_line 15 61000)" "$(reset_line 12 73000)")
 check "prints exactly the five slowest resets, the slowest last" \
-  "$(is "$(grep -A5 'worker-0/postgres.log (7 resets)' <<<"$out" | tail -n +2)" "$slowest")"
+  "$(is "$(grep -A5 'pg-0/postgres.log (7 resets)' <<<"$out" | tail -n +2)" "$slowest")"
 
 echo "case: a Postgres log with no reset in it, as a stack that never ran a row leaves"
 dir=$(fixture no-reset)
-mkdir -p "$dir/dispatch-e2e-run-def456/worker-0/log"
-echo "LOG:  database system is ready to accept connections" > "$dir/dispatch-e2e-run-def456/worker-0/postgres.log"
+mkdir -p "$dir/dispatch-e2e-run-def456/pg-0"
+echo "LOG:  database system is ready to accept connections" > "$dir/dispatch-e2e-run-def456/pg-0/postgres.log"
 run_record "$dir"
 check "exits 0" "$(is "$status" 0)"
-check "says the stack ran no reset" "$(contains "$out" "worker-0/postgres.log (0 resets)")"
+check "says the stack ran no reset" "$(contains "$out" "pg-0/postgres.log (0 resets)")"
 check "keeps the log anyway" "$(is "$(test -f "$dir/dispatch-e2e-record/workers/worker-0/postgres.log" && echo kept)" kept)"
 
 echo "case: a leg whose run directory is gone, as a run that never started a stack leaves"
@@ -125,9 +127,9 @@ check "keeps no worker's log" "$(is "$(find "$dir/dispatch-e2e-record/workers" -
 
 echo "case: a shard target that names the directory its run wrote under, with no \$RUNNER_TEMP"
 dir=$(fixture own-directory)
-mkdir -p "$dir/dispatch-e2e-run-ghi789/worker-2/log"
+mkdir -p "$dir/dispatch-e2e-run-ghi789/worker-2/log" "$dir/dispatch-e2e-run-ghi789/pg-2"
 echo "worker-2 dispatch says" > "$dir/dispatch-e2e-run-ghi789/worker-2/log/dispatch.log"
-reset_line 30 7 > "$dir/dispatch-e2e-run-ghi789/worker-2/postgres.log"
+reset_line 30 7 > "$dir/dispatch-e2e-run-ghi789/pg-2/postgres.log"
 set +e
 out=$(env -u RUNNER_TEMP "$record_script" "$dir" 2>&1)
 status=$?
@@ -135,7 +137,7 @@ set -e
 check "exits 0" "$(is "$status" 0)"
 check "keeps the stack's server log under that directory's record" \
   "$(is "$(cat "$dir/dispatch-e2e-record/workers/worker-2/dispatch.log")" "worker-2 dispatch says")"
-check "reads that directory's Postgres log" "$(contains "$out" "worker-2/postgres.log (1 resets)")"
+check "reads that directory's Postgres log" "$(contains "$out" "pg-2/postgres.log (1 resets)")"
 check "says it has no store log where the directory holds none" "$(contains "$out" "no weed log")"
 
 # The cases below drive dispatch-browser-shard-outputs.sh, a nightly leg's restore of its group

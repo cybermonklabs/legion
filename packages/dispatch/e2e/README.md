@@ -377,11 +377,17 @@ and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 A runner with no Docker can give the pinned image's own installation that way:
 `.github/scripts/dispatch-e2e-prepare.sh` takes it for a host target in place of
-pulling the image (its `DISPATCH_E2E_PG_BIN_IMAGE` must name the pinned image).
+pulling the image.
+Both `DISPATCH_E2E_PG_BIN`, an absolute path, and `DISPATCH_E2E_PG_BIN_IMAGE` must be non-empty.
+The latter must name the pinned image, and `DISPATCH_E2E_PG_IMAGE` must be unset or empty.
+`//packages/dispatch:e2e_visual` is no such target: it runs Playwright inside the pinned browser
+container under Docker, and `e2e/visual-run.sh` stops by name on a machine with no `docker`.
 Each stack's server makes its socket in its own `pg-<i>` directory under the
 run's own temporary directory, with either variable, and the binaries keep the
-stack's data there too; it goes with the run. Either way the server runs with
-crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
+stack's data there too. It goes with the run.
+The shard record collects `pg-<i>/postgres.log` beside that stack's server logs
+under `workers/worker-<i>/` in the uploaded record.
+Either way the server runs with crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
