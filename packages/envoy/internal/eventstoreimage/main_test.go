@@ -55,17 +55,3 @@ func TestThePostgresStartAllowsDispatchsTestProcesses(t *testing.T) {
 		}
 	}
 }
-
-// A Postgres start takes PostgresImage, or a loaded tag of it, and refuses a tag of another image.
-func TestThePostgresImageIsItsOwnOrATagOfIt(t *testing.T) {
-	if image, err := postgresImage(""); err != nil || image != PostgresImage {
-		t.Errorf("postgresImage(\"\") = %q, %v; want PostgresImage, %s", image, err, PostgresImage)
-	}
-	digest := PostgresImage[strings.LastIndex(PostgresImage, ":")+1:][:8]
-	if image, err := postgresImage("pgvector-textsearch-" + digest); err != nil || image != "pgvector-textsearch-"+digest {
-		t.Errorf("postgresImage of a tag ending in %s = %q, %v; want the tag", digest, image, err)
-	}
-	if _, err := postgresImage("pgvector-textsearch-00000000"); err == nil || !strings.Contains(err.Error(), digest) {
-		t.Errorf("postgresImage of a tag of another image answered %v; want a refusal naming %s", err, digest)
-	}
-}

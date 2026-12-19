@@ -1,13 +1,13 @@
 // The container half of the store: the store's servers, its reader and the Postgres a test of the
 // store runs Dispatch on, where a test runs its own, run in containers through Testcontainers in a
-// helper process, cmd/storeimage, which owns their start, their waits, their published ports, the
-// reader's log and their removal. The test binaries of cmd/dispatch and cmd/listener start
-// themselves again, so this package links no testcontainers-go, whose package init each start would
-// pay (.github/scripts/testcontainers_links.py): a test binary starts the helper at most once, on
-// its first start of a container, and calls it through Go's net/rpc (net/rpc/jsonrpc) over its
-// standard input and output. The helper removes every container and network it started when its
-// input ends, which it does when this test binary ends, also when it is killed, and those of starts
-// still running then; each test's cleanup removes its own before.
+// helper process, internal/eventstoreimage, which owns their start, their waits, their published
+// ports, the reader's log and their removal. The test binaries of cmd/dispatch and cmd/listener
+// start themselves again, so this package links no testcontainers-go, whose package init each
+// start would pay (.github/scripts/testcontainers_links.py): a test binary starts the helper at
+// most once, on its first start of a container, and calls it through Go's net/rpc
+// (net/rpc/jsonrpc) over its standard input and output. The helper removes every container and
+// network it started when its input ends, which it does when this test binary ends, also when it
+// is killed, and those of starts still running then; each test's cleanup removes its own before.
 //
 // A target whose tests start a container this way holds the helper in its data and names its
 // runfiles path in TELEMETRY_STORE_IMAGE_HELPER; a test given running servers (EnvOptions,
@@ -28,7 +28,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
+	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -124,7 +124,7 @@ func imageHelperClient() (*rpc.Client, error) {
 func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	path := os.Getenv(imageHelperEnv)
 	if path == "" {
-		return nil, nil, fmt.Errorf("%s names no store image helper: a target whose tests start the event store in containers holds //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage in its data and names its runfiles path there, and a test given running servers sets TELEMETRY_CLICKHOUSE_URL and TELEMETRY_NATS_URL (EnvOptions)", imageHelperEnv)
+		return nil, nil, fmt.Errorf("%s names no store image helper: a target whose tests start the event store in containers holds //packages/envoy/internal/eventstoreimage in its data and names its runfiles path there, and a test given running servers sets TELEMETRY_CLICKHOUSE_URL and TELEMETRY_NATS_URL (EnvOptions)", imageHelperEnv)
 	}
 	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	if root == "" {

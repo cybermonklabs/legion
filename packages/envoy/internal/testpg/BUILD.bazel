@@ -30,6 +30,13 @@ go_test(
     ],
 )
 
+# The image tag rule (ImageFor), which starts nothing.
+go_test(
+    name = "testpg_image_test",
+    srcs = ["image_test.go"],
+    embed = [":testpg"],
+)
+
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
 # image constant), for that check's package mode and its tests (//.github/scripts,
 # families/images.bzl).

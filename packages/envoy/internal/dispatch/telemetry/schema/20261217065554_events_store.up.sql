@@ -698,14 +698,19 @@ FROM events.bus_in;
 -- core count: the maximum refuses it on a server of more than 2 cores, and on one of 2 or fewer it
 -- is no more than the maximum.
 --
--- A role, a settings profile and a grant are the server's own, not the Replicated database's, so
--- each statement runs ON CLUSTER events, the cluster of that database, and reaches every replica
--- the database has now. A server that holds them in local_directory forgets them when a replica is
--- added, so the deployment keeps access entities in replicated storage (a <replicated> entry of
+-- The limits are the role's own settings, not a settings profile's: a profile would need the
+-- schema login to hold CREATE SETTINGS PROFILE, and on ClickHouse 26.8 that grant alone lets its
+-- holder make a profile of readonly = 1 TO ALL, which makes every login read-only, is kept in
+-- Keeper, and the default user cannot drop. A role's settings bind each user granted the role.
+--
+-- A role and a grant are the server's own, not the Replicated database's, so each statement runs
+-- ON CLUSTER events, the cluster of that database, and reaches every replica the database has now.
+-- A server that holds them in local_directory forgets them when a replica is added, so the
+-- deployment keeps access entities in replicated storage (a <replicated> entry of
 -- <user_directories>), as DISPATCH_CLICKHOUSE_URL's description and REFERENCE.md require.
 CREATE ROLE IF NOT EXISTS legion_reader ON CLUSTER events;
 
-CREATE SETTINGS PROFILE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events SETTINGS
+CREATE ROLE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events SETTINGS
     max_execution_time = 5 MIN 1 MAX 5,
     timeout_overflow_mode = 'throw' CONST,
     max_threads = 2 MAX 2,
@@ -714,8 +719,6 @@ CREATE SETTINGS PROFILE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events S
     read_overflow_mode = 'throw' CONST,
     max_result_rows = 100000 MIN 1 MAX 100000,
     result_overflow_mode = 'throw' CONST;
-
-CREATE ROLE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events SETTINGS PROFILE 'legion_dispatch_reader';
 
 CREATE ROLE IF NOT EXISTS legion_bus_writer ON CLUSTER events;
 

@@ -207,8 +207,8 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
-		entry:  "internal/dispatch/telemetry/telemetrytest/cmd/storeimage",
-		reason: "Runs the event store's containers for the test binary that starts it (telemetrytest), so that binary links no testcontainers-go.",
+		entry:  "internal/eventstoreimage",
+		reason: "Runs the event store's containers for the test binary that starts it (internal/dispatch/telemetry/telemetrytest), so that binary links no testcontainers-go.",
 	},
 	{
 		kind:   entryKeptImport,
