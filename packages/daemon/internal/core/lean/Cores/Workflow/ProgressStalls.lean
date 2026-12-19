@@ -97,7 +97,7 @@ its `AgentAvailable` each mint ids above 0. -/
 theorem factActs_nil {s : State} {tm : Core.Time} (h1 : IdsPositive (step s (NewSettle tm)).2)
     (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2) :
     FactActs step tm [] [] s [] [] :=
-  ⟨rfl, h1, h2, rfl, trivial⟩
+  ⟨rfl, h1, rfl, h2, rfl, trivial⟩
 
 /-! ## The control's shape -/
 
@@ -293,7 +293,7 @@ theorem mergeAtClosedPull_stalls :
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), by unfold mergeAtRest; inv_dec (fun _ => 0),
     by decide +kernel, by decide +kernel, by decide +kernel⟩
-  simp only [mergeFact, FactActs, ActsOK, CloseOK, ActsThen]
+  simp only [mergeFact, FactActs, ActsOK, CloseOK]
   decide +kernel
 
 /-! ## An attester not on main whose own evidence went stale (row: Stale-evidence rerun) -/
@@ -677,7 +677,7 @@ theorem reviewRound_stalls :
       (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), by unfold roundOpen; inv_dec (fun _ => 0),
     by decide +kernel, by decide +kernel, by decide +kernel⟩
-  simp only [roundFact, FactActs, ActsOK, CloseOK, ActsThen]
+  simp only [roundFact, FactActs, ActsOK, CloseOK]
   decide +kernel
 
 /-! ## The settle's one pass (row: Settle fixpoint) -/
@@ -759,7 +759,7 @@ theorem settleFixpoint_stalls :
   refine ⟨⟨by inv_dec rankA, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩,
     by unfold settleResult; inv_dec rankA, by decide +kernel, by unfold Close.SettleUnfixed; decide +kernel,
     by decide +kernel, by decide +kernel⟩
-  · simp only [settleFact, FactActs, ActsOK, CloseOK, ActsThen]
+  · simp only [settleFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
@@ -803,7 +803,7 @@ theorem readmit_stalls :
     ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
   refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
     by decide +kernel, ?_⟩
-  exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- **The PR-9 split's control at a fact's first state** (`fact_keeps_progress_step`, `ProgressFinal.lean`): `readmitted`,
 the state `readmit_stalls`' re-admission leaves, as the loader gives it after `CarryPlan`, meets the statement's
@@ -814,7 +814,7 @@ theorem readmit_start_stalls :
     ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 [] []) := by
   obtain ⟨hS, -, -, hR⟩ := readmit_stalls
   refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
-    kept_empty rfl, ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
+    kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
 
 /-! ## A re-admission that ends a wait for an agent (row: p-guarantee-reach PR-9) -/
@@ -845,7 +845,8 @@ def agentReadmitFact : List Act := [.write agentReadmitted]
 
 /-- **Stall: a re-admission ends a task's wait for its agent** (`Writes.ReadmitStalls`; p-guarantee-reach PR-9, the
 re-admission as a workflow-core event). From `beforeAgentReadmit`, where `a` waits for its agent on the held start of its
-generation (M2), the fact's one act is the re-admission (`EngineWrite.readmit`), which carries `a` waiting for nothing
+generation, an agent no running step holds, so the close of a fact with no acts releases it (M1, the control), the
+fact's one act is the re-admission (`EngineWrite.readmit`), which carries `a` waiting for nothing
 (`record/plan.go:1579-1583`; Go's test `workflow/agent_wait_stale_mark_test.go:25`
 `TestACarriedPlanKeepsNoWaitForAnAgent`) and leaves no start to the fact. The write's result is in `ReadmitStalls`: `a`
 runs at its step waiting for nothing and carries nothing in generation 4. The close's `AgentAvailable` withdraws the
@@ -853,20 +854,18 @@ held start of generation 3 and starts nothing: `a` has no start owed, no run, an
 reads. -/
 theorem readmit_agent_stalls :
     Stalls beforeAgentReadmit agentReadmitFact 300 [] [] carriedTask ∧
-      NextMove (fun _ => True) beforeAgentReadmit waitingTask ∧
+      NextMove (fun _ => True) (factOf step beforeAgentReadmit [] 300 [] [])
+        ((factOf step beforeAgentReadmit [] 300 [] []).tasks.getD 0 default) ∧
       Readmitted beforeAgentReadmit agentReadmitted ∧ Writes.ReadmitStalls agentReadmitted := by
   have hre : Readmitted beforeAgentReadmit agentReadmitted := by dsimp only [Readmitted]; decide +kernel
   refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
     fun _ => idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
-    NextMove.held 0 rfl rfl (by decide +kernel)
-      (fun _ ha => absurd ha.1 (show _ ∉ ([] : List AgentOccupant) from List.not_mem_nil))
-      (fun _ ha => absurd ha.1 (show _ ∉ ([] : List AgentOccupant) from List.not_mem_nil))
-      (fun _ hj => absurd hj.1 (Nat.not_lt_zero _)), hre,
+    NextMove.owed (by decide +kernel) (by decide +kernel), hre,
     ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
   refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
     by decide +kernel, ?_⟩
-  exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-! ## The control of `NoMergeWaits`: without it a re-admission breaks the ledger outside PR-9's configuration -/
 

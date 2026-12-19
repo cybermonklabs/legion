@@ -1125,26 +1125,13 @@ theorem acts_passReadHead {guard : State → Act → Prop} {final : State → Pr
     obtain ⟨-, Q, R, hw, -, -, -, hF⟩ := hF
     exact acts_passReadHead acts s' _ (write_passReadHead hw h) hF
 
-/-- The same over acts whose end reads the starts they still owe (`ActsThen`). -/
-theorem actsThen_passReadHead {guard : State → Act → Prop} {final : State → List (String × Int64) → Prop} :
-    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), PassReadHead s →
-      ActsThen step guard final s P acts →
-        PassReadHead (runActs step s acts) ∧ ∃ P', final (runActs step s acts) P'
-  | [], _, P, h, hF => ⟨h, P, hF⟩
-  | .event e :: acts, s, P, h, hF => by
-    obtain ⟨-, -, -, hF⟩ := hF
-    exact actsThen_passReadHead acts (step s e).1 (pendAfter P e) (step_passReadHead s e h) hF
-  | .write s' :: acts, s, P, h, hF => by
-    obtain ⟨-, Q, R, hw, -, -, -, hF⟩ := hF
-    exact actsThen_passReadHead acts s' _ (write_passReadHead hw h) hF
-
 /-- The close of a fact keeps `PassReadHead`: its `Settle`, the engine's acts before its `AgentAvailable`, the
 `AgentAvailable`, and the engine's acts after it. -/
 theorem close_passReadHead (s : State) («at» : Core.Time) (mid post : List Act) (h : PassReadHead s)
     (hC : CloseOK step «at» mid post s) : PassReadHead (closeFact step s «at» mid post) := by
   obtain ⟨-, hM⟩ := hC
-  obtain ⟨h2, P, -, hpost⟩ := actsThen_passReadHead mid _ [] (step_passReadHead s (NewSettle «at») h) hM
-  exact (acts_passReadHead post _ P (step_passReadHead _ _ h2) hpost).1
+  obtain ⟨h2, -, hpost⟩ := acts_passReadHead mid _ [] (step_passReadHead s (NewSettle «at») h) hM
+  exact (acts_passReadHead post _ [] (step_passReadHead _ _ h2) hpost).1
 
 /-- **Every fact keeps `PassReadHead`.** -/
 theorem factOf_passReadHead {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act}
