@@ -16,7 +16,6 @@ go_library(
         "//packages/daemon/internal/httpwait",
         "//packages/daemon/internal/redact",
         "//packages/envoy/cipherclient",
-        "//packages/envoy/httpoutage",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],

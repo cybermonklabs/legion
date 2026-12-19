@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
@@ -216,9 +215,9 @@ const ReasonSenderRateLimited = "sender_rate_limited"
 
 // FinalRefusal is the one rule of the daemon for which answers of the listener end a role message
 // for good, and returns the refusal it read, whose status and code the ERROR line that ends the
-// row names. It is final where err carries the listener's answer (ErrPublishRefused) with a 4xx status,
-// a 409 stream_refused (ErrStreamRefused) among them, except:
-//   - an HTTP outage status (httpoutage.Is: any 5xx, 408, and every 429);
+// row names. It is final where err carries the listener's answer (ErrPublishRefused) with a status
+// the Envoy policy reads as final (fault.EnvoyPublishFinal: a 4xx that is no outage, so neither a
+// 408 nor any 429), a 409 stream_refused (ErrStreamRefused) among them, except:
 //   - the 404 that says no live session holds the role and nothing was kept (ErrNoHolder,
 //     ErrHolderUnresponsive);
 //   - a complete 401 BROKER_TOKEN_NOT_ACTIVE whose exact presented broker token
@@ -235,7 +234,7 @@ func FinalRefusal(err error) (ErrPublishRefused, bool) {
 	if !errors.As(err, &refused) || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
 		return ErrPublishRefused{}, false
 	}
-	if refused.Status < http.StatusBadRequest || httpoutage.Is(refused.Status) {
+	if !fault.EnvoyPublishFinal(refused.Status) {
 		return ErrPublishRefused{}, false
 	}
 	if refused.TokenInvalidated {
@@ -423,7 +422,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		// is unknown, so it is the failure a request that never got its answer is. Preserve any
 		// 429 Retry-After header floor even when the body could not be read.
 		unread := unreadAnswer("publish notice to "+topic, response.Status, readErr)
-		if response.StatusCode == http.StatusTooManyRequests && rawRetryAfter != "" {
+		if answer == fault.EnvoyRetryAfter && rawRetryAfter != "" {
 			return published{}, fmt.Errorf("%w (%w)", unread, ErrRetryAfter{Header: rawRetryAfter})
 		}
 		return published{}, unread
@@ -431,7 +430,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	code := answerCode(answered)
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s (%w)", topic, response.Status, excerpt(answered, cut),
 		ErrPublishRefused{Status: response.StatusCode, Code: code, TokenInvalidated: cipherclient.TokenInvalidated(response)})
-	if response.StatusCode == http.StatusTooManyRequests {
+	if answer == fault.EnvoyRetryAfter {
 		var bodySeconds int
 		if code == ReasonSenderRateLimited {
 			var limited listenerwire.SenderRateLimited
@@ -466,9 +465,9 @@ func storedFor(body io.Reader) string {
 
 // publishRefusal keeps the publisher's typed errors and the original message, which carries the
 // answer's status and code (ErrPublishRefused). A 409 that carries the code
-// listenerwire.CodeStreamRefused is the listenerwire.APIError of a message the stream refuses
-// however often it is sent, which only a listener that tells the stream's refusal apart answers:
-// ErrStreamRefused.
+// listenerwire.CodeStreamRefused (fault.EnvoyStreamRefusedCode) is the listenerwire.APIError of a
+// message the stream refuses however often it is sent, which only a listener that tells the
+// stream's refusal apart answers: ErrStreamRefused.
 func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
 	switch failure.Class {
@@ -477,8 +476,11 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	case fault.CallerFault:
 		return fmt.Errorf("%w: %w", refusal, ErrRefusedByHolder{Holder: failure.Holder})
 	case fault.Permanent:
-		if failure.Code == fault.EnvoyPublishDeniedCode {
+		switch failure.Code {
+		case fault.EnvoyPublishDeniedCode:
 			return fmt.Errorf("%w: %w", refusal, ErrPublishDenied{Message: failure.Message})
+		case fault.EnvoyStreamRefusedCode:
+			return fmt.Errorf("%w: %w", refusal, ErrStreamRefused{Message: failure.Message})
 		}
 		return fmt.Errorf("%w: %w", refusal, ErrMessageRefused{Status: status, Message: failure.Message})
 	case fault.Transient:
@@ -487,12 +489,6 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 			return fmt.Errorf("%w: %w", refusal, ErrHolderUnresponsive)
 		case fault.EnvoyReceiptTimeout, fault.EnvoyDeliveryFailed:
 			return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: failure.Code, Holder: failure.Holder, EventID: failure.EventID})
-		}
-	}
-	if status == http.StatusConflict {
-		var refused listenerwire.APIError
-		if json.Unmarshal(body, &refused) == nil && refused.Code == listenerwire.CodeStreamRefused {
-			return fmt.Errorf("%w: %w", refusal, ErrStreamRefused{Message: refused.Error})
 		}
 	}
 	return refusal
