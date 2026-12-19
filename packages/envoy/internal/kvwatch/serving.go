@@ -171,7 +171,7 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		return Progress{}, err
 	}
 	if !state.FromLeader {
-		return Progress{LastSeq: state.LastSeq}, fmt.Errorf("%w: the read of %s's stream", ErrNotFromLeader, w.bucket)
+		return Progress{}, fmt.Errorf("%w: the read of %s's stream", ErrNotFromLeader, w.bucket)
 	}
 	expired := bound <= 0
 	var passed <-chan struct{}
