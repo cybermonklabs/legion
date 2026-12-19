@@ -1,10 +1,9 @@
--- R37's views as they read events.github_rate's rows, every message, at each query: the three of
--- before R37's tables (commit 8f667451 of LINUX-2194's views pull request), with the two rules of
--- INFRA-3663's intake plan v23 that came after (a refused call in no call figure, and a hold's
--- detail the one written with its latest end), and the refused calls read the same way.
+-- The views of GitHub API use as they read events.github_rate's rows, every message, at each
+-- query, as the views did before their tables: a refused call in no call figure, a hold's detail
+-- the one written with its latest end, and the refused calls read the same way.
 -- TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits makes them in the database control, compares
--- them row for row with the views that read R37's tables, and reads the panel's 30 days through
--- the hourly one under legion_dispatch_reader's limits.
+-- them row for row with the views that read the tables, and reads the panel's 30 days through the
+-- hourly one under legion_dispatch_reader's limits.
 
 CREATE VIEW IF NOT EXISTS events.github_use_hourly
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS

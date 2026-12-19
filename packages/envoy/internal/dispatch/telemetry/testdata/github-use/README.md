@@ -1,13 +1,13 @@
 # c-github-use: the fixture and its hand count
 
-`c-github-use` is the check of R37's views (LINUX-2194 verification v205; plan v246, task `gh-use-views`).
-`TestGithubUseViewsGiveTheHandCount` publishes `fixture.json` through the store's NATS, CI stream and reader. It reads R37's views as `legion_reader` and compares them with `hand-count/`, which was written by hand from this page before the views were written.
+`c-github-use` is the check of the views of GitHub API use.
+`TestGithubUseViewsGiveTheHandCount` publishes `fixture.json` through the store's NATS, CI stream and reader. It reads the views as `legion_reader` and compares them with `hand-count/`, which was written by hand from this page before the views were written.
 
 ## The fixture
 
-`fixture.json` declares streams. A stream is the `github_rate` messages of one process for one scope: one message a minute from `first` for `minutes` minutes, with `seq` from 1. Each message lists every caller of `callers`, with the calls of each `calls` row whose minutes (`from` to `to`, every `every`) cover it, and `calls: []` for a caller with none. It also carries the windows and holds declared at that minute. A minute in `removed` sends no message, so its `seq` is missing. `telemetrytest.LoadGithubUseFixture` expands the streams. The messages follow INFRA-3663's intake plan v23, section W1-I, and its example of the kind (`../ci_lane_examples/github_rate.json`, examples file version 7). The test `TestEachGithubRateFixtureHasTheExamplesKeysAndTypes` checks this.
+`fixture.json` declares streams. A stream is the `github_rate` messages of one process for one scope: one message a minute from `first` for `minutes` minutes, with `seq` from 1. Each message lists every caller of `callers`, with the calls of each `calls` row whose minutes (`from` to `to`, every `every`) cover it, and `calls: []` for a caller with none. It also carries the windows and holds declared at that minute. A minute in `removed` sends no message, so its `seq` is missing. `telemetrytest.LoadGithubUseFixture` expands the streams. The messages have the keys and JSON types of the published example of the kind (`../ci_lane_examples/github_rate.json`), which `TestEachGithubRateFixtureHasTheExamplesKeysAndTypes` checks.
 
-Two rules of the plan's v23 shape the fixture. A call of status class `refused` is one the program refused locally under a hold: it never reached GitHub, so it is no call to GitHub. A `hold_id` is `<scope>@<started_at, unix ms>`, and a hold whose end a later write moves keeps its id, so a later message can carry it again with a later `until` and a new `detail`.
+Two rules of the kind's contract shape the fixture. A call of status class `refused` is one the program refused locally under a hold: it never reached GitHub, so it is no call to GitHub. A `hold_id` is `<scope>@<started_at, unix ms>`, and a hold whose end a later write moves keeps its id, so a later message can carry it again with a later `until` and a new `detail`.
 
 There is one installation (171974194, `theorem-labs`) and one App (5341305). The three hours are 2026-12-18 10:00Z to 13:00Z. Every message carries `leaving` false, so a program that stops sending stays expected. There are 662 messages: one of each program on the day before (3), A's 180 for each of two scopes (360), B's 60 for each of two scopes (120), and C's 180 less the removed one (179).
 
@@ -45,7 +45,8 @@ There is one installation (171974194, `theorem-labs`) and one App (5341305). The
 5. A quiet hour read as no data: A reads "not collected" in the third hour.
 6. Sequence gaps ignored: C reads 118 in its second hour, the sum of its messages.
 
-Two more wrong copies check the rules of the plan's v23, and must fail the same way:
+Three more wrong copies check the contract's two rules and the refused calls' rows, and must fail the same way:
 
 7. A refused call counted as an error: B's `workflow_reads` reads 6 `core`/`error` calls under the installation, and B's `token_mint` 1 under the App.
 8. A hold's first detail kept: B's first installation hold reads `Retry-After: 115`.
+9. A refused-call row for each row of a caller's calls: A's `planted_caller` under the installation, which has two rows of calls at 10:00 and 11:00, reads its 0 refused calls twice in each.

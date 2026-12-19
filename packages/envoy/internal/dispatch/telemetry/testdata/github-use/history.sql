@@ -3,9 +3,9 @@
 -- @FIRST_MINUTE@ to @FIRST_MINUTE@ + @COUNT@ / @STREAMS@ from @T0@, @DAYS@ days before the hour
 -- the test began. Stream s is:
 --   - program dispatch for s % 10 < 2, broker for s % 10 = 9, else legion-daemon, of project
---     PUBLIC, or PRIV for s % 13 = 0;
+--     PUBLIC, or PRIV for s % 13 = 7;
 --   - scope none for s % 5 = 0, the App 5341305 for s % 5 = 1, else installation 171974190 + s % 7;
---   - restarted at minute @RESTART_MINUTE@ for s % 11 = 0: a new start time, seq from 1 again;
+--   - restarted at minute @RESTART_MINUTE@ for s % 11 = 3: a new start time, seq from 1 again;
 --   - gone after minute @LEAVE_MINUTE@ for s % 17 = 0, its last message carrying leaving.
 -- Each lists 16 callers: caller0 calls every minute and has 1 call refused every 11, caller1,
 -- caller2 and caller3 call every 2, 3 and 15 minutes, caller4 has 2 calls refused every 7 minutes
@@ -48,12 +48,12 @@ SELECT
 FROM (
     SELECT s, m,
         multiIf(s % 10 < 2, 'dispatch', s % 10 < 9, 'legion-daemon', 'broker') AS program,
-        if(program = 'legion-daemon', if(s % 13 = 0, 'PRIV', 'PUBLIC'), '') AS project,
+        if(program = 'legion-daemon', if(s % 13 = 7, 'PRIV', 'PUBLIC'), '') AS project,
         multiIf(s % 5 = 0, 'none', s % 5 = 1, 'app', 'installation') AS scope_kind,
         multiIf(scope_kind = 'none', program, scope_kind = 'app', '5341305', toString(171974190 + s % 7)) AS scope_id,
         concat('dep', toString(s % 50)) AS deployment,
         concat('proc', toString(s), '/1') AS process,
-        s % 11 = 0 AND m >= @RESTART_MINUTE@ AS restarted,
+        s % 11 = 3 AND m >= @RESTART_MINUTE@ AS restarted,
         toDateTime64(if(restarted, t0 + INTERVAL @RESTART_MINUTE@ MINUTE, t0 - INTERVAL 1 HOUR) + toIntervalSecond(s % 60), 9, 'UTC') AS started,
         toUInt64(if(restarted, m - @RESTART_MINUTE@, m) + 1) AS seq,
         toDateTime64(t0 + toIntervalSecond(m * 60 + s % 50), 9, 'UTC') + toIntervalMillisecond(123) AS read_at,
