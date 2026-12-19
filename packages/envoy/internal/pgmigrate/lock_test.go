@@ -3139,14 +3139,37 @@ func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnCo
 // query: on the watch's own context the reading then sends nothing and ends on the stop's cancel
 // (context.Canceled), and the watch must record no error for it. The forwarder holds Postgres's
 // answers from then on, so a reading run detached, as the control runs it, waits its own bound out.
-// The watch's connection is opened before the watch starts (handedConnections), so the bound on
-// the first cutting reading covers its query alone, and the stop comes from the reading itself.
+// Each attempt opens the watch's connection before it starts (handedConnections), so the first
+// reading's bound covers its query alone. If that reading reaches its bound before returning its
+// row, it may still cancel the statement but cannot establish that the row said so. The test then
+// starts a fresh attempt instead of waiting for a second reading on the closed connection.
 //
 // Control: run every cutting reading detached from the stop, as the one that signals is, and the
 // second reading is sent, its answer is held, and it ends at its own bound a second later
 // ("timeout: context deadline exceeded"), whatever the watch then does with its error.
 func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) {
 	t.Parallel()
+	for attempt := 1; ; attempt++ {
+		if end, bounded := testwait.GiveUpAt(t); bounded && !time.Now().Before(end) {
+			t.Fatalf("no first cutting reading of %d attempts returned its row before the test's give-up", attempt-1)
+		}
+		retry := false
+		if !t.Run(fmt.Sprintf("attempt %d", attempt), func(t *testing.T) {
+			retry = stopAfterSignalledAttempt(t)
+		}) {
+			return
+		}
+		if !retry {
+			return
+		}
+	}
+}
+
+// stopAfterSignalledAttempt checks one watch on its own database. A first reading that reaches its
+// bound cannot establish that its row signalled the backend, so that attempt is retried; every other
+// failure is a failure of the test. The subtest's cleanups close its watch, connections and database
+// before the next attempt starts.
+func stopAfterSignalledAttempt(t *testing.T) bool {
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	pid, blockedErr := waitBehindAReader(t, ctx, url)
@@ -3163,6 +3186,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	config.DefaultQueryExecMode = pgx.QueryExecModeExec
 	var running atomic.Pointer[watch]
 	var cuttingReadings atomic.Int32
+	firstEnded := make(chan error, 1)
 	secondEnded := make(chan error, 1)
 	config.Tracer = &watchQueryTracer{
 		onStart: func(sql string) {
@@ -3172,11 +3196,14 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 			}
 		},
 		onEnd: func(sql string, err error) {
-			if strings.Contains(sql, "pg_cancel_backend") && cuttingReadings.Load() == 2 {
-				select {
-				case secondEnded <- err:
-				default:
-				}
+			if !strings.Contains(sql, "pg_cancel_backend") {
+				return
+			}
+			switch cuttingReadings.Load() {
+			case 1:
+				firstEnded <- err
+			case 2:
+				secondEnded <- err
 			}
 		},
 	}
@@ -3189,6 +3216,14 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	defer w.stop()
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
+	firstErr := testwait.Receive(t, "the first cutting reading to end", firstEnded)
+	if firstErr != nil {
+		if !errors.Is(firstErr, context.DeadlineExceeded) {
+			t.Fatalf("the first cutting reading ended with %v, want its row or the end of its bound", firstErr)
+		}
+		t.Logf("the first cutting reading reached its bound before its row returned; trying again")
+		return true
+	}
 	err = testwait.Receive(t, "the blocked statement to be cancelled by the first cutting reading", blockedErr)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
@@ -3212,6 +3247,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
 		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the first cutting reading read", wait)
 	}
+	return false
 }
 
 // A cutting reading that follows a failed one, before any reading's row has said the backend was
