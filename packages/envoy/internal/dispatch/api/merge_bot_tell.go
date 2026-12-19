@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -158,11 +157,11 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 // mergeBotTellEvidence fences the comma-joined paths, labels or work names the
 // staging recorded. Its fence is longer than every retained backtick run.
 // Keep only whole, single-line items, reserving room for the omission count.
-func mergeBotTellEvidence(text string, limit int) string {
+func mergeBotTellEvidence(joined string, limit int) string {
 	var content bytes.Buffer
 	units, width, kept, omitted := 0, 3, 0, 0
-	markerRoom := len(fmt.Sprintf("\n... %d items omitted", len(text)+1))
-	for item := range strings.SplitSeq(text, ", ") {
+	markerRoom := len(fmt.Sprintf("\n... %d items omitted", len(joined)+1))
+	for item := range strings.SplitSeq(joined, ", ") {
 		if omitted > 0 {
 			omitted++
 			continue
@@ -182,7 +181,7 @@ func mergeBotTellEvidence(text string, limit int) string {
 			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 				continue
 			}
-			itemUnits += utf16.RuneLen(r)
+			itemUnits += text.RuneUnits16(r)
 			if r == '`' {
 				run++
 				itemWidth = max(itemWidth, run+1)

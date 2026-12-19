@@ -273,6 +273,7 @@ go_test(
         "typed_nesting_test.go",
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
+        "units16_cases_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -301,6 +302,7 @@ go_test(
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         # search_origins_test.go reads the api package's pinned search sources and records.
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],

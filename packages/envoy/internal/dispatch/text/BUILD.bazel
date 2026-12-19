@@ -55,7 +55,10 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
     ],
 )

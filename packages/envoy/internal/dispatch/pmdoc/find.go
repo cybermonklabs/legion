@@ -782,10 +782,7 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 		// here too; both are one UTF-16 unit, so no position moves.
 		for _, char := range nulAsReplacement(node.Text) {
 			out.WriteRune(char)
-			width := 1
-			if char > 0xffff {
-				width = 2
-			}
+			width := text.RuneUnits16(char)
 			for offset := range width {
 				positions = append(positions, pos+offset)
 				marks = append(marks, markup)
