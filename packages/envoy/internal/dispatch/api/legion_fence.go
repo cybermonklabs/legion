@@ -194,7 +194,7 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 // STALE_EPOCH, above it 409 EPOCH_NOT_RAISED, and at it passes. A daemon write of P's fence
 // applies to every issue it writes, another project's included. Each refusal is logged with the
 // route, the project and the fence, and with the epoch where its header parsed (an EPOCH_INPUT
-// refusal logs the header's field lines instead), and each judgment counted. A write that passes
+// refusal logs how many field lines the header has instead), and each judgment counted. A write that passes
 // carries the fence's transaction step at its epoch, 0 for a write that names none
 // (legion.TransactionStep, store.WithFenceStep), so each transaction it opens on the pool that
 // wrote checks the fence again before its COMMIT, a bookkeeping transaction taken

@@ -1295,8 +1295,8 @@ func relatedRecordRetryable(err error) bool {
 }
 
 // persistSuggestions records every item a check offered, so the outcome sweep has something to
-// resolve and a later count has something to count, in one round trip (store.Pool.SendBatch): up
-// to five rows, one per item. The check's own project's items come first, up to three under the
+// resolve and a later count has something to count, in one batch of its transaction: up to five
+// rows, one per item. The check's own project's items come first, up to three under the
 // role `related`, then the answered questions of the other projects, up to two under the role
 // `other_project` (Suggestions.OtherProjects), each ranked in the order it stands in. The rows go
 // in one transaction of their own, taken store.WithoutBeforeCommit as insertRelatedChecks takes

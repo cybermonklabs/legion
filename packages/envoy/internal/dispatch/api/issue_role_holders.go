@@ -80,9 +80,9 @@ import (
 // expected_revision, the revision of the fold it replaces: a stored fold at another revision answers
 // 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom). So a writer that reads the
 // set, decides, and writes loses no change of the fold made between its read and its write. A
-// by-session write that keeps every pair of the fold (a second session of a role, a claim, a
-// works_step) leaves the revision, so a later write of those two routes that names it replaces
-// that write's set with no refusal. The daemon names none.
+// by-session write that keeps every pair of the fold (a change of a claim or a works_step, or a
+// session the fold does not show) leaves the revision, so a later write of those two routes that
+// names it replaces that write's set with no refusal. The daemon names none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
@@ -538,8 +538,9 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // issue.role_holders_changed event where the fold changed. The fold's write leaves each pair it
 // keeps in its row, so the revision triggers on issue_role_holders (migration 20261202231036)
 // raise the revision only where a pair of the fold changed. It sets legion.role_holders_by_session
-// for its transaction (set local), which the migration's mirror trigger reads on each row of its
-// own write of issue_role_holders and then mirrors nothing, since the write has written the set to
+// for its transaction (set local), which the mirror trigger of migration
+// 20261203183106_issue_role_holders_by_session reads on each row of its own write of
+// issue_role_holders and then mirrors nothing, since the write has written the set to
 // issue_role_session_holders itself; a build before the by-session set writes issue_role_holders
 // alone, with no setting, so the trigger keeps the new table in step for it.
 //

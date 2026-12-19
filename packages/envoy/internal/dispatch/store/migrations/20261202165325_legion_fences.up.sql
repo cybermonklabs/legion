@@ -64,8 +64,8 @@
 --
 -- Every table in the function is written with its schema, and every function it calls with
 -- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema
--- public must not be able to put a table or function of its own ahead of these. Its one type name
--- (text) and its operators are not qualified.
+-- public must not be able to put a table or function of its own ahead of these. Its type names
+-- (text, bigint) and its operators are not qualified.
 --
 -- The release before this one never reads legion_fences or server_process_fence_protocols, and
 -- while no fence stands, which is until this build raises one, the trigger refuses none of its

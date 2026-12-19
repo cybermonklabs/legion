@@ -19,9 +19,9 @@
 -- each row that a statement inserts or deletes, and after each update whose old and new pair differ
 -- in role or session: Postgres fires an `update of role, session` trigger for `set session =
 -- session` too, so the when clause is what keeps an update that leaves each pair as it was from
--- raising it. An update of daemon_proven alone, as a publication of the stored pairs on the
--- daemon's own token writes, names neither column and fires nothing. A row-level trigger fires for
--- each row a statement changed and for no row an `insert ... on conflict do nothing` skipped.
+-- raising it. An update of daemon_proven alone names neither column and fires nothing. A
+-- row-level trigger fires for each row a statement changed and for no row an
+-- `insert ... on conflict do nothing` skipped.
 --
 -- One transaction raises the revision once, however many rows and statements it changes: the
 -- function writes revision + 1 only where the row's xid is not the current transaction's
@@ -31,9 +31,10 @@
 -- nothing for an issue whose row is gone: a cascade from an issue's delete neither fails on the
 -- foreign key nor makes the row again, and the table's own cascade takes the row.
 --
--- Every name in the function is written with its schema, and every function it calls with
+-- Every table in the function is written with its schema, and every function it calls with
 -- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema
--- public must not be able to put a name of its own ahead of these.
+-- public must not be able to put a table or function of its own ahead of these. Its one type name
+-- (text) and its operators are not qualified.
 --
 -- The release before this one never reads the table and writes issue_role_holders as before, so
 -- the two run against this schema at once (cmd/dispatch/README.md, "Database migrations").
