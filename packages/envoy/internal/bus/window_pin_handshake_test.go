@@ -99,6 +99,9 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 			t.Fatalf("control: the window's first send could not pin the connection before the hold: %v", err)
 		}
 		hold.HoldReconnectUntilEnded(t, w.conn)
+		// No shared wait: the probe's wait for a connection and its flush both run on the client's
+		// window clock (pin, flushWithin), a fake nothing moves (clocktest.Held), so the second
+		// never passes; the lost pinned connection answers ErrUnavailable at once.
 		probe := func() error { return w.Probe(time.Second) }
 		answers := hold.AnswersWithinAttempt(t, w.conn, "a send or probe of the pinned window", w.pinToSend, w.pinToSend, probe)
 		for i, err := range answers {
@@ -121,10 +124,11 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 		count := func() { waits.Add(1) }
 		w.connectionWaitEntered.Store(&count)
 		answers := make(chan error, 2)
-		// Each first send waits for a connection on the client's window clock, a fake nothing moves
-		// (clocktest.Held), so the minute never passes and only the hold's release ends the
-		// wait: a defect run fails on the row's own wait below, on the line that names the cause.
 		for range 2 {
+			// No shared wait: each first send waits for a connection on the client's window clock, a
+			// fake nothing moves (clocktest.Held), so the minute never passes and only the hold's
+			// release ends the wait: a defect run fails on the row's own wait below, on the line that
+			// names the cause.
 			go func() { answers <- w.pin(time.Minute) }()
 		}
 		testwait.Until(t, "both first sends to reach their wait for a connection (pinFirst) while the handshake is held, so they wait side by side", func() (string, bool) {
@@ -285,6 +289,9 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 	sent := make(chan error, 1)
 	go func() { sent <- <-w.PublishAsync(item) }()
 	probed := make(chan error, 1)
+	// No shared wait: the probe's wait for a connection and its flush both run on the client's
+	// window clock (pin, flushWithin), a fake nothing moves (clocktest.Held), so the 2 s never
+	// passes and only the lock's release lets the flush answer.
 	go func() { probed <- w.Probe(2 * time.Second) }()
 	testwait.Span(t, 300*time.Millisecond, "a send or a probe kept waiting for nats.go's connection lock leaves no state to read: neither the window nor nats.go counts the callers the lock holds back, the client does real NATS I/O, which synctest cannot hold, and no later action of the row is ordered behind a call the lock holds")
 	testnats.RequireLockHeld(t, conn)
