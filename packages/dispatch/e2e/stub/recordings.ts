@@ -57,7 +57,9 @@ function recordingName(title: string): string {
  *  claim holds at a desktop width and at a phone's - is two rows of one title, each asking the
  *  server from its own viewport. One file for both would be written twice in a recording run, by
  *  two workers at once, and replayed in whichever of the two shapes won. By the same rule the
- *  layout rows, which `stub-layout` runs, keep theirs under `stub-layout/`. */
+ *  layout rows, which `stub-layout` runs, keep theirs under `stub-layout/`, and a twin in WebKit
+ *  or Firefox keeps its own, which holds what its own engine asked and serves a row its Chromium
+ *  project skips or does not select. */
 export function recordingFor(
   row: { project: string; file: string; title: string },
   extension: string
