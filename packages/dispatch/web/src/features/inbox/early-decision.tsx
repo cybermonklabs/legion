@@ -379,7 +379,7 @@ export function RetiredContext({
 /** A decision's footer element, which the pane draws the decision's footer into through a portal
  *  of its own (`DecisionFooterPortal`): alone in the early form, then in its block's footer slot,
  *  where it stays once the block has received it. */
-export interface DecisionFooter {
+interface DecisionFooter {
   readonly blockId: string;
   readonly element: HTMLElement;
   /** What the block draws in place of its own footer while its decision is not the selected one:
@@ -394,7 +394,7 @@ export interface DecisionFooter {
 /** A decision's footer element, released once it leaves its block: once the block goes from the
  *  document while another decision is selected, or once another ask's footer takes its place in
  *  the block, so the footers kept are those the document's blocks hold. */
-export function createDecisionFooter(
+function createDecisionFooter(
   askId: string,
   blockId: string,
   release: (askId: string, footer: DecisionFooter) => void
@@ -465,7 +465,7 @@ interface PlacedFooterBlock {
 }
 
 /** The decision's footers as the pane keeps them (`useDecisionFooters`). */
-export interface DecisionFooters {
+interface DecisionFooters {
   /** The selected decision's footer: the one its block holds, or else its early one. */
   readonly currentFooter: DecisionFooter | undefined;
   readonly kept: KeptFooters;
