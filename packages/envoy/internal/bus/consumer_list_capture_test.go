@@ -276,6 +276,11 @@ func captureAllOffline(t *testing.T, name string) {
 func consumerListOnStream(t *testing.T) (*nats.Conn, []string) {
 	t.Helper()
 	owner, consumers := sessionConsumersOnStream(t)
+	// These fixtures capture exactly the two consumers below, so remove the unread keeper by
+	// name on this limits-retention test stream before asking the server for its real page.
+	if err := owner.JS().DeleteConsumer(Stream, AddressedDurable); err != nil {
+		t.Fatalf("remove keeper from consumer-list fixture: %v", err)
+	}
 	const session = "ses_consumer_list"
 	ctx := testwait.Context(t)
 	if err := madeAgainOnceBack(ctx, func() error {
