@@ -1213,8 +1213,8 @@ func keyStatementTexts(texts map[string]string) map[string]bool {
 // key statements without the priority or the advances terms to naming none of them, and requires
 // that a request with no priority=, advances= or own= filter runs one that names neither. Its
 // negative control lets a scratch hook (continuationTrace) run the key statement on the connection
-// of a request without continuation, before its page statement, and requires requireNothingKept to
-// fail, naming the statement.
+// of a request without continuation, an ancestor= page's read of its candidates' routes, and
+// requires requireNothingKept to fail, naming the statement.
 //
 // Base verdict: fails at the base commit (the builder writes no ancestor_continued text, the key
 // statement the negative control runs, and a first page with continuation=true opens no
@@ -1383,7 +1383,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 		opted := rig.get(t, reader, "/api/v2/issues?"+filters)
 		rig.trace.setHook(nil)
 		if !ran {
-			t.Fatalf("the control's hook found no page statement to run the key statement before")
+			t.Fatalf("the control's hook found no routes read to run the key statement beside")
 		}
 		failures := &collectedFailures{TB: t}
 		requireNothingKept(failures, "the control", database, opted, plain, keyStatements)

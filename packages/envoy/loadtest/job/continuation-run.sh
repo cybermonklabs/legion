@@ -199,8 +199,8 @@ usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' 
 # ---- render: the submitter's side ---------------------------------------------------------------
 
 # render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
-# with. No run of these kinds has been measured, so each number is [placeholder], with the figures
-# it was estimated from; a figure measured elsewhere is [measured], with where it was read
+# with. A number no run of its kind has measured is [placeholder], with the figures it was
+# estimated from; a measured number is [measured], with the run it was read from
 # (references/sizing.md).
 render_mode() {
   case $1 in
@@ -208,8 +208,8 @@ render_mode() {
       # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
       # its whole run (references/sizing.md, "Which class").
       # deadline: 5 h, under the class's 43,200 s, for the builds (envoy-dispatch, the listener,
-      # loadgen, nats-server; [measured] about 10 min in INFRA-7548's load runs); the seed of
-      # 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
+      # loadgen, nats-server; [placeholder] about 10 min, estimated from INFRA-7548's load runs);
+      # the seed of 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
       # negative-control-1 and 6,288 s in negative-control-4, whose events also keep
       # issue_last_event; for cost the base server's build and the built-server test; the reset's
       # copy of the template and the boot of Dispatch on it, at most continuation_healthz (30 min);

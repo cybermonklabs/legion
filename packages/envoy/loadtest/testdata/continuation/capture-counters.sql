@@ -19,7 +19,7 @@
 -- each table's counters and the vacuums and analyzes that ended on it, the boundary of the
 -- duty_passes row of the maintenance lease's passes, which the script writes as a pass writes it,
 -- and whether that lease's advisory lock is held, read as the cost run reads them
--- (continuationCountersStatement in loadtest/continuation.go). The windows:
+-- (continuationCountersStatement in loadtest/continuation_db.go). The windows:
 --
 --   second   continuation.HeaderStatement and continuation.KeyRowsStatement from chunk 1 to chunk 1,
 --            the second page's reads at limit 250;
