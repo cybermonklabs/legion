@@ -12,7 +12,7 @@ import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
 import {
   AGENT_IMAGES_PART,
-  type DispatchTurn,
+  type AgentImagesData,
   type StreamMessage,
   type StreamPosition,
 } from "./conversation";
@@ -24,6 +24,7 @@ import {
   dispatchMetadata,
   type KeyedMessage,
 } from "./dispatch-marks";
+import type { DispatchTurn } from "./dispatch-turns";
 import { shellOutputPart, shellReportOf } from "./parts/shell-output";
 import {
   type ReconciledRows,
@@ -58,19 +59,25 @@ function storedPart(data: DispatchMessageData): ContentPart {
 
 /** A row of a stored message outside the viewer's own Send rows: the stored message as Dispatch
  *  holds it (`DispatchMessageData`) under `sender`, then the reports of the `!command` the row
- *  holds. A row that carries the session's own copy of the pictures it was sent draws them, as the
- *  live row does, and the stored body beside them draws its words alone; a row with no such copy
- *  draws the pictures the stored body embeds. A deleted message draws its deleted line alone. */
+ *  holds. A row whose session's copy lists as many pictures as the stored body embeds draws that
+ *  copy, as the live row does, and the stored body beside it draws its words alone. A copy that
+ *  lists fewer, as a delivery that shows a session at most 8 pictures within a byte bound and
+ *  none too large makes, cannot say which it holds, since its images name no address, so the row
+ *  then draws every picture the stored body embeds and not the copy. A deleted message draws its
+ *  deleted line alone. */
 export function storedContent(
   content: KeyedMessage["content"],
   message: Message,
   sender: DispatchMessageData["sender"]
 ): ContentPart[] {
   const { deleted, edited } = correctionMarks(message);
-  const images =
+  const copy =
     typeof content === "string"
       ? undefined
       : content.find((part) => part.type === "data" && part.name === AGENT_IMAGES_PART);
+  const listed: AgentImagesData | undefined = copy?.type === "data" ? copy.data : undefined;
+  const embedded = message.body.match(pictureSyntax())?.length ?? 0;
+  const images = listed !== undefined && listed.images.length >= embedded ? copy : undefined;
   const body =
     images === undefined ? message.body : message.body.replace(pictureSyntax(), "").trimEnd();
   const head = storedPart({ body, deleted, edited, sender });

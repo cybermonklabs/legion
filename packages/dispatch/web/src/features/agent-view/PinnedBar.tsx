@@ -12,8 +12,10 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { LeftOut } from "./parts/left-out";
+import { PLAN_STATUS_WORDS } from "./parts/status-words";
 import { SubagentTranscript } from "./parts/task-transcript";
-import { PLAN_STATUS_WORDS, TodoList } from "./parts/todo-list";
+import { TodoList } from "./parts/todo-list";
 import {
   currentPlanEntry,
   planProgress,
@@ -177,11 +179,7 @@ function PinnedSubagents({
               />
             </li>
           ))}
-          {leftOut === 0 ? null : (
-            <li className={`py-2 text-xs ${textMutedOnCanvas}`}>
-              {leftOut} more {leftOut === 1 ? "subagent" : "subagents"} left out
-            </li>
-          )}
+          <LeftOut as="li" className="py-2" count={leftOut} item={["subagent", "subagents"]} />
         </ul>
       ) : null}
     </div>

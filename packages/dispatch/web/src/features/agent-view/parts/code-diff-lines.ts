@@ -1,9 +1,9 @@
 import type { AgentStreamDiffFile, AgentStreamDiffLine } from "@legion/contracts";
-import type { CodeToken } from "@legion/proof-editor";
 import { useEffect, useState } from "react";
 
 import { changedWords } from "../../doc/change-set";
 import { requestCodeHighlighting } from "../../refs/code-highlighting";
+import type { HighlightToken } from "../../refs/code-highlighting.worker";
 import type { CodeLanguage } from "../../refs/code-languages";
 
 /** A run of one line's characters, from `from` up to `to`. */
@@ -28,17 +28,6 @@ export interface DrawnLine {
   readonly changed: readonly Span[];
 }
 
-/** A token's colours, from the `--code-light` and `--code-dark` the highlighter writes. */
-function tokenColours(style: string): { light: string; dark: string } {
-  const colours = { dark: "", light: "" };
-  for (const declaration of style.split(";")) {
-    const [name, value = ""] = declaration.split(":");
-    if (name === "--code-light") colours.light = value;
-    else if (name === "--code-dark") colours.dark = value;
-  }
-  return colours;
-}
-
 /** The runs a removed line and the added line paired with it each hold that the other does not. */
 function wordChanges(removed: string, added: string): { removed: Span[]; added: Span[] } {
   const changes = { added: [] as Span[], removed: [] as Span[] };
@@ -60,17 +49,35 @@ function wordChanges(removed: string, added: string): { removed: Span[]; added: 
   return changes;
 }
 
-/** The file's source as the highlighter reads it: every line of every hunk, one per line. */
-export function fileSource(file: AgentStreamDiffFile): string {
-  return file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)).join("\n");
+/** A side of a diff: the file before it, of its context and removed lines, or the file after it,
+ *  of its context and added lines. */
+export type DiffSide = "before" | "after";
+
+/** The side a line's own characters stand on; a context line stands on both, and is coloured as
+ *  the file after the diff reads it. */
+function ownSide(line: AgentStreamDiffLine): DiffSide {
+  return line.kind === "removed" ? "before" : "after";
+}
+
+/** One side's source as the highlighter reads it: every line of every hunk that stands on it,
+ *  one per line. Each side is read apart, so a comment or a string a removed line opens colours
+ *  no added line after it. */
+export function sideSource(file: AgentStreamDiffFile, side: DiffSide): string {
+  return file.hunks
+    .flatMap((hunk) =>
+      hunk.lines.flatMap((line) =>
+        line.kind === "context" || ownSide(line) === side ? [line.text] : []
+      )
+    )
+    .join("\n");
 }
 
 /** The syntax colours of `source` in `language`, once the app's highlighter answers. */
 export function useCodeTokens(
   source: string,
   language: CodeLanguage | undefined
-): readonly CodeToken[] | undefined {
-  const [drawn, setDrawn] = useState<{ source: string; tokens: readonly CodeToken[] }>();
+): readonly HighlightToken[] | undefined {
+  const [drawn, setDrawn] = useState<{ source: string; tokens: readonly HighlightToken[] }>();
   useEffect(() => {
     if (language === undefined) return;
     return requestCodeHighlighting(source, language, (tokens) => {
@@ -81,35 +88,44 @@ export function useCodeTokens(
 }
 
 /** Each hunk's lines as drawn: each keyed by its line number on the side it stands on, the tokens
- *  that fall in it moved to its own offsets, and the words each removed line of a run and the
- *  added line at its place in the run after it change. */
+ *  of its own side's source that fall in it moved to its own offsets, and the words each removed
+ *  line of a run and the added line at its place in the run after it change. */
 export function drawnHunks(
   file: AgentStreamDiffFile,
-  tokens: readonly CodeToken[] | undefined
+  tokens: Readonly<Record<DiffSide, readonly HighlightToken[] | undefined>>
 ): DrawnLine[][] {
-  const all = tokens ?? [];
-  let start = 0;
-  let next = 0;
+  // Where the next line of each side starts in that side's source, and the first of its tokens
+  // that may fall in that line or after it.
+  const at: Record<DiffSide, { start: number; next: number }> = {
+    after: { next: 0, start: 0 },
+    before: { next: 0, start: 0 },
+  };
   return file.hunks.map((hunk) => {
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
     const lines = hunk.lines.map((line): DrawnLine => {
-      const from = start;
+      const side = ownSide(line);
+      const all = tokens[side] ?? [];
+      const place = at[side];
+      const from = place.start;
       const end = from + line.text.length;
-      start = end + 1;
+      for (const other of line.kind === "context" ? (["before", "after"] as const) : [side]) {
+        at[other].start += line.text.length + 1;
+      }
       const key =
         line.kind === "added" ? `+${newLine}` : `${line.kind === "removed" ? "-" : " "}${oldLine}`;
       if (line.kind !== "added") oldLine += 1;
       if (line.kind !== "removed") newLine += 1;
-      while ((all[next]?.to ?? Number.POSITIVE_INFINITY) <= from) next += 1;
+      while ((all[place.next]?.to ?? Number.POSITIVE_INFINITY) <= from) place.next += 1;
       const inLine: TokenRun[] = [];
-      for (let at = next; at < all.length; at += 1) {
-        const token = all[at];
+      for (let index = place.next; index < all.length; index += 1) {
+        const token = all[index];
         if (token === undefined || token.from >= end) break;
         inLine.push({
+          dark: token.dark,
           from: Math.max(token.from - from, 0),
+          light: token.light,
           to: Math.min(token.to, end) - from,
-          ...tokenColours(token.style),
         });
       }
       return { ...line, changed: [], key, tokens: inLine };

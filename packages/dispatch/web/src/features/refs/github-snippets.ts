@@ -253,6 +253,7 @@ const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   mjs: "javascript",
   mts: "typescript",
   tsx: "typescript",
+  v: "coq",
 };
 
 /** The language a code block of the file at `path` is written in, for the highlighter, or "" for

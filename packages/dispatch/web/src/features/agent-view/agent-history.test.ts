@@ -9,6 +9,7 @@ import {
   dueTopRead,
   EMPTY_HISTORY,
   finishHistoryProbe,
+  type HistoryPress,
   historyTopControl,
   pauseHistory,
   rejectHistoryPage,
@@ -413,6 +414,43 @@ test("a fetched turn does not anchor the gap before the next streamed turn", () 
   expect(anchorPendingGap(paged.history, live).gaps).toMatchObject([
     { before: "tail", kind: "gap", newer: { id: "t5" }, older: { id: "t2" } },
   ]);
+});
+
+test("each page a press of the top control reads counts toward windowing, whichever place it reads, and a line's own read does not", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], undefined, 1, true, undefined);
+  const split = acceptHistoryReplay(initial, [turn(7)], "bridge", 2, true, undefined);
+  const control = historyTopControl(split.history, true);
+  if (control?.kind !== "page" || control.read.kind !== "gap") {
+    throw new Error("the top control reads no line");
+  }
+  const { read } = control;
+  const pressed = (press: HistoryPress) =>
+    acceptHistoryPage(
+      { ...split, history: beginHistoryPage(split.history, read, press) },
+      read,
+      [turn(3)],
+      "next bridge page",
+      2
+    ).history.earlierPages;
+  expect(pressed("top")).toBe(1);
+  expect(pressed("line")).toBe(0);
+
+  const opened = acceptHistoryReplay(empty, [turn(2)], "top", 1, true, undefined);
+  const pending = acceptHistoryReplay(opened, [], "tail", 2, true, undefined);
+  const { pendingGap } = pending.history;
+  if (pendingGap?.before === undefined) throw new Error("no pending line to read");
+  const pendingRead = {
+    cursor: { ...pendingGap, before: pendingGap.before },
+    kind: "pending",
+  } as const;
+  const paged = acceptHistoryPage(
+    { ...pending, history: beginHistoryPage(pending.history, pendingRead, "top") },
+    pendingRead,
+    [turn(1)],
+    null,
+    2
+  );
+  expect(paged.history.earlierPages).toBe(1);
 });
 
 test("a cursorless replay leaves an earlier pageable gap's cursor intact", () => {

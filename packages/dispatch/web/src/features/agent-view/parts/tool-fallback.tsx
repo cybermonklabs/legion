@@ -6,9 +6,9 @@
  * which no Dispatch session sends, are dropped. The trigger reads the call's kind, status and
  * times from the call's `AgentToolArtifact` rather than from the library's part status, and the
  * states of the subagents the call started in place of its own status, its status is words rather
- * than an icon, it is as tall as the shared fold control, the result's images draw under the body,
- * the arguments sit behind a raw toggle, the icons are inline SVG and the classes are Dispatch's
- * theme tokens.
+ * than an icon (the words and the failure rule are Dispatch's, `status-words.ts`), it is as tall
+ * as the shared fold control, the result's images draw under the body, the arguments sit behind a
+ * raw toggle, the icons are inline SVG and the classes are Dispatch's theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -58,6 +58,7 @@ import { childStates } from "../plan-subagents";
 import { formatDuration } from "./duration";
 import { AgentImages } from "./image";
 import { KindIcon } from "./kind-icon";
+import { headerFailed, TOOL_STATUS_WORDS } from "./status-words";
 
 /** What a call's two boxes of text are called while each runs past its 16 rem and scrolls: the
  *  arguments the session called the tool with, and what the tool answered. */
@@ -65,15 +66,6 @@ export const TOOL_TEXT_NAMES = {
   arguments: "Tool call arguments",
   result: "Tool call result",
 } as const;
-
-/** A call's status as its header says it. */
-export const TOOL_STATUS_WORDS: Readonly<Record<AgentStreamToolStatus, string>> = {
-  completed: "completed",
-  failed: "failed",
-  in_progress: "in progress",
-  incomplete: "incomplete",
-  pending: "pending",
-};
 
 export const textBoxClasses = `max-h-(--container-3xs) overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
@@ -124,8 +116,7 @@ function ToolFallbackTrigger({
 }): ReactNode {
   const { endedAt, startedAt, status, subagents } = artifact;
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
-  const childFailed = subagents?.some((subagent) => subagent.state === "failed") === true;
-  const failed = subagents === undefined ? status === "failed" : childFailed;
+  const failed = headerFailed(artifact);
   return (
     <button
       aria-controls={controls}

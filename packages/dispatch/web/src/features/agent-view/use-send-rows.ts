@@ -6,14 +6,9 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
 import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
-import {
-  compareMessages,
-  type DispatchTurn,
-  matchTurnBody,
-  type StreamMessage,
-  type StreamPosition,
-} from "./conversation";
+import { compareMessages, type StreamMessage, type StreamPosition } from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
+import { type DispatchTurn, matchTurnBody } from "./dispatch-turns";
 
 // Match the recent root window in listAgentMessages. Unread conversations in the GET are
 // independent of this cap on local acknowledgements.

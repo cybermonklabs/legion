@@ -1,4 +1,7 @@
-import { readAgentStreamHistoryPage } from "@legion/contracts/agent-stream";
+import {
+  type AgentStreamHistoryPageRead,
+  readAgentStreamHistoryPage,
+} from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES,
   type AgentStreamImage,
@@ -6,13 +9,6 @@ import {
 } from "@legion/contracts/agent-stream-tools";
 
 import { api } from "../../api/client";
-
-/** One page of a session's history: its frames as sent, oldest first, and the cursor of the
- *  page before it. */
-export interface AgentHistoryPage {
-  readonly frames: readonly unknown[];
-  readonly earlier: string | undefined;
-}
 
 /** The history page the session answers for `cursor`: one of its own turns, or of a subagent's
  *  rows for a cursor its entry (`AgentStreamSubagent.transcript`) or an earlier page gave, which
@@ -22,13 +18,13 @@ export async function readAgentHistoryPage(
   sessionID: string,
   cursor: string,
   signal: AbortSignal
-): Promise<AgentHistoryPage> {
+): Promise<AgentStreamHistoryPageRead> {
   const page = readAgentStreamHistoryPage(
     await api.getAgentStreamHistory(sessionID, cursor, signal),
     sessionID
   );
   if (page === undefined) throw new Error("Invalid agent history page");
-  return { earlier: page.earlier, frames: page.frames };
+  return page;
 }
 
 function base64Bytes(data: string): Uint8Array<ArrayBuffer> {

@@ -36,14 +36,12 @@ import { AgentThread, type SendAgainControl, type StopPresentation } from "./Age
 import {
   type AgentConversation,
   callTurns,
-  type DispatchTurn,
-  dispatchTurns,
-  matchTurnBody,
   type StreamMessage,
   type StreamPosition,
   toThreadMessages,
 } from "./conversation";
 import { type DispatchMarks, dispatchMetadata, messageKey } from "./dispatch-marks";
+import { type DispatchTurn, dispatchTurns, matchTurnBody } from "./dispatch-turns";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { type SendTake, sendTakes } from "./send-takes";
 import {
@@ -566,7 +564,11 @@ export function AgentRuntimeThread({
   );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
   const [cardBoundPassed, setCardBoundPassed] = useState(false);
-  const [keptCards] = useState(() => new Set<string>());
+  // The cards drawn before their stored read came, which each render reads and only the commit
+  // adds to.
+  const keptCardsRef = useRef<Set<string> | null>(null);
+  if (keptCardsRef.current === null) keptCardsRef.current = new Set();
+  const keptCards = keptCardsRef.current;
   const cards = useMemo(
     () =>
       stored === undefined

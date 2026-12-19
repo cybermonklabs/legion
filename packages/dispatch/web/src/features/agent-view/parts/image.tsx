@@ -49,6 +49,7 @@ import { formatArtifactBytes } from "../../artifacts/ArtifactHeader";
 import type { AgentImagesData } from "../conversation";
 import { readAgentStreamImage } from "../stream-reads";
 import { AgentReadsContext } from "./agent-reads";
+import { LeftOut } from "./left-out";
 
 function ImageMark({ crossed = false }: { crossed?: boolean }): ReactNode {
   return (
@@ -228,11 +229,7 @@ export function AgentImages({
       {images.map((image) => (
         <AgentImage image={image} key={image.cursor} />
       ))}
-      {omitted === undefined || omitted === 0 ? null : (
-        <p className={`w-full text-xs ${textMutedOnCanvas}`}>
-          {omitted} more {omitted === 1 ? "image" : "images"} left out
-        </p>
-      )}
+      <LeftOut className="w-full" count={omitted} item={["image", "images"]} />
     </div>
   );
 }

@@ -630,29 +630,43 @@ test("a subagent call's header counts its children by state, and marks one that 
 });
 
 // Until a child of a subagent call is known, what it asked for draws as task cards with no state
-// of their own: the call's own status says nothing of its children's, and on a server that relays
-// no `subagents` frame no child is ever known.
-test("a subagent call's requested tasks are task cards with no state while no child of it is known, whether the call runs or ended, with the tasks left out counted", async () => {
+// of their own: the call's own status says nothing of its children's, on a server that relays no
+// `subagents` frame no child is ever known, and a call that starts none (a message to a child, a
+// start that failed or was interrupted) never gets one.
+test("a subagent call's requested tasks are task cards with no state while no child of it is known, whether the call runs, ended, failed or was interrupted, with the tasks left out counted", async () => {
   const user = userEvent.setup();
   const view = {
     kind: "subagent",
     omitted: 2,
     tasks: [{ agent: "explore", title: "Read the logs" }, { title: "Count the files" }],
   } as const;
+  const call = (id: string, toolName: string, status?: "in_progress") =>
+    callPart(id, { kind: "subagent", toolName, view, ...(status === undefined ? {} : { status }) });
   render(
     <Harness
       messages={threadOf([
         turnFrame(1, "a10", 10, [
-          callPart("ended", { kind: "subagent", view }),
-          callPart("running", { kind: "subagent", status: "in_progress", view }),
+          call("ended", "create_thread"),
+          call("sent", "send_message_to_thread"),
+          call("failed", "create_thread"),
+          call("interrupted", "create_thread"),
+          call("running", "create_thread", "in_progress"),
         ]),
         resultFrame(2, "ended", "Spawned 2 agents"),
+        resultFrame(3, "sent", "Delivered"),
+        resultFrame(4, "failed", "No such model", { isError: true }),
+        resultFrame(5, "interrupted", "Interrupted", { status: "incomplete" }),
       ])}
     />
   );
-  expect(within(headerOf("ended")).getByText("completed")).toBeTruthy();
-  expect(within(headerOf("running")).getByText("in progress")).toBeTruthy();
-  for (const id of ["ended", "running"]) {
+  const stopped = {
+    ended: "completed",
+    failed: "failed",
+    interrupted: "incomplete",
+    sent: "completed",
+  };
+  for (const [id, words] of Object.entries({ ...stopped, running: "in progress" })) {
+    expect(within(headerOf(id)).getByText(words)).toBeTruthy();
     await user.click(headerOf(id));
     const cards = within(callOf(id)).getAllByTestId("agent-task-card");
     expect(cards.map((card) => card.getAttribute("data-state"))).toEqual([null, null]);
@@ -663,7 +677,7 @@ test("a subagent call's requested tasks are task cards with no state while no ch
     ]);
     expect(callOf(id)).toHaveTextContent("2 more tasks left out");
   }
-  expect(callOf("ended")).not.toHaveTextContent("pending");
+  for (const id of Object.keys(stopped)) expect(callOf(id)).not.toHaveTextContent("pending");
 });
 
 test("a capped list says how many it left out: a form's questions and choices, a call's children and a result's images", async () => {

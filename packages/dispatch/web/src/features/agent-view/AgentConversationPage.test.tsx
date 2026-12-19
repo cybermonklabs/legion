@@ -2436,6 +2436,71 @@ test("a stored message whose row carries the session's copy of its picture draws
   expect(row?.querySelector("[data-dispatch-picture]")).toBeNull();
 });
 
+// A delivery shows a session at most 8 pictures within a byte bound, and none too large for a
+// model (`readPictures`, `packages/envoy-client/src/dispatch-picture-tools.ts`), so the session's
+// copy can list fewer pictures than the body embeds, and its images name no address to tell which.
+test.each([
+  ["ten pictures, of which the session was shown eight", 10, 8],
+  ["a small picture and one of 5 MB, of which the session was shown the small one", 2, 1],
+])("a stored message with %s draws every picture its body embeds", async (_, embedded, listed) => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const pictures = Array.from(
+    { length: embedded },
+    (_, index) =>
+      `dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/shot${index}-png@v1`
+  );
+  const body = `Look at these.\n\n${pictures.map((address, index) => `![shot ${index}](${address})`).join("\n")}`;
+  const placeholders = Array.from(
+    { length: listed },
+    () => ({ text: "[image]", type: "text" }) as const
+  );
+  const images = Array.from({ length: listed }, (_, index) => ({
+    bytes: 206,
+    cursor: `image:u${at}:${index}`,
+    mimeType: "image/png",
+  }));
+  spies.push(
+    spyOn(api, "getAgentStreamHistory").mockReturnValue(new Promise<never>(() => undefined))
+  );
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      {
+        kind: "message",
+        message: {
+          at,
+          dispatchMessageId: "m1",
+          id: `u${at}`,
+          images,
+          parts: [{ text: "Look at these.", type: "text" }, ...placeholders],
+          role: "user",
+          streaming: false,
+        },
+        seq: 1,
+        v: 1,
+      },
+    ],
+  });
+
+  const thread = await screen.findByTestId("agent-thread");
+  const row = await waitFor(() => {
+    const rows = within(thread).getAllByTestId("agent-message-user");
+    expect(rows).toHaveLength(1);
+    expect(
+      [...(rows[0]?.querySelectorAll("[data-dispatch-picture]") ?? [])].map((picture) =>
+        picture.getAttribute("data-dispatch-picture")
+      )
+    ).toEqual(pictures);
+    return rows[0];
+  });
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(row?.textContent).toContain("Look at these.");
+  expect(row?.textContent).not.toContain("[image]");
+  expect(row?.querySelector('[data-testid="agent-image"]')).toBeNull();
+});
+
 // Send is the terminal's Enter: the default wherever the session takes a steer. A session that
 // advertises Aside and no Send would refuse one, so Aside is its default.
 test("the live view sends as Send by default where the session takes it, and as Aside where it does not", async () => {

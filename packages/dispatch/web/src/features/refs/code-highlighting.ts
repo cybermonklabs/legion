@@ -1,11 +1,11 @@
-import type { CodeHighlighter, CodeToken } from "@legion/proof-editor";
-import type { HighlightAnswer, HighlightRequest } from "./code-highlighting.worker";
+import type { CodeToken } from "@legion/proof-editor";
+import type { HighlightAnswer, HighlightRequest, HighlightToken } from "./code-highlighting.worker";
 import { type CodeLanguage, codeLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 const CACHE_LIMIT = 32;
-const tokensBySource = new Map<string, readonly CodeToken[]>();
+const tokensBySource = new Map<string, readonly HighlightToken[]>();
 
 interface HighlightJob extends WorkerJob {
   language: CodeLanguage;
@@ -15,7 +15,7 @@ interface HighlightJob extends WorkerJob {
 const highlighting = new WorkerQueue<
   HighlightJob,
   HighlightAnswer,
-  readonly CodeToken[] | undefined
+  readonly HighlightToken[] | undefined
 >({
   stopAnAbandonedJob: false,
   answerOf(job, reply) {
@@ -42,8 +42,16 @@ const highlighting = new WorkerQueue<
   withoutTheWorker: () => undefined,
 });
 
+/** `CodeHighlighter`, whose draw is handed the worker's own tokens: the editor reads each one's
+ *  `style`, and a reader that sets the colours itself reads its `light` and `dark`. */
+type StructuredHighlighter = (
+  text: string,
+  info: string,
+  draw: (tokens: readonly HighlightToken[] | undefined) => void
+) => () => void;
+
 /** Known languages share pending jobs and successful tokens across editor and reader surfaces. */
-export const requestCodeHighlighting: CodeHighlighter = (text, info, draw) => {
+export const requestCodeHighlighting: StructuredHighlighter = (text, info, draw) => {
   const language = codeLanguage(info);
   if (language === undefined) {
     draw(undefined);

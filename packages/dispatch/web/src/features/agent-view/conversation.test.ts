@@ -21,16 +21,14 @@ import {
   applyFrames,
   applyRenderableFrame,
   currentModel,
-  dispatchTurns,
   EMPTY_CONVERSATION,
-  matchTurnBody,
   mergeHistory,
   mergeReplay,
   sessionCommands,
   sessionSettingsView,
   toThreadMessages,
-  turnSaysBody,
 } from "./conversation";
+import { dispatchTurns, matchTurnBody, turnSaysBody } from "./dispatch-turns";
 import { isRenderableFrame } from "./renderable-frame";
 
 function message(
@@ -1578,6 +1576,33 @@ describe("a tool call as the thread hands it to its renderers", () => {
     expect(artifactOf(state, "a10-call")).toMatchObject({ isError: true, status: "failed" });
     expect(artifactOf(state, "a20-call")).toMatchObject({ status: "completed" });
     expect(artifactOf(state, "a30-call")).toMatchObject({ status: "incomplete" });
+  });
+
+  // The publisher writes a placeholder line into a result's output for each image of the result,
+  // for viewers older than its `images`; one past the cap is counted, not listed.
+  test("a result's output drops one image placeholder for each image the result lists, and keeps every other line", () => {
+    const result = (seq: number, id: string, fields: Record<string, unknown>) => ({
+      kind: "tool-result",
+      result: { at: 50, isError: false, toolCallId: id, toolName: "read", ...fields },
+      seq,
+      v: 1,
+    });
+    const image = (cursor: string) => ({ bytes: 206, cursor, mimeType: "image/png" });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10),
+      call(2, "a20", 20),
+      call(3, "a30", 30),
+      result(4, "a10-call", { images: [image("i1")], output: "Read image\n[image]" }),
+      result(5, "a20-call", {
+        images: [image("i1"), image("i2")],
+        imagesOmitted: 1,
+        output: "See [image] below\n[image]\n[image]\n[image]\n[image]",
+      }),
+      result(6, "a30-call", { output: "[image]" }),
+    ]);
+    expect(artifactOf(state, "a10-call")?.output).toBe("Read image");
+    expect(artifactOf(state, "a20-call")?.output).toBe("See [image] below\n[image]\n[image]");
+    expect(artifactOf(state, "a30-call")?.output).toBe("[image]");
   });
 
   // A call that put its job in the background (Oh My Pi's backgrounded `bash`, Claude Code's

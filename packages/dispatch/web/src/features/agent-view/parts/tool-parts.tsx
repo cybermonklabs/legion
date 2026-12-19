@@ -10,17 +10,18 @@ import type {
 } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
 
-import { textMutedOnCanvas } from "../../../theme/classes";
 import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
 import { callQuestions, type QuestionForm } from "../native-question";
 import { CodeDiff } from "./code-diff";
+import { LeftOut } from "./left-out";
+import { TOOL_STATUS_WORDS } from "./status-words";
 import { SubagentList } from "./subagent-list";
 import { TaskCard } from "./task-card";
 import { TerminalBlock } from "./terminal-block";
 import { TodoList } from "./todo-list";
-import { TOOL_STATUS_WORDS, ToolFallback, ToolFallbackResult } from "./tool-fallback";
+import { ToolFallback, ToolFallbackResult } from "./tool-fallback";
 import { ToolGroup } from "./tool-group";
 
 /** What each kind is called in a call's header and in a run of calls. */
@@ -106,22 +107,6 @@ export function ToolRun({
     >
       {children}
     </ToolGroup>
-  );
-}
-
-/** What a capped list says of the items its publisher left out. */
-function LeftOut({
-  count,
-  item,
-}: {
-  count: number | undefined;
-  item: readonly [one: string, many: string];
-}): ReactNode {
-  if (count === undefined || count === 0) return null;
-  return (
-    <p className={`text-xs ${textMutedOnCanvas}`}>
-      {count} more {count === 1 ? item[0] : item[1]} left out
-    </p>
   );
 }
 

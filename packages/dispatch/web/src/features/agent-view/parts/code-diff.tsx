@@ -45,7 +45,8 @@ import {
 } from "../../../theme/classes";
 import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
 import { codeLanguage } from "../../refs/code-languages";
-import { type DrawnLine, drawnHunks, fileSource, useCodeTokens } from "./code-diff-lines";
+import { fileLanguage } from "../../refs/github-snippets";
+import { type DrawnLine, drawnHunks, sideSource, useCodeTokens } from "./code-diff-lines";
 
 const GUTTER: Readonly<Record<AgentStreamDiffLine["kind"], string>> = {
   added: "+",
@@ -106,11 +107,15 @@ export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
       else if (line.kind === "removed") deletions += 1;
     }
   }
+  const language = codeLanguage(fileLanguage(file.path));
+  const sources = useMemo(
+    () => ({ after: sideSource(file, "after"), before: sideSource(file, "before") }),
+    [file]
+  );
+  const before = useCodeTokens(sources.before, language);
+  const after = useCodeTokens(sources.after, language);
+  const hunks = useMemo(() => drawnHunks(file, { after, before }), [after, before, file]);
   const { path } = file;
-  const language = codeLanguage(path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : "");
-  const source = useMemo(() => fileSource(file), [file]);
-  const tokens = useCodeTokens(source, language);
-  const hunks = useMemo(() => drawnHunks(file, tokens), [file, tokens]);
   return (
     <div
       className={`dispatch-markdown w-full overflow-hidden rounded-md border pb-2 font-mono text-xs ${surfaceBg} ${borderDefault}`}

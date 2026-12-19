@@ -1840,9 +1840,11 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
       "before r1",
     ]);
     expect(ids()).toEqual(["t1", "t2", "t3"]);
+    // The press read the tail and the page its cursor led to; the line's retry and the automatic
+    // reads after it were no press of "Load earlier turns".
     expect(result.current.history).toEqual({
       control: undefined,
-      earlierPages: 0,
+      earlierPages: 2,
       gaps: [],
       pages: 5,
     });

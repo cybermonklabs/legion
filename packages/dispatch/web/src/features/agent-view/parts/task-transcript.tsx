@@ -41,6 +41,7 @@ import {
   ThreadPrimitive,
   useAuiState,
 } from "@assistant-ui/react";
+import type { AgentStreamHistoryPageRead } from "@legion/contracts/agent-stream";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useRef } from "react";
 
@@ -54,7 +55,7 @@ import {
   secondaryButtonText,
 } from "../../../theme/shell-classes";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "../conversation";
-import { type AgentHistoryPage, readAgentHistoryPage } from "../stream-reads";
+import { readAgentHistoryPage } from "../stream-reads";
 import { SessionTurnParts } from "./turn-parts";
 
 const ROLE_LABELS = {
@@ -95,7 +96,7 @@ export function SubagentTranscript({
   sessionId: string;
 }): ReactNode {
   const pages = useInfiniteQuery({
-    getNextPageParam: (page: AgentHistoryPage) => page.earlier,
+    getNextPageParam: (page: AgentStreamHistoryPageRead) => page.earlier,
     initialPageParam: cursor,
     queryFn: ({ pageParam, signal }) => readAgentHistoryPage(sessionId, pageParam, signal),
     queryKey: ["agent-stream-transcript", sessionId, cursor],

@@ -6,11 +6,13 @@ import {
   compareMessages,
   mergeHistory,
   mergeReplay,
+  messageRecordKey,
+  readTranscriptKey,
   resetStreamedTurns,
   transcriptKey,
-  withoutTurns,
 } from "./conversation";
 import { readRenderableFrame } from "./renderable-frame";
+import { appliedBelow, carriedTurns, replacedTurns, withoutReplaced } from "./replaced-turns";
 
 interface GapBounds {
   readonly older: AgentStreamMessage;
@@ -383,13 +385,15 @@ function recordCoverage(
 function turnBefore(links: RecordEdges | undefined, key: string): string | undefined {
   let previous = links?.[key];
   let seen: Set<string> | undefined;
-  while (previous?.startsWith("t:")) {
+  while (previous !== undefined) {
+    const record = readTranscriptKey(previous);
+    if (record?.kind !== "tool-result") return record?.kind === "message" ? record.id : undefined;
     seen ??= new Set();
     if (seen.has(previous)) return undefined;
     seen.add(previous);
     previous = links?.[previous];
   }
-  return previous?.startsWith("m:") ? previous.slice(2) : undefined;
+  return undefined;
 }
 
 /** A line closes once proven host order joins its turns, whichever read proved the last edge. */
@@ -398,7 +402,9 @@ function withoutProvenGaps(
   links: RecordEdges | undefined
 ): readonly HistoryGap[] {
   if (links === undefined) return gaps;
-  const open = gaps.filter(({ older, newer }) => turnBefore(links, `m:${newer.id}`) !== older.id);
+  const open = gaps.filter(
+    ({ older, newer }) => turnBefore(links, messageRecordKey(newer.id)) !== older.id
+  );
   return open.length === gaps.length ? gaps : open;
 }
 
@@ -484,7 +490,7 @@ export function anchorPendingGap(
       (message) =>
         message.at >= awaiting.after &&
         !awaiting.keptIds.has(message.id) &&
-        Object.hasOwn(applied, `m:${message.id}`)
+        Object.hasOwn(applied, messageRecordKey(message.id))
     );
     if (newer !== undefined) history = anchorReplayCursor(history, newer.id);
   }
@@ -494,7 +500,8 @@ export function anchorPendingGap(
     if (older === undefined || history.gaps.some((gap) => gap.older.id === older.id))
       return history;
     const newer = messages.find(
-      (message) => compareMessages(message, older) > 0 && Object.hasOwn(applied, `m:${message.id}`)
+      (message) =>
+        compareMessages(message, older) > 0 && Object.hasOwn(applied, messageRecordKey(message.id))
     );
     if (newer === undefined) return history;
     // A live frame before the replay does not prove continuity with the retained turns.
@@ -505,7 +512,7 @@ export function anchorPendingGap(
     (message) =>
       !keptIds.has(message.id) &&
       compareMessages(message, older) > 0 &&
-      Object.hasOwn(applied, `m:${message.id}`)
+      Object.hasOwn(applied, messageRecordKey(message.id))
   );
   if (newer === undefined) return history;
   const line = gapBetween(
@@ -599,113 +606,6 @@ function topAfterReplay(
   return shouldProbe ? { kind: "probe", previous } : { kind: previous };
 }
 
-/** The turns a replay or a page carries: their ids, the times of the first and of the last, and the
- *  lowest sequence among its records. */
-interface CarriedTurns {
-  readonly ids: ReadonlySet<string>;
-  readonly from: number;
-  readonly to: number;
-  readonly lowest: number;
-}
-
-function carriedTurns(frames: readonly unknown[]): CarriedTurns | undefined {
-  let from = Number.POSITIVE_INFINITY;
-  let to = Number.NEGATIVE_INFINITY;
-  let lowest = Number.POSITIVE_INFINITY;
-  const ids = new Set<string>();
-  for (const value of frames) {
-    const frame = readRenderableFrame(value);
-    if (frame?.kind !== "message" && frame?.kind !== "tool-result") continue;
-    lowest = Math.min(lowest, frame.seq);
-    if (frame.kind !== "message") continue;
-    ids.add(frame.message.id);
-    from = Math.min(from, frame.message.at);
-    to = Math.max(to, frame.message.at);
-  }
-  return ids.size === 0 ? undefined : { from, ids, lowest, to };
-}
-
-/** Whether the view applied records and numbered every one below `lowest`, as a later process of
- *  the session numbers each record it sends. */
-function appliedBelow(conversation: AgentConversation, lowest: number): boolean {
-  let applied = false;
-  for (const [key, seq] of Object.entries(conversation.applied)) {
-    if (!key.startsWith("m:") && !key.startsWith("t:")) continue;
-    if (seq >= lowest) return false;
-    applied = true;
-  }
-  return applied;
-}
-
-interface ReplacedTurns {
-  /** The time of the reply's first turn, where the stretch it speaks for starts. */
-  readonly from: number;
-  readonly ids: ReadonlySet<string>;
-}
-
-/**
- * The held turns a replay or a page takes the place of: each from its first turn's time to `to` that
- * it does not carry and that was applied below `below`, as a turn a page brought counts. A replay
- * carries every turn its publisher holds from its first turn on, and a page every turn of its
- * stretch, so such a turn is a copy an earlier process of the session sent: a new process numbers
- * its frames above the last one's, and one whose plugin changed sends the same lines under ids of
- * its own. Time bounds the stretch, not place, since two copies of one line can share their time
- * and differ in their tie.
- */
-function replacedTurns(
-  conversation: AgentConversation,
-  carried: CarriedTurns,
-  below: number,
-  to = Number.POSITIVE_INFINITY
-): ReplacedTurns | undefined {
-  const ids = new Set<string>();
-  for (const { at, id } of conversation.messages) {
-    if (
-      at >= carried.from &&
-      at <= to &&
-      !carried.ids.has(id) &&
-      (conversation.applied[`m:${id}`] ?? 0) < below
-    ) {
-      ids.add(id);
-    }
-  }
-  return ids.size === 0 ? undefined : { from: carried.from, ids };
-}
-
-/**
- * The transcript without the turns a replay or a page took the place of (`replacedTurns`), which go
- * only once the reply is accepted: where they stood shows where the held turns met it. A line or the
- * pending line after one of them lies in the stretch the reply speaks for, and goes, as does a line
- * inside that stretch; a line from before the stretch to one of them ends at the turn now held next.
- */
-function withoutReplaced(
-  transcript: HistoryTranscript,
-  replaced: ReplacedTurns | undefined
-): HistoryTranscript {
-  if (replaced === undefined) return transcript;
-  const { from, ids } = replaced;
-  const conversation = withoutTurns(transcript.conversation, ids);
-  const { history } = transcript;
-  const gaps = history.gaps.flatMap((gap): HistoryGap[] => {
-    if (ids.has(gap.older.id)) return [];
-    if (!ids.has(gap.newer.id)) return [gap];
-    const newer =
-      gap.older.at < from
-        ? conversation.messages.find((message) => compareMessages(message, gap.older) > 0)
-        : undefined;
-    return newer === undefined ? [] : [{ ...gap, newer }];
-  });
-  const { pendingGap } = history;
-  return {
-    conversation,
-    history: {
-      ...history,
-      gaps,
-      pendingGap: pendingGap !== undefined && ids.has(pendingGap.older.id) ? undefined : pendingGap,
-    },
-  };
-}
-
 export function acceptHistoryReplay(
   previous: HistoryTranscript,
   frames: readonly unknown[],
@@ -775,7 +675,7 @@ export function acceptHistoryReplay(
       coverage !== undefined &&
       (reachesOlder(coverage, older) ||
         kept.some(({ id }) => coverage.ids.has(id) && (pendingGap?.keptIds.has(id) ?? true)) ||
-        turnBefore(records.links, `m:${coverage.first.id}`) === older.id);
+        turnBefore(records.links, messageRecordKey(coverage.first.id)) === older.id);
     if (covered) {
       // A replay entirely before the retained turn cannot resolve an already pending gap.
       if (pendingGap !== undefined && reachesNewer(coverage, older)) pendingGap = undefined;
@@ -1137,9 +1037,10 @@ export function acceptHistoryPage(
   const { gaps, pendingGap } = history;
   const records = recordCoverage(frames, history.predecessors, history.recordAfterCursor?.[before]);
   const { messages: coverage } = records;
-  const olderThroughResults = records.first?.startsWith("t:")
-    ? turnBefore(records.links, records.first)
-    : undefined;
+  const olderThroughResults =
+    records.first !== undefined && readTranscriptKey(records.first)?.kind === "tool-result"
+      ? turnBefore(records.links, records.first)
+      : undefined;
   const next =
     nextBefore === undefined
       ? undefined
@@ -1219,7 +1120,9 @@ export function acceptHistoryPage(
       conversation: merged,
       history: {
         ...history,
-        earlierPages: read.kind === "top" ? history.earlierPages + 1 : history.earlierPages,
+        // A press of the top control can read the top, a line or the pending line
+        // (`historyTopControl`).
+        earlierPages: run.top ? history.earlierPages + 1 : history.earlierPages,
         gaps: filled,
         loadingGap: undefined,
         pages: history.pages + 1,

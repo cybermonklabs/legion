@@ -3,11 +3,11 @@
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/todo-list.tsx
  * It draws an `AgentStreamPlan`: its statuses are ACP's and Oh My Pi's (`AgentStreamPlanStatus`)
- * in place of the element's own, each said in words beside its mark rather than for a screen
- * reader alone, a blocked entry shows its blocker's words, entries of a phase are listed under
- * it, and the entries a publisher left out are counted. Its fold of long lists and its entrance
- * animation, which Dispatch does not draw, are dropped; its marks are inline SVG and its classes
- * Dispatch's theme tokens.
+ * in place of the element's own, each said in Dispatch's words (`status-words.ts`) beside its mark
+ * rather than for a screen reader alone, a blocked entry shows its blocker's words, entries of a
+ * phase are listed under it, and the entries a publisher left out are counted (`left-out.tsx`).
+ * Its fold of long lists and its entrance animation, which Dispatch does not draw, are dropped;
+ * its marks are inline SVG and its classes Dispatch's theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -44,15 +44,8 @@ import type { ReactNode } from "react";
 import { inlineWarningText, textMutedOnCanvas } from "../../../theme/classes";
 import { textPrimaryOnCanvas } from "../../../theme/shell-classes";
 import { planProgress } from "../plan-subagents";
-
-/** An entry's status as the list says it. */
-export const PLAN_STATUS_WORDS: Readonly<Record<AgentStreamPlanStatus, string>> = {
-  abandoned: "abandoned",
-  blocked: "blocked",
-  completed: "completed",
-  in_progress: "in progress",
-  pending: "pending",
-};
+import { LeftOut } from "./left-out";
+import { PLAN_STATUS_WORDS } from "./status-words";
 
 const MARKS: Readonly<Record<AgentStreamPlanStatus, ReactNode>> = {
   abandoned: <path d="M5 8h6" />,
@@ -159,11 +152,7 @@ export function TodoList({ plan, title }: { plan: AgentStreamPlan; title?: strin
           )
         )}
       </ul>
-      {plan.omitted === undefined ? null : (
-        <p className={`text-xs ${textMutedOnCanvas}`}>
-          {plan.omitted} more {plan.omitted === 1 ? "entry" : "entries"} left out
-        </p>
-      )}
+      <LeftOut count={plan.omitted} item={["entry", "entries"]} />
     </div>
   );
 }

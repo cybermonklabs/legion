@@ -10,7 +10,15 @@ export interface HighlightRequest {
   text: string;
 }
 
-export type HighlightAnswer = { tokens: CodeToken[] } | { error: string };
+/** A token as the worker answers it: the `style` the editor and `colorCode` set, which writes
+ *  `--code-light` and `--code-dark`, and those two colours apart, for a reader that sets them
+ *  itself. */
+export interface HighlightToken extends CodeToken {
+  light: string;
+  dark: string;
+}
+
+export type HighlightAnswer = { tokens: HighlightToken[] } | { error: string };
 export type HighlightReply = WorkerReply<HighlightAnswer>;
 
 // Explicit imports keep unrelated grammars out of the build. Dependencies embedded in a
@@ -77,14 +85,18 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
     });
     const lightForeground = highlighterReady.getTheme(themes.light).fg;
     const darkForeground = highlighterReady.getTheme(themes.dark).fg;
-    const tokens: CodeToken[] = [];
+    const tokens: HighlightToken[] = [];
     for (const line of lines) {
       for (const token of line) {
         if (token.content.length === 0) continue;
+        const light = token.variants.light.color ?? lightForeground;
+        const dark = token.variants.dark.color ?? darkForeground;
         tokens.push({
+          dark,
           from: token.offset,
+          light,
           to: token.offset + token.content.length,
-          style: `--code-light:${token.variants.light.color ?? lightForeground};--code-dark:${token.variants.dark.color ?? darkForeground}`,
+          style: `--code-light:${light};--code-dark:${dark}`,
         });
       }
     }

@@ -55,8 +55,8 @@ import { SUBAGENT_STATE_WORDS } from "../plan-subagents";
 import { AgentReadsContext } from "./agent-reads";
 import { formatDuration } from "./duration";
 import { KindIcon } from "./kind-icon";
+import { TOOL_STATUS_WORDS } from "./status-words";
 import { TodoList } from "./todo-list";
-import { TOOL_STATUS_WORDS } from "./tool-fallback";
 
 /** What a card draws: a known child, or a task a call asked for, which no child id names and no
  *  state of a child's describes. */
