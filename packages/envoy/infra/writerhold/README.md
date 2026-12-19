@@ -39,7 +39,7 @@ names:
 
 ```text
 row: gen 7, phase held, hold "J7Ge6lY74jslyOppV9afTV", signed at 2026-11-21T16:20:01.123456Z
-hold J7Ge6lY74jslyOppV9afTV: workflow buckets-create, record gen 3, complete false, hold_gen 7
+hold J7Ge6lY74jslyOppV9afTV: workflow buckets-restore, record gen 3, complete false, hold_gen 7
   1. hold set intent inputs probe_audience=["envoy-nats"] probe_expiry=2026-11-21T17:15:42Z probe_issuer=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster> probe_subject=system:serviceaccount:envoy-operator:envoy-hold-probe probe_token_sha256=<sha256 of the token>
   2. hold set done outputs exit.envoy-nats-0=exit 0 (Completed), graceful exit.envoy-nats-1=exit 0 (Completed), graceful exit.envoy-nats-2=exit 0 (Completed), graceful server_id.envoy-nats-0=<server id> server_id.envoy-nats-1=<server id> server_id.envoy-nats-2=<server id>
 ```
@@ -295,7 +295,6 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `cutover` | `create-bucket`, `replay` (repeatable), `convert`, `streams census` |
 | `rollback` | `restore --prepare`, `restore --key` (repeatable), `restore --finish` |
 | `selection-recovery` | `create-bucket --after-loss`, `replay` (repeatable), `replay --final` |
-| `buckets-create` | `buckets create` |
 | `buckets-recreate` | `buckets backup`, `buckets recreate`, which deletes only buckets the backup's signed done entry covers, each archive there and hashing to the sha256 it records |
 | `buckets-restore` | `buckets backup`, `buckets restore --from` |
 | `streams-update` | `streams update` |
@@ -418,8 +417,8 @@ decides, not the journal.
 For a while after a hold's restart, JetStream's meta leader can still hold a restarted peer
 offline, and it refuses to place a three-copy stream then (error code 10005, "no suitable peers
 for placement"). The operator holds no `$SYS` user, so nothing it can read says every peer is back:
-the create's own refusal is the only signal. `buckets create`, `recreate` and `restore` make each
-create again while JetStream answers that code (`RetryPlacement`), every 250 ms and up to the
+the create's own refusal is the only signal. `buckets recreate` and `restore` make each create
+again while JetStream answers that code (`RetryPlacement`), every 250 ms and up to the
 restart's limit, printing each retry; a restore's two runs share one limit, and the limit passing
 is no cut restore, so no run follows and no leftover stream is searched for. `streams update` sends
 its whole run again when a create or raise of its report failed with that code

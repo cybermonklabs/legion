@@ -141,6 +141,7 @@ The driver then creates the first required copied bucket, `envoy_interests`, wit
 It uses `bus.CopiedBucketConfig`, `streamset.BucketStreamConfig` and a one-shot legacy `AddStream`, not an open that can retry unanswered requests or turn an already-in-use refusal into an update.
 Only that create's success qualifies actual placement; monitor membership or online flags do not.
 The remaining copied buckets and streams keep their seed order and configuration, and the post-seed leader checks include `KV_envoy_interests`.
+A stack for the cases that run `envoy-infra buckets restore` (server-originated-write, unknown-row, unenforcing-replica, incomplete-restart, unsupported-topology) then backs `envoy_ci_state` up with `buckets.Backup` under the setup hold's grant, deletes it and waits until no declared server lists it, so the restore has a whole archive and a target the hub does not hold.
 No dummy resource is created, and the undeclared peer starts only after seeding.
 
 Only a typed legacy/current JetStream API refusal with `Code: 400`, `ErrorCode: 10005` and the exact description `no suitable peers for placement, peer offline` permits another first-bucket create, after the existing 150 ms poll.

@@ -742,8 +742,9 @@ func TestHoldTheRestoresOneRerun(t *testing.T) {
 
 // An interrupted bucket restore: `buckets restore` killed after it removed its target,
 // then run again under the same hold. Its reading records the target's absence as expected, the
-// restore completes, and release succeeds. The control is the same absence in a buckets-create hold
-// for another bucket, which stops the hold naming the absent stream.
+// restore completes, and release succeeds. The control is another stream's absence beside a
+// restore of the same target in a buckets-restore hold the restore sets itself, which stops the
+// hold naming the absent stream.
 func TestHoldPreflightAnInterruptedRestore(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
@@ -782,8 +783,9 @@ func TestHoldPreflightAnInterruptedRestore(t *testing.T) {
 	}
 	h.release()
 
-	// The control: KV_envoy_sessions absent in a buckets-create hold for another bucket stops the
-	// create, naming it.
+	// The control: KV_envoy_roles absent beside a restore of KV_envoy_sessions alone, in a
+	// buckets-restore hold the restore prepares and sets itself, stops the restore, naming it: its
+	// reading records only the restore's own target as possibly absent.
 	id = h.s.Prepare(t, holdrecord.WorkflowBucketsRecreate)
 	h.s.HoldWithoutTheSteps(t, id)
 	nc, err = h.s.ConnectOperator(ctx)
@@ -798,43 +800,72 @@ func TestHoldPreflightAnInterruptedRestore(t *testing.T) {
 	}
 	nc.Close()
 	h.s.Release(t, id)
-	code, _, stderr = h.run("create", "--bucket", bus.RoleClaimBucket)
-	if code == 0 || !strings.Contains(stderr, stream) {
-		t.Fatalf("control: a buckets-create hold beside an absent %s = %d, want it stopped naming it\n%s", stream, code, stderr)
+	roles := "KV_" + bus.RoleClaimBucket
+	code, _, stderr = h.run("restore", "--bucket", bus.SessionBucket, "--from", dir)
+	if code == 0 || !strings.Contains(stderr, roles) {
+		t.Fatalf("control: a buckets-restore hold of %s beside an absent %s = %d, want it stopped naming it\n%s", stream, roles, code, stderr)
 	}
 }
 
 // A buckets command that stops having changed nothing lets `hold release` end its hold. In a set
-// buckets-create hold, KV_legion_agents goes missing, a protected stream the create does not name:
-// `buckets create --hold` writes its intent, its reading of the protected streams stops at that
-// absence, before any change, and its stop records holdrecord.LeftUnchanged. Release is then
-// admitted, as for a hold in which nothing changed. The control is TestHoldTheRestoresOneRerun's
-// stop that left a bucket deleted, after which release is refused and abort is the way out.
-func TestHoldAStoppedCreateThatChangedNothingReleases(t *testing.T) {
+// buckets-restore hold, KV_legion_agents goes missing, a protected stream the restore does not
+// name: `buckets restore --hold` validates its backup, writes its intent, and its reading of the
+// protected streams stops at that absence, before any change, so the bucket it names is left as it
+// was and its stop records holdrecord.LeftUnchanged. Release is then admitted, as for a hold in
+// which nothing changed. The backup is the operator's own snapshot in the same hold (Backup), which
+// writes no journal entry: release is admitted only on a complete record or on one whose every
+// entry but hold set's is a stop that changed nothing or that stop's intent, so a done `buckets
+// backup` entry (backupNow) would refuse it for another reason. The control is
+// TestHoldTheRestoresOneRerun's stop that left a bucket deleted, after which release is refused
+// and abort is the way out.
+func TestHoldAStoppedRestoreThatChangedNothingReleases(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	h.bigBucket(bus.InterestBucket, 3)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.s.HoldWithoutTheSteps(t, id)
 	nc, err := h.s.ConnectOperator(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(nc.Close)
+	dir := t.TempDir()
+	if _, err := Backup(ctx, nc, dir, []string{bus.InterestBucket}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("setup: the backup: %v", err)
+	}
+	if _, err := ReadManifest(dir, []string{bus.InterestBucket}); err != nil {
+		t.Fatalf("setup: the backup's manifest: %v", err)
+	}
 	js, _ := jetstream.New(nc)
+	target := "KV_" + bus.InterestBucket
+	s, err := js.Stream(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.CachedInfo()
 	if err := js.DeleteStream(ctx, "KV_"+bus.LegionAgentBucket); err != nil {
 		t.Fatal(err)
 	}
-	nc.Close()
-	code, _, stderr := h.run("create", "--hold", id, "--bucket", bus.RoleClaimBucket)
-	if code == 0 || !strings.Contains(stderr, "KV_"+bus.LegionAgentBucket) {
-		t.Fatalf("a create beside an absent KV_%s = %d, want it stopped naming it\n%s", bus.LegionAgentBucket, code, stderr)
+
+	code, stdout, stderr := h.run("restore", "--hold", id, "--bucket", bus.InterestBucket, "--from", dir)
+	if code == 0 || !strings.Contains(stderr, "KV_"+bus.LegionAgentBucket) || strings.Contains(stdout, "restored ") {
+		t.Fatalf("a restore beside an absent KV_%s = %d, want it stopped naming it, nothing restored\n%s%s", bus.LegionAgentBucket, code, stdout, stderr)
+	}
+	s, err = js.Stream(ctx, target)
+	if err != nil {
+		t.Fatalf("the stopped restore left no %s: %v", target, err)
+	}
+	if after := s.CachedInfo(); !after.Created.Equal(before.Created) || after.State.Msgs != before.State.Msgs || after.State.LastSeq != before.State.LastSeq {
+		t.Fatalf("the stopped restore changed %s: created %s, %d messages, last sequence %d; was created %s, %d messages, last sequence %d",
+			target, after.Created, after.State.Msgs, after.State.LastSeq, before.Created, before.State.Msgs, before.State.LastSeq)
 	}
 	d, _, err := h.s.Records.Journal(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	last := d.Ops[len(d.Ops)-1]
-	if last.Command != CommandCreate || last.State != "stop" || last.Outputs["left"] != holdrecord.LeftUnchanged {
-		t.Fatalf("the stopped create's last entry is %+v, want a stop recording %q", last, holdrecord.LeftUnchanged)
+	if last.Command != CommandRestore || last.State != "stop" || last.Outputs["left"] != holdrecord.LeftUnchanged {
+		t.Fatalf("the stopped restore's last entry is %+v, want a stop recording %q", last, holdrecord.LeftUnchanged)
 	}
 	h.s.Release(t, id)
 	if row := h.row(); row.Phase != natsgrant.OperatorPhaseReleased {
@@ -842,19 +873,19 @@ func TestHoldAStoppedCreateThatChangedNothingReleases(t *testing.T) {
 	}
 }
 
-// Under a hold a break-glass create makes no bucket. Without a platform token it connects by a
-// seed, and the held hub lists no static user for that seed: the hold's render check refuses every
-// static user but the auth service's own, and the stack's members list only that one and the
-// fixture's readiness user (testnats.StartClusterWithCallout), whose seed no run holds, so the
-// member hands the seed's connect to the auth service, which refuses it while the row is held; the
-// run exits 1 naming the refused connect. With the operator's own token, which the auth service
-// answers with the held grant and its copied buckets' create, the run refuses before it connects,
-// naming NATS_SERVICE_TOKEN_FILE, and no member takes its connection. KV_envoy_sessions, which
-// the hold's operator deleted, is missing after both.
-func TestBreakGlassUnderAHoldMakesNoBucket(t *testing.T) {
+// Under a hold a create makes no bucket. With no credential, and by a seed, it reaches the held
+// hub, which lists no static user for either: the hold's render check refuses every static user
+// but the auth service's own, and the stack's members list only that one and the fixture's
+// readiness user (testnats.StartClusterWithCallout), whose seed no run holds, and name no
+// no_auth_user, so the member hands the connect to the auth service, which refuses it while the
+// row is held; the run exits 1 naming the refused connect. With the operator's own token, which
+// the auth service answers with the held grant and its copied buckets' create, the run refuses
+// before it connects, naming NATS_SERVICE_TOKEN_FILE, and no member takes its connection.
+// KV_envoy_sessions, which the hold's operator deleted, is missing after each.
+func TestCreateUnderAHoldMakesNoBucket(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRecreate)
 	h.s.HoldWithoutTheSteps(t, id)
 	stream := "KV_" + bus.SessionBucket
 	nc, err := h.s.ConnectOperator(ctx)
@@ -875,21 +906,28 @@ func TestBreakGlassUnderAHoldMakesNoBucket(t *testing.T) {
 		taken := 0
 		for _, server := range h.s.Cluster.Servers {
 			for _, c := range server.Connections(t) {
-				if c.Name == breakGlassName {
+				if c.Name == connectionName {
 					taken++
 				}
 			}
 		}
 		return taken
 	}
-	breakGlass := []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", h.s.Cluster.Servers[0].URL()}
+	create := []string{"create", "--bucket", bus.SessionBucket, "--nats", h.s.Cluster.Servers[0].URL()}
 
-	fixtureenv.Unset(t, "NATS_NKEY_SEED_FILE", bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar)
+	fixtureenv.Unset(t, "NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar)
+	code, stdout, stderr := runCreate(t, create...)
+	if code != 1 || !strings.Contains(stderr, "connect to ") || !strings.Contains(strings.ToLower(stderr), "authorization violation") {
+		t.Fatalf("create with no credential under the hold = %d, want 1 naming the refused connect\n%s%s", code, stdout, stderr)
+	}
+	t.Logf("the run with no credential under the hold: %s", strings.TrimSpace(stderr))
+	missing("the run with no credential")
+
 	seed, _ := testnats.User(t)
 	t.Setenv(bus.NkeySeedEnvVar, seed)
-	code, stdout, stderr := runCommand(t, noHold(t), breakGlass...)
+	code, stdout, stderr = runCreate(t, create...)
 	if code != 1 || !strings.Contains(stderr, "connect to ") || !strings.Contains(strings.ToLower(stderr), "authorization violation") {
-		t.Fatalf("create --break-glass by a seed under the hold = %d, want 1 naming the refused connect\n%s%s", code, stdout, stderr)
+		t.Fatalf("create by a seed under the hold = %d, want 1 naming the refused connect\n%s%s", code, stdout, stderr)
 	}
 	t.Logf("the seed's run under the hold: %s", strings.TrimSpace(stderr))
 	missing("the seed's run")
@@ -901,12 +939,12 @@ func TestBreakGlassUnderAHoldMakesNoBucket(t *testing.T) {
 	}
 	t.Setenv(bus.ServiceTokenFileEnvVar, tokenFile)
 	before := connections()
-	code, stdout, stderr = runCommand(t, noHold(t), breakGlass...)
-	if code != 1 || !strings.Contains(stderr, "refused: the environment sets "+bus.ServiceTokenFileEnvVar+", through which the run would present a platform token") {
-		t.Fatalf("create --break-glass with the operator's token under the hold = %d, want 1 naming %s\n%s%s", code, bus.ServiceTokenFileEnvVar, stdout, stderr)
+	code, stdout, stderr = runCreate(t, create...)
+	if code != 1 || !strings.Contains(stderr, "envoy-infra buckets create: refused: the environment sets "+bus.ServiceTokenFileEnvVar+", through which the run would present a platform token") {
+		t.Fatalf("create with the operator's token under the hold = %d, want 1 naming %s\n%s%s", code, bus.ServiceTokenFileEnvVar, stdout, stderr)
 	}
 	if after := connections(); after != before {
-		t.Fatalf("create --break-glass with the operator's token connected to the hub (%d connections named %s, %d before)", after, breakGlassName, before)
+		t.Fatalf("create with the operator's token connected to the hub (%d connections named %s, %d before)", after, connectionName, before)
 	}
 	missing("the token's run")
 	nc.Close()

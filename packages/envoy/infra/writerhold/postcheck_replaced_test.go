@@ -10,8 +10,8 @@ import (
 
 // A restored stream that the command then writes to holds its reading right after the restore
 // (the archive's) plus its writes, less the writes that replaced a key the archive holds: a KV put
-// to a key already there raises last_seq by one and leaves the message count as it was, as
-// `buckets create`'s sentinel does when it replaces the archive's. So for a restored stream
+// to a key already there raises last_seq by one and leaves the message count as it was, as a put
+// to a key the archive holds does. So for a restored stream
 // last_seq is that reading's plus Writes, and the message count that reading's plus Writes less
 // Replaced. A restore followed by one new key and one replaced key passes; the same with the
 // message count off by one is refused naming both counts. Control: a rule of message count =

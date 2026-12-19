@@ -71,7 +71,7 @@ func caseExistingClient(ctx context.Context, cfg driverConfig, report *caseRepor
 		return
 	}
 
-	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "existing-client case"},
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "existing-client case"},
 		s.commonHoldFlags(s.natsURLs(), true)...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, setOut, setErr := s.runHeldCmd(ctx, "hold", args)
@@ -171,7 +171,7 @@ func caseNewClient(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "new-client case"},
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "new-client case"},
 		s.commonHoldFlags(s.natsURLs(), true)...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
@@ -316,7 +316,7 @@ func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "reconnect case"},
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "reconnect case"},
 		s.commonHoldFlags(s.natsURLs(), true)...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
@@ -448,7 +448,7 @@ func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *ca
 		return
 	}
 
-	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "new-ordinary-credential case"},
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "new-ordinary-credential case"},
 		s.commonHoldFlags(s.natsURLs(), true)...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
@@ -531,7 +531,7 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 		markUnknown(report, "precondition", "seed %s before hold: %v", bus.SessionConsumersBucket, err)
 		return
 	}
-	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "operator-auth-only case"},
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "operator-auth-only case"},
 		s.commonHoldFlags(s.natsURLs(), true)...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)

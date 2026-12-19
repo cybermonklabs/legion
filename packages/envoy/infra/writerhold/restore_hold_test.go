@@ -44,7 +44,7 @@ func TestHoldRestoreOfAnIdNoHoldLeftIsRefused(t *testing.T) {
 func TestHoldRestoreAfterAnAbortFromPrepareSaysTheCohortIsGone(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	_, err := h.s.Records.PutRecord(ctx, id, "cohort", "cohort", 0, []byte(`{"boundary":1}`))
 	require.NoError(t, err)
 	code, _, stderr := h.run(actionAbort, "--hold", id, "--reason", "abort from prepare")

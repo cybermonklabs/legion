@@ -20,7 +20,7 @@ import (
 func TestHoldABootstrapAfterALossMidHoldIsRefused(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.s.HoldWithoutTheSteps(t, id)
 	_, err := h.s.Broker.Pool.Exec(ctx, `delete from nats_hold`)
 	require.NoError(t, err, "the test's admin deletes the row")
@@ -83,7 +83,7 @@ func TestHoldRestoreARowLostOutsideAHold(t *testing.T) {
 	requireReleased("no hold was set")
 
 	// (a) A completed hold.
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.s.HoldWithoutTheSteps(t, id)
 	h.s.Release(t, id)
 	gone()
@@ -102,7 +102,7 @@ func TestHoldRestoreARowLostOutsideAHold(t *testing.T) {
 func TestHoldARowLostInPrepareIsRestoredReleased(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	_, err := h.s.Records.PutRecord(ctx, id, "cohort", "cohort", 0, []byte(`{"boundary":1}`))
 	require.NoError(t, err)
 	_, err = h.s.Broker.Pool.Exec(ctx, `delete from nats_hold`)

@@ -89,7 +89,7 @@ func TestTheCensusAcceptsADeclaredAbsentStreamThatStreamListAnswersMissing(t *te
 
 	declared := MissingAccepted(holdrecord.WorkflowSelectionRecovery)
 	require.Equal(t, []string{leftover}, declared)
-	for _, w := range []holdrecord.Workflow{holdrecord.WorkflowCutover, holdrecord.WorkflowBucketsCreate, holdrecord.WorkflowHubRestore} {
+	for _, w := range []holdrecord.Workflow{holdrecord.WorkflowCutover, holdrecord.WorkflowBucketsRestore, holdrecord.WorkflowHubRestore} {
 		require.Empty(t, MissingAccepted(w), "workflow %s accepts a missing entry", w)
 	}
 

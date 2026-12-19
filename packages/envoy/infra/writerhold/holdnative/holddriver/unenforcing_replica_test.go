@@ -30,7 +30,7 @@ func TestUnenforcingReplicaRetriesAnAttemptTheUnawareReplicaDecided(t *testing.T
 		notPass          bool
 	}{
 		{
-			// buckets create stopped with "UNKNOWN preflight: STREAM.INFO of KV_legion_agents:
+			// buckets restore stopped with "UNKNOWN preflight: STREAM.INFO of KV_legion_agents:
 			// ... context deadline exceeded" under broker-1's released grant.
 			name:     "broker-1 decided the second connect, before held",
 			connects: []connectObservation{admittedBy(1, b0), admittedBy(2, b1)},
@@ -47,7 +47,7 @@ func TestUnenforcingReplicaRetriesAnAttemptTheUnawareReplicaDecided(t *testing.T
 			phase:    "held", exit: 1, want: "RETRY",
 		},
 		{
-			// buckets create stopped with "probe: the hub admitted the hold's probe under a held
+			// buckets restore stopped with "probe: the hub admitted the hold's probe under a held
 			// row: the auth service does not refuse clients during the hold".
 			name:     "broker-0 decided every connect and the hold refused",
 			connects: []connectObservation{admittedBy(1, b0), admittedBy(2, b0), admittedBy(3, b0)},

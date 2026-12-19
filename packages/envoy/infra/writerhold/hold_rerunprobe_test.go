@@ -40,12 +40,12 @@ func (h *heldStack) crashedSetIntent(id string) {
 	require.NoError(h.t, err, "hold set's intent")
 }
 
-// stoppedSetWith prepares a buckets-create hold, writes hold set's intent with inputs, moves the row
+// stoppedSetWith prepares a buckets-restore hold, writes hold set's intent with inputs, moves the row
 // to held and writes set's stop: a set that stopped after its move, whose intent holds inputs.
 func (h *heldStack) stoppedSetWith(inputs map[string]string) string {
 	h.t.Helper()
 	ctx := context.Background()
-	id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsRestore)
 	_, err := h.s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandSet}, inputs)
 	require.NoError(h.t, err)
 	_, err = h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhaseHeld, id, "a set that stopped after its move")
@@ -67,7 +67,7 @@ func (h *heldStack) stoppedSetWith(inputs map[string]string) string {
 // token's account and audience alone (the rerun with the second token exits 0).
 func TestHoldSetsRerunInHeldCountsTheProbeOnlyOnItsRecordedCredential(t *testing.T) {
 	refused := holdtest.PlatformToken("system:serviceaccount:envoy-operator:another-probe", []string{"envoy-nats"}, time.Now().Add(time.Hour))
-	stopped := func(h *heldStack) string { return h.stoppedInHeld(holdrecord.WorkflowBucketsCreate) }
+	stopped := func(h *heldStack) string { return h.stoppedInHeld(holdrecord.WorkflowBucketsRestore) }
 	stoppedWith := func(token string) func(h *heldStack) string {
 		return func(h *heldStack) string {
 			id := stopped(h)

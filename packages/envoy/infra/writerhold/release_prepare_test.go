@@ -17,7 +17,7 @@ import (
 func TestHoldReleaseOfARowRestoredFromPrepareNamesAbort(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	_, err := h.s.Records.PutRecord(ctx, id, "cohort", "cohort", 0, []byte(`{"boundary":1}`))
 	require.NoError(t, err)
 	h.deleteRow()

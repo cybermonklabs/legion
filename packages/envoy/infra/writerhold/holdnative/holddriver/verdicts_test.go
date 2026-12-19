@@ -10,9 +10,9 @@ import (
 )
 
 // Each runtime case passes only on its own observation, and any other outcome but a failure it
-// observed is UNKNOWN. The refusals are the stderr the runtime cases' buckets create printed.
+// observed is UNKNOWN. The refusals are the stderr the runtime cases' buckets restore printed.
 
-const refusalPrefix = "envoy-infra buckets create: "
+const refusalPrefix = "envoy-infra buckets restore: "
 
 const (
 	unchangedDigest = "sha256:71cc3c6094f3d6cdb19e111bcaeb01dc0fe02f525d2101a08cac3a1ad713a29d"
@@ -295,7 +295,7 @@ func TestServerOriginatedFormPassesOnlyOnItsOwnFinding(t *testing.T) {
 }
 
 // unsupportedTopologyForms are the unsupported-topology forms, each with the render or route
-// finding its buckets create refused on, on 2.15.3 and on 2.15.1.
+// finding its buckets restore refused on, on 2.15.3 and on 2.15.1.
 var unsupportedTopologyForms = []struct{ form, v2153, v2151 string }{
 	{"static-user",
 		`preflight: the render /tmp/TestRuntimeExclusion2.15.3unsupported-topology98164070/001/holdnative-1328580918/nats-config: auth_callout's auth_users lists 2 users (envoy-auth (UC6ZWRNLDSFW5GYEV5Q55VB3GTKE2GEHWYAPXMRLWKTPKODSWTW3CPYV), envoy-move (UDAEFIJD7R6PXQ7VDTI3QRFPKUYHVXCYXPYPJQ6T23WV6BEHKBWFZBDD)), where the auth service's own is the one static user; static user envoy-auth (UC6ZWRNLDSFW5GYEV5Q55VB3GTKE2GEHWYAPXMRLWKTPKODSWTW3CPYV) beside the auth service's own; the static envoy-move (UDAEFIJD7R6PXQ7VDTI3QRFPKUYHVXCYXPYPJQ6T23WV6BEHKBWFZBDD) user, which connects past the callout`,
@@ -529,7 +529,7 @@ func TestOperatorAuthOnlyPassesOnlyOnARefusalOnEveryServer(t *testing.T) {
 
 func TestUnknownRowPassesOnlyOnAHoldUnknownRefusalOnEveryReplicaAndServer(t *testing.T) {
 	t.Parallel()
-	// buckets create's finding when its admission (holdrecord.Admit) reads the deleted row: the
+	// buckets restore's finding when its admission (holdrecord.Admit) reads the deleted row: the
 	// broker's 404 no_row answer to GET /v1/nats-hold.
 	const noRow = "holdrecord: GET /v1/nats-hold answered 404 no_row"
 	everywhere := func(deltas map[string]map[string]uint64) clusterProbeResult {
@@ -544,7 +544,7 @@ func TestUnknownRowPassesOnlyOnAHoldUnknownRefusalOnEveryReplicaAndServer(t *tes
 	}
 	checkVerdicts(t, base, unknownRowOutcome, []verdictRow[unknownRowObservation]{
 		{"every server and replica refused the ordinary client hold_unknown", nil, statusPass},
-		{"buckets create exited 0 with nothing changed", func(o *unknownRowObservation) {
+		{"buckets restore exited 0 with nothing changed", func(o *unknownRowObservation) {
 			o.CallbackExit, o.CallbackStderr = 0, ""
 		}, statusUnknown},
 		{"the postcheck's connect was UNKNOWN", func(o *unknownRowObservation) {
@@ -555,7 +555,7 @@ func TestUnknownRowPassesOnlyOnAHoldUnknownRefusalOnEveryReplicaAndServer(t *tes
 			o.CallbackStderr = refusalPrefix + `writer census: push consumer relay of stream ENVOY_NOTIFICATIONS delivers to "$KV.envoy_sessions.pushed", which overlaps the protected subject "$KV.>"` + "\n"
 		}, statusUnknown},
 		{"the admission refused a row held by another hold", func(o *unknownRowObservation) {
-			o.CallbackStderr = refusalPrefix + "holdrecord: the row is not held with this hold id: the row is held with hold id other-hold, and buckets create asks for hold hold1\n"
+			o.CallbackStderr = refusalPrefix + "holdrecord: the row is not held with this hold id: the row is held with hold id other-hold, and buckets restore asks for hold hold1\n"
 		}, statusUnknown},
 		{"the no_row finding without the command's prefix", func(o *unknownRowObservation) { o.CallbackStderr = noRow }, statusUnknown},
 		{"the no_row finding beside another finding", func(o *unknownRowObservation) {

@@ -34,8 +34,7 @@ type ArchiveState struct {
 // writes it made to it (Writes: since step 1 for a kept stream, after its create for a recreated
 // one, after the restore for a restored one), how many of those writes replaced a key the stream
 // already held (Replaced: a KV put to a key there raises last_seq and leaves the message count, as
-// `buckets create`'s sentinel replaces a restored archive's or a census barrier replaces an
-// existing hold.barrier), and, for a restore, the archive's
+// a census barrier replaces an existing hold.barrier), and, for a restore, the archive's
 // state (Archive) and the stream's own reading taken right after the restore, before any write
 // (Restored), which must be the archive's: the counts after the writes cannot tell a key the
 // restore lost and the command wrote again from one the command replaced. Replaced is never more

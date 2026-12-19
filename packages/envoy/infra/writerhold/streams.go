@@ -44,14 +44,15 @@ type StreamReading struct {
 // ReadProtectedStreams is the preflight's stream reads (step 1), on nc, the operator's
 // connection under the prepare grant: the STREAM.INFO of each of streamset.HoldStreams, by name.
 // expectedAbsent names the protected streams the hold's workflow expects absent (the selection
-// bucket for the cutover's first create-bucket, a buckets-create target, and so on); for those
-// alone `stream not found` is recorded as expected absence. An absent stream the workflow does not
-// declare stops the hold naming it, any other read error is UNKNOWN, and a present stream must
-// show no sources, no mirror, no republish, no subject transform and allow_msg_schedules false,
-// since a listener holding STREAM.UPDATE on a copied bucket could have set any of them before the
-// hold, and each makes the server write the stream with no client. Such a stream stops the hold
-// naming the stream, each setting and how to remove it before the hold (removeServerWrites). The
-// readings, in streamset.HoldStreams' order, are what the postcheck compares against.
+// bucket for the cutover's first create-bucket, a buckets-recreate or buckets-restore target, and
+// so on); for those alone `stream not found` is recorded as expected absence. An absent stream the
+// workflow does not declare stops the hold naming it, any other read error is UNKNOWN, and a
+// present stream must show no sources, no mirror, no republish, no subject transform and
+// allow_msg_schedules false, since a listener holding STREAM.UPDATE on a copied bucket could have
+// set any of them before the hold, and each makes the server write the stream with no client. Such
+// a stream stops the hold naming the stream, each setting and how to remove it before the hold
+// (removeServerWrites). The readings, in streamset.HoldStreams' order, are what the postcheck
+// compares against.
 func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []string) ([]StreamReading, error) {
 	names := streamset.HoldStreams()
 	declared := make(map[string]bool, len(expectedAbsent))

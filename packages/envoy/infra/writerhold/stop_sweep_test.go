@@ -105,7 +105,7 @@ func TestHoldEveryExitAfterAnIntentWritesItsStop(t *testing.T) {
 			h.seedProtectedStreams()
 			h.awaitStreamLeaders()
 			h.brokerFails(journalWrite(holdrecord.CommandSet, holdrecord.StateDone))
-			code, stdout, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a set whose done write fails")
+			code, stdout, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a set whose done write fails")
 			return h.row().HoldID, code, stdout + stderr
 		}, abortEnds},
 		{"hold prove, its done entry", holdrecord.CommandProve, func(h *heldStack) (string, int, string) {
@@ -128,7 +128,7 @@ func TestHoldEveryExitAfterAnIntentWritesItsStop(t *testing.T) {
 			return id, code, stderr
 		}, abortEnds},
 		{"hold release, its journal read after its intent", holdrecord.CommandRelease, func(h *heldStack) (string, int, string) {
-			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsCreate)
+			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsRestore)
 			h.s.HoldWithoutTheSteps(h.t, id)
 			h.brokerFails(journalReadAfterIntent(holdrecord.CommandRelease))
 			code, _, stderr := h.run(actionRelease, "--hold", id, "--reason", "a release whose read fails")
@@ -140,7 +140,7 @@ func TestHoldEveryExitAfterAnIntentWritesItsStop(t *testing.T) {
 		}},
 		{"hold abort of a row restored released from prepare, its cohort delete", holdrecord.CommandAbort, func(h *heldStack) (string, int, string) {
 			ctx := context.Background()
-			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsCreate)
+			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsRestore)
 			_, err := h.s.Records.PutRecord(ctx, id, "cohort", "cohort", 0, []byte(`{"boundary":1}`))
 			require.NoError(h.t, err)
 			_, err = h.s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandSet}, nil)
@@ -206,7 +206,7 @@ func TestHoldAbortAndReleaseCutAfterTheirMoveLeaveTheirIntentForTheirRerun(t *te
 			return h.hubRestoreHold()
 		}},
 		{"hold release", holdrecord.CommandRelease, actionRelease, func(h *heldStack) string {
-			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsCreate)
+			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsRestore)
 			h.s.HoldWithoutTheSteps(h.t, id)
 			return id
 		}},

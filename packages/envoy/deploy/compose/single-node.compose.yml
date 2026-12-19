@@ -45,25 +45,26 @@ services:
       # hours of events, and the subscriptions and role claims of every session still running.
       - nats-data:/data
 
-  # The key-value buckets the listener keeps a copy of, made before it starts. No listener creates
-  # one, since a bucket deleted and created again under a running listener loses every write the
-  # deleted one acknowledged; a listener that finds one missing at its start waits, every route
-  # answering 503, until this command makes it (packages/envoy/infra/README.md, "envoy-infra
-  # buckets").
+  # The key-value buckets the listener keeps a copy of, made before it starts, as production makes
+  # them: with `envoy-infra buckets create`. No listener creates one, since a bucket deleted and
+  # created again under a running listener loses every write the deleted one acknowledged; a
+  # listener that finds one missing at its start waits, every route answering 503, until this
+  # command makes it (packages/envoy/infra/README.md, "envoy-infra buckets").
   #
   # The four buckets are the ones a listener that mounts no GitHub webhook route copies
   # (listenerCopiedBuckets(false) in packages/envoy/cmd/listener/missing_buckets.go), and this
-  # listener mounts none.
+  # listener mounts none, so envoy_ci_state, which only that route opens, is left out.
   #
-  # One machine has no auth service, broker or writer hold, so the command runs as
-  # `create --break-glass`, a client of the server like the listener, with no credential: it only
-  # creates the buckets the server reports missing, leaves any bucket that already exists as it is,
-  # deletes nothing, and takes no writer proof. Every `up`, an upgrade (`up -d --wait`) while the
-  # listener still serves included, finds every bucket there, changes nothing and exits 0.
+  # create makes only a bucket that is absent and takes no writer proof, so it needs no listener
+  # stopped. Every `up` runs it again, so an upgrade (`up -d --wait`) runs it while the listener
+  # still serves: with every bucket there at one copy with its own configuration it prints that each
+  # is present, changes nothing and exits 0. A bucket there at other copies or with another
+  # configuration fails it, naming each difference, and `up` with it.
   #
-  # envoy-infra is not in the published envoy image, so this image is built from the checkout
-  # (buckets.Dockerfile), and pull_policy: build rebuilds it from the checkout on every `up`; the
-  # build's layers and Go caches make that quick once the first `up` has built it.
+  # The envoy image carries envoy-infra only from the release that added it, and ENVOY_IMAGE_TAG
+  # may name an older one, so this image is built from the checkout (buckets.Dockerfile), and
+  # pull_policy: build rebuilds it from the checkout on every `up`; the build's layers and Go caches
+  # make that quick once the first `up` has built it.
   buckets:
     build:
       context: ../../../..
@@ -77,8 +78,6 @@ services:
     command:
       - buckets
       - create
-      - --break-glass
-      - --operator=single-node compose
       - --nats=nats://127.0.0.1:${NATS_PORT:-4222}
       - --bucket=envoy_interests
       - --bucket=envoy_roles

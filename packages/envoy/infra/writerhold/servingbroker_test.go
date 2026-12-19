@@ -202,7 +202,7 @@ func TestHoldBrokerCheckAndSetReadTheServingBrokerThroughOneFunction(t *testing.
 	require.Contains(t, stdout, "serving broker: "+h.broker.String()+" runs "+checkedDigest+" on its 2 running pods")
 	require.Equal(t, []read{{sel: h.broker, phase: natsgrant.OperatorPhaseReleased}}, reads, "broker-check's read")
 
-	code, _, stderr = h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "the serving broker's read")
+	code, _, stderr = h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "the serving broker's read")
 	require.Zero(t, code, "hold set: %s", stderr)
 	require.Len(t, reads, 2, "hold set's preflight did not read the serving broker through Deps.ServingBroker")
 	require.Equal(t, h.broker, reads[1].sel, "hold set's read")
@@ -345,7 +345,7 @@ func TestHoldTheServingBrokerOnTwoClusters(t *testing.T) {
 		clusters := twoBrokerClusters([]string{checkedDigest, checkedDigest}, []string{checkedDigest, otherDigest})
 		h.brokers, h.broker, h.d.ServingBroker = clusters, serving, clusters.route(brokerClusterB).Read
 
-		code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a serving pod at another digest")
+		code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a serving pod at another digest")
 		require.Equal(t, 1, code, "hold set with a serving pod at another digest")
 		require.Contains(t, stderr, "envoy-infra hold set: preflight: the serving broker's Deployment broker/broker-new in cluster cluster-b runs another build than the one checked: pod broker-new-5f7c9d-1's container broker runs "+otherDigest+", not "+checkedDigest)
 		row := h.row()
@@ -481,7 +481,7 @@ func TestHoldBrokerCheckAndSetTakeTheSelection(t *testing.T) {
 	require.Contains(t, out.String(), "--hold is not taken: broker-check reads the serving broker outside any hold")
 
 	out.Reset()
-	args = append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "r",
+	args = append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "r",
 		"--nats", "nats://hub.internal.example:4222", "--probe-token-file", "/dev/null"}, commonArgs...)
 	require.Equal(t, 2, Command(context.Background(), args, &out, &out, deps))
 	for _, name := range []string{"broker-cluster", "broker-namespace", "broker-deployment", "broker-digest"} {

@@ -217,14 +217,14 @@ func (h *heldStack) listenerAdmitted() bool {
 // not the row's.
 func TestHoldASecondHoldAndStaleIds(t *testing.T) {
 	h := newHeldStack(t)
-	first := h.prepared(holdrecord.WorkflowBucketsCreate)
+	first := h.prepared(holdrecord.WorkflowBucketsRestore)
 
-	code, _, stderr := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a second hold")
+	code, _, stderr := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a second hold")
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "a second hold is refused")
 	require.Equal(t, first, h.row().HoldID, "the second prepare moved the row")
 
-	code, _, stderr = h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a second hold by set")
+	code, _, stderr = h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a second hold by set")
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "a second hold is refused")
 
@@ -253,7 +253,7 @@ func TestHoldASecondHoldAndStaleIds(t *testing.T) {
 	// The control: once the first hold is aborted, a prepare is accepted.
 	code, _, _ = h.run(actionAbort, "--hold", first, "--reason", "end the first")
 	require.Zero(t, code)
-	second := h.prepared(holdrecord.WorkflowBucketsCreate)
+	second := h.prepared(holdrecord.WorkflowBucketsRestore)
 	require.NotEqual(t, first, second)
 }
 
@@ -267,7 +267,7 @@ func TestHoldReleaseRefusedUntilComplete(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
 
-	nothingChanged := h.prepared(holdrecord.WorkflowBucketsCreate)
+	nothingChanged := h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.heldWithoutTheSteps(nothingChanged)
 	code, _, _ := h.run(actionRelease, "--hold", nothingChanged, "--reason", "nothing changed")
 	require.Zero(t, code, "a hold with nothing changed is released")
@@ -287,14 +287,14 @@ func TestHoldReleaseRefusedUntilComplete(t *testing.T) {
 	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase, "release moved the row over an incomplete journal")
 	require.NoError(t, abortHeldForTest(ctx, h, pendingHold))
 
-	complete := h.prepared(holdrecord.WorkflowBucketsCreate)
+	complete := h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.heldWithoutTheSteps(complete)
-	_, err = h.s.Records.Admit(ctx, complete, holdrecord.Request{Command: "buckets create"}, nil)
+	_, err = h.s.Records.Admit(ctx, complete, holdrecord.Request{Command: "buckets restore"}, nil)
 	require.NoError(t, err)
 	code, _, stderr = h.run(actionRelease, "--hold", complete, "--reason", "before the final done")
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, holdrecord.ErrBusy.Error())
-	require.NoError(t, h.s.Records.AppendDone(ctx, complete, "buckets create", nil))
+	require.NoError(t, h.s.Records.AppendDone(ctx, complete, "buckets restore", nil))
 	code, stdout, _ := h.run(actionRelease, "--hold", complete, "--reason", "complete")
 	require.Zero(t, code)
 	require.Contains(t, stdout, "hold_gen")
@@ -315,7 +315,7 @@ func abortHeldForTest(ctx context.Context, h *heldStack, id string) error {
 // the route refuses 400 bad_transition: so the rerun's rule is what lets a crashed release finish.
 func TestHoldReleasesWrite(t *testing.T) {
 	h := newHeldStack(t)
-	id := h.prepared(holdrecord.WorkflowBucketsCreate)
+	id := h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.heldWithoutTheSteps(id)
 	require.False(t, h.listenerAdmitted(), "a listener was admitted under a held row")
 	before := h.row()

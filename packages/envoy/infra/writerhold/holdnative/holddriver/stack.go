@@ -30,6 +30,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nuid"
 
+	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/infra/writerhold/heldcmd"
@@ -92,6 +93,9 @@ const (
 var authReplicas = [...]string{awareReplica, unawareReplica}
 
 type stackOptions struct {
+	// omitCIState leaves the hub without KV_envoy_ci_state: seedStreams backs it up into
+	// ciStateArchive and deletes it (archiveCIState), so a case's `buckets restore` of it has a
+	// whole archive and a target the hub does not hold.
 	omitCIState        bool
 	replica1NoHoldRead bool
 	topologyKind       string
@@ -1390,13 +1394,21 @@ func (s *stack) seedStreams(ctx context.Context) error {
 		}
 		createdNames = append(createdNames, "KV_"+bus.InterestBucket)
 		for _, bucket := range bus.CopiedBuckets() {
-			if bucket == bus.InterestBucket || (s.opts.omitCIState && bucket == bus.CIStateBucket) {
+			if bucket == bus.InterestBucket {
 				continue
 			}
 			if _, err := bus.CreateCopiedBucket(ctx, nc, legacyJS, bucket, 3); err != nil {
 				return fmt.Errorf("create copied bucket %s: %w", bucket, err)
 			}
+			if s.opts.omitCIState && bucket == bus.CIStateBucket {
+				continue
+			}
 			createdNames = append(createdNames, "KV_"+bucket)
+		}
+		if s.opts.omitCIState {
+			if err := s.archiveCIState(ctx, nc, js); err != nil {
+				return err
+			}
 		}
 		for _, stream := range streamset.Declared(streamset.Settings{Replicas: 3}) {
 			if stream.Transient || stream.Copied {
@@ -1426,6 +1438,53 @@ func (s *stack) seedStreams(ctx context.Context) error {
 		return fmt.Errorf("seed protected streams: %w", err)
 	}
 	return s.awaitStreamLeaders(ctx, createdNames)
+}
+
+// archiveCIState backs KV_envoy_ci_state up into ciStateArchive on nc, the operator's connection
+// under the setup hold's held grant, as `envoy-infra buckets backup` does (buckets.Backup), and
+// then deletes the stream and waits until no declared server lists it. A case's `buckets restore`
+// of the archive then sets its own buckets-restore hold with its target absent, and the stream
+// present after the restore shows the restore's change ran.
+func (s *stack) archiveCIState(ctx context.Context, nc *nats.Conn, js jetstream.JetStream) error {
+	stream := "KV_" + bus.CIStateBucket
+	if err := s.awaitStreamLeaders(ctx, []string{stream}); err != nil {
+		return fmt.Errorf("await %s's leader before its backup: %w", stream, err)
+	}
+	if _, err := buckets.Backup(ctx, nc, s.ciStateArchive(), []string{bus.CIStateBucket}, io.Discard); err != nil {
+		return fmt.Errorf("back up %s: %w", stream, err)
+	}
+	if err := js.DeleteStream(ctx, stream); err != nil {
+		return fmt.Errorf("delete %s after its backup: %w", stream, err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	return waitUntil(waitCtx, 150*time.Millisecond, stream+" gone from every declared server", func() (bool, error) {
+		for _, srv := range s.servers {
+			details, err := s.readJSZStreams(waitCtx, srv.monitorPort)
+			if err != nil || details[stream].Present {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+}
+
+// ciStateArchive is the directory of the backup of KV_envoy_ci_state that a stack with omitCIState
+// holds (archiveCIState).
+func (s *stack) ciStateArchive() string {
+	return filepath.Join(s.run.Dir(), "ci-state-archive")
+}
+
+// ciStateRestoreArgs are a case's held command after the word buckets: the restore of
+// envoy_ci_state from ciStateArchive, with the hold's flags and its probe's credential. With no
+// holdID it sets its own buckets-restore hold, declaring its target absent; with one it runs in
+// that prepared buckets-restore hold.
+func (s *stack) ciStateRestoreArgs(holdID, reason string) []string {
+	args := []string{"restore", "--from", s.ciStateArchive(), "--bucket", bus.CIStateBucket, "--reason", reason}
+	if holdID != "" {
+		args = append(args, "--hold", holdID)
+	}
+	return append(args, s.commonHoldFlags(s.natsURLs(), true)...)
 }
 
 // seedSessionConsumerKeys writes records into KV_envoy_session_consumers inside a real setup hold

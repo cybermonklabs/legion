@@ -110,7 +110,7 @@ func TestHoldStopsWhenAnOrdinaryClientIsAdmittedDuringTheHold(t *testing.T) {
 	require.NoError(t, err)
 	declared, err := Discover(ctx, h.op.Hub)
 	require.NoError(t, err)
-	id := h.prepared(holdrecord.WorkflowBucketsCreate)
+	id := h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.heldWithoutTheSteps(id)
 	for _, server := range h.s.Cluster.Servers {
 		server.Stop(t)
@@ -139,7 +139,7 @@ func TestHoldStopsWhenAnOrdinaryClientIsAdmittedDuringTheHold(t *testing.T) {
 func TestHoldStopsWhenAServerRestartIsSkipped(t *testing.T) {
 	h := newErrorPathStack(t)
 	before := errorPathData(t, h)
-	id := h.prepared(holdrecord.WorkflowBucketsCreate)
+	id := h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.s.Kube.KeepProcess(2)
 	_, err := Set(rowContext(t), h.s.Records, h.op, id, "last restart omitted", nil, nil, nil)
 	requireRefusal(t, err, StepProof, holdtest.Pod(2), "kept its step-1 id")
@@ -179,7 +179,7 @@ func TestHoldStopsWhenAStreamBarrierIsSkipped(t *testing.T) {
 	require.NoError(t, err)
 	seed.Close()
 	h.s.Release(t, setup)
-	id := h.prepared(holdrecord.WorkflowBucketsCreate)
+	id := h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.heldWithoutTheSteps(id)
 	nc, err := h.s.ConnectOperator(ctx)
 	require.NoError(t, err)
@@ -209,7 +209,7 @@ func TestHoldRunsNoCallbackAfterAFailedProof(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newErrorPathStack(t)
 			ctx := rowContext(t)
-			id := h.prepared(holdrecord.WorkflowBucketsCreate)
+			id := h.prepared(holdrecord.WorkflowBucketsRestore)
 			before := errorPathData(t, h)
 			switch name {
 			case "unknown_row":
@@ -248,7 +248,7 @@ func TestHoldRunsNoCallbackAfterAFailedProof(t *testing.T) {
 			}
 			called := false
 			_, err := RunHeld(ctx, h.s.Records, h.op, HeldCommand{
-				Workflow: holdrecord.WorkflowBucketsCreate, Command: "buckets create", HoldID: id,
+				Workflow: holdrecord.WorkflowBucketsRestore, Command: "buckets restore", HoldID: id,
 				Reason: "refuse before the callback",
 				Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
 					called = true
@@ -297,7 +297,7 @@ func TestHoldStopsOnAnAllowedServerOriginatedWrite(t *testing.T) {
 	nc.Close()
 	h.s.Release(t, setup)
 	before := errorPathData(t, h)
-	id := h.prepared(holdrecord.WorkflowBucketsCreate)
+	id := h.prepared(holdrecord.WorkflowBucketsRestore)
 	t.Run("preflight", func(t *testing.T) {
 		_, err := Set(ctx, h.s.Records, h.op, id, "server-originated writer", nil, nil, nil)
 		requireRefusal(t, err, StepPreflight, stream, "republish")

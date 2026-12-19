@@ -43,14 +43,16 @@ func (w *signalWriter) String() string {
 	return w.buf.String()
 }
 
-// JetStream refusing to place a three-copy create (code 10005, JSClusterNoPeersErrF) makes `buckets
-// create` make the create again (writerhold.RetryPlacement), and the create in a set hold is done
-// once placement is possible again. The refusal is the real server's, planted on one member by a
-// config reload with the server tag "!jetstream" (jsExcludePlacement), which takes the member out of
-// placement; a three-copy create of the bucket itself, as the operator (under a held row no other
-// client connects), refused with that code, shows the plant took before the command runs, and one
-// placed before the plant took is deleted again. When the command prints its first retry, the tag
-// is lifted by another reload, and the create must then succeed.
+// JetStream refusing to place a three-copy create (code 10005, JSClusterNoPeersErrF) makes a
+// recreate send its create again (recreate, writerhold.RetryPlacement), and the recreate in a held
+// row is done once placement is possible again. The refusal is the real server's, planted on one
+// member by a config reload with the server tag "!jetstream" (jsExcludePlacement), which takes the
+// member out of placement; a three-copy create of the bucket itself, as the operator (under a held
+// row no other client connects), refused with that code, shows the plant took before the recreate
+// runs, and one placed before the plant took is deleted again. When the recreate prints its first
+// retry, the tag is lifted by another reload, and the create must then succeed. The recreate runs
+// on the operator's connection, as its hold's change does (run), past the hold's admission, which
+// TestHoldRecreateDeletesOnlyWhatItsBackupCovered holds.
 //
 // The reason differs from the race this guards: after a hold's restart, nats-server 2.15.1 refuses
 // a placement for a member it holds no stats for yet ("peer offline", jetstream_cluster.go
@@ -58,15 +60,17 @@ func (w *signalWriter) String() string {
 // leader keeps its stats, so placement still selects it. The code is what matters, since
 // RetryPlacement keys on the code alone, and both reasons answer the same code.
 //
-// The control is a create of one attempt (a go test -overlay copy of placement.go whose
-// RetryPlacement runs fn once), under which the command fails with that code.
-func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing.T) {
+// The control is a recreate of one attempt (a go test -overlay copy of placement.go whose
+// RetryPlacement runs fn once), under which the recreate fails with that code, naming the bucket
+// deleted and possibly not created again.
+func TestHoldARecreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRecreate)
 	h.s.HoldWithoutTheSteps(t, id)
 
-	// The bucket the create makes: deleted inside the hold, as a lost bucket would be.
+	// The bucket the recreate makes again: deleted inside the hold, as a recreate stopped after its
+	// delete leaves it, so the recreate's delete finds it gone and goes on to its create.
 	nc, err := h.s.ConnectOperator(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -96,24 +100,20 @@ func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing
 	}()
 	t.Cleanup(func() { <-lifted })
 
-	args := []string{"create", "--hold", id, "--bucket", bus.InterestBucket, "--broker-url", "https://broker.holdtest",
-		"--token-file", "/dev/null", "--verify-keys", "AAAA", "--signing-key-secret", "projects/holdtest/secrets/" + writerhold.SigningKeySecret,
-		"--nats", h.s.Cluster.URL(), "--reason", "a create JetStream cannot place yet"}
-	var stderr bytes.Buffer
-	code := Command(ctx, args, stdout, &stderr, h.d)
-	t.Logf("envoy-infra buckets create: exit %d\n%s%s", code, stdout.String(), stderr.String())
-	if code != 0 {
-		t.Fatalf("buckets create while placement is refused = %d, want 0\n%s%s", code, stdout.String(), stderr.String())
+	_, _, err = recreate(ctx, nc, stdout, []string{bus.InterestBucket}, 3, h.op.RestartLimit)
+	t.Logf("recreate: %v\n%s", err, stdout.String())
+	if err != nil {
+		t.Fatalf("recreate while placement is refused = %v, want it done\n%s", err, stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "JetStream could not place it yet") {
 		t.Fatalf("the create was placed at its first attempt, so the refusal was not planted:\n%s", stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "created "+bus.InterestBucket) {
-		t.Fatalf("the create's output does not name the bucket made:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "created "+bus.InterestBucket+" (3 copies)") {
+		t.Fatalf("the recreate's output does not name the bucket made:\n%s", stdout.String())
 	}
 	<-lifted
 	if _, err := js.StreamInfo("KV_"+bus.InterestBucket, natsgo.MaxWait(30*time.Second)); err != nil {
-		t.Fatalf("KV_%s after the create: %v", bus.InterestBucket, err)
+		t.Fatalf("KV_%s after the recreate: %v", bus.InterestBucket, err)
 	}
 }
 

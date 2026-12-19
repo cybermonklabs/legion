@@ -224,8 +224,9 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // reconcile rules (streamset.Ensure): the notification stream's subjects only added, its limits
 // only raised and its envoy_stream_id kept; a bucket's copies raised and the session bucket's age
 // set. A missing copied bucket (streamset.Stream.Copied) it does not make: it reports it missing,
-// naming `envoy-infra buckets create`, and goes on, since only that command makes one, inside its
-// own held workflows. At the first other stream with any other difference
+// naming `envoy-infra buckets create`, and goes on, since only that command makes one, with no
+// hold, and only the hold's `buckets recreate` and `buckets restore` make one again. At the first
+// other stream with any other difference
 // (streamset.Difference.Raise) it stops, naming the stream and the setting, and leaves that stream
 // as it is. An error that stops a create or update is a failure or UNKNOWN as Report.stop reads
 // it. A stream of the topology table is missing when Apply's own read of its info finds none; any

@@ -33,6 +33,13 @@ const StepDownUser = "stepdown"
 // both read.
 func IsServiceUser(user string) bool { return user == ServiceUser || user == StepDownUser }
 
+// ClickHouseUser is the CONNECT user ClickHouse's NATS reader, Redpanda Connect, presents beside
+// its NATS user JWT as the password, the issuer-signed credential BROKER_NATS_CLICKHOUSE_ISSUER
+// admits, a bearer as every service's platform token is: a hub in config mode drops a user JWT a
+// client sends in its CONNECT's own field (nats-server server/client.go, processConnect), and the
+// password reaches the auth service.
+const ClickHouseUser = "clickhouse"
+
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection
 // moves to a later one: the auth service answers a service's user with its token's expiry, and a
 // projected Kubernetes token is rewritten by the kubelet at 80% of its life, a Google identity

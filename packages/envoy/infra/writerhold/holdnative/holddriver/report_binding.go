@@ -23,7 +23,7 @@ type reportConnection struct {
 
 func reportFinding(stderr string) (reportConnection, bool) {
 	var c reportConnection
-	finding, ok := bucketsCreateFinding(stderr)
+	finding, ok := bucketsRestoreFinding(stderr)
 	if !ok {
 		return c, false
 	}

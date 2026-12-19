@@ -17,7 +17,7 @@ import (
 // that names no id ("hold restore --hold <its hold id>"); and one that prints no message.
 func TestHoldRestoreWithNoHoldAfterAPrepareNamesTheHold(t *testing.T) {
 	h := newHeldStack(t)
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.deleteRow()
 
 	code, stdout, stderr := h.run(actionRestore, "--reason", "no --hold after a prepare")
@@ -45,7 +45,7 @@ func TestHoldRestoreWithNoHoldAfterAPrepareNamesTheHold(t *testing.T) {
 // id.
 func TestHoldRestoreWithNoHoldAfterAHeldEntryNamesTheRoutesAnswer(t *testing.T) {
 	h := newHeldStack(t)
-	code, prepared, _ := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "the row's hold")
+	code, prepared, _ := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "the row's hold")
 	require.Zero(t, code)
 	id := h.row().HoldID
 	require.Contains(t, prepared, id, "hold prepare did not print the hold's id")

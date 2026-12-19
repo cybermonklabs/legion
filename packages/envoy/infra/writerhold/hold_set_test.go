@@ -76,7 +76,7 @@ func TestHoldRefusesEveryOtherWriter(t *testing.T) {
 	_, err = kv.Put(ctx, "before-the-hold", []byte("written"))
 	require.NoError(t, err, "the control: the listener writes its bucket before the hold")
 
-	code, stdout, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "the row's hold")
+	code, stdout, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "the row's hold")
 	require.Zero(t, code, "hold set")
 	require.Contains(t, stdout, "only the operator")
 	select {

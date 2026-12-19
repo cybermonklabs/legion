@@ -39,7 +39,7 @@ func TestHoldTheProbe(t *testing.T) {
 	t.Run("the control: with the hold rule off, the probe connects in a hold", func(t *testing.T) {
 		h := newHeldStackWith(t, holdtest.Options{NoHoldRead: true})
 		require.NoError(t, h.probe(h.s.Cluster.URL()), "the probe was refused outside a hold")
-		id := h.prepared(holdrecord.WorkflowBucketsCreate)
+		id := h.prepared(holdrecord.WorkflowBucketsRestore)
 		h.heldWithoutTheSteps(id)
 		require.NoError(t, h.probe(h.s.Cluster.URL()), "with the hold rule off the probe was refused in a hold")
 	})
@@ -47,7 +47,7 @@ func TestHoldTheProbe(t *testing.T) {
 	h := newHeldStack(t)
 	require.NoError(t, h.probe(h.s.Cluster.URL()), "the probe was refused outside a hold, so its credential or grant is bad")
 	h.seedProtectedStreams()
-	code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "the row's hold")
+	code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "the row's hold")
 	require.Zero(t, code, "hold set, whose step 2 and step 4 require the probe refused on the hub and on each restarted server")
 	require.ErrorIs(t, h.probe(h.s.Cluster.URL()), nats.ErrAuthorization, "the probe was admitted to the hub under a held row")
 	for i := range h.s.Cluster.Servers {
@@ -71,7 +71,7 @@ func TestHoldTheProbe(t *testing.T) {
 func TestHoldAHeldConnectionExpires(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
-	id := h.prepared(holdrecord.WorkflowBucketsCreate)
+	id := h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.heldWithoutTheSteps(id)
 	// The stack's tokens are issued 5 s before their reading, so a life of 10 s ends 5 s after the
 	// decision.
@@ -174,7 +174,7 @@ func TestHoldTheReplySubject(t *testing.T) {
 			nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second),
 			nats.SetCustomDialer(spy))...)
 	}
-	code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "the row's hold")
+	code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "the row's hold")
 	require.Zero(t, code)
 	h.op.Connect = connect
 

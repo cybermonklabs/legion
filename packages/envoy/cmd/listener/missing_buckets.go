@@ -52,10 +52,10 @@ const optionalBucketMissingLine = "listener KV bucket is missing; the listener s
 const missingBucketLine = "listener KV bucket is missing"
 
 // missingBucketRepair is the repair a listener names for a missing bucket, in /healthz's error and
-// in missingBucketLine's action: the runbook's create, which until the auth service's cutover
-// no hub holds the key for but as `--break-glass`, run as a listener's NATS user, which
-// stops no listener.
-const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+// in missingBucketLine's action: the runbook's create, run as a listener's NATS user or a user
+// granted the bucket's create. It takes no writer proof and no hold and stops no listener: an
+// absent bucket holds no write to lose.
+const missingBucketRepair = "make it with `envoy-infra buckets create --nats <hub> --bucket <bucket>`, run as a listener's NATS user (NATS_NKEY_SEED_FILE) or a user granted the bucket's create, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
 
 // bucketWaitInterval is how often a start that found a copied bucket missing asks again, and
 // missingBucketLogInterval how often it logs missingBucketLine while one stays missing: as often

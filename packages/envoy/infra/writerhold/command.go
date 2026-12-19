@@ -229,8 +229,8 @@ func reasonFor(o options) string {
 func workflows() []string {
 	return []string{
 		string(holdrecord.WorkflowCutover), string(holdrecord.WorkflowRollback), string(holdrecord.WorkflowSelectionRecovery),
-		string(holdrecord.WorkflowBucketsCreate), string(holdrecord.WorkflowBucketsRecreate), string(holdrecord.WorkflowBucketsRestore),
-		string(holdrecord.WorkflowStreamsUpdate), string(holdrecord.WorkflowHubRestore), string(holdrecord.WorkflowStreamsCensus),
+		string(holdrecord.WorkflowBucketsRecreate), string(holdrecord.WorkflowBucketsRestore), string(holdrecord.WorkflowStreamsUpdate),
+		string(holdrecord.WorkflowHubRestore), string(holdrecord.WorkflowStreamsCensus),
 	}
 }
 

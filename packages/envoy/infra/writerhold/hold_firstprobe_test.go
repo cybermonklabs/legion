@@ -32,7 +32,7 @@ func TestHoldTheProbesFirstRunMustConnect(t *testing.T) {
 	h.probeWith(h.s.MintProbeToken(holdtest.ProbeAccount, []string{holdtest.ProbeAudience}, time.Now().Add(time.Hour)))
 	require.ErrorIs(t, h.probe(h.s.Cluster.URL()), nats.ErrAuthorization, "the unlisted credential is admitted outside a hold")
 
-	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a probe whose credential cannot connect")
+	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a probe whose credential cannot connect")
 	require.Equal(t, 1, code, "hold set with a probe credential the hub refuses outside the hold")
 	require.Contains(t, stderr, "probe: ")
 	require.Contains(t, strings.ToLower(stderr), "authorization violation", "the refusal does not name the probe's error")

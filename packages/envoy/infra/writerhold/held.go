@@ -13,7 +13,7 @@ import (
 )
 
 // HeldCommand is a command that runs inside a hold, each admitted by the workflow's row of
-// holdrecord's table: `envoy-infra buckets create`, `recreate` and `restore`, and `envoy-infra
+// holdrecord's table: `envoy-infra buckets recreate` and `restore`, and `envoy-infra
 // streams update` and `census`, which change the hub's protected streams, and `envoy-infra buckets
 // backup`, which changes no stream and writes only its archive.
 type HeldCommand struct {

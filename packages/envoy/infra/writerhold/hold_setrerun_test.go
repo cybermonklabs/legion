@@ -37,7 +37,7 @@ func TestHoldSetsRerunAfterItsStopIsAdmitted(t *testing.T) {
 	t.Run("hold set --hold", func(t *testing.T) {
 		h := newHeldStack(t)
 		h.seedProtectedStreams()
-		id := h.stoppedInHeld(holdrecord.WorkflowBucketsCreate)
+		id := h.stoppedInHeld(holdrecord.WorkflowBucketsRestore)
 		h.awaitStreamLeaders()
 		code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "the rerun")
 		require.Zero(t, code, "hold set's rerun after its stop: %s", stderr)
@@ -71,13 +71,13 @@ func TestHoldSetsRerunAfterARestartPastItsLimit(t *testing.T) {
 			ctx := context.Background()
 			var id string
 			if row.crash {
-				id = h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+				id = h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 				h.crashedSetIntent(id)
 				_, err := h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhaseHeld, id, "hold set's move, then its crash")
 				require.NoError(t, err)
 			} else {
 				h.op.RestartLimit = time.Millisecond
-				code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a set that stops at its restart")
+				code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a set that stops at its restart")
 				h.op.RestartLimit = 3 * time.Minute
 				require.NotZero(t, code)
 				id = h.row().HoldID

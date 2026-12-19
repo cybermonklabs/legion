@@ -305,7 +305,7 @@ func TestHoldTheUpdateMakesNoCopiedBucket(t *testing.T) {
 }
 
 // Each streams word runs only in a hold whose workflow names it: `streams update --hold` of a
-// buckets-create hold is refused naming the workflow, and so is `streams census --hold` of a
+// buckets-restore hold is refused naming the workflow, and so is `streams census --hold` of a
 // streams-update hold, the table admitting it in none but streams-census, the cutover and
 // hub-restore; each writes nothing to that hold's journal. The control is each in its own hold,
 // which writes its intent and then its done entry (TestHoldTheStreamsCommands for update,
@@ -315,16 +315,16 @@ func TestHoldTheStreamsWordsRunOnlyInTheirHolds(t *testing.T) {
 	h.seedProtectedStreams()
 	ctx := context.Background()
 
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.s.HoldWithoutTheSteps(t, id)
 	before := h.journalCommands(id)
 	code, _, stderr := h.streamsRun(nil, "update", "--hold", id)
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "runs only in a streams-update hold")
 	require.Equal(t, before, h.journalCommands(id), "the refused update wrote to the journal")
-	_, err := h.s.Records.Admit(ctx, id, holdrecord.Request{Command: "buckets create"}, nil)
+	_, err := h.s.Records.Admit(ctx, id, holdrecord.Request{Command: "buckets restore"}, nil)
 	require.NoError(t, err)
-	require.NoError(t, h.s.Records.AppendDone(ctx, id, "buckets create", nil))
+	require.NoError(t, h.s.Records.AppendDone(ctx, id, "buckets restore", nil))
 	h.s.Release(t, id)
 
 	id = h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)

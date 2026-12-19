@@ -44,7 +44,7 @@ func TestHoldARowLostAfterSetsMoveIsRestoredHeld(t *testing.T) {
 	t.Run("set stopped at its probe, then abort", func(t *testing.T) {
 		h := newHeldStack(t)
 		h.seedProtectedStreams()
-		id := h.stoppedInHeld(holdrecord.WorkflowBucketsCreate)
+		id := h.stoppedInHeld(holdrecord.WorkflowBucketsRestore)
 		restoredHeld(t, h, id)
 		code, _, stderr := h.run(actionAbort, "--hold", id, "--reason", "the way out after the restore")
 		require.Zero(t, code, "abort after the restore: %s", stderr)
@@ -55,7 +55,7 @@ func TestHoldARowLostAfterSetsMoveIsRestoredHeld(t *testing.T) {
 		h := newHeldStack(t)
 		h.seedProtectedStreams()
 		h.op.RestartLimit = time.Millisecond
-		code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a set that stops at its restart")
+		code, _, _ := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a set that stops at its restart")
 		h.op.RestartLimit = 3 * time.Minute
 		require.NotZero(t, code)
 		id := h.row().HoldID
@@ -70,7 +70,7 @@ func TestHoldARowLostAfterSetsMoveIsRestoredHeld(t *testing.T) {
 		h := newHeldStack(t)
 		h.seedProtectedStreams()
 		ctx := context.Background()
-		id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+		id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 		h.crashedSetIntent(id)
 		_, err := h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhaseHeld, id, "hold set's move, then its crash")
 		require.NoError(t, err)

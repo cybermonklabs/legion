@@ -40,7 +40,7 @@ func (h *heldStack) requireAbortEndsTheReleasedHold(id string) {
 func TestHoldARowLostAfterSetsIntentInPrepareIsRestoredReleased(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	_, err := h.s.Records.PutRecord(ctx, id, "cohort", "cohort", 0, []byte(`{"boundary":1}`))
 	require.NoError(t, err)
 	_, err = h.s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandSet}, nil)
@@ -65,7 +65,7 @@ func TestHoldARowLostAfterSetsIntentInPrepareIsRestoredReleased(t *testing.T) {
 func TestHoldAHoldAbortedFromPrepareIsRestoredReleased(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	_, err := h.s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandSet}, nil)
 	require.NoError(t, err, "hold set's intent, with the row prepare")
 	code, stdout, stderr := h.run(actionAbort, "--hold", id, "--reason", "abort from prepare after set's intent")
@@ -117,5 +117,5 @@ func TestHoldARowLostInPrepareBeforeItsJournalIsRestoredAndAborted(t *testing.T)
 	journaled, err = hasJournal(ctx, h.s.Records, id)
 	require.NoError(t, err)
 	require.False(t, journaled, "the abort wrote a journal for a hold that had none")
-	h.prepared(holdrecord.WorkflowBucketsCreate)
+	h.prepared(holdrecord.WorkflowBucketsRestore)
 }

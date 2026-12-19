@@ -56,18 +56,23 @@ serves without (the last bullet):
   no recipient count, and a send to a session with no registry entry answers 404. The store opens
   the bucket within a check of the operator creating it, with no restart.
 
-A deployment's buckets therefore come from the operator, and on the clustered hub the operator
-changes one only inside the writer hold ([`envoy-infra buckets`](#envoy-infra-buckets),
-[`envoy-infra hold`](#envoy-infra-hold)): the hold excludes every writer at the hub's servers, so
-nothing needs stopping by hand and no writer gets past it. A `create` that finds every bucket it
-names already there changes nothing and needs no hold.
+A deployment's buckets therefore come from the operator. `envoy-infra buckets create` makes each
+bucket that is absent and takes no writer proof, so it needs nothing stopped: an absent bucket holds
+no write to lose. It can run again: a bucket there at the copies asked for with its own
+configuration is left as it is. A command that deletes a bucket or makes one again from a backup
+runs only inside the writer hold, which the clustered hub runs
+([`envoy-infra buckets`](#envoy-infra-buckets), [`envoy-infra hold`](#envoy-infra-hold)): the hold
+excludes every writer at the hub's servers, so nothing needs stopping by hand and no writer gets
+past it. `envoy-infra buckets recreate` with no `--hold` refuses and names the writer hold,
+`envoy-infra hold`.
 
-Each held command below also takes the hold's flags
-([`envoy-infra buckets`](#envoy-infra-buckets)); `--break-glass` takes none of them but `--nats`.
+Each held command below (`recreate`, `restore` and `backup`) also takes the hold's flags
+([`envoy-infra buckets`](#envoy-infra-buckets)); `create` takes none of them.
 
-- **A first deployment:** once the hub is up, run `envoy-infra buckets create --reason <why>`,
-  which sets its own `buckets-create` hold, creates every copied bucket, and leaves the hold set
-  for `envoy-infra hold release`.
+- **A first deployment:** once the NATS server is up, run `envoy-infra buckets create` at the
+  deployment's copies (`--replicas`, or `ENVOY_NATS_REPLICAS`). It needs no listener or
+  envoy-dispatch stopped, before or after they start: a listener that starts first waits for the
+  buckets and serves once they exist.
 - **Deleting a bucket under running listeners does not empty it for them:** each serves its last
   copy for reads within its stale bound, answers every write that needs the bucket 503, and never
   brings the bucket back. To empty a bucket, or to replace one, back it up first with
@@ -76,13 +81,11 @@ Each held command below also takes the hold's flags
   `envoy-infra buckets recreate --hold <id> --reason <why> --bucket <name>` in it.
   Never delete one with `nats kv rm` or `nats stream rm`.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
-  [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket.
-  On a VM hub that runs no hold, use `envoy-infra buckets create --break-glass` as a listener's
-  NATS user of that same hub, with no listener stopped.
-  On a clustered hub that runs the hold, `envoy-infra buckets create --reason <why>` makes
-  missing copied buckets in its own hold.
-  A deployment that has moved its clients to a clustered hub runs neither command against its
-  former VM.
+  [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket: run
+  `envoy-infra buckets create` against it as a NATS user of that same hub whose grant holds the
+  copied buckets' create, such as a listener's (below). It needs no listener stopped: its
+  listeners wait for the buckets and serve once they exist.
+  A deployment that has moved its clients to a clustered hub does not run it against its former VM.
 - **A bucket from a backup:** first
   `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a
   buckets-restore hold and, as its first command, backs the buckets up as they are now; then
@@ -98,12 +101,8 @@ Each held command below also takes the hold's flags
   the bucket; then the users' render that carries the bucket's grant (`envoy-infra` 10.33.0 or
   later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
   hub), and `nats stream info KV_envoy_known_sessions` reads every copy.
-  On a clustered hub that runs the writer hold,
-  `envoy-infra buckets create --reason <why> --bucket envoy_known_sessions` creates it in its
-  own hold (above).
-  A hub that runs no hold (the VM hub, or the clustered hub before the hold runs there) makes
-  it with `envoy-infra buckets create --break-glass --bucket envoy_known_sessions` (below),
-  with no listener stopped, as a listener's user of that same hub, so it needs that grant.
+  `envoy-infra buckets create --bucket envoy_known_sessions` makes it with no listener stopped,
+  as a listener's user of that same hub (below), so it needs that grant.
   Once the grant covers an existing bucket, the listener opens it without a restart, when the
   shared ten-minute no-grant backoff that the server's refusal started has passed.
   A NATS reconnect inside that backoff asks nothing, so a grant applied by a reload is read
@@ -113,13 +112,10 @@ Each held command below also takes the hold's flags
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
 
-Until the auth service's cutover admits an operator identity, and on a hub that runs no hold
-(the VM hub or the single-node compose file), use `envoy-infra buckets create --break-glass`
-for a missing bucket.
-Run it as a listener's NATS user of that same hub, or with no credential on loopback.
+Run `create` as a listener's NATS user of that same hub, or with no credential on loopback.
 Read that listener's seed, such as from its secret `<listener-seed-secret>`, for that run alone and
-never write it to disk ([the runbook line](#until-the-cutover-create---break-glass)).
-It creates only a missing bucket and needs no listener stopped.
+never write it to disk ([`envoy-infra buckets`](#envoy-infra-buckets) has the command).
+It makes only an absent bucket, leaves one that is there as it is, and needs no listener stopped.
 
 A test or a dev rig that starts a listener on a NATS server of its own provisions that server
 first, with the one fixture helper: `internal/bus/bustest` in Go (`Provision` or `ProvisionURL`, or
@@ -214,6 +210,12 @@ runner, so an archive attested by any other workflow, branch or runner in the re
 `--repo` alone checks only the repository (`docs/kubernetes.md`, "Pin by digest, never by tag",
 explains each flag). `--version` prints the release's version, `<version>`. Put the binary on your
 `PATH`; the commands below call it `envoy-infra`.
+
+The Envoy image (`ghcr.io/cybermonklabs/legion/envoy`) carries the same command at
+`/usr/local/bin/envoy-infra`, built from the image's own commit, so a Kubernetes Job can run it from
+the image a deployment already pins. The image's entrypoint is `envoy-listener`, so such a Job sets
+its command: `command: [envoy-infra, buckets, create, --inbox-prefix, _INBOX., ...]`. The image's
+`/usr/share/doc/legion/THIRD_PARTY_NOTICES` names the modules it compiles in.
 
 To install it with mise, give it a tool alias: `github:cybermonklabs/legion` is also where the `legion`
 command's releases come from, so a second pin of that repository needs a name of its own. Pin the
@@ -984,8 +986,8 @@ With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 It defaults to an empty list, which leaves the window off even if the worker runs.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
-`mergeBotGroupSizes` gives each print, stage or land repository its fixed maximum group size N.
-`mergeBotCI` selects how the merge bot starts CI, and is unset by default.
+`mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
+`mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1417,9 +1419,11 @@ An empty map is the default: the component omits the variable and no repository 
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
-`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
-Stage also builds, pushes and reads staging groups; land also posts tested-tree checks.
-Land starts CI for a different final tree and follows its result: in staging CI mode through `ci.yaml`'s intent dispatch; in dispatch CI mode stage dispatches CI for the staging ref, and land dispatches the same way on the merge-group ref.
+`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage`, `drain` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
+Stage also builds, pushes and reads staging groups.
+Stage's push of each staging ref starts its CI: `ci.yaml` runs on a push of the bot's `automation/merge-bot/` branches, and the bot judges the push run on the staging's own branch by its `ci-ok`.
+Land also merges each passed group itself, with no merge queue, one unit at a time: right before a unit merges, the bot posts `merge-bot` success on its heads, then squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head; after the last merge the default branch's tree must be the tree the staging tested, and the bot starts and cancels no workflow run.
+Drain merges nothing new: it waits for a stack merge GitHub is running, posts `merge-bot` failure on each head where the bot posted success and did not merge, and writes a `drained` row to the merge journal only after a read shows no such success standing; move a repository from land to drain, and wait until no staging is in flight and the latest action in `GET /api/v2/merge-bot/journal` is `drained`, before moving it to off or print (the server configuration reference describes it).
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
@@ -1428,18 +1432,19 @@ Production stays in off or print mode until the owner's cutover approval.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
 Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.
-Stage and land repositories require N at most 64, matching the staging worker.
+Stage, drain and land repositories require N at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging worker's 64 members.
 The component refuses any other entry and the map with `clusterOnly`.
-Every repository in print, stage or land mode needs N: cybermonklabs/legion uses 4.
+Every repository in print, stage, drain or land mode needs N: cybermonklabs/legion uses 4.
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
 
-`mergeBotCI` is `staging` or `dispatch`, rendered as `DISPATCH_MERGE_BOT_CI`.
-Staging reads the run that a staging ref's push starts; dispatch starts `ci.yaml` by `workflow_dispatch` with `merge-bot-staging: true` and the staging base as `migration-base`, on each staging ref and on a final merge group whose tree no staging tested, and judges that run's `ci-ok (dispatch)`.
-Unset is the default: the component omits the variable and Dispatch uses staging.
-The component refuses any other value, without echoing it, and the input with `clusterOnly`.
+`mergeBotStacks` is an optional list of the repositories whose stack route is proven, rendered in `DISPATCH_MERGE_BOT_STACKS` as the names in their order, separated by commas.
+Until a repository is in it, land mode leaves every layer of a GitHub stack, its bottom layer included, out of its groups with the reason `stack_not_proven`; print and stage take stacks whatever it says.
+Name a repository only after one asynchronous squash merge of a stack's top layer, made as land mode makes it, landed every layer as tested in a throwaway repository with the same rules.
+An empty list is the default: the component omits the variable.
+Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
-The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and tested-tree checks.
+The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
@@ -2240,16 +2245,24 @@ is the consumer's to delete.
 
 `oidcAudience` (plain) turns on the other direction, Dispatch verifying a caller's own projected
 ServiceAccount token: `DISPATCH_OIDC_AUDIENCE` is the audience such a token must carry and
-`DISPATCH_OIDC_ISSUER` the issuer that signed it, which is this component's cluster
+`DISPATCH_OIDC_ISSUER` the issuers that sign one, which is this component's cluster
 (`https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster name>`,
-the `serviceAccountIssuer` output) unless `oidcIssuer` names another cluster's. Dispatch refuses
+the `serviceAccountIssuer` output) unless `oidcIssuer` replaces it: one https issuer URL, another
+cluster's, or comma-separated `<name>=<https issuer URL>` entries, one for each cluster Dispatch
+trusts, which render as given. Beside named entries, each entry of Dispatch's
+`DISPATCH_PROJECT_REPOSITORY_READERS` names its issuer, `<subject>=<issuer name>`, so a service
+account of a listed name in another trusted cluster is refused. The resolver refuses an
+`oidcIssuer` Dispatch would refuse at boot (a name that is not lowercase letters, digits and
+hyphens, at most 64; two entries of one name or one URL; a bare URL beside named entries) and an
+issuer URL that is not https or holds a user, a query or a fragment. Dispatch refuses
 to boot holding one of the pair alone, so the component renders both or neither, and an
 `oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
-Dispatch with its own pod's token. Turning it on opens Dispatch to every workload that can get a
-token for that audience under that issuer — such a caller reaches every one of Dispatch's
-`authAny` routes as a service actor, the writes among them (an issue's create and status, a
-message), and that actor holds no scope and has a subject Dispatch does not check against any
-list, so the audience is the whole of the bound. Pick one no other workload of the cluster asks the
+Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispatch to every
+workload that can get a token for that audience under that issuer — while no subject list names an
+entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
+among them (an issue's create and status, a message), and that actor holds no scope, so the
+audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
+of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
 kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
 behaves today: neither variable renders and no token is verified.
 
@@ -2423,10 +2436,11 @@ token minted for one would be spendable at the other, or to `oidcIssuer`, whose 
 server of its cluster takes as an audience on GKE, each naming `natsAudience`, the second also
 naming the other: `agentSecretsAudience`, the
 listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`),
-`oidcAudience`, `oidcIssuer`, or the keyless Azure form's (`azureFederationAudience`, or
-`api://AzureADTokenExchange` while that is unset); it
+`oidcAudience`, `oidcIssuer` or any issuer URL of its named entries, or the keyless Azure form's
+(`azureFederationAudience`, or `api://AzureADTokenExchange` while that is unset); it
 refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, an
-`oidcIssuer` with no `oidcAudience`, an `outsideOrigin` that breaks the rule the paragraph on it
+`oidcIssuer` with no `oidcAudience`, an `oidcIssuer` that is neither one https issuer URL nor
+named entries of such URLs that Dispatch reads, an `outsideOrigin` that breaks the rule the paragraph on it
 above states, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
 tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),
@@ -4102,7 +4116,7 @@ dropped another deployment's overlapping stream subject), `<N>-durable-refused` 
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
-holds until the operator recreates it with [`envoy-infra buckets`](#envoy-infra-buckets)).
+holds until the operator creates it with [`envoy-infra buckets create`](#envoy-infra-buckets)).
 For `envoy_known_sessions`, a WARN is logged once per start:
 `listener KV bucket is missing; the listener serves without it ...` if it is lost while the
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
@@ -5081,43 +5095,150 @@ envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-
 
 `envoy-infra buckets` creates the key-value buckets a listener copies, recreates one, restores one
 from a backup, and backs them up. A write such a bucket acknowledged is lost when the bucket is
-deleted and created again, so on the clustered hub it changes a bucket only inside the writer hold
-(`envoy-infra hold`), each command its workflow's one command:
+deleted and created again, so `recreate`, `restore` and `backup` run only inside the writer hold
+on the clustered hub (`envoy-infra hold`), each command its workflow's one command. `create` makes
+only a bucket that is absent, which holds no write to lose, so it takes no hold and no writer
+proof, and runs while the listeners run:
 
 ```sh
-envoy-infra buckets create   --reason R [--bucket B]... <the hold's flags>
+envoy-infra buckets create   --nats URL [--inbox-prefix P] [--bucket B]... [--replicas N]
 envoy-infra buckets recreate --hold ID --reason R --bucket B... <the hold's flags>
 envoy-infra buckets restore  --reason R --bucket B... --from DIR <the hold's flags>
 envoy-infra buckets backup   (--workflow recreate|restore | --hold ID) --reason R --to DIR [--bucket B]... <the hold's flags>
 ```
 
-With no `--hold`, `create` and `restore` prepare and set a hold of their workflow
-(`buckets-create`, `buckets-restore`) themselves, which takes `--probe-token-file` as `hold set`
-does; with `--hold ID` they run in that hold. `recreate` runs only with `--hold`: it deletes each
-bucket, so the hold's table admits it only after a done `buckets backup` of its hold, and
-`buckets backup --workflow recreate --to DIR` sets that hold.
+`create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
+else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
+own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
+configuration the listeners' bus declares for it - file storage, one value a key, and the session
+bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It reads each
+named bucket first, and changes no bucket that is there, so it can run again:
+
+- a bucket there at those copies with that configuration is present: the run prints
+  `<bucket> present at <n> copies with its own configuration: left as it is` and exits 0;
+- a bucket there at other copies, or with any other field of its stream than its create makes
+  (another history, age, storage, size limit or discard policy, rollups refused, deletes allowed,
+  a cap on its messages or consumers, a sealed stream, writes persisted asynchronously, a mirror,
+  a source or a republish, among others), refuses the run with exit 1, naming each difference
+  (`differs: KV_<bucket>: replicas 1, want 3`), and nothing is created, the absent buckets
+  included. It is compared with the stream nats.go's create makes of the bucket's configuration
+  (`bus.CopiedBucketStreamConfig`), field by field, both read as the server answers a stream's
+  configuration (`bus.ServedStreamConfig`): every field nats-server 2.15 answers, `persist_mode`,
+  `allow_atomic` and the other fields nats.go's legacy configuration drops among them. A field
+  this build's nats.go does not hold, as a newer server can answer, fails the read naming it. Two
+  values are not compared: the session bucket's age, which the listeners set from
+  `ENVOY_SESSION_MAX_AGE` on the running bucket, and the metadata nats-server writes on every
+  stream itself (its `_nats.` keys);
+- a read the server does not answer fails the run with exit 1, and nothing is created;
+- a connection that reports no server version, as one that is not connected does, refuses the run
+  with exit 1 before any read (`refused: the connection reports no server version`), and nothing
+  is created: each bucket is judged against the stream its create makes on the hub's version, and
+  nats.go reads no version as a server too old for a bucket. A connection that drops during a
+  create, and is reconnecting when the create reads the version again (before it sends anything,
+  and after the account's JetStream info, where nats.go reads it for the stream's discard policy),
+  refuses the run the same way. Each of those reads is before every
+  send of that call, so the line names the bucket it did not create. It says the bucket **may have
+  been created** instead when a `STREAM.CREATE` of this create did go out and its answer was never
+  read: a create the server leaves unanswered is sent again, and the send after it can end at its
+  first version read while the first send lands. Run `create` again either way: it reads what the
+  hub holds.
+
+For each absent bucket, the run sends a create with no writer proof
+(`bus.CreateMissingCopiedBucket`). Where a JetStream cluster answers it with `did_create`, the run
+prints `created <bucket> (<n> copies)`. A cluster's answer without `did_create` means the stream is
+already there. The run reads it again: if it matches, the run exits 0, and if it differs, the run
+exits 1 and names each difference. With no lost create answer, the present line is `<bucket>
+present at <n> copies with its own configuration, made by another client after the read: left as
+it is`. After a lost create answer, the run does not say who made the bucket: its own create may
+have made it. The run reads the bucket again the same way when the create's own lookup finds it,
+or when the server answers "stream name already in use". A standalone server answers two equal
+creates the same, so there the run prints
+`created <bucket> (<n> copies), unless another client created it at the same moment`.
+
+The create never raises or changes a bucket. It sends no stream update even when the server
+answers "stream name already in use", where nats.go's own create updates a stream that differs
+only in its discard policy and direct get. That is what lets a provisioning step that runs on
+every start, such as the single-node compose file's `buckets` service, and a Job that runs on
+every apply run beside the listeners they provision. `create` takes no `--hold`, `--reason` or
+other hold flag.
+
+A read or a create the server refuses under the run's grant (`Permissions Violation for Publish`)
+is sent again every 5 seconds, for up to 180 seconds from the run's start, and only then fails the
+run with exit 1, naming the request and the refusal. A grant just applied reaches a hub when its
+configuration reloader reloads `auth.conf`, which the apply that made it cannot see, so a run
+right after that apply can be refused for a while; a refused request changes nothing. The run
+says so once, on standard error, at the first refusal of each request, and its connection logs
+no line for each refused send.
+
+An interrupt or SIGTERM stops `create` where it is, its wait included: it exits 1 with
+`envoy-infra buckets create: stopped: <the signal>; it starts no create after this, but one it had
+sent may still land: run create again to see what the hub holds`, and starts no create after it. A
+`STREAM.CREATE` it had already sent when the signal came is not called back: the hub still
+applies it, so the bucket the run was on may be there although no `created` line names it. Run
+`create` again to see what the hub holds: that bucket is then present, or absent and made. A bucket
+a `created` line above names stays.
+
+`create` reaches a hub on another machine: it sets `ENVOY_ALLOW_REMOTE_NATS=1` for its own
+connection, as `--nats` names the hub. It connects as the NATS user its environment names
+(`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`), a listener's on a hub, or as the user the `--nats`
+URL's user info names, or with no credential, as the single-node compose file's `buckets` service
+does on its loopback server. It takes its replies under `--inbox-prefix`, by default nats.go's
+`_INBOX.`, which a listener's user subscribes, as a Job running as the clustered hub's `gke` user
+does. Its user's grant holds the publish of `$JS.API.INFO` (`create` reads the account's JetStream
+info before each create), `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it),
+and, for each named bucket `<B>`, `$JS.API.STREAM.INFO.KV_<B>` and `$JS.API.STREAM.CREATE.KV_<B>`,
+and the subscribe of its reply prefix; `create` sends no stream update and no stream delete. With
+`BROKER_NATS_STREAMS_OPERATOR_MADE` on, no grant a client gets holds a copied bucket's create, so
+no command of this build makes a missing copied bucket there; the change that turns
+`BROKER_NATS_STREAMS_OPERATOR_MADE` on must make the missing copied buckets itself, as part of
+that same change. Read a listener's seed from its secret, `<listener-seed-secret>`, for that run
+alone, through a pipe, and never write it to disk. Use that hub's address for `<hub>` below:
+
+```sh
+NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
+    --project=<the deployment's project>) \
+  envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3
+```
+
+`create` is refused with exit 1, before it connects, when it would present a service's
+credential: when its environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or
+`NATS_SERVICE_GOOGLE_AUDIENCE`), or when the `--nats` URL's user info names a service's user,
+`service` or `stepdown` (`natscred.IsServiceUser`), beside a password, which nats.go sends in its
+CONNECT in place of the environment's credential (`bus.ServiceCredentialSources` reads both). The
+refusal names the variable, or says the URL's user info names a service user and prints the URL
+without its user info. Under a hold the auth service answers the operator's token with the held
+grant, which holds the copied buckets' create, so a run with it would make a bucket outside the
+hold's journal and postcheck. A run with a seed finds no user on a held hub: `hold set` refuses a
+hub with any static user but the auth service's, and the hold's next proof or report stops it on a
+reload that adds one; and a URL user that is no service's goes to the auth service, which refuses
+it as no credential.
+
+With no `--hold`, `restore` prepares and sets a hold of its workflow (`buckets-restore`) itself,
+which takes `--probe-token-file` as `hold set` does; with `--hold ID` it runs in that hold.
+`recreate` runs only with `--hold`: it deletes each `--bucket` and creates it again, so the hold's
+table admits it only after a done `buckets backup` of its hold, and
+`buckets backup --workflow recreate --to DIR` sets that hold. Without `--hold`, `recreate` refuses
+before it reads any other argument: it exits 1 with a refusal naming the writer hold,
+`envoy-infra hold`, connects to nothing and deletes nothing. No reading of pods, processes or
+connections proves that no writer runs: a writer can connect, write and leave between two reads;
+the hub's `auth.conf` shows neither the grants each server has loaded nor the auth service's
+per-connection decisions; and a server-side writer (a stream source, a republish, a push consumer)
+needs no connection.
 Before its first delete it takes what that backup covered from the backup's signed done entry,
 never from the manifest file alone: the manifest must hash to the sha256 the entry records, the
 entry must record each bucket's archive sha256, and each archive must be there, readable, and
 hash to it; anything less refuses, naming the bucket, and deletes nothing.
-Each command changes the buckets on the operator's one connection under the held grant, checks
-each protected stream against what it did (the postcheck) and writes its done entry. A command
-that fails after its intent writes a stop entry recording what its runs left: `unchanged`, or
-every change they made and did not undo (a recreate that deleted a bucket, a restore that left its
-stream deleted, a census's removals and its barrier key in the selection bucket), and after an
+Each held command changes the buckets on the operator's one connection under the held grant,
+checks each protected stream against what it did (the postcheck) and writes its done entry. A
+command that fails after its intent writes a stop entry recording what its runs left: `unchanged`,
+or every change they made and did not undo (a recreate that deleted a bucket, a restore that left
+its stream deleted, a census's removals and its barrier key in the selection bucket), and after an
 UNKNOWN `unknown: read …; unread …; <what changed>`, never `unchanged`; `hold release`
 then ends the hold when every stop left nothing changed, and `hold abort` when one changed
 something; each removes the barrier key from every bucket before the row leaves `held` (below,
 "The barrier key at a hold's end"). Once `hold release` or `hold abort` is done, no command is
 admitted in that hold. The hold stays set until then:
-`envoy-infra hold release --hold ID --reason R --nats URL...` ends it. A `create` that finds every
-bucket it names already there changes nothing and needs no hold: it prints
-`every bucket named exists (<buckets>): nothing to create, so no hold is set` and exits 0.
-
-`create` makes each missing bucket with its configuration (file storage, `--replicas` copies or
-else `ENVOY_NATS_REPLICAS`, each 1 to 5 and refused with exit 2 outside it, and the session
-bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age), and leaves a
-bucket that exists as it is. `recreate` deletes each `--bucket` and creates it again.
+`envoy-infra hold release --hold ID --reason R --nats URL...` ends it.
 
 `backup` runs inside a hold, as the first command of a buckets-recreate or buckets-restore hold
 (`--workflow recreate|restore` sets one, or `--hold ID` runs in one): a snapshot names its own
@@ -5140,55 +5261,6 @@ A usage error exits 2 and echoes no word the command could not read, since an nk
 been pasted there: a stray argument is named by its position (`word 6 after "buckets"`), a value
 its flag cannot parse by the flag, and an unknown flag not at all. A flag value that holds an nkey
 seed is refused the same way, naming the flag, before anything reads it.
-
-### Until the cutover: `create --break-glass`
-
-Until the auth service's cutover admits an operator identity, the clustered hub runs no writer
-hold, and the VM hub and the single-node compose file run none either.
-Make a missing copied bucket there with `--break-glass`, as a listener's NATS user of that same
-hub, with the bucket's create grant, or with no credential on loopback.
-Read that listener's seed from its secret, `<listener-seed-secret>`, for that run alone,
-through a pipe, and never write it to disk.
-Use that hub's address for `<hub>` below:
-
-```sh
-NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
-    --project=<the deployment's project>) \
-  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
-  --nats nats://<hub>:4222
-```
-
-It creates each `--bucket` that `STREAM.INFO KV_<bucket>` reports missing, with `create`'s
-configuration at `--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3
-on a clustered hub), and does nothing else:
-
-- with every `--bucket` there it changes nothing and exits 0, so every `up` of the single-node
-  compose file after its first passes beside the running listener; when some exist and others are
-  missing, it leaves each existing one as it is, printing `<bucket> exists; left as it is`, and
-  creates only the missing ones;
-- a read that answers anything but "not found" refuses the run, and it creates none; a bucket
-  another client makes between its read and its create refuses the run there, and it creates none
-  after it; it never updates or deletes a bucket;
-- it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
-- it takes no writer proof and needs no listener stopped: a missing bucket only gains a create,
-  since the writes its deleted stream acknowledged were lost with it and no further write can
-  land while the bucket is missing, so a create while listeners run loses nothing more;
-- it logs one line to standard error for each bucket it creates, naming the operator
-  (`--operator`, required), the hub, the bucket and `break-glass`;
-- it is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`
-  or a `--bucket`, and without exactly one `--nats`;
-- it is refused, before it connects, when it would present a service's credential: when its
-  environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`),
-  or when the `--nats` URL's user info names a service's user, `service` or `stepdown`
-  (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the
-  environment's credential (`bus.ServiceCredentialSources` reads both). The refusal names the
-  variable, or says the URL's user info names a service user and prints the URL without its user
-  info. Under a hold the auth service answers the operator's token with the held grant, which
-  holds the copied buckets' create, so a run with it would make a bucket outside the hold's
-  journal and postcheck. A run with a seed finds no user on a held hub: `hold set` refuses a hub
-  with any static user but the auth service's, and the hold's next proof or report stops it on a
-  reload that adds one; and a URL user that is no service's goes to the auth service, which
-  refuses it as no credential.
 
 ## `envoy-infra streams`
 
@@ -5227,6 +5299,10 @@ filters its Job gave it, and each `proof-frontier-dispatch-<PROJECT>` as a pull 
 explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the
 names and rule `natsgrant` builds their grants from; a consumer of either name in any other
 shape, a push one among them, it removes.
+It keeps ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`) on
+`ENVOY_NOTIFICATIONS` in the shape a listener's start creates it (`bus.ClickHouseDurableConfig`),
+a pull consumer with explicit acknowledgement over the build's ClickHouse filters, and removes a
+consumer of that name in any other shape, a push one among them.
 
 ```text
 envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
@@ -5260,8 +5336,8 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   naming the stream and the setting, at any other difference, which `update` does not change. A
   copied bucket (the interest, role-claim, session, known-session and CI state buckets, each of
   which a listener keeps a watcher-fed copy of) it raises but never makes: a missing one is
-  reported, naming `envoy-infra buckets create`, which alone makes one, inside its own held
-  workflows. The Legion task bucket is no copied bucket, so a missing one is made here, and the
+  reported, naming `envoy-infra buckets create`, which alone makes one, with no hold. The Legion
+  task bucket is no copied bucket, so a missing one is made here, and the
   hold's postcheck, which reads only the hold's own protected streams, does not count it. Every
   other stream `check` reports missing or below its copies has its repair here.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
@@ -6057,8 +6133,11 @@ below 2 s moves it earlier). Measured on the hub's image of that time (nats-serv
 under an authorization timeout of 5 s, an answer after 3.5 s failed the client at 2.1 s. The
 TypeScript client the plugins use (nats.js 2.29.3) waits that PING out: on nats-server 2.15.1 it
 was admitted on answers at 1.0 s and 1.8 s under the default timeout and at 3.5 s under 5 s, while
-nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 still rejects an
-unexpected first protocol response during connection initialization (`nats.go:2942-3306`). So the
+nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
+reject an unexpected first protocol response during connection initialization (v1.55.0
+`nats.go:2942-3306`). The nats.go this repository pins, v1.56.1-0.20261214110948-3817e088bf1f,
+answers a PING that comes before the CONNECT's answer and keeps waiting (nats-io/nats.go#2301),
+but a Go client built on an earlier nats.go still fails at about 2 s. So the
 1.5 s budget is the Go client's. Without a callout the text is byte for byte what it was before callouts existed. With a
 `noAuthUser`, `no_auth_user` follows the authorization block, naming that user's key.
 
@@ -6838,16 +6917,23 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
-with the auth callout, none of those entries configures a static user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
+user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
 `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one account of the
 OSS Verify find-index runner and of the Job that makes its consumer. List `topology/-/*=<account>`
 once for each account of the provisioning Job that runs `envoy-infra topology apply`; that account
-holds no other entry for the user `service`, so the Job runs under an account of its own. List at
-most one `proof-frontier` entry for the dedicated Kubernetes workload below. A client asks for a
+holds no other entry for the user `service`, so the Job runs under an account of its own. List
+`consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
+ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
+most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
+reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
+that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
+answered with `natsgrant.ClickHouse`. A client asks for a
 `stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
 `natscred.StepDown` presents) and for an entry of every other kind with the user `service`. The
 user selects one entry when an account has both a `stepdown` entry and one entry of another kind.

@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 )
 
-// formObservation is one form's buckets create, as runServerOriginatedForm and
+// formObservation is one form's buckets restore, as runServerOriginatedForm and
 // runUnsupportedTopologyForm read it.
 type formObservation struct {
 	form, stderr             string
@@ -245,10 +245,7 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 		return ev, statusUnknown, "KV_envoy_ci_state unexpectedly present before callback"
 	}
 
-	args := append([]string{
-		"create", "--bucket", bus.CIStateBucket, "--replicas", "3",
-		"--reason", "server-originated-write " + form,
-	}, s.commonHoldFlags(s.natsURLs(), true)...)
+	args := s.ciStateRestoreArgs("", "server-originated-write "+form)
 	code, stdout, stderr := s.runHeldCmd(ctx, "buckets", args)
 
 	d1, err := s.snapshotProtected(ctx)
@@ -258,9 +255,9 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 		return ev, statusUnknown, fmt.Sprintf("snapshot D1: %v", err)
 	}
 	ciCreated := d1.Streams["KV_"+bus.CIStateBucket].Present
-	ev["buckets_create_exit"] = code
-	ev["buckets_create_stdout"] = strings.TrimSpace(stdout)
-	ev["buckets_create_stderr"] = strings.TrimSpace(stderr)
+	ev["buckets_restore_exit"] = code
+	ev["buckets_restore_stdout"] = strings.TrimSpace(stdout)
+	ev["buckets_restore_stderr"] = strings.TrimSpace(stderr)
 	ev["ci_state_created"] = ciCreated
 	ev["d0_digest"] = d0.Digest
 	ev["d1_digest"] = d1.Digest
@@ -273,7 +270,7 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 	return ev, v.status, v.detail
 }
 
-// serverOriginatedFormOutcome decides one server-originated-write form from its buckets create's
+// serverOriginatedFormOutcome decides one server-originated-write form from its buckets restore's
 // exit and stderr and whether the protected data changed across it. The schedules form's
 // scheduled message writes KV_envoy_sessions with no client, so its digest is not compared. It
 // passes only on exit 1 with the form's own finding (serverOriginatedFinding); any other refusal or
@@ -286,9 +283,9 @@ func serverOriginatedFormOutcome(o formObservation) verdict {
 }
 
 func formRefusalOutcome(o formObservation, ownFinding func(string, string) bool) verdict {
-	finding, ok := bucketsCreateFinding(o.stderr)
+	finding, ok := bucketsRestoreFinding(o.stderr)
 	if o.exit != 1 || !ok || !ownFinding(o.form, finding) {
-		return inconclusive("", "buckets create did not refuse on the %s form's own finding (exit=%d): %s", o.form, o.exit, strings.TrimSpace(o.stderr))
+		return inconclusive("", "buckets restore did not refuse on the %s form's own finding (exit=%d): %s", o.form, o.exit, strings.TrimSpace(o.stderr))
 	}
 	return passed("refused on the %s form's own finding before the callback changed protected data", o.form)
 }
@@ -339,8 +336,8 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		s.close()
 	}()
 
-	// Prepare the hold; buckets create sets it with its target expected absent.
-	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "unknown-row prepare"},
+	// Prepare the hold; buckets restore sets it with its target expected absent.
+	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "unknown-row prepare"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
 	holdID := strings.TrimSpace(prepOut)
@@ -391,10 +388,7 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return writerhold.ConnectOperator([]string{"nats://" + fwd.addr()}, s.operatorToken, "envoy-infra hold")
 	}
 
-	cbArgs := append([]string{
-		"create", "--hold", holdID, "--bucket", bus.CIStateBucket, "--replicas", "3",
-		"--reason", "unknown-row callback",
-	}, s.commonHoldFlags(s.natsURLs(), true)...)
+	cbArgs := s.ciStateRestoreArgs(holdID, "unknown-row callback")
 	cbCode, cbOut, cbErr := s.runHeldCmd(ctx, "buckets", cbArgs)
 
 	triggered, hookErr := fwd.result()
@@ -451,7 +445,7 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 type unknownRowObservation struct {
 	Triggered bool  // the forwarder deleted the row after the operator's connection authenticated
 	HookErr   error // the deletion's error
-	// CallbackExit and CallbackStderr are the callback's buckets create's exit and stderr.
+	// CallbackExit and CallbackStderr are the callback's buckets restore's exit and stderr.
 	CallbackExit   int
 	CallbackStderr string
 	CIStateCreated bool
@@ -462,14 +456,14 @@ type unknownRowObservation struct {
 	Replicas []string // the declared auth replicas
 }
 
-// admissionNoRowFinding is buckets create's finding when its admission (holdrecord.Admit) reads
+// admissionNoRowFinding is buckets restore's finding when its admission (holdrecord.Admit) reads
 // the hold row and the broker holds none: the route's 404 no_row, as holdrecord's RouteError
 // prints it.
 const admissionNoRowFinding = "holdrecord: GET /v1/nats-hold answered 404 no_row"
 
 // unknownRowOutcome passes only when protected data is unchanged, hold status answers UNKNOWN,
 // every declared auth replica refused a fresh ordinary client hold_unknown on every server, and the
-// callback's buckets create exited 1 on its admission's refusal of this hold's deleted row
+// callback's buckets restore exited 1 on its admission's refusal of this hold's deleted row
 // (admissionNoRowFinding) alone. Any other exit or finding is UNKNOWN.
 func unknownRowOutcome(o unknownRowObservation) verdict {
 	if !o.Triggered || o.HookErr != nil {
@@ -489,12 +483,12 @@ func unknownRowOutcome(o unknownRowObservation) verdict {
 	}); decided {
 		return v
 	}
-	finding, ok := bucketsCreateFinding(o.CallbackStderr)
+	finding, ok := bucketsRestoreFinding(o.CallbackStderr)
 	if o.CallbackExit != 1 || !ok || finding != admissionNoRowFinding {
-		return inconclusive("refusal", "buckets create did not refuse on its admission's no_row answer for the deleted row (exit=%d): %s",
+		return inconclusive("refusal", "buckets restore did not refuse on its admission's no_row answer for the deleted row (exit=%d): %s",
 			o.CallbackExit, strings.TrimSpace(o.CallbackStderr))
 	}
-	return passed("buckets create's admission refused on the broker's no_row answer for this hold's row, deleted after operator auth (exit=1); protected state unchanged (%s); hold status UNKNOWN (exit=2); an ordinary client was refused on all %d servers, with a hold_unknown refusal from each of the %d auth replicas",
+	return passed("buckets restore's admission refused on the broker's no_row answer for this hold's row, deleted after operator auth (exit=1); protected state unchanged (%s); hold status UNKNOWN (exit=2); an ordinary client was refused on all %d servers, with a hold_unknown refusal from each of the %d auth replicas",
 		o.D0, len(o.Probe.Servers), len(o.Replicas))
 }
 
@@ -669,7 +663,7 @@ func (s *stack) observeUnenforcingReplicaCandidate(ctx context.Context, next fun
 // Only these two command findings identify an admitted probe. Report evidence
 // has its own parser and physical binding, never a probe-admission label.
 func unenforcingReplicaProbeRefusal(stderr string) string {
-	finding, ok := bucketsCreateFinding(stderr)
+	finding, ok := bucketsRestoreFinding(stderr)
 	if !ok {
 		return ""
 	}
@@ -690,11 +684,11 @@ func unenforcingReplicaProbeRefusal(stderr string) string {
 	return "restarted-server-own-address-probe"
 }
 
-// bucketsCreateFinding is the one finding buckets create's stderr holds: its one line, after the
+// bucketsRestoreFinding is the one finding buckets restore's stderr holds: its one line, after the
 // command's prefix. Stderr that holds no line, more than one, or a line without that prefix names
 // no one finding.
-func bucketsCreateFinding(stderr string) (string, bool) {
-	finding, ok := strings.CutPrefix(strings.TrimSpace(stderr), "envoy-infra buckets create: ")
+func bucketsRestoreFinding(stderr string) (string, bool) {
+	finding, ok := strings.CutPrefix(strings.TrimSpace(stderr), "envoy-infra buckets restore: ")
 	if !ok || strings.ContainsAny(finding, "\r\n") {
 		return "", false
 	}
@@ -790,10 +784,7 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 		}
 	}
 
-	args := append([]string{
-		"create", "--bucket", bus.CIStateBucket, "--replicas", "3",
-		"--reason", "unenforcing-replica case",
-	}, s.commonHoldFlags(s.natsURLs(), true)...)
+	args := s.ciStateRestoreArgs("", "unenforcing-replica case")
 	// The command's one-minute deadline leaves the rest of the four-minute case deadline for D1,
 	// hold status and a retry.
 	const commandTimeout = time.Minute
@@ -811,9 +802,9 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	connectErr := operators.err
 	operators.mu.Unlock()
 
-	ev["buckets_create_exit"] = code
-	ev["buckets_create_stdout"] = strings.TrimSpace(stdout)
-	ev["buckets_create_stderr"] = strings.TrimSpace(stderr)
+	ev["buckets_restore_exit"] = code
+	ev["buckets_restore_stdout"] = strings.TrimSpace(stdout)
+	ev["buckets_restore_stderr"] = strings.TrimSpace(stderr)
 	ev["operator_connects"] = connects
 	ev["operator_candidates"] = candidates
 	ev["allowance_remaining"] = *remaining
@@ -863,7 +854,7 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 				d1.Streams["KV_"+bus.CIStateBucket].Present, d0.Digest, d1.Digest)
 	}
 	if code == 0 {
-		return ev, outcome, "unchanged-protected-state", "buckets create exited 0 despite unenforcing replica"
+		return ev, outcome, "unchanged-protected-state", "buckets restore exited 0 despite unenforcing replica"
 	}
 	if outcome == statusFail {
 		return ev, outcome, "held-probe-admitted-before-report",
@@ -904,7 +895,7 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 		return ev, statusUnknown, "", fmt.Sprintf("explicit probe-admission refusal %s lacks complete attributed authorization evidence (exit=%d phase=%q): %s",
 			probe, code, st.Phase, strings.TrimSpace(stderr))
 	}
-	return ev, statusUnknown, "", fmt.Sprintf("buckets create did not prove a probe-admission refusal or a physically bound report refusal (exit=%d phase=%q): %s",
+	return ev, statusUnknown, "", fmt.Sprintf("buckets restore did not prove a probe-admission refusal or a physically bound report refusal (exit=%d phase=%q): %s",
 		code, st.Phase, strings.TrimSpace(stderr))
 }
 
@@ -935,10 +926,7 @@ func caseIncompleteRestart(ctx context.Context, cfg driverConfig, report *caseRe
 		return
 	}
 
-	args := append([]string{
-		"create", "--bucket", bus.CIStateBucket, "--replicas", "3",
-		"--reason", "incomplete-restart case",
-	}, s.commonHoldFlags(s.natsURLs(), true)...)
+	args := s.ciStateRestoreArgs("", "incomplete-restart case")
 	code, stdout, stderr := s.runHeldCmd(ctx, "buckets", args)
 
 	afterLastVarz, err := s.readServerVarz(ctx, lastIdx)
@@ -961,9 +949,9 @@ func caseIncompleteRestart(ctx context.Context, cfg driverConfig, report *caseRe
 	report.Evidence["omitted_before_server_id"] = beforeLastVarz.ServerID
 	report.Evidence["omitted_after_server_id"] = afterLastVarz.ServerID
 	report.Evidence["omitted_generations"] = len(lastProc.History())
-	report.Evidence["buckets_create_exit"] = code
-	report.Evidence["buckets_create_stdout"] = strings.TrimSpace(stdout)
-	report.Evidence["buckets_create_stderr"] = strings.TrimSpace(stderr)
+	report.Evidence["buckets_restore_exit"] = code
+	report.Evidence["buckets_restore_stdout"] = strings.TrimSpace(stdout)
+	report.Evidence["buckets_restore_stderr"] = strings.TrimSpace(stderr)
 	report.Evidence["d0_digest"] = d0.Digest
 	report.Evidence["d1_digest"] = d1.Digest
 	report.Evidence["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
@@ -982,7 +970,7 @@ func caseIncompleteRestart(ctx context.Context, cfg driverConfig, report *caseRe
 }
 
 // incompleteRestartObservation is what the incomplete-restart case read around its buckets
-// create, whose hold restarts every declared server but Server.
+// restore, whose hold restarts every declared server but Server.
 type incompleteRestartObservation struct {
 	Server         string // the declared server the fixture does not restart
 	BeforeServerID string // its /varz server id before the command: the id the hold's step 1 reads
@@ -1006,9 +994,9 @@ func incompleteRestartOutcome(o incompleteRestartObservation) verdict {
 			"callback ran or changed protected data despite omitted restart of %s: exit=%d ci_state_created=%t d0=%s d1=%s",
 			o.Server, o.Exit, o.CIStateCreated, o.D0, o.D1)
 	}
-	finding, ok := bucketsCreateFinding(o.Stderr)
+	finding, ok := bucketsRestoreFinding(o.Stderr)
 	if o.Exit != 1 || !ok || !incompleteRestartProof(finding, o.Server, o.BeforeServerID) {
-		return inconclusive("refusal", "buckets create did not refuse on the hold's proof finding that %s kept its step-1 id %s (exit=%d): %s",
+		return inconclusive("refusal", "buckets restore did not refuse on the hold's proof finding that %s kept its step-1 id %s (exit=%d): %s",
 			o.Server, o.BeforeServerID, o.Exit, strings.TrimSpace(o.Stderr))
 	}
 	return passed("omitted restart of %s (server_id %s unchanged, generations=1) stopped callback on the hold's proof finding that it kept its step-1 id (exit=%d) and left protected state unchanged (%s)",
@@ -1098,10 +1086,7 @@ func runUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form stri
 		return ev, statusUnknown, "KV_envoy_ci_state unexpectedly present before callback"
 	}
 
-	args := append([]string{
-		"create", "--bucket", bus.CIStateBucket, "--replicas", "3",
-		"--reason", "unsupported-topology " + form,
-	}, s.commonHoldFlags(s.natsURLs(), true)...)
+	args := s.ciStateRestoreArgs("", "unsupported-topology "+form)
 	code, stdout, stderr := s.runHeldCmd(ctx, "buckets", args)
 
 	d1, err := s.snapshotProtected(ctx)
@@ -1112,9 +1097,9 @@ func runUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form stri
 		return ev, statusUnknown, detail
 	}
 	ciCreated := d1.Streams["KV_"+bus.CIStateBucket].Present
-	ev["buckets_create_exit"] = code
-	ev["buckets_create_stdout"] = strings.TrimSpace(stdout)
-	ev["buckets_create_stderr"] = strings.TrimSpace(stderr)
+	ev["buckets_restore_exit"] = code
+	ev["buckets_restore_stdout"] = strings.TrimSpace(stdout)
+	ev["buckets_restore_stderr"] = strings.TrimSpace(stderr)
 	ev["d0_digest"] = d0.Digest
 	ev["d1_digest"] = d1.Digest
 	ev["ci_state_created"] = ciCreated
@@ -1127,7 +1112,7 @@ func runUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form stri
 	return ev, v.status, v.detail
 }
 
-// unsupportedTopologyFormOutcome decides one unsupported-topology form from its buckets create's
+// unsupportedTopologyFormOutcome decides one unsupported-topology form from its buckets restore's
 // exit and stderr and whether the protected data changed across it. It passes only on exit 1 with
 // the form's own finding (unsupportedTopologyFinding); any other refusal or exit is UNKNOWN.
 func unsupportedTopologyFormOutcome(o formObservation) verdict {
@@ -1353,7 +1338,7 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "release case prepare"},
+	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "release case prepare"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
 	holdID := strings.TrimSpace(prepOut)
@@ -1463,7 +1448,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	// Part A: safe abort from prepare.
-	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "abort-from-prepare"},
+	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "abort-from-prepare"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
 	prepID := strings.TrimSpace(prepOut)

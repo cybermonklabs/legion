@@ -353,7 +353,7 @@ func unenforcingReplicaDetectionOutcome(o unenforcingReplicaDetectionObservation
 	if refusal != "" {
 		return authorizationOutcome(false, o.Windows, o.Outside, o.Supplied, o.Phase, o.Exit, refusal), refusal
 	}
-	if finding, ok := bucketsCreateFinding(o.Stderr); ok &&
+	if finding, ok := bucketsRestoreFinding(o.Stderr); ok &&
 		(strings.HasPrefix(finding, "report: ") || strings.HasPrefix(finding, "UNKNOWN report: ")) {
 		for _, w := range o.Windows {
 			if w.Kind == dialobserve.Probe && w.RowPhase == "held" &&

@@ -29,7 +29,7 @@ func TestHoldARowLostInPrepareAfterAKilledReleaseIsRestoredReleased(t *testing.T
 	require.NoError(t, err)
 	require.False(t, h.journal(first).Complete, "the killed release completed its journal")
 
-	second := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	second := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.deleteRow()
 
 	code, stdout, stderr := h.run(actionRestore, "--hold", second, "--reason", "a row lost in prepare after a killed release")

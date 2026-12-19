@@ -1,7 +1,9 @@
-# The image of single-node.compose.yml's one-shot `buckets` service: `envoy-infra`, which the
-# published envoy image does not carry, built from this checkout. Build context is the repository
-# root, read through buckets.Dockerfile.dockerignore beside this file, which admits the two Go
-# modules of packages/envoy (their module files and every Go source but tests) and nothing else:
+# The image of single-node.compose.yml's one-shot `buckets` service: `envoy-infra`, built from this
+# checkout. The Envoy image carries envoy-infra only from the release that added it, and the
+# compose file's ENVOY_IMAGE_TAG may name an older one, so this builds it. Build context is the
+# repository root, read through buckets.Dockerfile.dockerignore beside this file, which admits the
+# two Go modules of packages/envoy (their module files and every Go source but tests) and nothing
+# else:
 #
 #   docker build -f packages/envoy/deploy/compose/buckets.Dockerfile -t envoy-buckets:local .
 
@@ -16,10 +18,11 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# The command builds in module mode from packages/envoy/infra/go.mod, whose replace binds the envoy
-# module beside it; the copy holds no root go.work. The whole of both modules' Go sources is
-# copied, not the packages the command imports today, so a new import of the command finds its Go
-# sources here. Only those: the ignore file passes Go sources and
+# The command builds in module mode: the context holds no go.work, so packages/envoy/infra/go.mod's
+# replace of github.com/sjawhar/envoy with ../ binds the envoy module beside it, where the envoy-infra
+# release builds in the repository's root go.work (.github/workflows/release-envoy-infra.yaml). The
+# whole of both modules' Go sources is copied, not the packages the command imports today, so a new
+# import of the command finds its Go sources here. Only those: the ignore file passes Go sources and
 # module files alone, so a package of either module the command imports that reads a file through
 # //go:embed (none does today) breaks this build, and no CI job builds this image to say so. The two
 # caches stay on the builder, so an `up` after a source change rebuilds only what changed.
@@ -36,8 +39,7 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 
-# nobody: `create --break-glass` makes its missing buckets over NATS and needs no privilege of the
-# container's.
+# nobody: the command needs no privilege; it reaches only the NATS server.
 USER 65534:65534
 
 ENTRYPOINT ["envoy-infra"]

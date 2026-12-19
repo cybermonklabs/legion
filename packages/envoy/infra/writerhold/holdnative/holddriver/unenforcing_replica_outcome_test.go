@@ -213,7 +213,7 @@ func TestUnenforcingReplicaOutcomeAuthorizationWindows(t *testing.T) {
 
 func TestUnenforcingReplicaProbeRefusalRequiresAnExactAdmissionFinding(t *testing.T) {
 	t.Parallel()
-	const prefix = "envoy-infra buckets create: "
+	const prefix = "envoy-infra buckets restore: "
 	const held = "probe: the hub admitted the hold's probe under a held row: the auth service does not refuse clients during the hold"
 	const own = "proof: server nats-0 (pod nats-0, id N123) admitted the probe on its own client address"
 	for _, row := range []struct {

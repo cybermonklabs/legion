@@ -44,7 +44,7 @@ func TestHoldSetWaitsAnAuthTimeoutAfterTheRowIsHeld(t *testing.T) {
 		return pause(ctx, d)
 	}
 
-	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a slow preflight")
+	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a slow preflight")
 	require.Zero(t, code, "hold set: %s", stderr)
 	held := h.row()
 	require.Equal(t, natsgrant.OperatorPhaseHeld, held.Phase)

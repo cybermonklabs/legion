@@ -31,5 +31,5 @@ func TestHoldAbortOfAPreparedHoldWithNoJournal(t *testing.T) {
 	row := h.row()
 	require.Equal(t, natsgrant.OperatorPhaseReleased, row.Phase)
 	require.Equal(t, id, row.HoldID)
-	h.prepared(holdrecord.WorkflowBucketsCreate)
+	h.prepared(holdrecord.WorkflowBucketsRestore)
 }

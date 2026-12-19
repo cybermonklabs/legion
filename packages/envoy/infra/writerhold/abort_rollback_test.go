@@ -24,7 +24,7 @@ import (
 func TestHoldAbortRefusesARowRolledBackToPrepare(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	prepared := h.rowText()
 	h.s.HoldWithoutTheSteps(t, id)
 	held := h.row()

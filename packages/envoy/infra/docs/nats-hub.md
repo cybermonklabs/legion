@@ -1032,16 +1032,23 @@ A deployment that has moved its clients to
 as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these steps
 against its former VM.
 
-The VM hub runs no writer hold, and until the auth service's cutover admits an operator
-identity, the clustered hub runs no hold either.
-After `pulumi up`, create each missing copied bucket with `envoy-infra buckets create
---break-glass`, as a listener's NATS user of that same hub, with one `--bucket` for each missing
-bucket ([the module README](../README.md#until-the-cutover-create---break-glass) has the command).
-Read that user's seed for that run alone, through a pipe, and never write it to disk.
-It creates only buckets the hub reports missing, leaves each existing bucket as it is, takes no
-writer proof and needs no listener or Dispatch stopped.
-A replacement that keeps the disk (`recreate-instances`, a new template) keeps every bucket,
-and needs none of this.
+Once `pulumi up` has brought the hub up, run `envoy-infra buckets create --nats
+nats://<h>.<tailnetDnsName>:4222` at the deployment's copies, as the NATS user of a listener of
+that same hub, with its seed in `NATS_NKEY_SEED_FILE`
+([the module README](../README.md#envoy-infra-buckets) has the command). Read that user's seed for
+that run alone, through a pipe, and never write it to disk. It makes only the buckets that are
+absent, leaves each bucket that is there as it is, and takes no writer proof, so it needs no
+listener or Dispatch stopped, the hub's own included: an absent bucket holds no write to lose. A
+first deployment of a hub is the same. A replacement that keeps the disk (`recreate-instances`, a
+new template) keeps every bucket, and needs none of this.
+
+On a JetStream cluster, the run prints `created <bucket> (<n> copies)` only when the create's
+answer has `did_create`. If another client makes the same bucket after the run's read and the run
+loses no create answer, it prints `<bucket> present at <n> copies with its own configuration, made
+by another client after the read: left as it is`. If the cluster answers without `did_create`
+after a lost create answer, the run reports the bucket as present without saying who made it.
+A standalone server cannot tell the two successful creates apart, so the run prints
+`created <bucket> (<n> copies), unless another client created it at the same moment`.
 
 ## What a first Google Cloud deployment proves
 
@@ -1240,10 +1247,9 @@ A move from the VM hub to the clustered hub carries no key-value bucket in this 
 bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
 directory whose `manifest.json` a `buckets backup` wrote (the module README's
 [`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
-So the clustered hub's buckets are made new and empty, with three copies: inside its writer
-hold with `envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs
-there, with `create --break-glass --replicas 3` as
-[the module README](../README.md#until-the-cutover-create---break-glass) gives.
+So the clustered hub's buckets are made new and empty, with three copies, by
+`envoy-infra buckets create --replicas 3`, with no hold and no listener stopped, as
+[the module README](../README.md#envoy-infra-buckets) gives.
 With no `--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset.
 Never restore a bucket with `nats stream restore`, which nothing holds.
 
@@ -2021,9 +2027,8 @@ which the pod-down alert covers.
 
 A key-value bucket a listener copies that is missing has no series either, while the pods serve:
 no listener creates one, so every write that needs it answers 503 until
-the operator recreates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
-`--break-glass` until the auth service's cutover, as
-[its runbook line](../README.md#until-the-cutover-create---break-glass) says).
+the operator creates it with `envoy-infra buckets create`
+([`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
 Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
 while a pod is down:
 

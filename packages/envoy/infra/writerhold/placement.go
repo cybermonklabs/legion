@@ -44,8 +44,8 @@ func PlacementRefused(err error) bool {
 // Within bound (the restart's limit, PlacementBound) it answers fn's first other answer at once,
 // nil or any other error. Past bound it is UNKNOWN, naming op, the code and the last
 // refusal, whose text an operator reads: JetStream answers the same code for a stream no retry can
-// place, such as more copies than the cluster has members. `envoy-infra buckets create` and
-// `recreate` run their creates through it, and `streams update` its whole run; `buckets restore`'s
+// place, such as more copies than the cluster has members. `envoy-infra buckets recreate` runs its
+// creates through it, and `streams update` its whole run; `buckets restore`'s
 // two runs share one limit (RetryPlacementUntil).
 func RetryPlacement(ctx context.Context, bound time.Duration, op string, out io.Writer, fn func() error) error {
 	return RetryPlacementUntil(ctx, time.Now().Add(PlacementBound(bound)), op, out, fn)

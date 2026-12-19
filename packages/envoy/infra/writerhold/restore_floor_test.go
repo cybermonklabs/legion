@@ -15,12 +15,12 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// endedHold is a buckets-create hold set without its steps and released in the stack: a hold whose
+// endedHold is a buckets-restore hold set without its steps and released in the stack: a hold whose
 // journal is complete and whose released entry is in the row's log. It answers the hold's id and
 // the gen of its released entry.
 func (h *heldStack) endedHold() (string, uint64) {
 	h.t.Helper()
-	id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsRestore)
 	h.s.HoldWithoutTheSteps(h.t, id)
 	h.s.Release(h.t, id)
 	return id, h.row().Gen

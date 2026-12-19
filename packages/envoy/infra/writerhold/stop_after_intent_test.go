@@ -28,7 +28,7 @@ func TestHoldSetsRerunRefusedByTheProbeCheckWritesItsStop(t *testing.T) {
 	h.seedProtectedStreams()
 	h.awaitStreamLeaders()
 	ctx := context.Background()
-	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.crashedSetIntent(id)
 	_, err := h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhaseHeld, id, "hold set's move, then its crash")
 	require.NoError(t, err)

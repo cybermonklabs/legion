@@ -17,7 +17,7 @@ import (
 // (<workflow>)"), which the comparison refuses.
 func TestHoldPreparePrintsTheHoldIdAloneOnStdout(t *testing.T) {
 	h := newHeldStack(t)
-	code, stdout, stderr := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a runbook's prepare")
+	code, stdout, stderr := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a runbook's prepare")
 	require.Zero(t, code, "hold prepare: %s", stderr)
 	row := h.row()
 	require.NotEmpty(t, row.HoldID)
@@ -52,7 +52,7 @@ func TestHoldAHeldCommandSettingAPreparedHoldWritesTheSetsDoneEntry(t *testing.T
 // never refused naming the done set.
 func TestHoldARefusedPrepareOrSetReachesNoHub(t *testing.T) {
 	h := newHeldStack(t)
-	id := h.prepared(holdrecord.WorkflowBucketsCreate)
+	id := h.prepared(holdrecord.WorkflowBucketsRestore)
 	// reached counts the calls of a run on the hub: the operator's connects and the probe's dials.
 	reached := 0
 	connect := h.op.Connect
@@ -74,9 +74,9 @@ func TestHoldARefusedPrepareOrSetReachesNoHub(t *testing.T) {
 		require.Equal(t, gen, h.row().Gen, "%s: the refused run moved the row", name)
 		require.Equal(t, journal, h.journalCommands(id), "%s: the refused run wrote to the journal", name)
 	}
-	refused("prepare over a prepared row", []string{actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a second hold"},
+	refused("prepare over a prepared row", []string{actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a second hold"},
 		"a second hold is refused")
-	refused("set --workflow over a prepared row", []string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a second hold"},
+	refused("set --workflow over a prepared row", []string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a second hold"},
 		"a second hold is refused")
 	refused("set --hold of another hold", []string{actionSet, "--hold", "another-hold", "--reason", "another hold"},
 		"not prepared or held under another-hold")

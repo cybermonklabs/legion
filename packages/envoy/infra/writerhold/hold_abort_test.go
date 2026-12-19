@@ -66,7 +66,7 @@ func TestHoldAbort(t *testing.T) {
 
 	// A held row outside hub-restore where no command has stopped is refused: abort is the way out
 	// of a failed command, not a way to end a workflow that is going well.
-	id = h.prepared(holdrecord.WorkflowBucketsCreate)
+	id = h.prepared(holdrecord.WorkflowBucketsRestore)
 	h.heldWithoutTheSteps(id)
 	code, _, stderr := h.run(actionAbort, "--hold", id, "--reason", "abort a held buckets hold")
 	require.Equal(t, 1, code)
@@ -145,7 +145,7 @@ func TestHoldAbort(t *testing.T) {
 	require.NoError(t, err)
 	_, err = h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhaseReleased, id, "abort's move, then its crash")
 	require.NoError(t, err)
-	next := h.prepared(holdrecord.WorkflowBucketsCreate)
+	next := h.prepared(holdrecord.WorkflowBucketsRestore)
 	require.NotEqual(t, id, next)
 	code, _, _ = h.run(actionAbort, "--hold", next, "--reason", "end the next hold")
 	require.Zero(t, code)

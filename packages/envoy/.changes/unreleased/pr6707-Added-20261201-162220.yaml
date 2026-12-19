@@ -17,15 +17,14 @@ body: |-
   later; `--no-transform`, `--no-mirror`) with the token of a client whose grant holds the stream's
   update, while `BROKER_NATS_STREAMS_OPERATOR_MADE` is false; only a person removes sources or
   message schedules, or any of them once that setting is true. `envoy-infra buckets`
-  (`create`, `recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census`
-  change the hub's protected streams only inside a hold of their workflow, with one exception:
-  `buckets create --break-glass` makes each missing copied bucket with no hold, as the NATS user
-  its environment names (a listener's, on a hub), and leaves each bucket that is there as it is.
-  It is the repair on a hub that runs no hold: the VM hub, one machine, and the clustered hub
-  until the auth service's cutover. It refuses, before it connects, an environment that names a
-  platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), and a `--nats` URL
-  whose user info names a service's user (`service` or `stepdown`) beside a password, either of
-  which the auth service would answer under a hold with the held grant. Every word refuses a
+  (`recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census` change the
+  hub's protected streams only inside a hold of their workflow. `buckets create`, which makes only
+  an absent copied bucket and leaves each bucket that is there as it is, runs with no hold, as the
+  NATS user its environment names (a listener's, on a hub). It refuses, before it connects, an
+  environment that names a platform token (`NATS_SERVICE_TOKEN_FILE` or
+  `NATS_SERVICE_GOOGLE_AUDIENCE`), and a `--nats` URL whose user info names a service's user
+  (`service` or `stepdown`) beside a password, either of which the auth service would answer
+  under a hold with the held grant. Every word refuses a
   `--nats` URL it cannot read before any dial. The Legion daemons' task bucket `legion_tasks` is a
   declared stream: `streams update` makes it when it is missing, and the census keeps its stream
   `KV_legion_tasks`, stored messages included, even under a later build that no longer declares

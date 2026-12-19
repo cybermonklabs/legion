@@ -216,7 +216,7 @@ func updateStream(t *testing.T, js jetstream.JetStream, stream string, change fu
 // 1), under exactly natsgrant.Operator(OperatorPhasePrepare): `stream not found`
 // is expected absence only for a target the hold's workflow declares absent. In a cutover hold the
 // selection bucket's absence is recorded and passes, while an absent copied bucket stops the hold
-// naming it; the same selection bucket absent in a buckets-create hold for another bucket stops
+// naming it; the same selection bucket absent in a buckets-restore hold for another bucket stops
 // it; and an unreadable stream info, the hub answering no JetStream or an error other than 10059,
 // is UNKNOWN naming the stream. The row fails if the preflight takes any `stream not found` as
 // absence, or reads a failed info as anything but UNKNOWN.
@@ -247,11 +247,11 @@ func TestHoldPreflightAnAbsentBucket(t *testing.T) {
 			require.False(t, reading.Created.IsZero(), "%s's created", reading.Name)
 		}
 	}
-	// Control: the same absence in a hold whose workflow does not declare it, a buckets-create of
+	// Control: the same absence in a hold whose workflow does not declare it, a buckets-restore of
 	// envoy_interests, or one that declares nothing, stops the hold naming it.
 	_, err = ReadProtectedStreams(ctx, prepare, []string{interests})
 	requireRefusal(t, err, StepPreflight, selection, "does not declare it absent")
-	t.Logf("control, the selection bucket's absence in a buckets-create hold of envoy_interests: %v", err)
+	t.Logf("control, the selection bucket's absence in a buckets-restore hold of envoy_interests: %v", err)
 	_, err = ReadProtectedStreams(ctx, prepare, nil)
 	requireRefusal(t, err, StepPreflight, selection)
 
@@ -260,7 +260,7 @@ func TestHoldPreflightAnAbsentBucket(t *testing.T) {
 	_, err = ReadProtectedStreams(ctx, prepare, []string{selection})
 	requireRefusal(t, err, StepPreflight, interests, "does not declare it absent")
 	t.Logf("an absent copied bucket in a cutover hold: %v", err)
-	// In the buckets-create hold that declares it, once the selection bucket exists, it passes.
+	// In the buckets-restore hold that declares it, once the selection bucket exists, it passes.
 	_, err = legacy.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.SessionConsumersBucket, Storage: nats.FileStorage})
 	require.NoError(t, err)
 	readings, err = ReadProtectedStreams(ctx, prepare, []string{interests})

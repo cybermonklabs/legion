@@ -1,15 +1,16 @@
 // Command envoy-infra is envoy-infra's command line. seed writes a NATS nkey user seed into a
 // secret store and checks and verifies the one stored there (package seed); render prints what the
 // AWS components register, for a program that needs it outside Pulumi (package render); buckets
-// creates, recreates, backs up and restores the KV buckets a listener copies (package buckets);
-// hold sets, proves and releases the NATS writer hold on the clustered hub (package writerhold);
-// routes records a clustered hub's pods at its route authorization's env stage and checks its
-// routes once authorization is on (package routes); streams (writerhold.StreamsCommand) checks the
-// JetStream streams Envoy declares beside the NATS auth service with streams check (package
-// streams), and makes and censuses them with streams update and streams census, the writer hold's
-// held commands; topology applies and checks the hub's declared JetStream stores and consumers
-// (package topology); and `envoy-infra --version` prints the release it was built as. The words of
-// the writer hold's commands, hold, streams and buckets, are routed through writerhold/heldcmd.
+// makes the KV buckets a listener copies that are absent, with no writer proof and no hold, and
+// recreates, backs up and restores them inside the NATS writer hold (package buckets); hold sets,
+// proves and releases that hold on the clustered hub (package writerhold); routes records a
+// clustered hub's pods at its route authorization's env stage and checks its routes once
+// authorization is on (package routes); streams (writerhold.StreamsCommand) checks the JetStream
+// streams Envoy declares beside the NATS auth service with streams check (package streams), and
+// makes and censuses them with streams update and streams census, the writer hold's held commands;
+// topology applies and checks the hub's declared JetStream stores and consumers (package
+// topology); and `envoy-infra --version` prints the release it was built as. The words of the
+// writer hold's commands, hold, streams and buckets, are routed through writerhold/heldcmd.
 package main
 
 import (
