@@ -230,6 +230,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// project they own (access.SetMemberKind).
 	projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
 	if errors.Is(err, access.ErrOwnerNotAllowed) {
+		var kind string
+		_ = tx.QueryRow(r.Context(), `select member_kind from people where email = $1`, model.CanonicalLogin(candidate)).Scan(&kind)
+		if kind == string(model.MemberRestricted) {
+			writeError(w, r, apicode.OwnerNotAllowed, "the default assignee is a restricted member, who owns no project")
+			return createdProject{}, false
+		}
 		writeError(w, r, apicode.AssigneeNotAllowed,
 			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
 		return createdProject{}, false
