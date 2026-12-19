@@ -480,7 +480,7 @@ func (r *alignRef) alignRun(liveRun, nextRun []*Node, carries bool) {
 // live's children, normalized as updateChildren reads them, hold one content class in their
 // common prefix and suffix.
 func (r *alignRef) equalityFactor(next, live *Node) int {
-	nextKids, liveKids := normalizePNodeContent(next.Children), normalizePNodeContent(live.Children)
+	nextKids, liveKids := appendPNodeContent(nil, next.Children), appendPNodeContent(nil, live.Children)
 	same := func(x, y normalizedChild) bool {
 		if x.isText() != y.isText() {
 			return false

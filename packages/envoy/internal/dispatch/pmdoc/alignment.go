@@ -646,7 +646,7 @@ func (a *aligner) standInPlace(liveRun, nextRun []*Node, kept []anchorPlace) {
 // children, normalized as updateChildren reads them, hold one content in their common prefix and
 // suffix, read by their classes.
 func (a *aligner) equalityFactor(next, live *Node) int {
-	nextKids, liveKids := normalizePNodeContent(next.Children), normalizePNodeContent(live.Children)
+	nextKids, liveKids := appendPNodeContent(nil, next.Children), appendPNodeContent(nil, live.Children)
 	limit := min(len(nextKids), len(liveKids))
 	left := 0
 	for left < limit && a.sameChild(nextKids[left], liveKids[left]) {
