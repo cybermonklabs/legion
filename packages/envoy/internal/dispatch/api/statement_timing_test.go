@@ -41,9 +41,9 @@ const (
 // Which protocol each statement is under, and why:
 //
 //   - Protocol 1 pairs, whose two sides one schema runs: the issue list unpaged and paged, the
-//     project list, agentLastActivity, the issue's children, the five statements of search's
-//     document arm - searchQuery, searchQueryMeaning, relatedKeywordQuery, relatedMeaningQuery
-//     and relatedProbeSQL - the newest event under each priority, which the priorities read's
+//     project list, agentLastActivity, the issue's children, the four statements of search's
+//     document arm (searchQuery, searchQueryMeaning, relatedKeywordQuery and relatedMeaningQuery),
+//     the newest event under each priority, which the priorities read's
 //     walking statement (priorityReadWalkQuery) reads among its parts, with a report of the
 //     newest event alone with its walk keyed (priorityNewestEventKeyedWalkQuery) and one of
 //     main's text with its walk keyed (keyedWalkOverMainsNewestEventQuery), and the move into
@@ -177,6 +177,9 @@ func TestStatementTimings(t *testing.T) {
 	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	afterSearchArguments := searchQueryArguments(t.Context(), afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
+	// Main's two related texts match the lexemes themselves, so these bind the lexemes and their
+	// idf; this release's statements bind the rows the check's match answered in their place
+	// (relatedMatches), read on the measurement database below.
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
 	relatedMeaningArguments := slices.Concat(relatedArguments, meaning, []any{lexemes, weights})
 	// The check's two statements each have a second shape, the one whose kinds CTE drops the
@@ -187,28 +190,8 @@ func TestStatementTimings(t *testing.T) {
 	// list of their own rather than nil: over a NULL array the filter is null of every row, and
 	// `where not` would then drop the lot and measure a statement that reads nothing.
 	excludedOwners := []any{[]string{"issue:" + subjects.Issue}}
-	// The related check binds a credential that proves no author, then the caller's viewer and
-	// the snippet-origin flag and cut (documentSearchSeen). Main's two related texts in the Before
-	// branch bind none.
-	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchSeen())
-	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen())
-	// The probe is measured on a subject of its own, subjects.ProbeLexemes, the project's twenty
-	// rarest words rather than the three the other statements are measured on. Twenty is the
-	// list a question of a paragraph or two hands the picker, and rare is what it hands it: of
-	// the text's words the picker probes live only those its statistics do not hold, the noise
-	// and the too-common already dropped (pickRelatedTerms). On three words, and on the
-	// project's commonest, every arm matches its first row at once, both texts read tens of
-	// milliseconds whatever their plans are, and a committed "lower after" there decides
-	// nothing. On twenty rare words the document arm is the statement's whole cost, which is
-	// where the two texts differ: six runs of the pair on the 15 GB database spanned 8.8 s to
-	// 10.4 s before and 19 ms to 31 ms after.
-	//
-	// Every write that runs the check excludes its own owner (relatedExclusion), so the probe is
-	// measured with the subject issue excluded: with nothing excluded each arm's exists stops at
-	// the first row it meets, which is not the statement production runs.
-	probeArguments := []any{subjects.Project, subjects.ProbeLexemes, subjects.Issue, (*string)(nil)}
 
-	// The five statements of search's document arm are measured as pairs on a database at this
+	// The four statements of search's document arm are measured as pairs on a database at this
 	// release's schema: this release's text of the arm reads document_search, the release
 	// before's reads a lateral over artifact_versions, and that schema holds both, so the two
 	// texts run alternately on one connection and the runner fails a pair whose after median is
@@ -237,8 +220,6 @@ func TestStatementTimings(t *testing.T) {
 			Args:  relatedMeaningArguments,
 			Setup: meaningSetup,
 		})
-		runner.Before(t, "relatedProbeSQL",
-			benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments})
 		return
 	}
 
@@ -323,6 +304,21 @@ func TestStatementTimings(t *testing.T) {
 			SQL:  documentLegStatement(relatedDocumentKeywordLeg, relatedTermWeights),
 			Args: documentLegArguments,
 		})
+	// This release's check reads its keyword rows once, in its match (relatedKeywordMatchesQuery),
+	// and binds them into both statements, so the after side of each report below is the
+	// statement alone and the match is reported beside them: the check's keyword stage is the
+	// match and the keyword statement together. The related check binds a credential that proves
+	// no author, then the caller's viewer and the snippet-origin flag and cut (documentSearchSeen);
+	// main's two related texts bind none.
+	checkTerms := relatedTerms{TSQuery: lexemeQuery}
+	for index, lexeme := range lexemes {
+		checkTerms.Terms = append(checkTerms.Terms, relatedTerm{Lexeme: lexeme, IDF: weights[index]})
+	}
+	runner.After(t, "relatedKeywordMatchesQuery, the check's match",
+		benchtime.Statement{SQL: relatedKeywordMatchesQuery, Args: relatedMatchArguments(subjects.Project, everyProjectViewer, checkTerms)})
+	matched := relatedMatchesOver(t, database, subjects.Project, everyProjectViewer, checkTerms).arguments()
+	relatedKeywordExcludingArguments := slices.Concat(relatedArguments, matched, excludedOwners, documentSearchSeen())
+	relatedMeaningExcludingArguments := slices.Concat(relatedArguments, meaning, matched, excludedOwners, documentSearchSeen())
 	runner.Report(t, "relatedKeywordQuery, the whole statement",
 		benchtime.Statement{SQL: mainRelatedKeywordQuery, Args: relatedKeywordArguments},
 		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments})
@@ -334,10 +330,6 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen()))),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
-
-	runner.Pair(t, "relatedProbeSQL",
-		benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments},
-		benchtime.Statement{SQL: relatedProbeSQL, Args: probeArguments})
 
 	// The newest event, the backlog move and the walk all read the priorities read's live
 	// priorities and their relations, read once here through the pool on the measurement database.
@@ -769,12 +761,11 @@ with q as materialized (select $1::tsquery as tsq, ''::text as term, '{}'::text[
 select count(*) from document_arm`
 }
 
-// relatedDocumentKeywordLeg is the document arm of the related-item check's keyword legs alone:
-// searchDocumentKeywordLeg under relatedCoordinationRank, the rank relatedKeywordQuery and
+// relatedDocumentKeywordLeg is the document arm over document_search alone:
+// searchColumnDocumentKeywordLeg under relatedCoordinationRank, the rank relatedKeywordQuery and
 // relatedMeaningQuery rank their arms by, which makes it the after side of that arm's pair. It
-// is built here rather than beside those two statements because this measurement is its only
-// reader, and a server would otherwise build it at start for nothing.
-var relatedDocumentKeywordLeg = searchDocumentKeywordLeg(relatedCoordinationRank)
+// is built here because this measurement is its only reader.
+var relatedDocumentKeywordLeg = searchColumnDocumentKeywordLeg(relatedCoordinationRank)
 
 // databaseHoldsDocumentSearch answers whether the database under measurement holds
 // document_search (migration 20261101182447), which is what decides how the five document-arm

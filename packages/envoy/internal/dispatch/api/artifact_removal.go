@@ -564,6 +564,12 @@ type artifactClear struct {
 // boot's fill reads that row every time, so deleting it when the cursor named the removed document
 // would leave no Dispatch process able to start.
 //
+// search_term_queue's rows of the document are not cleared either, though it is keyed by
+// artifact_id under no foreign key: the term-statistics refresh's sweep drops each queued row whose
+// document no longer exists (searchTermQueueSweep), and the contract step of the search_items
+// cutover drops that queue while this build may still serve, when a delete from it here would
+// fail every removal.
+//
 // Five more keys to artifacts(id) carry no cascade - asks.artifact_id, asks.block_artifact_id,
 // comments.artifact_id, events.artifact_id and artifact_reviews.artifact_id - and no statement here
 // clears them, because no row of them can be there. The untouched test refuses the removal while
@@ -602,7 +608,6 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
 		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
-		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
 		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
 		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},

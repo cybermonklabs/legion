@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -79,6 +78,12 @@ type serverSearchState struct {
 	// so a meaning deadline no load reaches is the test's choice, and what ends a wait before it
 	// can be told from that deadline without a clock (INFRA-3904).
 	meaningBound time.Duration
+	// writeSearchBudget overrides how long a write's two search steps may take together before
+	// its related-item check stops waiting on its meaning half (relatedWriteSearchBudget); zero,
+	// which every server the deployment builds leaves it, means relatedWriteSearchBudget. Only a
+	// test sets it, so a case about something else of a write's meaning half (the slots it shares)
+	// is not decided by its machine's speed against 200 ms.
+	writeSearchBudget time.Duration
 	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
 	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
 	// Only a test sets it: it is the control of the test that reads the cancelled read's backend
@@ -95,6 +100,12 @@ type serverSearchState struct {
 	// error stands in for the read failing. Only a test sets it: it is how a case holds the read
 	// until the bound ends it, so the bound and nothing else decides that case.
 	beforeDuplicateRead func(ctx context.Context) error
+	// betweenKeptCountReads runs inside a pick's read of the word counts the database keeps
+	// (readRelatedTermCounts), once it has read the counts and before it reads search_items_queue,
+	// and its error stands in for the read failing; nil, which every server the deployment builds
+	// leaves it, runs nothing. Only a test sets it: it is how a case commits a worker batch
+	// between the two reads, to read that the pick reads both in one snapshot.
+	betweenKeptCountReads func(ctx context.Context) error
 	// nearCopyRowID overrides how a near_copy_checks row gets its id; nil, which every server the
 	// deployment builds leaves it, means a random uuid. Only a test sets it, to put a refused row in
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
@@ -139,9 +150,6 @@ type serverSearchState struct {
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps statementBound().
 	// Only a test sets it, independently of the regular searchBound.
 	cutStatementBound time.Duration
-	// termStats is the per-project term-statistics refreshes a related-item check started
-	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
-	termStats singleflight.Group
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
 	readWorkers *duty.Work

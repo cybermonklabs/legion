@@ -77,6 +77,12 @@ The three share one module, which pins their dependency versions, and one image;
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
+  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
+  For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
+  Every writer of `search_items` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write; so a change that adds an input of the read's filter, a rule that hides a row of a project from some of its readers, or a writer of those columns adds its queue row, the pick's live read of it, or the lock in the same pull request.
+  `internal/dispatch/api/search_items_writer_guard_test.go` holds the writers of `search_items` to the lock and keeps them out of every route's path.
+
 ## Decisions
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.

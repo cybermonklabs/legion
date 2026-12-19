@@ -718,8 +718,8 @@ func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted b
 }
 
 // settle finishes everything the writes so far left running before a read: the documents'
-// settlements (the quiesce hook), the server's detached work and the term statistics' refresh
-// (awaitBackgroundWrites), and the event horizon, at or below which every event is final.
+// settlements (the quiesce hook), the server's detached work (awaitBackgroundWrites), and the
+// event horizon, at or below which every event is final.
 func (r *asOfRig) settle(t *testing.T) {
 	t.Helper()
 	asOfWrite(t, r.handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")

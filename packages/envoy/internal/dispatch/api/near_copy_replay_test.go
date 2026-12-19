@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,13 +32,6 @@ import (
 //
 //	the comma-separated keys of the replayed creates the implementer marked real duplicates,
 //	which the 5% ceiling leaves out. The pairs the corpus names are always marked.
-//
-// The project's term statistics are refreshed on the corpus's own clock, every
-// SearchTermStatsInterval of replayed time, which is the cadence a live server keeps
-// (RunSearchTermStatsRefresh). Refreshing by a count of creates instead lets the statistics lag
-// a create meets in production: INFRA's window holds about one create every twenty minutes,
-// so a create there meets current statistics, and a replay that lags refuses a pair the
-// current statistics do not (dispatch://INFRA-1160 test handoff version 1, k4).
 
 // nearCopyRecord is one line of the corpus: an issue, a query (a create to replay) or a pair.
 type nearCopyRecord struct {
@@ -215,8 +209,8 @@ type nearCopyScore struct {
 
 // nearCopyGateBound is the bound the replay runs the gate under. Production's is
 // duplicateGateTimeout, which this replay must not be held to: it measures what the gate
-// costs, and a read cut off at the bound measures nothing. The gate prices the words a cold
-// project's statistics do not hold rather than probing for them (priceUnknownTerms), so no
+// costs, and a read cut off at the bound measures nothing. The gate prices the words no row holds
+// yet rather than probing for them (priceUnheldTerms), so no
 // early create pays for probes, but the replay's own walk writes the project as it reads it,
 // and a read here can take far longer than a warm server's. What the gate costs is reported
 // rather than enforced, and the report says how many of the replay's reads production's own
@@ -277,17 +271,7 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	present := map[string]bool{}
 	created := 0
 	started := time.Now()
-	var refreshedAt time.Time
-	refreshes := 0
 	for _, event := range nearCopyTimeline(corpus) {
-		// The statistics as a live server keeps them: rebuilt every SearchTermStatsInterval of
-		// the corpus's own time, before the create that first passes the interval, so each
-		// replayed create meets statistics no older than production's.
-		if refreshedAt.IsZero() || event.at.Sub(refreshedAt) >= SearchTermStatsInterval {
-			refreshNearCopyStats(t, ctx, database, corpus.project)
-			refreshedAt = event.at
-			refreshes++
-		}
 		switch event.kind {
 		case "create":
 			if queries[event.key] {
@@ -316,12 +300,11 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 			insertNearCopySpec(t, ctx, database, event.key, event.version)
 		}
 	}
-	refreshNearCopyStats(t, ctx, database, corpus.project)
-	t.Logf("replayed %d creates over %d issues in %v (term statistics refreshed %d times, every %v of replayed time)",
-		len(scores), len(corpus.issues), time.Since(started).Round(time.Second), refreshes, SearchTermStatsInterval)
+	t.Logf("replayed %d creates over %d issues in %v",
+		len(scores), len(corpus.issues), time.Since(started).Round(time.Second))
 
+	reportNearCopyReplay(t, corpus, scores, marked)
 	measureNearCopyGate(t, ctx, srv, database, corpus)
-	reportNearCopyReplay(t, corpus, scores, marked, refreshes)
 }
 
 // measureNearCopyGate times the gate on the loaded project, which holds the whole history the
@@ -365,7 +348,7 @@ func measureNearCopyGate(
 		scoring := make([]time.Duration, 0, runs)
 		for run := range runs + 1 {
 			started := time.Now()
-			if _, err := srv.readDuplicateCandidates(ctx, corpus.project, title, text, nil, nearCopyGateBound, duplicateNudgeScore); err != nil {
+			if _, err := srv.readDuplicateCandidates(ctx, model.Actor{}, everyProjectViewer, corpus.project, title, text, nil, nearCopyGateBound, duplicateNudgeScore); err != nil {
 				t.Fatalf("the gate did not answer for %s: %v", name, err)
 			}
 			gate := time.Since(started)
@@ -377,7 +360,7 @@ func measureNearCopyGate(
 			ancestor := time.Since(started)
 
 			started = time.Now()
-			picked, err := srv.pickRelatedTerms(ctx, database.Pool, corpus.project, text, title, relatedExclusion{}, priceUnknownTerms)
+			picked, err := srv.pickRelatedTerms(ctx, database.Pool, corpus.project, text, title, relatedExclusion{}, model.Actor{}, everyProjectViewer, priceUnheldTerms)
 			if err != nil {
 				t.Fatalf("pick the terms for %s: %v", name, err)
 			}
@@ -386,7 +369,8 @@ func measureNearCopyGate(
 			lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 			started = time.Now()
 			rows, err := database.Pool.Query(ctx, duplicateScoreQuery,
-				corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title)
+				corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title,
+				refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer))
 			if err != nil {
 				t.Fatalf("score for %s: %v", name, err)
 			}
@@ -416,13 +400,14 @@ func measureNearCopyGate(
 	}
 
 	title, _, _ := strings.Cut(ordinary, "\n")
-	picked, err := srv.pickRelatedTerms(ctx, database.Pool, corpus.project, ordinary, title, relatedExclusion{}, priceUnknownTerms)
+	picked, err := srv.pickRelatedTerms(ctx, database.Pool, corpus.project, ordinary, title, relatedExclusion{}, model.Actor{}, everyProjectViewer, priceUnheldTerms)
 	if err != nil {
 		t.Fatalf("pick the terms for the plan: %v", err)
 	}
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 	plan, err := database.Pool.Query(ctx, "explain (analyze, buffers) "+duplicateScoreQuery,
-		corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title)
+		corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title,
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer))
 	if err != nil {
 		t.Fatalf("explain the scoring statement: %v", err)
 	}
@@ -444,7 +429,7 @@ func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key st
 	started := time.Now()
 	// From zero, not from the gate's own floor: the replay must see the whole distribution to
 	// report the rate at a bar below today's.
-	candidates, err := srv.readDuplicateCandidates(context.Background(), corpus.project,
+	candidates, err := srv.readDuplicateCandidates(context.Background(), model.Actor{}, everyProjectViewer, corpus.project,
 		corpus.firstTitle(key), corpus.firstSpec(key), issue.Ancestors, nearCopyGateBound, 0)
 	score := nearCopyScore{key: key, answered: err == nil, took: time.Since(started)}
 	if err != nil {
@@ -469,13 +454,6 @@ func execNearCopy(t *testing.T, ctx context.Context, database *store.Store, stat
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, statement, arguments...); err != nil {
 		t.Fatalf("%s: %v", strings.SplitN(strings.TrimSpace(statement), "\n", 2)[0], err)
-	}
-}
-
-func refreshNearCopyStats(t *testing.T, ctx context.Context, database *store.Store, project string) {
-	t.Helper()
-	if _, err := refreshSearchTermStats(ctx, database.Pool, project); err != nil {
-		t.Fatalf("refresh the term statistics: %v", err)
 	}
 }
 
@@ -543,7 +521,7 @@ func nearCopyNumber(t *testing.T, key string) int {
 // reportNearCopyReplay prints the report the pull request and the artifact carry, then holds the
 // two bars in code to what it measured.
 func reportNearCopyReplay(
-	t *testing.T, corpus nearCopyCorpus, scores []nearCopyScore, marked map[string]bool, refreshes int,
+	t *testing.T, corpus nearCopyCorpus, scores []nearCopyScore, marked map[string]bool,
 ) {
 	t.Helper()
 	// A create whose gate ran past its bound got no check at all, so it is no evidence of a bar:
@@ -664,10 +642,11 @@ func reportNearCopyReplay(
 		t.Logf("nudge bar %.2f (refuse %.2f): %d nudged (%.2f%% of %d creates)",
 			bar, duplicateRefuseScore, nudged, 100*float64(nudged)/float64(total), total)
 	}
-	t.Logf("corpus: %s; creates replayed: %d; marked duplicates: %d; term statistics refreshed %d times, every %v of replayed time",
-		os.Getenv("DISPATCH_NEARCOPY_CORPUS"), total, len(marked), refreshes, SearchTermStatsInterval)
-	t.Logf("distortions a later reader must know: in a project with no term statistics the gate prices every "+
-		"lexeme at document frequency 1, nothing being priced, and reads N as 0, since it prices rather than probes; "+
+	t.Logf("corpus: %s; creates replayed: %d; marked duplicates: %d",
+		os.Getenv("DISPATCH_NEARCOPY_CORPUS"), total, len(marked))
+	t.Logf("distortions a later reader must know: the gate counts each document frequency and N live "+
+		"over the rows of search_items its creator may read, and prices a lexeme no row holds at the rarest "+
+		"document frequency it counted (priceUnheldTerms); "+
 		"document frequency is counted per project while the index scan is not; every lexeme an issue key "+
 		"contributes is dropped; the picker keeps at most %d terms, spends at most %d document frequency, "+
 		"and drops a term in more than a tenth of the project or under %d items; a text left with fewer "+

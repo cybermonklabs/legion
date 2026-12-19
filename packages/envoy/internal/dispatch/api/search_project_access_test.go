@@ -437,9 +437,13 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
 			return err
 		}},
+		{"related match", func() error {
+			_, err := relatedMatchKeywords(ctx, nil, "OPEN", model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"})
+			return err
+		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, relatedMatches{}, nil)
 			return err
 		}},
 		{"other projects", func() error {
@@ -890,10 +894,9 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 // for as long as the lock is held.
 func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SLOWACC")
 	source := createSearchIssue(t, handler, "SLOWACC", "Zymurgy ledger totals drift", "")
-	awaitTermStatsRefresh(t, served, "SLOWACC")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)

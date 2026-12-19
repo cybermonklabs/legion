@@ -110,8 +110,8 @@ func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 	})
 }
 
-// The issue arm is two arms - the issues q.tsq finds and the issues the query names by key
-// (searchKeywordLegs) - and an issue both arms would answer is listed once, not twice. Typing a
+// The issue arm is two arms - the issues the query finds and the issues it names by key
+// (searchBM25Legs) - and an issue both arms would answer is listed once, not twice. Typing a
 // key is exactly that case: the key is a lexeme of the issue's own vector, so the query matches
 // it by words as well as naming it, and a union that did not make its two arms disjoint would
 // put the issue on the page twice and count it twice in the total.

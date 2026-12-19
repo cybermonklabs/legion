@@ -72,6 +72,9 @@ github.com/sjawhar/envoy/internal/dispatch/api TestWriteTheListCorpusForABrowser
 github.com/sjawhar/envoy/internal/dispatch/api TestThreadPagesHoldTheirBoundOnTheLargestIssues is a measurement on a database DISPATCH_BENCH_DATABASE_URL names, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestStatementTimings is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (benchtime.Open), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
+github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsPickTimingOnTheSeededDatabase is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
+github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsPickBacklogOnTheSeededDatabase is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
 github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset

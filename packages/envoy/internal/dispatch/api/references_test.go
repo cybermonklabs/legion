@@ -700,7 +700,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	// No document settles during the test (pastTheRun), so no write of the server's own waits on
 	// events with a connection of the pool.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -711,10 +711,6 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	// The creates' related-item checks start CORE's refresh on this registered server. It holds
-	// a pool connection until its transaction ends; wait before recording the pool's count.
-	awaitTermStatsRefresh(t, served, "CORE")
-
 	// holdLock's cleanup releases events at the end, whatever the test found.
 	holdLock(t, database, "lock table events in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()

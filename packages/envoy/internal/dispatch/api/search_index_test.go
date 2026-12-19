@@ -945,63 +945,67 @@ func planString(t *testing.T, planJSON []byte) string {
 	return string(pretty)
 }
 
-// issuesSearchIndex is the GIN index over issues.search that the issue arm of the keyword legs
-// the related-item check ranks reads (0010, and 20261108015800 takes its pending list off).
-const issuesSearchIndex = "issues_search"
-
-// The issue arm's vector match is an index condition of its own, which is what lets the planner
-// read issues_search for it. Before INFRA-1042 the arm made one predicate do two jobs -
-// `(i.search @@ q.tsq or i.key = any(q.own_keys))` - and the plan carried that OR whole, as a
-// join filter over a sequential scan of issues or at best as the recheck of a BitmapOr, which
-// re-tested every candidate row's vector on the heap. Split, the match stands alone and the
-// index answers it; the issues the query names by key are a second arm, read through the
-// primary key.
+// The related-item check's keyword legs match every kind through one match of search_items'
+// vector (relatedKeywordMatches), which is an index condition of its own, so the planner reads
+// search_items' GIN index (searchBM25CountIndex) for it. Before INFRA-1042 the issue arm of the
+// keyword legs made one predicate do two jobs - `(i.search @@ q.tsq or i.key = any(q.own_keys))` -
+// and the plan carried that OR whole, as a join filter over a sequential scan of issues or at best
+// as the recheck of a BitmapOr, which re-tested every candidate row's vector on the heap. The
+// check's legs carry no arm of the issues a query names by key, and the search of the present
+// reads them in an arm of its own, through the primary key, beside the issues its bm25 read
+// ranks.
 //
-// A search of the present matches no issue through issues_search: its
-// bm25 read ranks search_items, and its issue arm joins the read's answer to issues, beside the
-// second arm of the issues the query names by key. The arm buildSearchKeywordLegs writes, split as
-// above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
-// are held. That statement's vector match is read from issues_search under a condition naming
-// nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its statement's count alone (requirePresentSearchReads). And in neither plan
-// does a condition test the vector and the key together, which is the shape that cost the arm its
-// index.
+// So four things are held. The check's match (relatedKeywordMatchesQuery), the statement of its
+// own both stages take their keyword rows from, reads search_items_search under a condition
+// naming nothing but the match. The check's keyword statement, bound with the match's rows, reads
+// no row of search_items (requireNoSearchItemsRead). The search of the present reads search_items
+// through its bm25 read's ordered scans and its statement's count alone
+// (requirePresentSearchReads). And in none of the plans does a condition test the vector and the
+// key together, which is the shape that cost the arm its index.
 //
 // Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
 // handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
 // permits the index scan, which is the claim under test. What a corpus of production's size
 // makes the planner choose is scripts/search-measure's to measure.
-func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
+func TestTheKeywordStatementsMatchTheirVectorsThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
 	ctx := context.Background()
 
-	relatedArguments := append([]any{
-		"'astrolabe'", "", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
-		[]string{"astrolabe"}, []float64{2.5},
-	}, documentSearchSeen()...)
-	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
+	terms := relatedTerms{Terms: []relatedTerm{{Lexeme: "astrolabe", IDF: 2.5}}, TSQuery: "'astrolabe'"}
+	match := planWithoutSeqScans(t, database, relatedKeywordMatchesQuery, relatedMatchArguments("", everyProjectViewer, terms)...)
 	matched := false
-	for _, scan := range explaintest.IndexScans(t, related) {
-		if scan.Index != issuesSearchIndex {
+	for _, scan := range explaintest.IndexScans(t, match) {
+		if scan.Index != searchBM25CountIndex {
 			continue
 		}
 		matched = true
 		if !strings.Contains(scan.Cond, "@@") {
-			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, related)
+			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", searchBM25CountIndex, scan.Cond, match)
 		}
 	}
 	if !matched {
-		t.Fatalf("no scan of the related-item check's keyword plan reads %s, so the issue arm's vector match is no index condition:\n%s",
-			issuesSearchIndex, related)
+		t.Fatalf("no scan of the related-item check's match plan reads %s, so its vector match is no index condition:\n%s",
+			searchBM25CountIndex, match)
 	}
+
+	drainSearchItems(t, ctx, database)
+	relatedArguments := slices.Concat([]any{
+		terms.TSQuery, "", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
+	}, relatedMatchesOver(t, database, "", everyProjectViewer, terms).arguments(), documentSearchSeen())
+	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
+	requireNoSearchItemsRead(t, "the related-item check's keyword statement", related)
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	present := planWithoutSeqScans(t, database, searchKinds(0).statements().keyword, presentKeywordArguments(t, ctx, database, parameters)...)
 	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, "set local enable_seqscan = off")
 
-	for name, plan := range map[string]json.RawMessage{"the related-item check's keyword statement": related, "the keyword statement of the present": present} {
+	for name, plan := range map[string]json.RawMessage{
+		"the related-item check's match":             match,
+		"the related-item check's keyword statement": related,
+		"the keyword statement of the present":       present,
+	} {
 		var root planNode
 		if err := json.Unmarshal(plan, &root); err != nil {
 			t.Fatalf("decode the plan tree: %v", err)
@@ -1306,15 +1310,17 @@ type meaningStatementPair struct {
 // Actual present-time statements mask document arms; these pairs exercise the arm generator.
 func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStatementPair {
 	t.Helper()
-	related := func(project string, excluding bool) []any {
-		word := documentSearchWord
-		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
-			f.meaningArguments(), []any{[]string{word}, []float64{2.5}})
+	// related is a related-item meaning statement's arguments over this fixture: this build's,
+	// bound with the rows the check's match answered (relatedArgumentsFor), and main's, bound with
+	// the lexemes and their idf that main's text matches itself (relatedLexemeArgumentsFor).
+	related := func(project string, excluding bool) (live, main []any) {
+		_, live = f.relatedArgumentsFor(t, project)
+		_, lexemed := f.relatedLexemeArgumentsFor(project)
 		if excluding {
-			arguments = append(arguments, []string{"issue:" + f.issueKey})
+			owners := []string{"issue:" + f.issueKey}
+			live, lexemed = append(live, owners), append(lexemed, owners)
 		}
-		return append(arguments, documentSearchSeen()...)
+		return append(live, documentSearchSeen()...), withoutViewer(searchArgumentsWithoutOrigins(append(lexemed, documentSearchSeen()...)))
 	}
 	var pairs []meaningStatementPair
 	for set := range searchKinds(len(searchStatementsByKinds)) {
@@ -1339,16 +1345,23 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 			})
 		}
 	}
-	pairs = append(pairs, []meaningStatementPair{
-		{"relatedMeaningQuery", fullRelatedMeaningArmStatement(meaningEveryProject, false), mainAt4975RelatedMeaningQuery, related("", false), nil, false},
-		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(meaningOneProject, false), mainAt4975RelatedMeaningScopedQuery, related(f.project, false), nil, false},
-		{"relatedMeaningJoinedQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), mainAt4975RelatedMeaningJoinedQuery, related(f.project, false), nil, false},
-		{"relatedMeaningExcludingQuery", fullRelatedMeaningArmStatement(meaningEveryProject, true), mainAt4975RelatedMeaningExcludingQuery, related("", true), nil, false},
+	for _, pair := range []struct {
+		name, live, main string
+		project          string
+		excluding        bool
+	}{
+		{"relatedMeaningQuery", fullRelatedMeaningArmStatement(meaningEveryProject, false), mainAt4975RelatedMeaningQuery, "", false},
+		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(meaningOneProject, false), mainAt4975RelatedMeaningScopedQuery, f.project, false},
+		{"relatedMeaningJoinedQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), mainAt4975RelatedMeaningJoinedQuery, f.project, false},
+		{"relatedMeaningExcludingQuery", fullRelatedMeaningArmStatement(meaningEveryProject, true), mainAt4975RelatedMeaningExcludingQuery, "", true},
 		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProject, true), mainAt4975RelatedMeaningScopedExcludingQuery,
-			related(f.project, true), nil, false},
+			f.project, true},
 		{"relatedMeaningJoinedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, true), mainAt4975RelatedMeaningJoinedExcludingQuery,
-			related(f.project, true), nil, false},
-	}...)
+			f.project, true},
+	} {
+		arguments, mainArguments := related(pair.project, pair.excluding)
+		pairs = append(pairs, meaningStatementPair{pair.name, pair.live, pair.main, arguments, mainArguments, false})
+	}
 	for at := range pairs {
 		if pairs[at].mainArguments == nil {
 			pairs[at].mainArguments = withoutViewer(searchArgumentsWithoutOrigins(pairs[at].arguments))

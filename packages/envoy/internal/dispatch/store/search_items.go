@@ -16,7 +16,7 @@ import (
 )
 
 // search_items (migration 20261201082431) holds one row for every item the five keyword arms
-// search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
+// search (api's test oracle searchColumnKeywordLegs), and a search of the present reads it through its
 // bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
 // only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
 // person's write (DrainSearchItemsQueue), and the fill, which walks every item once
@@ -125,13 +125,16 @@ type searchItemSource struct {
 	// the fill. They are two statements rather than one whose predicate tests whether the cursor
 	// is empty or the key is past it, so that each one's plan is a range of the primary key's
 	// index: an `or` the planner cannot resolve at plan time is no index condition, and a generic
-	// plan of that statement would read the kind from its first key in every batch. All three are
-	// built once, from the parts above, as searchItemSources is (withSearchItemStatements).
-	byIDsQuery, firstQuery, afterQuery string
+	// plan of that statement would read the kind from its first key in every batch. liveQuery
+	// reads byIDsQuery's items as SearchItemLiveRows answers them: each one's key, project, issue
+	// and node, and the words searchItemWords makes of its search text, and no text, which
+	// nothing of that answer needs. All four are built once, from the parts above, as
+	// searchItemSources is (withSearchItemStatements).
+	byIDsQuery, firstQuery, afterQuery, liveQuery string
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
-// are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
+// are its arm's (api's test oracle searchColumnKeywordLegs, searchColumnDocumentKeywordLeg), each text
 // the functions that make the kind's search column today, and each vector the vector today's arm
 // of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
 // the item's own search column, and a document's is its document_search vector, the whole vector
@@ -217,7 +220,7 @@ func (source searchItemSource) where(predicate string) string {
 	return source.filter + " and " + predicate
 }
 
-// withSearchItemStatements sets each source's three statements from its parts and answers the
+// withSearchItemStatements sets each source's four statements from its parts and answers the
 // sources.
 func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 	for at := range sources {
@@ -236,6 +239,14 @@ func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 		 where ` + source.where(source.key+` > $1::`+source.keyType) + `
 		 order by ` + source.key + `
 		 limit $2`
+		// The column list names byIDsQuery's answer in the order searchItemSource gives it. Every
+		// function the source computes its text with is immutable or stable, so the planner folds
+		// the subquery into this one and computes no text that nothing reads.
+		source.liveQuery = `
+		select r.id, coalesce(r.project_key, ''), coalesce(r.issue_key, ''), r.node_kind, r.node_id,
+		       tsvector_to_array(` + searchItemWords("r.search") + `)
+		  from (` + source.byIDsQuery + `
+		       ) as r (id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search)`
 	}
 	return sources
 }
@@ -289,16 +300,22 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 	return items, nil
 }
 
+// searchItemWords is the one expression that makes a row's stored words out of the search text
+// its source answers (searchItemSource): the upsert stores what it makes, and SearchItemLiveRows
+// reads a queued item's words through it, so an item holds the same words before the worker
+// takes it as after.
+func searchItemWords(search string) string { return search + "::tsvector" }
+
 // upsertSearchItemsQuery writes a batch of items, one array a column, as one statement. An item
 // whose row holds every value already writes nothing - the `where` refuses the update - so a
 // worker that reads an item again after a write that changed none of its values (an edit
 // that left the text as it was, an artifact's write of a column the row does not hold) and a
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row costs an entry in the bm25 indexes on the table.
-const upsertSearchItemsQuery = `
+var upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
-	       u.search::tsvector
+	       ` + searchItemWords("u.search") + `
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
 	              $9::text[], $10::text[], $11::text[])
 	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
@@ -475,6 +492,64 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 	return taken, nil
 }
 
+// SearchItemKey is an item as search_items keys it and as a row of search_items_queue names it:
+// its kind and its id.
+type SearchItemKey struct{ Kind, ID string }
+
+// SearchItemLiveRow is the row of search_items the worker would write for an item now, as much
+// of it as a count of its words reads: its key, its project and its issue ("" for none), the node
+// refs.VisibleEnd reads for it, and its words.
+type SearchItemLiveRow struct {
+	Kind, ID, ProjectKey, IssueKey, NodeKind, NodeID string
+	Words                                            []string
+}
+
+// SearchItemLiveRows answers the row each of keys would have were the worker to take it now: read
+// from the worker's own source of its kind (searchItemSources) and with the words searchItemWords
+// makes, which is what the upsert stores, on q, the caller's transaction, so in its snapshot. A
+// key whose item is gone or no longer searched (a document turned image, a message whose issue
+// went) has no row, as the worker deletes that item's row, and so does a key of a kind no source
+// reads. Each item is answered once, however many of keys name it.
+func SearchItemLiveRows(ctx context.Context, q Queryer, keys []SearchItemKey) ([]SearchItemLiveRow, error) {
+	ids := map[string][]string{}
+	for _, key := range keys {
+		ids[key.Kind] = append(ids[key.Kind], key.ID)
+	}
+	var live []SearchItemLiveRow
+	for _, source := range searchItemSources {
+		if len(ids[source.kind]) == 0 {
+			continue
+		}
+		read, err := readSearchItemLiveRows(ctx, q, source, ids[source.kind])
+		if err != nil {
+			return nil, err
+		}
+		live = append(live, read...)
+	}
+	return live, nil
+}
+
+// readSearchItemLiveRows runs source's liveQuery over ids and answers its rows.
+func readSearchItemLiveRows(ctx context.Context, q Queryer, source searchItemSource, ids []string) ([]SearchItemLiveRow, error) {
+	rows, err := q.Query(ctx, source.liveQuery, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the live %s items: %w", source.kind, err)
+	}
+	defer rows.Close()
+	var live []SearchItemLiveRow
+	for rows.Next() {
+		row := SearchItemLiveRow{Kind: source.kind}
+		if err := rows.Scan(&row.ID, &row.ProjectKey, &row.IssueKey, &row.NodeKind, &row.NodeID, &row.Words); err != nil {
+			return nil, fmt.Errorf("read a live %s item: %w", source.kind, err)
+		}
+		live = append(live, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live %s items: %w", source.kind, err)
+	}
+	return live, nil
+}
+
 // ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in
 // not being there to read: the row absent from search_items_fill, or the table absent from the
 // database. Every read of that row below answers it wrapped around Postgres's own error, as
@@ -516,12 +591,12 @@ const SearchItemsFillBatchTarget = 250 * time.Millisecond
 
 // nextSearchItemsFillBatch is how many items the fill's next batch reads, after a batch that
 // read up to size items held the lock for held, and moved the cursor to the next kind where
-// newKind says so, in a pass whose batches read at most most: one item where the batch moved to
-// the next kind; where the batch held the lock past SearchItemsFillBatchTarget, size scaled down
-// by the target over held, and never fewer than one; where it held it for under half of that
-// target, twice size, and never more than most; and size again in between. FillSearchItems starts
-// every pass at one item, a pass that resumes too, and the size is the running pass's own: it
-// stores none.
+// newKind says so, in a pass whose batches read at most most and should hold the lock for target
+// at most (SearchItemsFillBatchTarget for the fill): one item where the batch moved to the next
+// kind; where the batch held the lock past target, size scaled down by target over held, and
+// never fewer than one; where it held it for under half of target, twice size, and never more
+// than most; and size again in between. FillSearchItems starts every pass at one item, a pass
+// that resumes too, and the size is the running pass's own: it stores none.
 //
 // Why a pass starts at one item and a long batch is corrected at once. A batch's time is set by
 // the size of its items, which the pass does not know before it reads them, and a worker batch
@@ -545,13 +620,13 @@ const SearchItemsFillBatchTarget = 250 * time.Millisecond
 // batch that ends a kind reads its short end, which is fast and would double the size, so the
 // next kind's first batch, documents after issues, would read up to most items of a cost the pass
 // has not seen. One item is the first read of each kind, as it is of the pass.
-func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) int {
+func nextSearchItemsFillBatch(size, most int, target, held time.Duration, newKind bool) int {
 	switch {
 	case newKind:
 		return 1
-	case held > SearchItemsFillBatchTarget:
-		return max(int(time.Duration(size)*SearchItemsFillBatchTarget/held), 1)
-	case held < SearchItemsFillBatchTarget/2:
+	case held > target:
+		return max(int(time.Duration(size)*target/held), 1)
+	case held < target/2:
 		return min(size*2, most)
 	}
 	return size
@@ -627,7 +702,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 			slog.Info(searchItemsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, batch.held, batch.newKind)
+		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, SearchItemsFillBatchTarget, batch.held, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))

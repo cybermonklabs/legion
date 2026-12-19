@@ -152,11 +152,17 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 // key taken again keeps rising from where it stood. The removal itself moves the document and its
 // versions' stamps, so each leaves a row for it by design, which no reader reads as a record of
 // the document.
+//
+// search_term_queue.artifact_id is the release before's term-statistics queue, which a removal
+// leaves to the refresh's sweep: the sweep drops a row whose document is gone
+// (searchTermQueueSweep), and the contract step drops the table, when this exemption fails the
+// census and goes with it.
 var censusExempt = []artifactColumn{
 	{table: "document_search_backfill", column: "artifact_id"},
 	{table: "question_document_revisions", column: "artifact_id"},
 	{table: "question_owner_revisions", column: "artifact_id"},
 	{table: "question_version_revisions", column: "artifact_id"},
+	{table: "search_term_queue", column: "artifact_id"},
 }
 
 // assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document.

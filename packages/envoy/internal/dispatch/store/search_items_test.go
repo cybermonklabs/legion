@@ -590,7 +590,9 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 // batch of issues of a dispatch-seed --scale 0.1 database did, is followed by one of 6 at once,
 // and slow batches after it bring the size to one item and no lower; and under a most of two the
 // size stays within two. A batch that moved the cursor to the next kind sets the next to one item
-// however fast it was, so each kind starts as a pass does.
+// however fast it was, so each kind starts as a pass does. The counts walk sizes its batches by
+// the same rule against its own, shorter target, so a batch that held the lock for the fill's
+// target shrinks the walk's next one.
 //
 // Negative control: a rule that halves the size after a long batch follows the 8 s batch with
 // one of 100 and fails that row and the one-second row; a rule that scales with no floor reaches
@@ -604,29 +606,31 @@ func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		from, most int
+		target     time.Duration
 		held       time.Duration
 		newKind    bool
 		want       []int
 	}{
-		{"fast batches from one", 1, SearchItemsFillBatch, fast, false, []int{2, 4, 8, 16, 32, 64, 128, 200, 200}},
-		{"batches that held the lock 8 s from the most", SearchItemsFillBatch, SearchItemsFillBatch, 8 * time.Second, false, []int{6, 1, 1}},
-		{"batches that held the lock one second", 100, SearchItemsFillBatch, time.Second, false, []int{25, 6, 1, 1}},
-		{"batches that hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, false, []int{50, 50}},
-		{"batches that hold the lock for half the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget / 2, false, []int{50, 50}},
-		{"fast batches under a most of two", 1, 2, fast, false, []int{2, 2}},
-		{"slow batches under a most of two", 2, 2, slow, false, []int{1, 1}},
-		{"fast batches that each end a kind", 128, SearchItemsFillBatch, fast, true, []int{1, 1}},
-		{"batches that each end a kind and hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, true, []int{1, 1}},
+		{"fast batches from one", 1, SearchItemsFillBatch, SearchItemsFillBatchTarget, fast, false, []int{2, 4, 8, 16, 32, 64, 128, 200, 200}},
+		{"batches that held the lock 8 s from the most", SearchItemsFillBatch, SearchItemsFillBatch, SearchItemsFillBatchTarget, 8 * time.Second, false, []int{6, 1, 1}},
+		{"batches that held the lock one second", 100, SearchItemsFillBatch, SearchItemsFillBatchTarget, time.Second, false, []int{25, 6, 1, 1}},
+		{"batches that hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, SearchItemsFillBatchTarget, false, []int{50, 50}},
+		{"batches that hold the lock for half the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, SearchItemsFillBatchTarget / 2, false, []int{50, 50}},
+		{"fast batches under a most of two", 1, 2, SearchItemsFillBatchTarget, fast, false, []int{2, 2}},
+		{"slow batches under a most of two", 2, 2, SearchItemsFillBatchTarget, slow, false, []int{1, 1}},
+		{"fast batches that each end a kind", 128, SearchItemsFillBatch, SearchItemsFillBatchTarget, fast, true, []int{1, 1}},
+		{"batches that each end a kind and hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, SearchItemsFillBatchTarget, true, []int{1, 1}},
+		{"walk batches that hold the lock for the fill's target", SearchWordCountsFillBatch, SearchWordCountsFillBatch, SearchWordCountsFillBatchTarget, SearchItemsFillBatchTarget, false, []int{600, 360, 216}},
 	} {
 		size := row.from
 		sizes := make([]int, 0, len(row.want))
 		for range row.want {
-			size = nextSearchItemsFillBatch(size, row.most, row.held, row.newKind)
+			size = nextSearchItemsFillBatch(size, row.most, row.target, row.held, row.newKind)
 			sizes = append(sizes, size)
 		}
 		if fmt.Sprint(sizes) != fmt.Sprint(row.want) {
-			t.Errorf("%s: from %d, batches that held the lock for %s (a new kind after each: %v) are sized %v, want %v",
-				row.name, row.from, row.held, row.newKind, sizes, row.want)
+			t.Errorf("%s: from %d, batches that held the lock for %s against a target of %s (a new kind after each: %v) are sized %v, want %v",
+				row.name, row.from, row.held, row.target, row.newKind, sizes, row.want)
 		}
 	}
 }
@@ -666,7 +670,7 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 				if held <= SearchItemsFillBatchTarget {
 					t.Fatalf("the batch answers that it held the lock for %s, after the store's clock moved more than %s under it", held, SearchItemsFillBatchTarget)
 				}
-				next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false)
+				next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, SearchItemsFillBatchTarget, held, false)
 				budget := SearchItemsFillBatch * SearchItemsFillBatchTarget
 				if time.Duration(next)*held > budget || time.Duration(next+1)*held <= budget {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want the most items that at its time per item hold the lock for %s at most",
@@ -681,7 +685,7 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 				if held != 0 {
 					t.Fatalf("the batch answers that it held the lock for %s, want none: it waited real time under the lock, which the store's clock does not count", held)
 				}
-				if next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false); next != SearchItemsFillBatch {
+				if next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, SearchItemsFillBatchTarget, held, false); next != SearchItemsFillBatch {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d, the size it had and the most a pass reads",
 						SearchItemsFillBatch, held, next, SearchItemsFillBatch)
 				}

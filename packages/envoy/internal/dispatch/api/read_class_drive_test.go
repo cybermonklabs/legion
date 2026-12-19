@@ -814,8 +814,8 @@ func (w *driveWorld) calibrate(t *testing.T) {
 	t.Logf("the calibration window held %d statements and no write", len(statements))
 }
 
-// precheck shows the tracer sees the three writes a read makes beyond its proof, each in its own
-// window, two of them on the server's own context, and leaves the roster stale again for the rows.
+// precheck shows the tracer sees the two writes a read makes beyond its proof, each in its own
+// window, one of them on the server's own context, and leaves the roster stale again for the rows.
 func (w *driveWorld) precheck(t *testing.T) {
 	t.Helper()
 	readOnly := w.brokerSend("the machine login's narrowed token", w.readOnly)
@@ -855,14 +855,7 @@ func (w *driveWorld) precheck(t *testing.T) {
 			upserts, unmarked, writesIn(roster))
 	}
 
-	related := send("the pre-check's related read of a project with no term statistics",
-		"/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask")
-	totals, unmarked := count(related, statementOf(`\b(insert\s+into|update)\s+search_term_totals\b`))
-	if totals == 0 || unmarked != totals {
-		t.Fatalf("the pre-check's related read made %d writes of search_term_totals, %d of them on the server's own context, want the refresh's, all there: %v",
-			totals, unmarked, writesIn(related))
-	}
-	t.Logf("the pre-check saw one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
+	t.Logf("the pre-check saw one insert into text_trees and one upsert of route_roster on the server's own context")
 	w.staleRoster(t)
 }
 

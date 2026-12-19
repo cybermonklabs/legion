@@ -243,6 +243,7 @@ go_library(
         "replies.go",
         "replies_agent.go",
         "reply_blocks.go",
+        "request_key_replay_access.go",
         "request_keys.go",
         "response_compression.go",
         "result_roles_named.go",
@@ -1288,6 +1289,7 @@ go_test(
         "document_window_tick_test.go",
         "duplicate_titles_test.go",
         "duplicates_force_test.go",
+        "duplicates_plan_test.go",
         "duplicates_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
@@ -1719,14 +1721,20 @@ go_test(
         "references_test.go",
         "rejection_writes_test.go",
         "related_check_test.go",
+        "related_coordination_rank_test.go",
         "related_cross_project_test.go",
+        "related_keyword_legs_test.go",
+        "related_match_once_test.go",
         "related_other_projects_reach_test.go",
         "related_recall_test.go",
         "related_routes_test.go",
         "related_terms_oracle_test.go",
+        "related_terms_refresh_contract_test.go",
         "related_terms_refresh_test.go",
         "related_terms_test.go",
+        "related_terms_timing_test.go",
         "related_trees_test.go",
+        "related_write_deadline_test.go",
         "removal_indexed_check_test.go",
         "removed_block_visibility_test.go",
         "removed_in_batch_test.go",
@@ -1743,6 +1751,7 @@ go_test(
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
         "repository_applicability_test.go",
+        "request_key_replay_access_test.go",
         "request_keys_precision_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
@@ -1856,6 +1865,7 @@ go_test(
         "search_as_of_ask_answer_test.go",
         "search_as_of_ask_link_test.go",
         "search_as_of_keyword_reads_test.go",
+        "search_as_of_model_test.go",
         "search_as_of_oracle_test.go",
         "search_as_of_phrase_test.go",
         "search_as_of_posts_test.go",
@@ -1883,10 +1893,15 @@ go_test(
         "search_deleted_post_test.go",
         "search_embed_beside_read_test.go",
         "search_headline_test.go",
+        "search_hidden_rows_depth_test.go",
+        "search_hidden_rows_replay_test.go",
+        "search_hidden_rows_test.go",
         "search_index_test.go",
         "search_indexes_test.go",
         "search_items_test.go",
+        "search_items_writer_guard_test.go",
         "search_joined_plan_test.go",
+        "search_kept_counts_test.go",
         "search_keywords_only_test.go",
         "search_kind_test.go",
         "search_label_guard_test.go",
@@ -1922,8 +1937,10 @@ go_test(
         "search_text_versions_r2_test.go",
         "search_text_versions_rule_test.go",
         "search_text_versions_test.go",
+        "search_totals_test.go",
         "search_trigger_shape_test.go",
         "search_vector_limit_test.go",
+        "search_word_counts_measure_test.go",
         "send_request_keys_test.go",
         "send_resolved_delivery_test.go",
         "served_origins_proof_test.go",
@@ -2565,6 +2582,28 @@ go_test_part(
     ],
 )
 
+# The near-copy replay over the corpus that DISPATCH_NEARCOPY_CORPUS names (dispatch://INFRA-1160's),
+# in the plain build, alone, with a deadline its replay of every create of the corpus fits, which
+# the race parts' 900 s does not. Without the corpus it skips, and only a run that stages the
+# corpus gives it one, so neither a pull request (slow) nor a merge group (merge-group-excluded)
+# runs it.
+# keep
+go_test_part(
+    name = "api_near_copy_replay_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestNearCopyRefusalReplay"]),
+        "-test.v",
+    ],
+    deadline = 2400,
+    tags = [
+        "exclusive",
+        "merge-group-excluded",
+        "slow",
+    ],
+)
+
 # The source guards: the //go:build !race guards and the untagged module-wide source scans
 # (MODULE_SOURCE_GUARDS): they list and type-check packages with the declared go and module proxy
 # in the tree of the module's files (source_tree). Carrying //packages/envoy:tree here alone keeps
@@ -2583,7 +2622,9 @@ go_test_part(
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
+            "TestEveryWriterOfSearchItemsTakesTheSearchItemsLockFirst",
             "TestNoForUpdateOnOwnerTables",
+            "TestNoRouteReachesAWriteOfSearchItems",
             "TestNoServerPackageImportsTheFixtureWriters",
             "TestNoV2HandlerReadsTheRawQuery",
             "TestNothingMovesASearchItemToAnotherProject",
@@ -2603,6 +2644,8 @@ go_test_part(
             "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
             "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable",
             "TestTheRouteWriterGuardSeesAPlantedWriter",
+            "TestTheSearchItemsRouteGuardSeesTheSearchDrainPastItsStop",
+            "TestTheSearchItemsWriterGuardSeesAPlantedWriter",
             "TestTheSearchLabelGuardSeesAPlantedMove",
         ] + MODULE_SOURCE_GUARDS),
     ],

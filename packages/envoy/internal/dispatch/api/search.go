@@ -109,68 +109,6 @@ const (
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
-// searchKeywordLegs is the five-kind keyword-ranked union - issue, document, comment, ask,
-// message, each matched against q.tsq and ranked by rank of its own search column - shared
-// verbatim by searchQueryBody's "kinds" CTE and searchQueryMeaningBody's "kinds" CTE, where it is
-// unioned with the five meaning_* CTEs below it - this, searchFusedSQL and searchPageAndTailSQL
-// are the whole of the duplication between the two queries. rank is search's ts_rank_cd
-// (searchKeywordRank) or the related-item check's coordination rank
-// (relatedCoordinationRank). Every arm carries 'keyword' as its own list column, which the shared
-// fused CTE reads to weigh this leg's score against the meaning leg's; in the keyword-only query
-// it is the only value the column ever takes. Every arm carries q's three filters
-// (searchRowFilters) in the arm itself, so a filtered search reads its own matches as deep as
-// any other search reads, rather than a page of unfiltered ones with the rest struck out.
-//
-// The issue arm is two arms, not one: the issues q.tsq finds, and the issues the query names by
-// key (q.own_keys, searchOwnIssueKeys). A key is indexed with its project ('infra' <-> '-1042'),
-// so the number alone, or a space where the hyphen is, matches no issue's vector, and the issue
-// a person asked for would be absent from the answer rather than first in it - but the two are
-// different access paths, and one predicate ORing them together is never an index condition on
-// issues_search: it is a join filter over a sequential scan of issues, or at best the recheck
-// of a BitmapOr that re-tests the vector of every candidate row on the heap. Either way the arm
-// pays for the whole row, which an issue's own spec in issues.search made expensive (migration
-// 20261105145242_issues_search_spec): 8.5 kB a row against 190 bytes, 36 MB of out-of-line
-// values the planner prices at nothing (INFRA-1042). Split, the vector match is
-// `i.search @@ q.tsq` alone, the shape the comment, ask, message and document arms already take,
-// and the planner reads issues_search for it. Measured on a fixture of production's size with
-// the parameters bound as the route binds them (explain (analyze, buffers) of a generic plan):
-// the OR takes a BitmapOr of issues_search and issues_pkey whose recheck is the OR itself, 2.4
-// and 6.0 ms over 32 and 147 buffers for two queries; the two arms take one bitmap index scan
-// of issues_search whose condition is the match alone, 0.2 and 1.1 ms over 10 and 40 buffers,
-// with the key arm never executed for a query that names no issue.
-//
-// The two arms are disjoint, so the union is `union all` and no issue is listed twice: the
-// vector arm leaves out every issue the key arm answers (`not (i.key = any(q.own_keys))`), and
-// an issue matched both ways comes from the key arm alone, with the own flag and the ts_rank_cd
-// rank it had when one arm carried both. own is therefore a constant per arm - false on the
-// vector arm, true on the key arm - rather than a test. The key arm reads the keys themselves
-// (unnest) and joins issues on its primary key, so a search naming no issue walks no row of
-// issues at all and one naming an issue reads that issue by key. Both arms carry q's project
-// narrowing and q's three filters, as the one arm did.
-//
-// Neither arm reads q.own_keys as anything but an array: it is never null (searchOwnIssueKeys
-// answers '{}', relatedQOpener binds '{}'), which `not (... = any(...))` and unnest both need.
-//
-// Column shape after kind, list: issue_key, owner_artifact_id, artifact_id, id, block_id,
-// window_id, covers, issue_title, issue_status, owner_project, owner_slug, owner_name,
-// updated_at, own, r. block_id is an ask's typed block only while it is a node of the reference
-// graph (askBlockNodeSQL). window_id and covers are the embeddings window a meaning arm matched
-// and the blocks its vector covers; a keyword arm matched no window and carries null for both,
-// as it carries 'keyword' as list, so the two unions have one column shape. The ask arm's anchor
-// cast is store.CastableUUID's, which answers the document every spelling of an artifact_id
-// Postgres casts names.
-//
-// The document arm is a named piece of its own (searchDocumentKeywordLeg), so that it can be
-// ranked, read and measured apart from the four arms beside it.
-//
-// Every arm narrows its rows to the one project $2 names, or keeps every project's where $2 is
-// empty, and to the projects the caller may read now (searchProjectScope.ofReadable), and by a
-// date window of its start alone. buildSearchKeywordLegs also supports multiple projects, an end
-// to the date window, and an explicit kind set.
-func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, 0)
-}
-
 // searchProjectScope is how a statement narrows its rows to the projects a search names: to the
 // one project $2 names, or to every project where $2 is empty (searchOneProject); or to each
 // project of the list $2 names (searchSeveralProjects), two or more. The forms are separate so
@@ -234,61 +172,16 @@ const (
 	searchUntil
 )
 
-// buildSearchKeywordLegs emits only the arms admitted by kinds for the given project and date scope.
-func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
-	issue := `
-  select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         i.title as issue_title, i.status as issue_status,
-         null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ` + rank("i.search") + ` as r
-    from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-  union all
-  select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, ` + rank("i.search") + `
-    from q, unnest(q.own_keys) as named(key), issues i
-   where i.key = named.key and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
-	document := searchDocumentKeywordLegIn(rank, projects, window)
-	comment := `
-  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, p.key, a.slug, a.name,
-         coalesce(i.updated_at, c.created_at),
-         false, ` + rank("c.search") + `
-    from comments c
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
-	ask := `
-  select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
-         coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
-         null::text, null::text[],
-         i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
-         false, ` + rank("k.search") + `
-    from asks k
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)
-	message := `
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ` + rank("m.search") + `
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window)
-	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
-}
-
+// joinKeywordSearchArms unions the keyword arms kinds admits, in the order arms lists them: issue,
+// document, comment, ask, message. Every arm answers one column shape, which the meaning arms
+// answer too: kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id,
+// covers, issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r.
+// block_id is an ask's typed block only while it is a node of the reference graph
+// (askBlockNodeSQL). window_id and covers are the embeddings window a meaning arm matched and the
+// blocks its vector covers; a keyword arm matched no window and carries null for both. An ask's
+// anchor cast is store.CastableUUID's, which answers the document every spelling of an
+// artifact_id Postgres casts names.
+//
 // Only the first issue select names every column. Supply the same names for a subset that
 // starts with a different kind, so ranking, text reads, and visibility use the same shape.
 func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
@@ -354,43 +247,6 @@ func searchWrittenFilter(written string, window searchWindow) string {
 	return filter
 }
 
-// searchDocumentKeywordLeg is searchKeywordLegs' document arm, written apart from the four arms
-// beside it so that it can be ranked, read and measured on its own: it is a small part of the
-// cost of every statement that unions it, and a cost that small is legible only when the arm is
-// read apart from theirs.
-//
-// It reads document_search (migration 20261101182447), one row per document holding its latest
-// version's vector under a GIN index, rather than a lateral over artifact_versions: that table's
-// search column has no index and can have none (0010 left it out, and its 5.2 GiB makes an index
-// build a long lock), so an arm reading it tests every document's
-// latest version in turn. The rows are the same ones - 20261101182454's trigger holds
-// document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out a
-// document an earlier build's delete marked, whose document_search row stays.
-//
-// The text carries no newline of its own at either end: searchKeywordLegs joins it to its
-// neighbours with the union the arms are separated by, and a caller running the arm by itself
-// wraps it in a select of its own.
-func searchDocumentKeywordLeg(rank func(searchColumn string) string) string {
-	return searchDocumentKeywordLegIn(rank, searchOneProject, searchSince)
-}
-
-// searchDocumentKeywordLegIn is searchDocumentKeywordLeg narrowed by projects (searchProjectScope)
-// and by window.
-func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects searchProjectScope, window searchWindow) string {
-	return `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, p.key, a.slug, a.name,
-         coalesce(i.updated_at, v.created_at),
-         false, ` + rank("v.search") + `
-    from document_search v
-    join artifacts a on a.id = v.artifact_id
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + projects.ofReadable("p.key") +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
-}
-
 // searchKeywordRank is search's rank of a keyword arm's row by its search vector, searchColumn.
 // 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
 // with every further matching lexeme a text holds, and dividing it by itself plus one maps it
@@ -407,8 +263,9 @@ func searchKeywordRank(searchColumn string) string {
 // past text.MaxBlockIDBytes is stored but never a node, and a later edit can remove the block.
 // searchHref links an ask's block only when this is set, since a reader of the `#b-` link reads
 // the block's node, and links the ask itself (`?ask=`) when it is not. Search's two ask arms -
-// the keyword one above and meaning_ask_candidates - and the related-item check's cross-project
-// leg (relatedOtherProjectsSQL) all select it.
+// the keyword one (searchBM25Legs) and meaning_ask_candidates - and the related-item check's
+// keyword ask arm (relatedKeywordLegs) and cross-project leg (relatedOtherProjectsSQL) all
+// select it.
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
 // searchFusedSQL is the one score every match of a search at a cut is ranked by, which
@@ -624,7 +481,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 }
 
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
-// whatever kind they are: kinds unions the five kinds' matches (searchKeywordLegs) with no
+// whatever kind they are: kinds unions the five kinds' matches (its caller's keyword legs) with no
 // per-kind limit or order of its own; one window over it, partitioned by kind, orders each
 // kind's matches by own, then ts_rank_cd, then recency, then id, and numbers them (pos), and the
 // same partition's count(*), taken before any cut, is that kind's every match (matches).
@@ -1105,7 +962,7 @@ var (
 )
 
 // searchQueryBody is the weighted keyword statement after its q, over keywordLegs
-// (searchKeywordLegs), fused (the
+// (relatedKeywordLegs), fused (the
 // "fused" CTE scoring what the legs matched, searchFusedSQL or relatedFusedSQL) and without or
 // with an exclusion (searchKindsCTE): every CTE it reads q from and the page. seen is the
 // parameter the acting credential is bound at, which every caller numbers after its own.
@@ -1548,7 +1405,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // present it is read by the named-key issue arm and by the count statement (countBM25), and named
 // by q (searchQOpenerIn), which types it even where no named-key issue arm runs.
 //
-// kinds unions searchKeywordLegs - the same five-arm keyword text searchQueryBody's own kinds CTE
+// kinds unions the keyword legs - the same five-arm keyword text searchQueryBody's own kinds CTE
 // uses verbatim, each arm already carrying 'keyword' as list - with the five meaning_* CTEs
 // above. Every leg now carries which list it belongs to (list), and ranked's window partitions by
 // (kind, list): each list keeps its own top $7, so a row that matches both lists for the same
@@ -1643,7 +1500,7 @@ func (scope meaningProjectScope) joined() bool {
 }
 
 // searchQueryMeaningBody is the weighted meaning statement after its q, over keywordLegs
-// (searchKeywordLegs),
+// (relatedKeywordLegs),
 // fused (searchFusedSQL or relatedFusedSQL, as searchQueryBody takes it), without or with an
 // exclusion (searchKindsCTE), and scoped to one project - on the row's own column or on the
 // owner each arm joins - or to every one, each arm keeping a date window of its start alone. seen
@@ -1792,9 +1649,10 @@ const searchMeaningSimilarity = `1 - distance`
 
 // searchMeaningIssueProjection, searchMeaningDocumentProjection, searchMeaningAskProjection and
 // searchMeaningMessageProjection are the meaning arms over their candidate CTEs, each kind's
-// candidates at or above the floor ($10) in the row shape of searchKeywordLegs, a window arm's
-// item at its nearest window. searchQueryMeaningBody and searchAsOfMeaningBody share the issue, ask
-// and message projections, each over candidates of its own; a search at a cut has no document arm.
+// candidates at or above the floor ($10) in the keyword arms' row shape (joinKeywordSearchArms),
+// a window arm's item at its nearest window. searchQueryMeaningBody and searchAsOfMeaningBody
+// share the issue, ask and message projections, each over candidates of its own; a search at a
+// cut has no document arm.
 var (
 	searchMeaningIssueProjection = `meaning_issue as (
   select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,

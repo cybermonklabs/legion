@@ -48,15 +48,6 @@ type Subjects struct {
 	RareWord   string
 	MediumWord string
 	CommonWord string
-	// ProbeLexemes are the project's probeLexemeCount rarest words at or above rareWordFloor,
-	// the subject the related-terms probe is measured on. That is the class production probes:
-	// the picker hands the probe the words of an item's own text that its statistics do not
-	// hold, after dropping the noise and the words in more than a tenth of the project
-	// (pickRelatedTerms), so a probed word is one a few hundred items hold, never one of the
-	// project's commonest. On the commonest the measurement says nothing: every arm matches
-	// its first row at once, the probe reads tens of milliseconds whatever its plan is, and a
-	// document arm that reads the whole table once per lexeme is invisible.
-	ProbeLexemes []string
 	// AnswersSince is the start of the seed's answers window by its one rule
 	// (answerswindow.StartQuery): the since that every measurement of the agents' answers read
 	// binds. It is read from the database, never now() less 72 hours, since the seed dates every
@@ -82,15 +73,12 @@ func (s AnswerSession) String() string {
 	return s.Name + ": " + s.Subject.String()
 }
 
-// rareWordFloor and mediumWordFloor are the item counts the two scarcer words, and rareWordFloor
-// the probe's subject too, are taken above. A word in one or two items measures an arm that
-// returns almost nothing, and a search's cost is in the rows it ranks; the floors keep each word
-// in the class the measurement is about.
-// probeLexemeCount is how many of the rarest words the probe's own subject holds.
+// rareWordFloor and mediumWordFloor are the item counts the two scarcer words are taken above. A
+// word in one or two items measures an arm that returns almost nothing, and a search's cost is in
+// the rows it ranks; the floors keep each word in the class the measurement is about.
 const (
-	rareWordFloor    = 100
-	mediumWordFloor  = 1000
-	probeLexemeCount = 20
+	rareWordFloor   = 100
+	mediumWordFloor = 1000
 )
 
 // String is the one line a run records its subjects as. The query vector is given by its length
@@ -101,10 +89,10 @@ func (s Subjects) String() string {
 		sessions = append(sessions, session.String())
 	}
 	return fmt.Sprintf(
-		"project=%s issue=%s anchored_document=%s sessions=%s model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s probe_lexemes=%d answers_since=%s answer_sessions=[%s]",
+		"project=%s issue=%s anchored_document=%s sessions=%s model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s answers_since=%s answer_sessions=[%s]",
 		s.Project, s.Issue, s.AnchoredDocument, strings.Join(s.Sessions, ","),
 		s.EmbeddingModel, len(s.QueryVector), s.Issue, s.RareWord, s.MediumWord, s.CommonWord,
-		len(s.ProbeLexemes), s.AnswersSince.Format(time.RFC3339Nano), strings.Join(sessions, "; "))
+		s.AnswersSince.Format(time.RFC3339Nano), strings.Join(sessions, "; "))
 }
 
 // bindSubjects reads every subject. A subject the database does not hold fails the run with what
@@ -163,21 +151,6 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 	subjects.CommonWord = word(t, conn, subjects.Project, "the commonest", `
 		select s.lexeme from search_term_stats s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc desc, s.lexeme limit 1`, 0)
-	probeRows, err := conn.Query(ctx, `
-		select s.lexeme from search_term_stats s
-		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit $3`,
-		subjects.Project, rareWordFloor, probeLexemeCount)
-	if err != nil {
-		t.Fatalf("read %s's rarest words: %v", subjects.Project, err)
-	}
-	subjects.ProbeLexemes, err = pgx.CollectRows(probeRows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read %s's rarest words: %v", subjects.Project, err)
-	}
-	if len(subjects.ProbeLexemes) < probeLexemeCount {
-		t.Fatalf("%s holds %d words in at least %d of its items, and the probe's subject is %d: the term statistics of this database are not the seed's",
-			subjects.Project, len(subjects.ProbeLexemes), rareWordFloor, probeLexemeCount)
-	}
 	subjects.AnswersSince, subjects.AnswerSessions = answerSubjects(t, conn)
 	return subjects
 }

@@ -9,7 +9,7 @@ import (
 )
 
 // 20261108015800 takes the pending list off issues_search, the index the keyword search's issue
-// arm reads (api/search.go, searchKeywordLegs).
+// arm over issues.search reads (api's test oracle searchColumnKeywordLegs).
 const issuesSearchFastupdate = 20261108015800
 
 // issuesSearchPending is how many pages of pending entries issues_search is carrying, read by

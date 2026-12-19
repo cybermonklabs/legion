@@ -423,6 +423,51 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+// An issue create's line names the two searches it makes of its project, each with how long the
+// create waited on it (NoteCreateSteps), the last noting winning, and how long the related-item
+// check's embedding call ran; a step that did not run names its mark and no time, a check with no
+// embedding call names no embedding time, and a request that notes no step names neither.
+func TestAnIssueCreatesLineNamesEachSearchStepAndTheMarkOfOneThatDidNotRun(t *testing.T) {
+	t.Parallel()
+	logOf := func(handler http.HandlerFunc) string {
+		t.Helper()
+		logged := &lockedBuffer{}
+		HandlerFuncOn("/api/v1/issues", handler, nil, slog.New(slog.NewTextHandler(logged, nil))).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil))
+		return line(t, logged)
+	}
+	gate, check, embedding := 37, 120, 412
+	ran := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRefused})
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
+			CreateStep{Step: CreateStepRan, MS: &check, EmbedMS: &embedding})
+		NoteCreateSteps(Detached(r.Context()), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, ran, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_embed_ms=412`)
+
+	unembedded := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check})
+	})
+	carries(t, unembedded, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120`)
+	if strings.Contains(unembedded, "related_embed_ms") {
+		t.Errorf("access-log line %q carries related_embed_ms for a check whose embedding never ran", unembedded)
+	}
+
+	skipped := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, skipped, ` near_copy_step=external related_check_step=refused`)
+	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_embed_ms"} {
+		if strings.Contains(skipped, forbidden) {
+			t.Errorf("access-log line %q carries %q for a step that did not run", skipped, forbidden)
+		}
+	}
+
+	if none := logOf(func(http.ResponseWriter, *http.Request) {}); strings.Contains(none, "near_copy") || strings.Contains(none, "related_check") {
+		t.Errorf("access-log line %q carries a create's step that no handler noted", none)
+	}
+}
+
 // A read's line names the form its route noted (NoteReadShape) as read_shape, the first field
 // after the run of status, elapsed_ms, bytes, the four timings and github_calls, so a production
 // look still reads that run whole, and before every other field a line may carry. The last noting

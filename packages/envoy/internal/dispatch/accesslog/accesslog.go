@@ -32,7 +32,10 @@
 // id a bearer names, the address a proxy forwarded, the user agent and the page's build - is each
 // clipped to fieldBytes (Clip). A search's record names the caller the line names (Caller), and
 // keeps the same cut of the text it shares with it where a database column can store that text;
-// where it cannot, the record replaces first and then cuts (searchorigin).
+// where it cannot, the record replaces first and then cuts (searchorigin). An issue create's line
+// says how long the create waited on the two searches it makes of its project, the near-copy gate
+// before its write and the related-item check after its commit, marks a step that did not run, and
+// says how long the check's embedding call ran where one did (NoteCreateSteps).
 package accesslog
 
 import (
@@ -136,6 +139,8 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
+	// The create's steps (NoteCreateSteps): the near-copy gate's and the related-item check's.
+	nearCopy, relatedCheck notedStep
 
 	// These identify successful conversation writes, never request body fields.
 	uploadArtifactID      string
@@ -602,6 +607,86 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// The words an issue create's line names its steps by (NoteCreateSteps). The near-copy gate is
+// CreateStepRan for a read that answered, CreateStepBound for one its bound ended (or whose
+// request went away under it), CreateStepFailed for one that failed, and CreateStepExternal for an
+// import of a GitHub issue, which no gate reads. The related-item check is CreateStepRan once it
+// ran after the create's commit, and CreateStepRefused for a create answered before its commit:
+// the gate's 409, or any later refusal, so no check ran.
+const (
+	CreateStepRan      = "ran"
+	CreateStepBound    = "bound"
+	CreateStepFailed   = "failed"
+	CreateStepExternal = "external"
+	CreateStepRefused  = "refused"
+)
+
+// CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
+// the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
+// step that did not run (CreateStepExternal, CreateStepRefused). EmbedMS is the related-item
+// check's alone: how long its embedding call to the model provider ran, which starts with the
+// create's request and runs beside both steps, nil where no call ran.
+type CreateStep struct {
+	Step    string
+	MS      *int
+	EmbedMS *int
+}
+
+// notedStep is a CreateStep as the recorder keeps it, copied so the line reads no caller's memory.
+type notedStep struct {
+	step     string
+	ms       int
+	timed    bool
+	embedMS  int
+	embedded bool
+}
+
+func noted(step CreateStep) notedStep {
+	kept := notedStep{step: step.Step}
+	if step.MS != nil {
+		kept.ms, kept.timed = *step.MS, true
+	}
+	if step.EmbedMS != nil {
+		kept.embedMS, kept.embedded = *step.EmbedMS, true
+	}
+	return kept
+}
+
+// attrs appends the step to a line's attributes under name: name_step, name_ms where the step
+// ran, and embedName where an embedding call ran. A step nothing noted appends nothing.
+func (s notedStep) attrs(attrs []any, name, embedName string) []any {
+	if s.step == "" {
+		return attrs
+	}
+	attrs = append(attrs, name+"_step", s.step)
+	if s.timed {
+		attrs = append(attrs, name+"_ms", s.ms)
+	}
+	if s.embedded {
+		attrs = append(attrs, embedName, s.embedMS)
+	}
+	return attrs
+}
+
+// NoteCreateSteps records on an issue create's line (POST /api/v1/issues, POST /api/v2/issues)
+// the two searches the create makes of its project: nearCopy, the near-copy gate before its
+// write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
+// commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
+// run, with the check's embedding call as related_embed_ms where one ran. The create calls it once
+// its gate has answered, naming the check CreateStepRefused, so any answer it makes before its
+// commit names both, and again once the check has run, before it writes its answer; a later call
+// replaces the earlier, as NoteSearch's does. A create answered before its gate's turn (a body it
+// refuses, an import Dispatch already holds) names neither.
+func NoteCreateSteps(ctx context.Context, nearCopy, relatedCheck CreateStep) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.nearCopy, rec.relatedCheck = noted(nearCopy), noted(relatedCheck)
+	rec.mu.Unlock()
+}
+
 // NoteReadShape records on its request's line the form a route that reads in more than one form
 // read the request in, which the line names as read_shape: the line holds the path and never the
 // query, so a reader of the log tells the forms of one path apart by it. The route calls it once it
@@ -923,6 +1008,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -994,6 +1080,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
 	}
+	attrs = nearCopy.attrs(attrs, "near_copy", "")
+	attrs = relatedCheck.attrs(attrs, "related_check", "related_embed_ms")
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
 	}

@@ -2484,6 +2484,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
+  When that fill's loop returns, its goroutine runs the search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`, Background loops below) on the fill's reservation of the lease pool, so the two never hold a connection at once: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
   The lease pool holds a connection for each caller listed in the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`).
   The `reserveLeases` comment (`cmd/dispatch/startup_leases.go`) describes how those callers reserve their connections by name at boot.
   Startup refuses to serve unless `store.LeaseCallers.Complete` finds that the reservations match the lease pool's size.
@@ -3461,6 +3462,13 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
+
+**The search word counts' walk** (`api.RunSearchWordCountsFill`) fills the per-project word counts the term picker reads (`search_word_counts`, `search_word_projects`, migration `20261219040000`), which triggers on `search_items` keep for every project off their not-filled list.
+It runs on the search items fill's goroutine once that fill's loop has returned, and every minute, jittered, it reads whether the search items fill is done and whether a project is on the list; only then does it take the lease `search-word-counts-fill`, with no period, and walk `search_items` to its end (`store.FillSearchWordCounts`), so a project the migration listed, and one a recount by hand lists while the server runs (`store.RecountSearchWordCounts`), is filled without a restart.
+Each batch is one transaction under the search items lock, sized by time as the search items fill's are but against a hold of 150 ms (`store.SearchWordCountsFillBatchTarget`), so that its holds stay within 250 ms at p95, up to 1,000 rows (`store.SearchWordCountsFillBatch`); it starts after the smallest listed cursor, counts each listed project's rows past its own cursor, moves the cursors behind its end to it, and once no row lies past the smallest cursor takes every project off the list.
+It logs `dispatch: the search word counts walk began` with the projects listed, then at WARN `dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong` for each listed project that a statement listed again for a count a write made without the triggers left wrong, with how many times (`relists`) and the count it found wrong the last time (`relisted_word`, `""` for the item count), `dispatch: the search word counts walk is counting` every 30 s while it runs, and `dispatch: the search word counts walk finished` with its rows, batches and duration and, as `relisted`, each such project it took off the list, with the same two.
+On its first look that finds no project listed, at its start and again after each look that found one listed, the loop logs `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` with `relists`, how many times in all a statement has listed a project again (`store.SearchWordCountsRelists`): a line with `relists=0` says that every project's counts are filled and that no statement has ever found one wrong.
+A failed walk is logged at ERROR and the next look resumes from the cursors its committed batches left; where the search items fill's record is gone, the loop stops with that fill's.
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.
@@ -5224,6 +5232,9 @@ The migration drops the fill's record first, so it waits for an older build's fi
 A process of the older build that still runs its fill during a roll stops that fill for good on its next read of the dropped record, and logs it; nothing else of that process changes.
 The `text_config` reloption and the index builder are unchanged: the builder sets the reloption to the configuration used to build the index, and changing the reloption alone does not change the metapage.
 Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
+
+Migration `20261218183802_search_items_queue_kind_item_id` builds `search_items_queue_kind_item_id` on `search_items_queue (kind, item_id)`, for the near-copy gate, which asks of each issue and primary document it reads whether a queue row names the item (`duplicateQueuedSQL`, `api/duplicates.go`), `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
+The queue is small while the worker keeps up, so the build is short; it is built `concurrently` because every write of a searchable item inserts into the queue inside the person's transaction.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;
@@ -7147,6 +7158,8 @@ The name is an issue's key and title, joined by `store.SearchNameOfIssue`, or a 
 It holds no issue status, no `updated_at` and nothing of who may see an item, so a change of either writes nothing to it.
 No person's write writes it: the triggers of migration `20261201082432` write at most one row of `search_items_queue` inside the write (none for a message on no issue, which no arm searches), and the worker writes the item's row from the live tables within a second or two (Background loops, above).
 The fill writes the rows of the items stored before those triggers, once, and records itself done in `search_items_fill`; a database with no searchable item at `20261201082431` reads done from the migration.
+Every writer of the table, the worker's batch, a search's own drain and the fill, takes one advisory lock first, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)` (`store.lockSearchItemsQuery`), and none runs in a person's or an agent's write (`api/search_items_writer_guard_test.go`).
+Three statement triggers on the table (migration `20261219040000`) keep, in the transaction of each statement that writes it, each project's count of its rows that hold a word and each word's count of them (`search_word_counts`, `search_word_projects`), which the term picker reads; the counts' walk fills the projects on their not-filled list, every project at that migration and each a recount lists (Background loops, above, and the [store documentation](../../internal/dispatch/store/README.md)).
 A search of the present reads the table for its BM25 keyword half, for its count and for the conditions a question's operators write, through its search indexes (below); a search at a past time reads the keyword table instead (above).
 
 **The search indexes are built after the boot's migrations.**
@@ -7430,8 +7443,10 @@ A numeric character reference that names a private-use character can make the sn
 Native issue creation rejects a near copy of an open issue of the same project with `409 POSSIBLE_DUPLICATE` and up to five candidates;
 `force` bypasses that refusal, and external references skip the check.
 An issue title is at most 1,000 characters (`contracts.IssueTitleMax`, UTF-16 units after trimming), on creation and on a retitle, and a longer one is `400 CAP_EXCEEDED` before the near-copy check runs.
-The check scores the project's issues whose status is not `done`, less the new issue's ancestors (its parent and every issue above it), on the share of the new text's rarest words that a candidate's title vector and its primary document's latest vector hold together:
-the terms are the related-item check's own (`pickRelatedTerms`, `api/related_terms.go`), and the statement drives from them into `issues.search` and `document_search`, so each term is one probe of a GIN index and no candidate's spec vector is read more than once per term.
+The check scores the project's issues whose status is not `done`, less the new issue's ancestors (its parent and every issue above it), and less every issue the creator may not read (its project by the creator's projects, and an issue or a primary document reserved for another author), on the share of the new text's rarest words that a candidate's vector and its primary document's latest vector hold together:
+the terms are the related-item check's own (`pickRelatedTerms`, `api/related_terms.go`), counted for the creator, and the statement drives from them into `search_items` for each issue and primary document the search items worker has taken, and computes from the item's own text the vector of one a row of `search_items_queue` still names or of every item while the table's fill is not done (`issue_search_vector`, and `search_vector` of `search_document_text` over a document's newest version), so the check reads every issue committed before it also while the worker lags or is stopped and reads no structure a keyword trigger keeps;
+in each arm over `search_items` each term is one probe of a GIN index, and no candidate's spec vector is read more than once per term.
+The statement is planned for its values on every run (`set local plan_cache_mode = force_custom_plan` in its transaction): the generic plan a prepared statement takes from its sixth run tests the terms as a join filter over a scan of `search_items`, and on the production-sized seed it took 827 ms where the plan for its values took 27 ms.
 Every lexeme an issue key contributes is dropped from those terms, so a spec that cites the nearest issue it ruled out is not refused for citing it.
 Because no key is scored, titles filed from one template, one for each issue they concern, would score as copies of each other;
 so the scoring statement leaves a candidate out when both titles name issue keys (`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*` as a word, the rule's shape `text.IssueKeyShape`, which also reads a word such as `SHA-256`) and the new title names neither the candidate's own key nor any key the candidate's title names (`duplicateNamesAnotherIssue`, a condition inside the statement, before its limit of five candidates).
@@ -7439,7 +7454,7 @@ A key in a spec does not count.
 A text whose picked terms number fewer than `duplicateMinTerms` (3), or that holds no more than three lexemes of its own, is not scored at all:
 a share of one or two terms is 1.0 against any issue that holds them.
 Such a text is judged by equality instead (`duplicateEqualLexemesQuery`):
-the gate refuses an open issue of the project, outside the new issue's ancestors, whose title lexemes and whose primary document's lexemes are exactly the new title's and the new spec's as Dispatch would store it, and it names nothing else.
+the gate refuses an open issue of the project, outside the new issue's ancestors, that the creator may read, whose title lexemes (`title_lexemes` of each title) and whose primary document's lexemes are exactly the new title's and the new spec's as Dispatch would store it, and it names nothing else.
 A candidate at or above `duplicateRefuseScore` refuses the create once the refusal's row in `near_copy_checks` is known to be written;
 when that row cannot be written, the create goes in unchecked and its `201` names the candidate in `advice.suggestions.near_copy_check` (below);
 the closest one at or above `duplicateNudgeScore` and below the refusal is named to the filer as `advice.suggestions.likely_duplicate`, which refuses nothing.
@@ -7453,6 +7468,10 @@ one bound, because with two, a read that ends between the two deadlines would re
 A create whose check does not answer is written either way, forced or not, and the `201` says so in `advice.suggestions.near_copy_check`:
 the create went in without the near-copy check an unforced create otherwise meets.
 A forced one also records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
+The create's request line names how long it waited on each of its two searches, `near_copy_step` and `near_copy_ms` for the gate and `related_check_step` and `related_check_ms` for the related-item check, the check's time running from the create's commit to its answer, its `related_checks` row's write included:
+a step is `ran`, the gate `bound` or `failed` where its read did not answer, `near_copy_step=external` for an import, which no gate reads, and `related_check_step=refused` for a create answered before its commit, the gate's `409` among them;
+a step that did not run names no time.
+`related_embed_ms` is how long the check's embedding call to the model provider ran (`embedQuery`), up to its answer or to the moment the check stopped it; it starts with the create's request and runs beside both steps, and a create whose check made no call (no embedder, or a create answered before the check) names none.
 
 Each answer the gate gives a create is one row of `near_copy_checks` (`api/near_copy_checks.go`), read through `GET /api/v1/near-copy-checks` and `GET /api/v1/near-copy-checks/{id}`:
 `refused`, `forced`, `nudged`, `passed` or `not_made`, with the reason a check was not made (`bound`, `failed` or `unrecorded`), the candidates it read with their scores, and, for a refused create alone, the spec it refused.
@@ -7469,20 +7488,29 @@ an edit's blocks are checked together under that one bound, the first five of th
 It searches the write's own project in two stages started together:
 
 - Stage 1 picks the text's rarest words and runs the check's own keyword statement over them.
-  Each lexeme is scored by its count in the text times its idf, BM25's `ln(1 + (N − df + 0.5)/(df + 0.5))`, where df is how many of the project's searchable items hold it and N how many items the project has.
+  Each lexeme is scored by its count in the text times its idf, BM25's `ln(1 + (N − df + 0.5)/(df + 0.5))`, where df is how many rows of `search_items` of the project the check may offer hold it, read as nobody under the caller's projects, with no deleted item and no row reserved for an author, and N how many such rows hold a word at all, both read from the word counts the database keeps on `search_items`, with each item a row of `search_items_queue` names read as the search items worker would write it now; a project the counts' walk has not filled yet is counted live over `search_items` as it stands.
   At most 25 are kept, highest score first;
   a lexeme no other item holds, one held by more than a tenth of the project's items and more than 10, a number and a hash are dropped, and a word whose df would take the chosen words' summed df past 3,000 is skipped for the next by score, which bounds how many rows the OR of them matches and so its time.
-  The query's keyword arms read each item's own search vector (`issues.search`, `document_search` and the others), not `search_items`, and rank by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words (`relatedCoordinationRank`), so an item holding three of the text's rare words outranks one repeating one of them.
+  Stage 1 then matches the chosen words against `search_items` once (`relatedKeywordMatchesQuery`), under the access, owner and visibility tests a search of the present applies to it, and ranks each match by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words (`relatedCoordinationRank`), so an item holding three of the text's rare words outranks one repeating one of them; the rank reads each matched row's vector once.
+  Its keyword statement's arms read those matched rows, bound, and no row of `search_items`.
   The check keeps each kind's best `contracts.SearchKindDepth` (100) of each list, as search does, and fuses its lists by reciprocal rank (`relatedFusedSQL`).
 
-- Stage 2, when an embedder is configured, embeds the text and runs the check's meaning statement, which fuses the same keyword arms with the nearest vectors.
-  If it answers within 3 s of the check's start, its result is the check's (searched by meaning and keywords);
+- Stage 2, when an embedder is configured, embeds the text and runs the check's meaning statement, which fuses the keyword arms over stage 1's matched rows with the nearest vectors; it starts once both the embedding and stage 1's match are in hand.
+  Where stage 1's match fails, stage 2 still answers, over no keyword rows and so by meaning alone, and the check records it with search `meaning_and_keywords` and reason `search_failed`.
+  An issue create and an ask create start that embedding as soon as their request is read, of the request's own title and spec or question, so the call to the model provider overlaps the near-copy gate and the write; a create refused after that point still costs the call.
+  A new ask block's check embeds the block's question as it starts, since only the documents the edit was applied to hold the block.
+  For a write's check the stage's result is the check's (searched by meaning and keywords) where it answers before the write's two search steps have together taken 200 ms (`relatedWriteSearchBudget`: the gate's time plus the check's time from the commit, for an issue create; the check's time from the commit alone, for an ask create and an edit's ask block), or after that but before stage 1 answers;
+  otherwise stage 1's is (searched by keywords only, reason `meaning_timeout`, "meaning search did not answer within the write's 200ms search budget"), and stage 2 and the embedding stop.
+  That leaves 50 ms of the two steps' 250 ms for the check's work after it chooses its answer.
+  For the no-write related routes the stage's result is the check's where it answers within 3 s of the check's start (`relatedMeaningAllowance`);
   otherwise stage 1's is (searched by keywords only, with the reason).
   If stage 1 has not answered when the 5 s end, the check was not made, for time (reason `timeout`);
   if the request that ran it ends first (its client leaving, for a write sent without an `Idempotency-Key`;
   for a keyed write, which no client's leaving ends, the keyed run's own 10-minute bound), it was not made, cancelled (reason `cancelled`), which says nothing of the search's time.
 
-df and N come from `search_term_stats` and `search_term_totals` (`0139`), which the term-statistics refresh (`api.RunSearchTermStatsRefresh`, lease `search-term-stats`) keeps up to date for every project at boot and every 10 minutes; the check only reads them.
+`search_term_stats` and `search_term_totals` (`0139`) are the release before's df and N, which the term-statistics refresh (`api.RunSearchTermStatsRefresh`, lease `search-term-stats`) keeps up to date for every project at boot and every 10 minutes; this build's check and gate read neither.
+The refresh outlives the contract step's drops of what it reads: where `issues.search`, `document_search`, `comments.search`, `asks.search`, `messages.search`, `search_term_queue`, `search_term_stats` or `search_term_totals` is gone, a pass reads and writes nothing, and the process logs that once, naming what is gone.
+A document's removal leaves the document's rows of `search_term_queue` to the refresh, whose sweep drops each row whose document is gone.
 Each pass applies what changed: the triggers of `20261101182522` queue every item whose search text a write changed, with the vector it held before, and a pass subtracts that vector, adds what the item holds now, and moves the item count by the items that appeared less those that were there
 — the counts a rebuild from every item would write, for a fraction of its work.
 A pass counts a project from its items again where no pass of this build has counted it:
@@ -7490,7 +7518,6 @@ a project created since the last pass, a project whose row another writer touche
 A pass drains a project's whole queue, every row its own snapshot sees, before it moves `refreshed_at`;
 a change committed after that snapshot waits for the next pass, so no change is applied twice and none is lost.
 Each project a pass changes is logged on a line of its own, with `mode=step` or `mode=full` and how many items it applied.
-A word written since the last pass is counted live, at most 50 per check, and a project with no statistics yet starts a refresh of its own in the background and has every word counted live meanwhile.
 
 The result, under `advice.suggestions` (for an ask block, in `advice.decision_block_checks`, one `{block_id, question, suggestions}` per block in document order), always says what the check did.
 `outcome` is `found`, `none` or `not_made`;
@@ -7522,6 +7549,7 @@ A write's check whose caller's access cannot be read is not made: it says the se
 
 Every check of a write is recorded in `related_checks` (`0139`):
 its outcome, how it searched, the reason, the words, and its keyword, meaning and total milliseconds.
+A check that answered by meaning alone because its keyword match failed has the reason `search_failed` beside its outcome and its search, so the report counts it among the completed checks and under `search_failed` both.
 `meaning_ms` is the whole meaning stage, so for a question's check it holds the wait for the other projects' answers too, up to 300 ms after the asking project's own query answered.
 The row is written once the write that ran the check has committed, in a transaction of its own.
 `GET /api/v1/related-checks` counts them by source, outcome, search mode and reason, with the keyword and total times' p50, p95, maximum and how many took more than 300 ms, within `[from, to)` and, when given, one project and one source kind.

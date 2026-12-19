@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/url"
 	"testing"
 
@@ -64,7 +63,6 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	// The caller's identity is resolved on the untraced pool, so what the recorder holds is the
 	// search's own statements and not the sign-in lookup every request makes.
 	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
-	ctx := context.Background()
 
 	issue := createInteractionIssue(t, handler, "SRCH", "Harbour pilot roster", "")
 	answer := searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
@@ -75,7 +73,6 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 		"tide":       searchComment(t, handler, issue.Key, "alice", "Spring tide floods the slipway."),
 		"dawn":       searchComment(t, handler, issue.Key, "alice", "Fog cleared well before dawn."),
 	}
-	RefreshEverySearchTermStats(ctx, database.Pool)
 	keyword := searchKinds(0).statements().keyword
 
 	const held = "lighthouse keeper logs the tide at dawn"

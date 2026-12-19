@@ -161,10 +161,7 @@ func issueNumber(t *testing.T, key string) int {
 // DISPATCH_RECALL_LOAD_OPEN=1 loads every issue open instead, as this harness did before the
 // close times were copied: that is how a run of it at main loads the same corpus, so the two
 // runs compared on the "every pair" line differ in the ranking alone.
-// recallStagePair sets a pair's two issues as they stood at its query's filing. Then it
-// refreshes the project's term statistics, as the leased pass would have, and answers how long
-// that took.
-func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store, time.Duration) {
+func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -208,15 +205,8 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store,
 			}
 		}
 	}
-
-	started := time.Now()
-	refresh, err := refreshSearchTermStats(ctx, database.Pool, corpus.project)
-	if err != nil {
-		t.Fatalf("refresh the term statistics: %v", err)
-	}
-	refreshed := time.Since(started)
-	t.Logf("loaded %d issues (%d searchable items); refresh took %v", len(keys), refresh.Items, refreshed)
-	return srv, database, refreshed
+	t.Logf("loaded %d issues", len(keys))
+	return srv, database
 }
 
 // recallStagePair sets the database as it stood when a pair's query was filed, as far as the
@@ -224,8 +214,7 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store,
 // title and spec as of that filing, so an issue that is the target of several queries filed at
 // different times holds, for each, its text at that query's filing. The query is taken out of
 // the search, its issue's and its spec's vectors emptied: it is not a competitor of its own text.
-// Every other issue stays as it is now. The term statistics are refreshed after, as each pair's
-// picker would have read them over that state.
+// Every other issue stays as it is now.
 func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, pair recallRecord) (restore func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -256,9 +245,6 @@ func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, p
 	exec("empty the query's spec vectors", `
 		update artifact_versions v set search = ''::tsvector
 		  from artifacts a where a.id = v.artifact_id and a.issue_key = $1 and a.is_primary`, pair.Query)
-	if _, err := refreshSearchTermStats(ctx, database.Pool, corpus.project); err != nil {
-		t.Fatalf("refresh the term statistics for %s: %v", pair.Query, err)
-	}
 	return func() {
 		t.Helper()
 		exec("restore the target's title", setTitle, pair.Target, title)
@@ -326,15 +312,21 @@ func recallOldKeywordSearch(ctx context.Context, srv *server, project, text stri
 	return response.Results, err
 }
 
-// recallOldSearch finds an issue the route wrote just before it, first: the write only queues the
-// issue's row of search_items, and the old search reads it through the preparation it makes, as
-// the search route does. Control: the same keyword search with no preparation
-// (recallOldKeywordSearch) does not find the issue, so the row the old search reads is the drain's.
+// recallOldSearch finds an issue the route wrote just before it, first: where the search items
+// worker has not taken the write, its issue's row of search_items is only queued, and the old
+// search reads it through the preparation it makes, as the search route does. The create's own
+// near-copy gate and related-item check drain the queue on a server that runs no worker, so the
+// test puts the issue back as such a server's worker would find it: its row gone and the issue
+// queued. Control: the same keyword search with no preparation (recallOldKeywordSearch) does not
+// find the issue, so the row the old search reads is the drain's.
 func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	const text = "Orrery calibration"
 	issue := createInteractionIssue(t, handler, "RRECALL", text, "")
+	seedExec(t, database, "the issue's row of search_items, untaken", `
+		with gone as (delete from search_items where kind = 'issue' and id = $1 returning id)
+		insert into search_items_queue (kind, item_id) values ('issue', $1)`, issue.Key)
 	srv := directServer(deps)
 	ctx := t.Context()
 	undrained, err := recallOldKeywordSearch(ctx, srv, "RRECALL", text)
@@ -353,19 +345,25 @@ func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 	}
 }
 
-// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words.
+// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words,
+// read after the drain of search_items_queue the check makes first on a server that runs no
+// search items worker, so the pick and the keyword statement after it (recallNewSearch) read
+// every write committed before them.
 func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
-	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, probeUnknownTerms)
+	if err := srv.drainSearchItemsBeforeSearch(ctx); err != nil {
+		return relatedTerms{}, err
+	}
+	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, model.Actor{}, everyProjectViewer, dropUnheldTerms)
 }
 
-// recallNewSearch runs the check's keyword statement (relatedKeywordQuery) over the picked
-// terms, leaving nothing out, since the rank of every item is what is measured; nothing when no
-// term was picked.
+// recallNewSearch runs the check's stage 1 reads over the picked terms (relatedKeywordSearch): the
+// match of the terms and the keyword statement over its rows, leaving nothing out, since the rank
+// of every item is what is measured; nothing when no term was picked.
 func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil)
+	response, err := srv.relatedKeywordSearch(ctx, project, everyProjectViewer, picked, nil, func(relatedMatches, error) {})
 	return response.Results, err
 }
 
@@ -433,7 +431,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	if len(corpus.pairs) == 0 {
 		t.Fatal("the recall corpus holds no pair")
 	}
-	srv, database, _ := loadRecallCorpus(t, corpus)
+	srv, database := loadRecallCorpus(t, corpus)
 	ctx := context.Background()
 
 	rankings := []string{"old 40-word OR query", "the check's keyword query"}
@@ -530,8 +528,9 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 // TestRelatedCheckLatencyOnRecallCorpus times the check's stage 1 (term pick and keyword query)
 // on the recall corpus, loaded as TestRelatedRecallOnDuplicates loads it, for one issue's own
 // text (DISPATCH_RECALL_LATENCY_ISSUE names it) and for a 10,000-word spec built from the
-// corpus's words: p50, p95 and max over 20 runs each, after one untimed run. It also times five
-// more refreshes of the project's term statistics.
+// corpus's words: p50, p95 and max over 20 runs each, after one untimed run. It also times six
+// refreshes of the project's term statistics, which the leased pass keeps for the release before,
+// the first of them counting every item of the project.
 func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("DISPATCH_RECALL_CORPUS")
@@ -547,11 +546,11 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 	if !ok {
 		t.Fatalf("the recall corpus holds no issue %s", timed)
 	}
-	srv, database, refreshed := loadRecallCorpus(t, corpus)
+	srv, database := loadRecallCorpus(t, corpus)
 	ctx := context.Background()
 
-	refreshes := []time.Duration{refreshed}
-	for range 5 {
+	var refreshes []time.Duration
+	for range 6 {
 		started := time.Now()
 		if _, err := refreshSearchTermStats(ctx, database.Pool, corpus.project); err != nil {
 			t.Fatalf("refresh the term statistics: %v", err)
