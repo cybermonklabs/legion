@@ -57,7 +57,6 @@ exports_files(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
-        "//packages/envoy/loadtest:__pkg__",
     ],
 )
 

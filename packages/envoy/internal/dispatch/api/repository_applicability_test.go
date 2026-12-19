@@ -26,8 +26,9 @@ const (
 // The next-release fixture seeds ci_repo while creation is staged, then restores this build's
 // manifest before every reader and settlement assertion. Once the manifest permits creation,
 // the seed uses that manifest directly.
+//
+//nolint:paralleltest // seeding temporarily swaps the process-global schema manifest.
 func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
 	t.Run("native writes and required heads", func(t *testing.T) {
 		github := &linkedGitHub{
 			held: map[string][]string{
@@ -171,8 +172,8 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // seeding temporarily swaps the process-global schema manifest.
 func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
 	github := applicabilityBranchGitHub()
 	github.pulls[applicabilitySource+"#9"] = "open"
 	handler, database := linkedRepositoriesGitHub(t, github)
@@ -235,8 +236,9 @@ func applicabilityBranchGitHub() *linkedGitHub {
 
 // A live check selects deployments and probes standing in its declared repository. In
 // particular, an identically named program and SHA in the primary cannot supply its proof.
+//
+//nolint:paralleltest // seeding temporarily swaps the process-global schema manifest.
 func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
 	github := applicabilityBranchGitHub()
 	// Shared git history makes SHA equality, branch membership and containment all true
 	// in the wrong repository too. Repository identity must still reject its observation.
@@ -281,8 +283,9 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 }
 
 // A failed own-repository branch read leaves scoped checks unknown, even with a stored pass.
+//
+//nolint:paralleltest // seeding temporarily swaps the process-global schema manifest.
 func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
 	for _, when := range []string{checkWhenAfterMerge, checkWhenDefaultBranch} {
 		t.Run(when, func(t *testing.T) {
 			github := &linkedGitHub{

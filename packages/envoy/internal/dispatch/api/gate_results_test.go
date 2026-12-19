@@ -154,8 +154,9 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 // whole issue's head, while the part is open, w1 is not yet due, so no pass of it stands, and p1
 // is no check of that head. Once the part merges, w1 is due and its pass at the whole issue's head
 // stands, and p1, compared with the part's final head, is still no check of that head.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
@@ -184,8 +185,9 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 // names acme/widgets as its ci_repo, also in the spellings Dispatch reads as acme/widgets (`.git`,
 // capitals, spaces). Neither is a check of the acme/gadgets pull request at the same commit. At
 // acme/widgets' own head each is required, and fails, since neither has a pass.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	const partBranch = "legion/GATE-1-p1"
 	ciRepoCheck := func(ciRepo string) string {
@@ -336,8 +338,8 @@ func TestTheGateFailsWhenTheSubjectsRepositoryIsUnknown(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process.
 func TestTheGateFailsForAStoredSubjectOfAnIssueWithoutARepository(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process.
 	useTheNextReleasesManifest(t)
 	github := newCIEachHeadGitHub()
 	handler, _, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
@@ -371,8 +373,9 @@ func TestTheGateFailsForAStoredSubjectOfAnIssueWithoutARepository(t *testing.T) 
 // p1 names a branch no pull request is on, so the ordinary read answers it no
 // (no_pull_request_on_branches), and at pull request 70's head the gate fails it and the bot
 // does not read the pull request as ready.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheGateRequiresABranchCheckThatMatchesNoPullRequest(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"legion/GATE-1-other\"}\nThe part passes at its own head.\n:::\n")
 	r.pass(t, "p1", headCommit)
@@ -386,8 +389,9 @@ func TestTheGateRequiresABranchCheckThatMatchesNoPullRequest(t *testing.T) {
 // request 71 is open on the issue's own branch. p2's branch matches no pull request yet, so the
 // read places p2 at no head and answers it no. At the part's head p2 is not required, so p1 can
 // merge before p2's pull request opens; at the issue's own head p2 fails.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheGateLetsAPartMergeBeforeItsSiblingOpens(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	const p1Branch, p2Branch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1-p2", "legion/GATE-1"
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+p1Branch+"\"}\nThe first part passes at its own head.\n:::\n\n"+
@@ -409,8 +413,9 @@ func TestTheGateLetsAPartMergeBeforeItsSiblingOpens(t *testing.T) {
 // as a check of any when that names its branch does (comparisonReader.isPartHead), so w1 is not
 // yet due while 70 is open. At 70's head the gate takes the same part and does not require w1,
 // so the part's pull request is ready; at 71's head w1 fails, as not yet due.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheGateTakesAPartFromABranchCheckOfAnyWhen(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
 	r := newGateRig(t, ":::check{#p1 when=\"after_merge\" branches=\""+partBranch+"\"}\nThe part's merge carries its commit.\n:::\n\n"+
@@ -428,8 +433,9 @@ func TestTheGateTakesAPartFromABranchCheckOfAnyWhen(t *testing.T) {
 
 // The ordinary read's subjects and part branches must apply to the requested pull request, not
 // another pull request that happens to have the same commit.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process.
 func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process.
 	useTheNextReleasesManifest(t)
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
 	t.Run("after merge part shares the whole issue head", func(t *testing.T) {
@@ -484,8 +490,9 @@ func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
 }
 
 // The stored head of the requested pull request must still be the head the bot asks about.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process.
 func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process.
 	useTheNextReleasesManifest(t)
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
 	for _, row := range []struct {

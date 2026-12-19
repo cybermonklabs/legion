@@ -339,8 +339,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
 # The lane's projects, named rather than left to the config. Each arm below names all of a lane's
-# projects, the stub ones among them, and is the one list of them: e2e/__tests__/pull-request-lane.test.ts
-# reads the arms (web/src/__tests__/shard-lanes.ts) and holds them to the lane's selection. A group
+# projects, the stub ones among them, and is the one list of them. A group
 # runs the part of its lane that is its stack's: the `stub*` projects for a stub group, the others
 # for a real-stack group (taken after the `case`). `stub-layout` holds the layout rows and caps
 # them at one worker (`workers: 1` in the config): four layout rows at once on four workers read
@@ -358,15 +357,12 @@ export DISPATCH_E2E_LEG_NAME="$leg"
 # Every row without the tag runs on the full lane, which `ci.yaml` runs for every
 # merge group and the nightly runs daily, so `main` is gated exactly as it was and what
 # a displaced row loses is feedback on the pull request itself
-# (dispatch://INFRA-1407, departure 1). `e2e/__tests__/pull-request-lane.test.ts` holds
-# the lane to its budget by listing the config with this same grep.
+# (dispatch://INFRA-1407, departure 1).
 case "$lane" in
   pull-request)
     projects="--project=chromium --project=iphone --project=stub --project=stub-phone --project=stub-layout"
-    # Anchored as `tagged("pr")` is (e2e/configurations.ts), which is what
-    # e2e/__tests__/pull-request-lane.test.ts lists this lane with: a bare `@pr`
-    # would also take a row titled `@prototype`, and the two readings of this lane
-    # must select the same rows or the budget test measures another lane.
+    # Anchored as `tagged("pr")` is (e2e/configurations.ts): a bare `@pr`
+    # would also take a row titled `@prototype`.
     lane_grep="--grep=(^|\\s)@pr(\\s|$)"
     ;;
   full)

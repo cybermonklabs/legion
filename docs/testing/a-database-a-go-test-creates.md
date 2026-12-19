@@ -12,7 +12,7 @@ Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https:
 Under it a statement whose estimate passes `jit_above_cost` compiles before it runs:
 in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-564 ms run compiling, 200 times a run.
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
-Each module's `internal/textcheck` test `TestEveryCreatedDatabaseRunsWithoutJIT` fails on any function that opens a database's creation in a string and calls no `WithoutJIT`, and `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
+`TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
 In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
 `testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
@@ -66,8 +66,9 @@ Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of 
 The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
 
-Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
-`TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`) fails naming each test with neither the call nor the comment.
+Every top-level test of the store package calls `t.Parallel()` as its first statement, or gives its reason in `//nolint:paralleltest // <reason>` immediately above its `func` line, below any doc comment: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
+When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the test; keep its plain `// Not parallel:` reason inside the body without a directive.
+`.golangci.yml` enables `paralleltest` with `ignore-missing-subtests: true` and `nolintlint` with `require-explanation: true` to check top-level parallel calls and require reasons on suppressions.
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).

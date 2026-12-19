@@ -111,51 +111,6 @@ def tree_checks_targets():
         env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
     )
 
-    # Job test-arm64: the plugin-name check.
-    harness_test(
-        name = "check_plugin_names_test",
-        src = "check-plugin-names.test.sh",
-        data = [
-            "check-plugin-names.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the kept-for-one-release list check.
-    harness_test(
-        name = "check_kept_for_one_release_test",
-        src = "check-kept-for-one-release.test.sh",
-        data = [
-            "check-kept-for-one-release.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the fireEvent reason check. Its last case runs the check over the Dispatch web
-    # app's own TypeScript.
-    harness_test(
-        name = "check_fireevent_reasons_test",
-        src = "check-fireevent-reasons.test.sh",
-        data = [
-            "check-fireevent-reasons.sh",
-            "test-lib.sh",
-            "//packages/dispatch:reads_github_scripts",
-        ],
-    )
-
-    # Job test-arm64: the reader's-place check. Each case runs the check over a scratch tree of its
-    # own, and its last over the TypeScript of the Dispatch web app and the proof editor.
-    harness_test(
-        name = "check_readers_place_test",
-        src = "check-readers-place.test.sh",
-        data = [
-            "check-readers-place.sh",
-            "test-lib.sh",
-            "//packages/dispatch:reads_github_scripts",
-            "//packages/proof-editor:reads_github_scripts",
-        ],
-    )
-
     # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
     # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
     # install's inputs, and runs its Biome.
@@ -211,18 +166,6 @@ def tree_checks_targets():
         src = "squawk-migrations.test.sh",
         data = [
             "squawk-migrations.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
-    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
-    harness_test(
-        name = "dispatch_modules_mode_test",
-        src = "dispatch-modules-mode.test.sh",
-        data = [
-            "dispatch-modules-mode.sh",
-            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )

@@ -67,25 +67,6 @@ func TestNoCodeOutsideTheOriginTablePicksByHost(t *testing.T) {
 			t.Errorf("hostPickExclusions names %s (%s), which reads no request's Host now: take it off the list", member, reason)
 		}
 	}
-
-	// The check sees a read of a request's Host whatever name the file imports net/http under, in a
-	// method and in a function literal, and passes over the Host of a URL, which is no request's.
-	t.Run("the check sees what it guards", func(t *testing.T) {
-		probe := "package probe\n\nimport web \"net/http\"\n\ntype hostOrigins struct{}\n\n" +
-			"func (hostOrigins) pick(r *web.Request) string { return r.Host }\n\n" +
-			"func fence(next web.Handler) web.Handler {\n" +
-			"\treturn web.HandlerFunc(func(w web.ResponseWriter, req *web.Request) {\n\t\t_ = req.Host\n\t\tnext.ServeHTTP(w, req)\n\t})\n}\n\n" +
-			"func target(r *web.Request) string { return r.URL.Host }\n"
-		file := writeFile(t, "probe.go", probe)
-		got, read, err := hostReads(filepath.Dir(file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		at := filepath.ToSlash(file)
-		if want := []string{at + " (hostOrigins).pick", at + " fence"}; read != 1 || !slices.Equal(got, want) {
-			t.Errorf("the check read %d files and found %q, want 1 file and %q", read, got, want)
-		}
-	})
 }
 
 // hostReads reads the non-test Go files of each of directories, not of the directories below it

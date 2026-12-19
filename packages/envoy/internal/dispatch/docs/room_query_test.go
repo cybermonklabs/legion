@@ -274,8 +274,9 @@ func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 // A member that never answers - an older build, or a process that has just died - costs a query
 // the wait and no more, and a WARN naming it. The silent member here holds the listener
 // connection's name, which is all membership reads, and listens to nothing.
+//
+//nolint:paralleltest // it holds each query to roomQueryWait, 500 ms, and no more than 300 ms past it.
 func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
-	// Not parallel: it holds each query to roomQueryWait, 500 ms, and no more than 300 ms past it.
 	logs, logger := testLogger(slog.LevelWarn)
 	pair := newQueryProcessesTo(t, logger)
 	// Production's wait, which this test holds: the pair's own is roomWait (newSeededProcessPair).
@@ -310,8 +311,9 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 // A flush is never sent while the asker holds the document's advisory lock, which every other
 // process's append waits on: it would wait out every member. The query reads the lock from the
 // database, skips the flush at once and logs it at ERROR.
+//
+//nolint:paralleltest // it holds the skipped flush to less than half of roomQueryWait, 250 ms.
 func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
-	// Not parallel: it holds the skipped flush to less than half of roomQueryWait, 250 ms.
 	logs, logger := testLogger(slog.LevelWarn)
 	pair := newQueryProcessesTo(t, logger)
 	mark := logs.Len()

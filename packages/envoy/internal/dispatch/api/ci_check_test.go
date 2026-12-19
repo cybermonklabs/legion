@@ -364,8 +364,9 @@ var ciRepoBreaks = []struct {
 // naming the block, its ci_repo and the rule. Nothing of a refused write is stored, and a check
 // whose ci_check and ci_repo keep every rule reads back under the real staged manifest.
 // The next-release fixture permits native writer-rule inputs while ci_repo creation is staged.
+//
+//nolint:paralleltest // the writer-rule fixture swaps the process-global schema manifest.
 func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
-	// Not parallel: the writer-rule fixture swaps the process-global schema manifest.
 	handler, _, broken := newBrokenTestServer(t)
 	issue := createInteractionIssue(t, handler, "CIP", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
@@ -415,8 +416,9 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 
 // Existing applicability survives edits beside the check and removal of CI derivation.
 // The future-field seed is restored before this build's own reader and write-retention checks.
+//
+//nolint:paralleltest // seeding temporarily swaps the process-global schema manifest.
 func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "CIT", "Check repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -461,8 +463,9 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 // Settlement validates repository scope independently: an ordinary check keeps its valid
 // scope, a malformed repository is removed, and removing broken CI derivation leaves
 // valid scope intact. A second settlement repairs nothing again.
+//
+//nolint:paralleltest // browser-document seeding temporarily swaps the process-global schema manifest.
 func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
-	// Not parallel: browser-document seeding temporarily swaps the process-global schema manifest.
 	documents, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "CIU", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))

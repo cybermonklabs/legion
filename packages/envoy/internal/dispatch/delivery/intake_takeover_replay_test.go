@@ -114,9 +114,9 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 // say kept and every pull request from 4 on reaches the standby again; a sleep of intakeHoldTTL +
 // durableBindInterval at the start of keepDurable keeps the durable, and delivers pull request 4,
 // past the bound.
+//
+//nolint:paralleltest // it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval (17 s) after the killed holder's last renewal, on the wall clock, which load could break.
 func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBound(t *testing.T) {
-	// Not parallel: it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval
-	// (17 s) after the killed holder's last renewal, on the wall clock, which load could break.
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

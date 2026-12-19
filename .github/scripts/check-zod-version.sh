@@ -16,8 +16,7 @@
 # schema crosses.
 #
 # Run from anywhere: .github/scripts/check-zod-version.sh
-# CI runs it as //.github/scripts:check_zod_version, and its tests as
-# //.github/scripts:check_zod_version_test, each in a test leg of ci.yaml.
+# CI runs it as //.github/scripts:check_zod_version, in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

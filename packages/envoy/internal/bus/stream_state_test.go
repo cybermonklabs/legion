@@ -75,9 +75,9 @@ func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, 
 // out of that budget and answered 503. The server's store is in memory (lostStreamRead), so the
 // bound holds B's wait behind A's read and the create's own calls, not the node's disk under the
 // consumer's files the server writes.
+//
+//nolint:paralleltest // the create must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
-	// Not parallel: the create must answer within streamReadBehindALostOne (1 s), a wall-clock
-	// bound.
 	consumers, _ := lostStreamRead(t)
 
 	took, err := ensureFresh(consumers, "ses_create_behind_a_lost_read")
@@ -96,9 +96,9 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 // stream state read per create would send ten. The server's store is in memory (lostStreamRead),
 // so each create's bound holds its wait behind A's read and its own calls, not the node's disk
 // under the ten consumers' files the server writes.
+//
+//nolint:paralleltest // each create of the burst must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
-	// Not parallel: each create of the burst must answer within streamReadBehindALostOne (1 s), a
-	// wall-clock bound.
 	const burst = 10
 	consumers, relay := lostStreamRead(t)
 

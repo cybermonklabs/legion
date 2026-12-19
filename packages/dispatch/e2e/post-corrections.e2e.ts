@@ -52,7 +52,7 @@ import { asUser } from "./users";
  * No row here carries the ` @pr` tag, so the suite that answers a pull request schedules none
  * of them and the full lane, which the merge queue and the nightly run, holds all six:
  * `main` is gated exactly as it would be with the tag. The lane's real-stack share is full at
- * its 150 (`e2e/__tests__/pull-request-lane.test.ts`), and the stubbed layer cannot take these
+ * its 150, and the stubbed layer cannot take these
  * rows, because each writes to the server — a `PATCH` of a message, a `DELETE` of a comment —
  * and then reads the page that write produced, which is the shape a recording answers with the
  * state it recorded before the write (`packages/dispatch/e2e/stub/README.md`,

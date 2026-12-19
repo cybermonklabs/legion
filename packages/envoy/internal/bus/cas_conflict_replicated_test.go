@@ -214,8 +214,9 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 // A takeover record write over a sequence that loses to a write of its subject still being
 // replicated, on a stream of three copies, is ErrTakeoverRecordMoved: the leader answers it 10164,
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
+//
+//nolint:paralleltest // routes frozen past the 4 s election timeout let a follower campaign.
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
 	if err != nil {

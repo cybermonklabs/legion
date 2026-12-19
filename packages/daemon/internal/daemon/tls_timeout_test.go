@@ -26,8 +26,9 @@ import (
 // no record gives the same call, and the record under it (tlsTimeouts) writes one line naming
 // legion, the host and port alone and the handshake timeout as its event, with neither the token
 // the call carried nor its path.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
 func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
 	var stderr testlog.Buffer
 	dir := t.TempDir()
 	previous := tlsTimeouts
@@ -84,8 +85,9 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 // carried nor its path. The two reads run one after the other, 10 s each: a page read takes no
 // client of its caller's, only the one SetTransport set for the whole process, so the read with no
 // record has that transport to itself while it runs.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, and the REST client transport of the whole process (githubrest.SetTransport, here and in countingTokens).
 func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, and the REST client transport of the whole process (githubrest.SetTransport, here and in countingTokens).
 	stderr := swapTLSTimeouts(t)
 	host := tlstimeouttest.Silent(t)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
@@ -123,8 +125,9 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 // no record, and the record under it (tlsTimeouts) writes one line naming legion, the host and port
 // alone and the handshake timeout as its event, with neither the proof the call carried nor its
 // path.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts.
 func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts.
 	stderr := swapTLSTimeouts(t)
 	recorded := secretsBrokerClient()
 	bare := *recorded
@@ -138,8 +141,9 @@ func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing
 // (tlsTimeouts, put there by RecordBrokerTLSTimeouts) writes one line naming legion, the host and
 // port alone and the handshake timeout as its event, with none of the subject token, proof, path or
 // form of the trade.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 	stderr := swapTLSTimeouts(t)
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 	host := tlstimeouttest.Silent(t)
@@ -171,8 +175,9 @@ func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 // handshake timeout, and the record under it (tlsTimeouts, put there by RecordBrokerTLSTimeouts
 // before MachineIdentity ran) writes one line naming legion, the silent host and port alone and the
 // handshake timeout as its event, with neither the request token nor the path of the exchange.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 	stderr := swapTLSTimeouts(t)
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 	host := tlstimeouttest.Silent(t)

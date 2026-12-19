@@ -34,8 +34,9 @@ import (
 // This is a per-change real-server proof, not a browser acceptance driver. Each arm runs the
 // same 23 cases. A control succeeds only on its exact lost-refusal distribution and the reader's
 // corresponding wrong text or decoder error; an unrelated nonzero exit never kills a control.
+//
+//nolint:paralleltest // the LEGION_TEST_PG_DSN fallback sets storetest's process-wide input.
 func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
-	// Not parallel: the LEGION_TEST_PG_DSN fallback sets storetest's process-wide input.
 	for _, name := range []string{"bun", "python3", "bash", "curl", "jq", "git", "go"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Fatalf("could not run: standalone readers require %s: %v", name, err)

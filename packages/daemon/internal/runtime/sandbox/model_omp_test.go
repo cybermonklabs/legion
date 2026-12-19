@@ -317,9 +317,9 @@ func requestSystem(body []byte) string {
 // such, with no error: that is why the launcher writes the file before the agent starts
 // (launcherCommand), since a missing file would fail no launch and leave the agent without its
 // prompt.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestOhMyPiAppendsTheWholePromptFileItIsNamed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
@@ -405,9 +405,9 @@ func TestOhMyPiAppendsTheWholePromptFileItIsNamed(t *testing.T) {
 // The resumes leave the session's earlier bytes alone and add no second file. That is worth
 // checking but explains nothing about role resolution: the flag rides every launch because the
 // operator's current role is resolved per launch (TestAgentArgvCarriesTheConfiguredModel).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
@@ -513,9 +513,9 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 // none of a pod's resumes (docs/kubernetes.md, "Resume"). The control runs first, for the reason
 // TestTheResumedAgentRunsTheConfiguredModel gives: the flagged resume writes a `model_change` of
 // its own into the session.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
@@ -586,9 +586,9 @@ func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
 // `modelRoles.default` is one model, and the argv of a spec naming another answering with that
 // other model. The same launch of a spec that names no model is the control, and answers with the
 // role's.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestAnAgentArgvNamingItsRolesModelRunsThatModel(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
@@ -621,9 +621,9 @@ func TestAnAgentArgvNamingItsRolesModelRunsThatModel(t *testing.T) {
 // nothing it had. Measured on the pinned binary against one loopback server serving two
 // providers: the role's own model answers 429 with a `retry-after` past `retry.maxDelayMs`, which
 // is Oh My Pi's signal to stop waiting, and the chain's next model answers the turn.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestAFallbackChainStillWalksUnderAnExplicitModel(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
@@ -687,9 +687,9 @@ func TestAFallbackChainStillWalksUnderAnExplicitModel(t *testing.T) {
 // `--model @nosuchrole` exits with `Model "@nosuchrole" not found`.) So the flag is no guard
 // against an overlay that omits the role; the deployment's guard is the operator's, and
 // deploy/kubernetes/operator-route/README.md says so.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestMeasuredNoDefaultRoleLaunchesOnABuiltInModel(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")

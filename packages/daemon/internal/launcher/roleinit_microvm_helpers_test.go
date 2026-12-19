@@ -92,8 +92,9 @@ type microVMOpen struct{ Name, Path string }
 // TestMicroVMRoleProbeHelper is the probe: a process of its starter's own namespaces that opens each
 // path it is given and prints what the open answered under its label, and tries to act as the
 // process it is given, if any (actAs).
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleProbeHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMProbeEnv)
 	if encoded == "" {
 		return

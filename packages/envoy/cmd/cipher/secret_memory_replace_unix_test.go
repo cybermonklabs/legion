@@ -23,8 +23,9 @@ import (
 // aside, so the sync's open of it finds nothing, or moves the file aside, so the read back finds
 // nothing; the row moves it back once the form returns. The broker is asked while the file is
 // still aside, so the reread it records shows that the form asked it, not that it read the new file.
+//
+//nolint:paralleltest // startSecretBrokerWith calls t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 func TestAMemoryWriteThatFailsAfterReplacingTheFileLeavesTheOutcomeOpen(t *testing.T) {
-	// Not parallel: startSecretBrokerWith calls t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 	const deletedNow = "Read whether it is deleted now with `agent-secrets secret show API_KEY`"
 	const retagIfNot = "read the tags as they now stand with `agent-secrets secret show API_KEY`, and run this retag again if they do not hold its change"
 	type held struct {

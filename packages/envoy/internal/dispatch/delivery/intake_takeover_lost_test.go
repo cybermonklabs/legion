@@ -32,9 +32,9 @@ const lostReplyPoll = 5 * time.Millisecond
 // bus.options sets, counts against the bound like every other moment from the death to the durable
 // bound. The worst phase, a death the instant after a renewal, whose hold lasts the whole
 // intakeHoldTTL from the death, is TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase's.
+//
+//nolint:paralleltest // it holds the dead holder's replacement to intakeHoldTTL plus one durableBindInterval (17 s), on the wall clock, which load could break.
 func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheStatedBound(t *testing.T) {
-	// Not parallel: it holds the dead holder's replacement to intakeHoldTTL plus one
-	// durableBindInterval (17 s), on the wall clock, which load could break.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -180,10 +180,9 @@ const worstPhasePoll = 3 * durableBindInterval
 // worstPhaseTries times. It fails as UNARRANGED, with what each try observed, only when every try
 // missed. The bound is asserted on the first try that met the phase, and a take-over past it fails
 // the row at once, with no further try. Each run logs the try that met the phase.
+//
+//nolint:paralleltest // it holds the dead holder's replacement at the worst phase to intakeHoldTTL plus one durableBindInterval (17 s), and places the death within worstPhaseLead of a renewal, on the wall clock, which load could break.
 func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) {
-	// Not parallel: it holds the dead holder's replacement at the worst phase to intakeHoldTTL plus
-	// one durableBindInterval (17 s), and places the death within worstPhaseLead of a renewal, on the
-	// wall clock, which load could break.
 	var misses []string
 	for try := 1; try <= worstPhaseTries; try++ {
 		met, missed := false, false

@@ -211,8 +211,9 @@ func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, 
 // it from an embedder failure by its shape, keyword-busy. The keyword-only request takes no slot:
 // its record lists no wait for one. The related-item check's work waits for a slot within its own
 // deadline. Once the slots are given back, a search runs by meaning again and is not marked.
+//
+//nolint:paralleltest // captureLog swaps the default logger.
 func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T) {
-	// Not parallel: captureLog swaps the default logger.
 	e := newPassingSearchEmbedder()
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, slotWait: busySlotWait})
 	issue := createInteractionIssue(t, handler, "BUSY", "Sextant calibration", "The sextant drifts by a degree.")
@@ -405,8 +406,9 @@ func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
 // stage 1 still picks the terms. Once they are picked it waits, through an admission of its own,
 // for a slot while four searches hold them all, and runs its meaning statement once one of the
 // searches gives its slot back.
+//
+//nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout.
 func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout.
 	e := newHeldSearchEmbedder()
 	e.pass = "astrolabe"
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
@@ -476,9 +478,9 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 // One document edit's five new questions share the internal places: three meaning stages run at
 // once, an interactive search still takes the fourth slot, and the other two stages wait for a
 // place within their meaning allowance, so all five search by meaning.
+//
+//nolint:paralleltest // each check's meaning allowance runs from its start, and the steps below must finish inside it.
 func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
-	// Not parallel: each check's meaning allowance runs from its start, and the steps below must
-	// finish inside it.
 	e := newHeldSearchEmbedder()
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createSuggestionProject(t, handler, "FANO")

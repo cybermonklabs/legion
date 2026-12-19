@@ -44,8 +44,7 @@ import { dropDatabase, sqlAt } from "./psql";
  * the stack's database, which these rows never read.
  *
  * The row carries no `@pr` tag, so it runs on the full lane (the merge queue's run and the
- * nightly) and not on the pull-request lane: that lane is at its budget of 150 real-stack rows,
- * which `e2e/__tests__/pull-request-lane.test.ts` holds it to.
+ * nightly) and not on the pull-request lane: that lane is at its budget of 150 real-stack rows.
  */
 
 /** The canonical address of the rows' servers (`DISPATCH_SERVER_URL`). */

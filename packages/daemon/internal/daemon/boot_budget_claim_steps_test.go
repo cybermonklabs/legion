@@ -321,9 +321,9 @@ func holdClaimRows(t *testing.T, poolConfig *pgxpool.Config, tokens ...claim.Tok
 // meets that budget's deadline at about 30 s while the test still holds its lock, the restore
 // returns that write's error, and the test fails with run's error, which names the second claim
 // (`put claim <token>: …`) and is a deadline.
+//
+//nolint:paralleltest // it holds each of two writes 18 s inside its own bound of 28 s, a margin of real time that the load of the package's parallel tests could take.
 func TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart(t *testing.T) {
-	// Not parallel: it holds each of two writes 18 s inside its own bound of 28 s, a margin of real
-	// time that the load of the package's parallel tests could take.
 	cfg := testConfig(t)
 	tokens := seedUnfinishedLaunches(t, cfg, "LEGION-2", "LEGION-3")
 	st := openTestStore(t, cfg)

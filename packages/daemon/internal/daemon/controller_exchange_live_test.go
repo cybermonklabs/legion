@@ -126,8 +126,8 @@ var controllerExchangeConfigurations = []controllerExchangeConfiguration{
 	{number: 5, audience: true, globalBroker: true, controllerOnly: true, resumes: true},
 }
 
+//nolint:paralleltest // the proof restores the script's environment and installs its private CA.
 func TestControllerOnlyExchangeLive(t *testing.T) {
-	// Not parallel: the proof restores the script's environment and installs its private CA.
 	fixtureenv.Live(t)
 	for _, name := range []string{"LEGION_TEST_PG_DSN", "LEGION_E2E_SESSION_DSN", "LEGION_E2E_HOST", "LEGION_E2E_KUBECONFIG",
 		"LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "CONTROLLER_EXCHANGE_FIXTURE_IMAGE", "CONTROLLER_EXCHANGE_EVIDENCE_DIR"} {

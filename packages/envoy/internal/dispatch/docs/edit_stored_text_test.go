@@ -84,8 +84,9 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 
 // The pmdoc default logger reports refusals, not attempted judgements. An accepted edit beside
 // old block HTML emits no refusal warning; direct and recursive refusals emit exactly one.
+//
+//nolint:paralleltest // it swaps the process-wide default logger with logtest.SetDefault.
 func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger with logtest.SetDefault.
 	for _, test := range []struct {
 		name, reason string
 		op           model.EditOp
@@ -295,8 +296,9 @@ func countBlockReadBacks(t *testing.T) *atomic.Int64 {
 // answers with is cut from the rendering it stores. A conditional batch runs its operations a
 // second time to resolve the blocks its precondition must name, and judges nothing in that run, so
 // it costs the same.
+//
+//nolint:paralleltest // it installs process-wide render and block read-back counters.
 func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing.T) {
-	// Not parallel: it installs process-wide render and block read-back counters.
 	const replaces = 4
 	words := make([]string, 2000)
 	for index := range words {

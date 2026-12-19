@@ -51,8 +51,7 @@ other form that is not one `bun test` command (bun gives the reporter flags to a
 command alone). The wrapper also refuses to run outside a runner (no RUNNER_TEMP or
 GITHUB_WORKSPACE, or a working directory outside GITHUB_WORKSPACE).
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
-ci.yaml's run to this script; its tests are in bun_test_reports.test.sh, which runs it with the
-real bun.
+ci.yaml's run to this script.
 """
 import json
 import os

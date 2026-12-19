@@ -26,8 +26,9 @@ import (
 // of the request's fork, so on a document a few items below the cap a refusal names no anchor whose
 // retry the cap refuses, and gives that refusal as the anchor's cause. On the same document far
 // below the cap the anchor is named, and its retry is taken.
+//
+//nolint:paralleltest // the near-cap document holds about a million CRDT items.
 func TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap(t *testing.T) {
-	// Not parallel: the near-cap document holds about a million CRDT items.
 	for _, nearCap := range []bool{false, true} {
 		t.Run(fmt.Sprintf("near_cap_%t", nearCap), func(t *testing.T) {
 			ctx := context.Background()

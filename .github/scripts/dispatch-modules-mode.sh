@@ -37,7 +37,6 @@
 # an ::error line, and git's own output.
 #
 # Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
-# Its tests are in dispatch-modules-mode.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

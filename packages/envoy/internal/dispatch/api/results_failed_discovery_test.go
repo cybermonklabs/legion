@@ -1188,8 +1188,9 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 // repository keeps its answer when only a linked discovery fails; and a default_branch check scoped
 // to a linked repository keeps the check's spelling of that repository when the result's row spells
 // it in another case.
+//
+//nolint:paralleltest // each row writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, seedRepositoryApplicability: pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
-	// Not parallel: each row writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, seedRepositoryApplicability: pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process.
 	appKey := fixtureAppPEM(t)
 
 	t.Run("a check CI proves whose heads the failed discovery could add to reads unknown for read_failed, its subject keeping its runs' answer, and a check whose ci_repo names another repository keeps its answer", func(t *testing.T) {

@@ -37,8 +37,9 @@ var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
 // the usage each reported; the pacer's share of the deployment's tokens a minute where the
 // answerer has a quota, and no such field where it has none, which draws nothing; that the run
 // asked again; and that it answered, with no code.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	usage := func(prompt, completion int) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 	}
@@ -139,8 +140,9 @@ var noReplyLine = regexp.MustCompile(`^search (\d+)-(\d+); model (\d+)-(\d+) dre
 // step. Its line logs the call all the same (noReplyLine), from the seeding search's end to the
 // attempt's, marked as one that left no step, with the tokens the pacer drew for it, which the
 // line's drew counts, and nothing spent; and the run ended on the fault ANSWER_DID_NOT_ARRIVE.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
@@ -195,8 +197,9 @@ var pacedLine = regexp.MustCompile(`^search (\d+)-(\d+); pacer (\d+)-(\d+); mode
 // refills 20,000 a second, and it owes 2,000 tokens past its whole before the run, so the call,
 // which draws its prompt's estimate on top of them, waits at least 100 ms. A run the pacer serves
 // at once logs no such step (TestTheShortAnswerLogsEachFieldOfItsSteps).
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	const share = 1_200_000

@@ -101,8 +101,9 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 }
 
 // A version written by a build that creates merges lists the attribute when this build reads it.
+//
+//nolint:paralleltest // the writer installs a process-wide manifest at the version that creates merges.
 func TestAVersionReadListsATaskThatMerges(t *testing.T) {
-	// Not parallel: the writer installs a process-wide manifest at the version that creates merges.
 	merges, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "merges"}.Versions()
 	if !declared {
 		t.Fatal("this build's manifest does not declare plan_task's merges")
@@ -175,8 +176,9 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // then takes the upload once the process creates what its manifest stages for the next version
 // (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
 // on the version it wrote.
+//
+//nolint:paralleltest // the hook that lets the second upload create plan_role is process-wide.
 func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
-	// Not parallel: the hook that lets the second upload create plan_role is process-wide.
 	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	const planText = role + "\n:::plan_task{#a steps=\"implementer prober\"}\nDo it.\n:::\n"
 	handler := newTestHandler(t)
@@ -364,8 +366,9 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // and writes no version of that plan. The build at N-1, whose manifest declares no parent, answers
 // the plan's version 409 DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so
 // it stays serial.
+//
+//nolint:paralleltest // it changes pmdoc's schema manifest, a package variable, for the whole process.
 func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
-	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
@@ -461,8 +464,9 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 // version that puts owner into a plan that holds none, and writes no version of that plan. The
 // build at N-1, whose manifest declares no owner, answers the plan's version 409
 // DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so it stays serial.
+//
+//nolint:paralleltest // it changes pmdoc's schema manifest, a package variable, for the whole process.
 func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
-	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-f"
@@ -671,8 +675,9 @@ func sizedPlanText(size string) string {
 // what its manifest stages (pmdoc.CreateStagedForTest), as the build that creates size would,
 // refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the
 // unit form among them, and writes the plain integer.
+//
+//nolint:paralleltest // the hook that lets the second upload create size is process-wide.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
-	// Not parallel: the hook that lets the second upload create size is process-wide.
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
@@ -714,8 +719,9 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 // This build cannot create size yet, so it writes a size the document holds back in that stored
 // form, and the document's text read spells it so, whether it serves the stored text or renders
 // the document.
+//
+//nolint:paralleltest // the hook that lets the upload create size is process-wide.
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
-	// Not parallel: the hook that lets the upload create size is process-wide.
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
 	stamp := pmdoc.RendererVersion

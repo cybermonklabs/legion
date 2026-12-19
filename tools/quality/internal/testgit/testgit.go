@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Env gives a Git child an owned home, a fixed identity and the fences, and no inherited
@@ -108,18 +107,13 @@ func Main(m *testing.M) {
 // failure fails the test and names the command and its standard error.
 func Git(t testing.TB, repo string, args ...string) string {
 	t.Helper()
-	return gitAt(t, repo, nil, args...)
-}
-
-func gitAt(t testing.TB, repo string, extraEnv []string, args ...string) string {
-	t.Helper()
 	var err error
 	if repo, err = filepath.Abs(repo); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("git", args...)
 	cmd.Dir = repo
-	cmd.Env = append(Env(t.TempDir()), extraEnv...)
+	cmd.Env = Env(t.TempDir())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -143,12 +137,6 @@ func Init(t testing.TB, files map[string]string) string {
 // It returns the new commit's SHA.
 func Commit(t testing.TB, repo string, files map[string]string, remove []string, message string) string {
 	t.Helper()
-	return CommitAt(t, repo, files, remove, message, time.Time{})
-}
-
-// CommitAt is Commit with the author and committer date when; a zero when leaves Git's own.
-func CommitAt(t testing.TB, repo string, files map[string]string, remove []string, message string, when time.Time) string {
-	t.Helper()
 	Write(t, repo, files)
 	for _, p := range remove {
 		if err := os.Remove(filepath.Join(repo, filepath.FromSlash(p))); err != nil {
@@ -156,12 +144,7 @@ func CommitAt(t testing.TB, repo string, files map[string]string, remove []strin
 		}
 	}
 	Git(t, repo, "add", "-A")
-	var env []string
-	if !when.IsZero() {
-		stamp := when.UTC().Format(time.RFC3339)
-		env = []string{"GIT_AUTHOR_DATE=" + stamp, "GIT_COMMITTER_DATE=" + stamp}
-	}
-	gitAt(t, repo, env, "commit", "-q", "--allow-empty", "--no-verify", "-m", message)
+	Git(t, repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", message)
 	return Git(t, repo, "rev-parse", "HEAD")
 }
 

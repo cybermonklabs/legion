@@ -74,8 +74,7 @@
  * collected them in (the sort is stable), and a tie between legs goes to the lower number - so
  * every leg of a run, each computing it on its own machine from the same checkout and the same
  * command but for `--shard`, computes the same placement, and each unit lands on exactly one leg.
- * That is what keeps a row from being run twice or by nobody, and
- * `e2e/__tests__/shard-split.test.ts` holds it against the real config and a fixture config.
+ * That is what keeps a row from being run twice or by nobody.
  *
  * Nothing here imports Playwright, so every function is callable from a plain Bun test.
  */
@@ -157,7 +156,7 @@ export function median(values: readonly number[]): number {
 
 /** Seconds `row` is expected to take, and what the table weighed it by: the row itself, its
  *  file's mean row, or its project's median row. */
-export function rowSeconds(
+function rowSeconds(
   row: Pick<Row, "project" | "file" | "title">,
   weights: ShardWeights
 ): { seconds: number; by: "row" | "file" | "project" } {
@@ -214,11 +213,11 @@ export function placeUnits<U extends Unit>(
  *  step's budget, gives each figure). Past that no table was measured, and one that drifted to
  *  the count split's 1.21 would leave a healthy p90 leg on the slowest runner seen past the
  *  guard. */
-export const tableDaysAtMost = 7;
+const tableDaysAtMost = 7;
 
 /** The share of a leg's rows that may be placed by an estimate before the leg warns: the reading
  *  the table's tool names as the time to read it again. */
-export const estimatedShareAtMost = 0.1;
+const estimatedShareAtMost = 0.1;
 
 /** The warnings a leg prints about the table it was placed by, each a sentence that names what
  *  to run: one when the table was read more than `tableDaysAtMost` days before `now`, one when

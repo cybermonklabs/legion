@@ -269,7 +269,7 @@ test("the machine-code page is served only while the broker serves the device gr
 });
 
 // This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+// (`realStackBudget`), so the full lane runs it.
 test("a Dispatch sign-in asking only issue-create offers and approves only Create issues", async ({
   page,
 }) => {

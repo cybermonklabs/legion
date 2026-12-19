@@ -377,8 +377,9 @@ func TestAnIssuersAnswerPrintsItsStatusAndCodeAlone(t *testing.T) {
 // reads the discovery document through the client the device and refresh calls use - the one the
 // context carries (oauth2.HTTPClient), else http.DefaultClient - and not through a client of
 // discovery's own, which a proxy, a CA bundle or a test transport set on those would not reach.
+//
+//nolint:paralleltest // its "http.DefaultClient" row writes http.DefaultClient
 func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
-	// Not parallel: its "http.DefaultClient" row writes http.DefaultClient
 	const issuer = "https://issuer.invalid"
 	document := `{"issuer":"` + issuer + `","device_authorization_endpoint":"` + issuer + `/device","token_endpoint":"` + issuer + `/token","authorization_endpoint":"` + issuer + `/auth","jwks_uri":"` + issuer + `/jwks"}`
 	answering := func(asked *int) *http.Client {

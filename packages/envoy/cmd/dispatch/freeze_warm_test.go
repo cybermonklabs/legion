@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // one real Dispatch drains the fixture before this test stops its consumers.
 func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
-	// Not parallel: one real Dispatch drains the fixture before this test stops its consumers.
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())

@@ -27,11 +27,9 @@ import (
 // storetest.CancelAtRollback's: the transaction runs on the heartbeat's goroutine at a tick, not
 // on a call the test makes, what answers is Deregister's join of it, and what it holds at its
 // rollback is the registry's lock, not a transaction id.
+//
+//nolint:paralleltest // the beat's statements before its rollback must finish inside heartbeatTimeout, 2 s on the wall clock, for the stop at the rollback to end the beat's context before that bound does, and the parallel tests' load could make them miss it on a correct product. Its two rows run one after the other for the same reason.
 func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
-	// Not parallel: the beat's statements before its rollback must finish inside heartbeatTimeout,
-	// 2 s on the wall clock, for the stop at the rollback to end the beat's context before that
-	// bound does, and the parallel tests' load could make them miss it on a correct product. Its
-	// two rows run one after the other for the same reason.
 	storetest.LinkRows(t, func(t *testing.T, frozen bool) {
 		database := storetest.Open(t)
 		gate := storetest.NewStatementGate()

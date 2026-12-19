@@ -101,8 +101,9 @@ type afterMergeOutcome struct {
 // branch was deleted. Each arm gives its issue a plan and opens its gate, which starts the issue's
 // task again: the first step's start queues the issue's branch row, and the implementer's start
 // waits for it.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 func TestIssueBranchAfterMergeLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 	l := newIssueBranchAfterMergeLive(t)
 	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
 		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())

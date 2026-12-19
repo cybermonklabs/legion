@@ -201,7 +201,7 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 // moves those loose objects aside too, still answers every question from the packs the passes
 // kept.
 //
-// Not parallel: it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
+//nolint:paralleltest // it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
@@ -924,7 +924,7 @@ const deadlineAhead = time.Minute
 // the stopped re-merge keeps no verdict: the next request for that pair re-merges it again and gets
 // its answer.
 //
-// Not parallel: it sets the package variable remergePause (conflicts.PauseRemerge).
+//nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).
 func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 	// The test logs where its time goes, the shared fixture's span and the rest's: the worker's own
 	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
@@ -1056,8 +1056,7 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 // holds it, and the stopped re-merge keeps no verdict: once the stub is let go, the next request
 // for the pair runs git merge-tree again and gets its answer.
 //
-// Not parallel: it sets the package variable gitWaitDelay, and it bounds on the wall clock the span
-// from the move to git merge-tree's return, against that wait.
+//nolint:paralleltest // it sets the package variable gitWaitDelay, and it bounds on the wall clock the span from the move to git merge-tree's return, against that wait.
 func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	start := time.Now()
 	// os/exec's wait for the output runs on the wall clock, so the test shortens the worker's 10 s.
@@ -1186,7 +1185,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 // the worker has only after the hold, beside the others', each the answer a worker with nothing
 // held gives.
 //
-// Not parallel: it sets the package variable remergePause (conflicts.PauseRemerge).
+//nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).
 func TestAForwardMergeRequestWithNoDeadlineWaitsForEveryPair(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	base := o.SHA("main")
@@ -1289,7 +1288,7 @@ func TestAnAnswerPutOnceThePairWorkEndedCountsAsNone(t *testing.T) {
 // refs of the two commits fetched last, whatever their commit dates say: a commit dated 2099 and
 // fetched first loses its ref.
 //
-// Not parallel: it sets the package variables maintainEvery and keepFetchedRefs.
+//nolint:paralleltest // it sets the package variables maintainEvery and keepFetchedRefs.
 func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1)
 	conflicts.SetKeepFetchedRefs(t, 2)
@@ -1338,7 +1337,7 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 // gives. Once the pass ends, Stats lists it, counting the stop in the time it ran and not in the
 // time it held the questions off.
 //
-// Not parallel: it sets the package variable maintainEvery and the repack pause.
+//nolint:paralleltest // it sets the package variable maintainEvery and the repack pause.
 func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -1431,7 +1430,7 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 // the handler does not hold and fewer than one unit. Placed one unit ahead, it makes the next
 // request start exactly one pass, which Stats lists once it ends.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintainAfterPlacesOnePass(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -1513,7 +1512,7 @@ func TestMaintainAfterPlacesOnePass(t *testing.T) {
 // "unable to create temporary file: No such file or directory". A forward-merge answer on p14
 // before the pass fetches a second small pack, so the pass has packs to roll up.
 //
-// Not parallel: it sets the package variables maintainEvery and repackPause.
+//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -1613,7 +1612,7 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 // every question from the maintained clone alone (origin moved away), whose first request moves
 // the loose objects aside, identically to NewUnchangedHandler.
 //
-// Not parallel: it sets the package variables maintainEvery and repackPause.
+//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)

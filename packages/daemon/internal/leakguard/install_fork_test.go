@@ -15,9 +15,9 @@ import (
 // the check it unpacked (verifyServed), and the pod's launcher installs it beside the goroutines
 // that start its roles, so a refused run refuses the install. Each run installs the check into a
 // directory of its own and removes it.
+//
+//nolint:paralleltest // its 300 installs share one bound (bound(t), a minute), which the load of tests running beside it can run out before the last install.
 func TestAServedCheckInstalledWhileTheProcessForksRuns(t *testing.T) {
-	// Not parallel: its 300 installs share one bound (bound(t), a minute), which the load of tests
-	// running beside it can run out before the last install.
 	body := served(t, wholeCheck(t, answersItsHelp))
 	parent, build := t.TempDir(), t.TempDir()
 	ctx := bound(t)

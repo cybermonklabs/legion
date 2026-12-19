@@ -88,9 +88,9 @@ func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 // weight - a whole document's history - and nothing may keep it reachable: not the socket, which
 // can stay open for hours, and not the preload map. A weak pointer to the losing state's update
 // bytes is cleared by a collection while both sockets are still open.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the losing preload to going in them.
 func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC) and holds the losing
-	// preload to going in them.
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	artifactID := createDocuments(t, database, 1)[0]

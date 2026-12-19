@@ -204,8 +204,9 @@ func (w *writeWatch) take(t *testing.T) []string {
 }
 
 // Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
@@ -233,8 +234,9 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 }
 
 // Apply prints every change, does nothing on a second run, and reports each limit it refuses.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
@@ -358,9 +360,9 @@ func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.
 
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
+//
+//nolint:paralleltest // each row plants a recorder in the package's admission timer, and A3's and A4's elapsed bounds are wall-clock bounds.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
-	// Not parallel: each row plants a recorder in the package's admission timer, and A3's and A4's
-	// elapsed bounds are wall-clock bounds.
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
@@ -475,8 +477,9 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 }
 
 // The static topology user's seed works beside the callout, with only Topology's inbox grant.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
@@ -577,8 +580,9 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 // Fresh-mode Apply makes the five streams and ClickHouse's durable, which keeps its declared name in
 // every mode, and no durable Dispatch names afresh; Check owes Dispatch's missing durable to
 // Dispatch. The write watch catches a command that accidentally uses FixedNames for either word.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer

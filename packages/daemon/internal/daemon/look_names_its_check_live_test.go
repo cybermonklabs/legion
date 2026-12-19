@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLookNamesItsCheckLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/look-names-its-check.sh")
 	proof.cfg.ReviewRoundCap = 3

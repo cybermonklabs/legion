@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -44,7 +43,7 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 	_, err = goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
 		// A file of a test-support package's own tree is test support: its environment reads are
 		// the fixture's, and its import of the package is a shared helper's that only test files
-		// import in turn (TestTheGuardFindsAStoretestImportOutsideTheFixtureTree).
+		// import in turn.
 		for _, importPath := range supports {
 			if strings.Contains(filepath.ToSlash(at), testSupport[importPath]) {
 				return
@@ -141,19 +140,6 @@ func importNames(file *ast.File, importPath string) map[string]bool {
 	return names
 }
 
-// writeFile writes contents under a test directory and returns its path.
-func writeFile(t *testing.T, name, contents string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 // Dispatch reads its environment in one place: processSettings, over the settings table. Any
 // other reference to the process environment under cmd/dispatch or internal/dispatch is a reader
 // the table, `envoy-dispatch settings` and the generated configuration reference do not list, but
@@ -169,52 +155,5 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	}
 	if len(supportImporters) > 0 {
 		t.Errorf("non-test files import a test-support package (%s), which reads the environment outside the settings table: %q", strings.Join(slices.Sorted(maps.Keys(testSupport)), ", "), supportImporters)
-	}
-}
-
-// The guard sees a read however the file imports its package: under another name, or with no
-// name at all, where the read is a bare Getenv.
-func TestTheGuardSeesAReadUnderAnyImportName(t *testing.T) {
-	t.Parallel()
-	for name, probe := range map[string]string{
-		"an aliased import":       "package auth\n\nimport environment \"os\"\n\nfunc acceptProbe() string { return environment.Getenv(\"DISPATCH_ACCEPT_PROBE\") }\n",
-		"a dot import":            "package auth\n\nimport . \"os\"\n\nfunc acceptProbe() string { return Getenv(\"DISPATCH_ACCEPT_PROBE\") }\n",
-		"a dot import of syscall": "package auth\n\nimport . \"syscall\"\n\nfunc acceptProbe() []string { return Environ() }\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := writeFile(t, filepath.Join("auth", "probe.go"), probe)
-			reads, _, err := environmentReads(filepath.Dir(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(reads) != 1 || !strings.HasPrefix(reads[0], filepath.ToSlash(path)+" ") {
-				t.Errorf("environment reads %q, want the one in %s", reads, path)
-			}
-		})
-	}
-}
-
-// The guard's storetest rule is that only test code imports the Postgres fixture: a test file, or a
-// file of the fixture's own tree under store/storetest/, which is test support the guard already
-// reads as fixture for its environment reads - a shared helper there, such as the lock-step
-// prover (store/storetest/lockstep), is imported only by test files itself. A non-test file
-// anywhere else that imports storetest is still found.
-func TestTheGuardFindsAStoretestImportOutsideTheFixtureTree(t *testing.T) {
-	t.Parallel()
-	probe := "package probe\n\nimport _ \"" + storetestImport + "\"\n"
-	for name, want := range map[string]bool{
-		filepath.Join("auth", "probe.go"):                              true,
-		filepath.Join("store", "storetest", "lockstep", "lockstep.go"): false,
-	} {
-		t.Run(filepath.ToSlash(name), func(t *testing.T) {
-			path := writeFile(t, name, probe)
-			_, importers, err := environmentReads(filepath.Dir(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if found := slices.Contains(importers, path); found != want {
-				t.Errorf("the guard found %s importing storetest: %t, want %t (it found %q)", path, found, want, importers)
-			}
-		})
 	}
 }

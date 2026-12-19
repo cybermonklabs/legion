@@ -23,8 +23,9 @@ import (
 // as every production caller's connection is, so the refusal the server reports on the connection
 // is recorded and answers the raise (bus.ErrPublishDenied); a connection no client owns would read
 // the refusal as an update nothing answered and send it again until the start's hang guard.
+//
+//nolint:paralleltest // the took < 3*time.Second assertion with a 2 s JetStream MaxWait can fail on a loaded runner.
 func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
-	// Not parallel: the took < 3*time.Second assertion with a 2 s JetStream MaxWait can fail on a loaded runner.
 	grant := core.ListenerPermissions("example-host-a")
 	withoutUpdate := grant
 	withoutUpdate.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(entry string) bool {

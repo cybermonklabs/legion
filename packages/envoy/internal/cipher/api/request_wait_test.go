@@ -549,8 +549,9 @@ func requireFailed(t *testing.T, ts *testServer, capture *logtest.Recorder, fail
 // its ten-second wait, before the broker owed its answer, is counted outcome="cancelled" and writes
 // no line. It is counted neither as the failed 503 a store fault is nor with the ERROR line one
 // writes.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, fake := newHoldServer(t)
@@ -583,8 +584,9 @@ func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 // `broker: read request failed` line at ERROR, as the same stall in the proof check is. The pool
 // sets no statement or acquire timeout, so such a read runs until its caller gives up or the
 // request deadline ends it, and counting it cancelled would hide the stall.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, fake := newHoldServer(t)
@@ -605,8 +607,9 @@ func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
 // so a caller that leaves while the store stalls it left an answer the broker was already late
 // with: a store failure, logged and counted failed, as it was before ?wait= existed. Only a held
 // read's caller leaves early.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWithNoWaitEndedByItsCallerIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, _ := newHoldServer(t)
@@ -647,8 +650,9 @@ func TestReadRequestWaitCountsFromItsArrival(t *testing.T) {
 // its answer 1.5 s after it arrived; its caller, giving up at 2 s, left a broker already late, so
 // the read is a store failure, logged and counted failed. Counted from after the proof check, the
 // window would run to 2.5 s and count it cancelled.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, fake := newHoldServer(t)
@@ -672,8 +676,9 @@ func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
 // enrollment up, leaves inside its wait; its request does not reach the read, and the proof check
 // it ended is a store failure: `broker: verify proof failed` at ERROR, a 503 counted failed for an
 // unauthenticated caller.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedDuringItsProofCheckIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, _ := newHoldServer(t)

@@ -15,8 +15,9 @@ import (
 )
 
 // TestAStoppedTaskCannotTakeAFirstMessage starts with the task already stopped.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-stopped.sh", "Stopped first-message proof", nil)
 	stopped, live := firstMessageIssue(t, r, "stopped task", false), firstMessageIssue(t, r, "live task", false)
 	r.seed(rigSeed{issue: stopped, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the stopped issue."},
