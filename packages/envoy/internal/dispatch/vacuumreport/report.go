@@ -1,5 +1,5 @@
 // Package vacuumreport reads what a VACUUM (VERBOSE) report says of a table's heap. It imports the
-// standard library alone, so the freeze and the index upkeep share it without importing each other.
+// standard library alone; the freeze (hnswfreeze) reads its VACUUM's report through it.
 package vacuumreport
 
 import (
@@ -52,16 +52,4 @@ func RemovableCutoff(report string) (cutoff uint32, age int64, err error) {
 		return uint32(value), age, nil
 	}
 	return 0, 0, errNoHeapCutoff
-}
-
-// FullXID widens a 32-bit transaction ID to the full one at or below next, a full ID read from
-// pg_snapshot_xmax(pg_current_snapshot()) after it: the largest value ≤ next whose low 32 bits are
-// low. A cutoff never lies past the next transaction ID, so it is of next's epoch where its low bits
-// are at most next's, and of the epoch before otherwise.
-func FullXID(low uint32, next uint64) uint64 {
-	full := next&^0xFFFFFFFF | uint64(low)
-	if full > next && next>>32 > 0 {
-		full -= 1 << 32
-	}
-	return full
 }

@@ -62,23 +62,3 @@ func TestRemovableCutoffReadsTheHeapSummary(t *testing.T) {
 		}
 	}
 }
-
-// TestFullXIDWidensAcrossAnEpoch: a 32-bit cutoff read just before the transaction-ID counter
-// wrapped into the next epoch is of the epoch before next's, and one read after the wrap is of
-// next's own epoch.
-func TestFullXIDWidensAcrossAnEpoch(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		low       uint32
-		next, got uint64
-	}{
-		{4294967290, 1<<32 + 5, 4294967290},
-		{3, 1<<32 + 5, 1<<32 + 3},
-		{5, 1<<32 + 5, 1<<32 + 5},
-		{767, 770, 767},
-	} {
-		if got := FullXID(row.low, row.next); got != row.got {
-			t.Errorf("FullXID(%d, %d) = %d, want %d", row.low, row.next, got, row.got)
-		}
-	}
-}
