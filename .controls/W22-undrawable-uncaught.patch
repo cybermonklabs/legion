@@ -1,0 +1,35 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..47cfe4a581 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -322,22 +322,14 @@ export function RetiredContext({
+     const answer = text.data;
+     if (element === null || engine === undefined || answer === undefined) return;
+     const tree = answer.markdown_tree as DocumentJSON | undefined;
+-    let drawn: DocumentFragment | undefined;
+-    try {
+-      drawn =
+-        tree === undefined
+-          ? undefined
+-          : drawDisplayTree(tree, {
+-              blockIds: answer.blocks?.map((block) => block.id),
+-              schema: engine.schema,
+-              serializer: engine.serializer,
+-            });
+-    } catch {
+-      // A tree holding what this build's schema lacks draws nothing, and the question stays.
+-      element.replaceChildren();
+-      setSlots("undrawable");
+-      return;
+-    }
++    const drawn =
++      tree === undefined
++        ? undefined
++        : drawDisplayTree(tree, {
++            blockIds: answer.blocks?.map((block) => block.id),
++            schema: engine.schema,
++            serializer: engine.serializer,
++          });
+     element.replaceChildren(...(drawn === undefined ? [] : [drawn]));
+     const block = findBlockHost(element, blockId);
+     const headerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-header]") ?? null;

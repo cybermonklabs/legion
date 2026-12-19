@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1693,7 +1693,7 @@
+         inBody={false}
+         onAnswered={onAskAnswered}
+         owner={decision.owner}
+-        sourceRetired={earlyForm?.kind === "ready" && earlyForm.retired}
++        sourceRetired={false}
+       />
+     );
+   // Every decision footer the pane draws: those the blocks received, and the selected decision's
