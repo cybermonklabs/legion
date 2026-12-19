@@ -323,6 +323,87 @@ test("no card of the Conversation's turn list may shrink, the open thread with i
   }
 });
 
+// The open thread's reply box is fitted again when its own width changes - the window narrowed and
+// widened, the turn list narrowed - and the fit changes the size of the box whose change its
+// observer is handling, which the browser can report on the window as an observer loop. Each
+// width ends with the box holding its text exactly, and no error reaches the window.
+test("the open thread's reply box is fitted again when its width changes, with no error on the window", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Reply box widths" });
+  const root = await createComment(issue.key, { body: "Root of the open thread" }, agent);
+  await createComment(issue.key, { body: "A reply in the open thread", reply_to: root.id }, bob);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(`/issues/${issue.key}/comments/${root.id}`);
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    const box = turns.locator('li[aria-current="true"]').getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
+    await box.fill("word ".repeat(80));
+    const frames = (count: number) =>
+      page.evaluate((n) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        let left = n;
+        const step = () => {
+          left -= 1;
+          if (left <= 0) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+        return promise;
+      }, count);
+    await frames(5);
+    await page.evaluate(() => {
+      const errors: string[] = [];
+      (window as unknown as { widthErrors: string[] }).widthErrors = errors;
+      window.addEventListener("error", (event) => errors.push(event.message));
+    });
+    const read = async (step: string) => ({
+      step,
+      ...(await box.evaluate((node) => {
+        const field = node as HTMLTextAreaElement;
+        return {
+          height: field.offsetHeight,
+          overflow: field.scrollHeight - field.clientHeight,
+          width: field.offsetWidth,
+        };
+      })),
+    });
+    const reads = [await read("at 1440")];
+    await page.setViewportSize({ height: 900, width: 1100 });
+    await frames(10);
+    reads.push(await read("window at 1100"));
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await frames(10);
+    reads.push(await read("window back at 1440"));
+    await turns.evaluate((list) => {
+      (list as HTMLElement).style.width = "60%";
+    });
+    await frames(10);
+    reads.push(await read("turn list at 60%"));
+
+    expect(new Set(reads.map((each) => each.width)).size, JSON.stringify(reads)).toBeGreaterThan(1);
+    expect(new Set(reads.map((each) => each.height)).size, JSON.stringify(reads)).toBeGreaterThan(
+      1
+    );
+    expectNoneOf(reads, {
+      amongAtLeast: 4,
+      are: (each) => each.overflow !== 0,
+      matched: "widths at which the box's text overflows it or leaves it taller than the text",
+      measured: "widths of the reply box",
+    });
+    expect(
+      await page.evaluate(() => (window as unknown as { widthErrors: string[] }).widthErrors)
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn", async ({
   browser,
 }) => {

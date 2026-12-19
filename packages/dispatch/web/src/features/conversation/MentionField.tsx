@@ -119,6 +119,23 @@ function setOverflowY(node: HTMLTextAreaElement, value: "" | "hidden"): void {
   if (node.style.overflowY !== value) node.style.overflowY = value;
 }
 
+/** The fits due in the next frame, by box: boxes whose own width a size observer saw change. A
+ *  fit inside the observer's callback changes the size of the box, and of the boxes that hold it,
+ *  while the browser delivers size changes; the page watches some of those, so the browser would
+ *  report an observer loop on the window. One frame fits every box due. */
+const fitsDue = new Map<HTMLTextAreaElement, () => void>();
+let fitFrame = 0;
+function fitNextFrame(node: HTMLTextAreaElement, fit: () => void): void {
+  fitsDue.set(node, fit);
+  if (fitFrame !== 0) return;
+  fitFrame = requestAnimationFrame(() => {
+    fitFrame = 0;
+    const due = [...fitsDue.values()];
+    fitsDue.clear();
+    for (const each of due) each();
+  });
+}
+
 /** Whether `after` is `before` with text added at one place and nothing taken away, as typing or
  *  a paste with nothing selected leaves it. */
 function onlyAdded(before: string, after: string): boolean {
@@ -493,12 +510,14 @@ export function MentionField({
     [attachHistory]
   );
 
-  // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
-  // its whole width while it holds the focus and shares it with Send once the focus leaves, so a
-  // draft fitted while focused takes more lines after, and an inline box narrowed with its page
-  // takes more lines too. The box is fitted again whenever its own width changes; the fit's own
-  // change of height, and a scrollbar's room inside the box, leave that width as it is, so it
-  // does not loop.
+  // A fit holds for the width and the typeface it was measured in: on a phone the issue page's
+  // line gives the box its whole width while it holds the focus and shares it with Send once the
+  // focus leaves, so a draft fitted while focused takes more lines after, and an inline box
+  // narrowed with its page takes more lines too. The page's typeface arrives after the first
+  // frame and can wrap the text again with no change of the box's width, and a box below its cap
+  // hides its overflow, so a line it then needs would be cut off. The box is fitted again whenever
+  // its own width changes and on the document's `loadingdone`; the fit's own change of height, and
+  // a scrollbar's room inside the box, leave that width as it is, so it does not loop.
   const lookLineMinimum = useRef(0);
   /** The text the look box held at its last fit. */
   const lookLineText = useRef("");
@@ -506,16 +525,39 @@ export function MentionField({
     lookLineMinimum.current = 0;
     const node = element.current;
     const fitted = look !== undefined || inline;
-    if (!fitted || node === null || typeof ResizeObserver === "undefined") return;
-    let width = node.offsetWidth;
-    const widths = new ResizeObserver(() => {
-      if (node.offsetWidth === width) return;
-      width = node.offsetWidth;
+    if (!fitted || node === null) return;
+    const refit = () => {
       if (look === undefined) fitInline(node);
       else lookLineMinimum.current = fitToText(node);
-    });
-    widths.observe(node, { box: "border-box" });
-    return () => widths.disconnect();
+    };
+    let width = node.offsetWidth;
+    const widthChanged = () => {
+      if (node.offsetWidth === width) return false;
+      width = node.offsetWidth;
+      return true;
+    };
+    const fonts: FontFaceSet | undefined = document.fonts;
+    fonts?.addEventListener("loadingdone", refit);
+    // A window resize runs before the frame lays out and paints, so the box is fitted in that frame.
+    const resized = () => {
+      if (widthChanged()) refit();
+    };
+    window.addEventListener("resize", resized);
+    // Any other change of its width is seen after the frame's layout; it is fitted in the next
+    // frame (`fitNextFrame`).
+    const widths =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            if (widthChanged()) fitNextFrame(node, refit);
+          });
+    widths?.observe(node, { box: "border-box" });
+    return () => {
+      fonts?.removeEventListener("loadingdone", refit);
+      window.removeEventListener("resize", resized);
+      widths?.disconnect();
+      fitsDue.delete(node);
+    };
   }, [fitInline, inline, look]);
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including

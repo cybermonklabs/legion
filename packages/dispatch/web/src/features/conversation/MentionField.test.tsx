@@ -545,10 +545,21 @@ test("an inline field of two or more lines grows as typed without a reset, and s
   }
 });
 
+/** Waits for the next animation frame, after the frame callbacks asked for before it. */
+async function nextFrame(): Promise<void> {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => resolve());
+    await promise;
+  });
+}
+
 // A fit holds for the width it was measured at. A classic scrollbar takes width from the inside of
 // the box while its text overflows it, before the fit grows it, and leaves the box's own width as
 // it is: that key still grows the box from where it stands. A change of the box's own width fits
-// it again from `auto`, whether the next key meets it or the observer reports it with no key.
+// it again from `auto`: met by the next key; reported by the size observer with no key, in the
+// next frame, since a fit inside the observer's delivery would have the browser report an
+// observer loop on the window; and on a window resize, in the frame it runs in.
 test("an inline field refits when its own width changes, and grows where it stands when a scrollbar narrows it", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -584,10 +595,18 @@ test("an inline field refits when its own width changes, and grows where it stan
     width = 600;
     await user.keyboard("y");
     expect(field.style.height).toBe("26px");
-    // Back to 300, reported by the observer with no key: two lines again.
+    // Back to 300, reported by the observer with no key: two lines again, from the next frame.
     width = 300;
     sizes.resize(field);
+    expect(field.style.height).toBe("26px");
+    await nextFrame();
     expect(field.style.height).toBe("52px");
+    // Twice as wide again on a window resize: one line, as the resize runs.
+    width = 600;
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(field.style.height).toBe("26px");
   } finally {
     host.restore();
     sizes.restore();
@@ -828,12 +847,14 @@ test("a fitted inline field holds its borders, so it never scrolls, as restored,
   }
 });
 
-/** A look line's geometry: 26px lines, one character per 10px, `border` px of border above and
- *  below inside its height, and `scrollHeight` floored by the inner height, as in a browser. Each
- *  scroll-height read records the height it saw, so a row can distinguish a fit at the held height
- *  from one after a destructive reset to `auto`. */
+/** A look line's geometry: 26px lines, one character per 10px (per `10 * face` px once
+ *  `setFace` draws the text wider), `border` px of border above and below inside its height, and
+ *  `scrollHeight` floored by the inner height, as in a browser. Each scroll-height read records
+ *  the height it saw, so a row can distinguish a fit at the held height from one after a
+ *  destructive reset to `auto`. */
 function renderLookLine(body = "", border = 0) {
   let width = 300;
+  let face = 1;
   const readAtHeights: string[] = [];
   const size = (handle: MentionFieldHandle | null) => {
     const node = handle?.textarea();
@@ -849,7 +870,7 @@ function renderLookLine(body = "", border = 0) {
         configurable: true,
         get: () => {
           readAtHeights.push(node.style.height);
-          const columns = Math.max(1, Math.floor(width / 10));
+          const columns = Math.max(1, Math.floor(width / (10 * face)));
           const lines = node.value
             .split("\n")
             .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / columns)), 0);
@@ -875,12 +896,90 @@ function renderLookLine(body = "", border = 0) {
     field: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
     readAtHeights,
     rerender: (text: string) => view.rerender(line(text)),
+    setFace: (next: number) => {
+      face = next;
+    },
     setWidth: (next: number) => {
       width = next;
     },
     unmount: view.unmount,
   };
 }
+
+/** A stand-in for `document.fonts`, whose `loadingdone` a row fires by hand. */
+function stubFonts(): { fonts: EventTarget; restore: () => void } {
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  return { fonts, restore: () => Reflect.deleteProperty(document, "fonts") };
+}
+
+// The page's typeface arrives after the first frame and draws the same text wider, with no change
+// of the box's width for the width observer to see: a box fitted in the fallback face can then
+// need one more line, which its hidden overflow would cut off. So each fitted box is fitted again
+// on the document's `loadingdone`, the inline box and the box in a host's look alike.
+test("a fitted box is fitted again when the page's typeface arrives, inline and in a host's look", () => {
+  const { fonts, restore } = stubFonts();
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  // 26px lines of `perLine` characters: 30 in the fallback face, 25 once the typeface arrives.
+  let perLine = 30;
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, Number.parseFloat(this.style.height) || 0);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        const lines = Math.max(1, Math.ceil(this.value.length / perLine));
+        return Math.max(26 * lines, this.clientHeight);
+      },
+    },
+  });
+  try {
+    const host = renderField(
+      dispatchWritingBox("margin-thread-reply", "comment"),
+      true,
+      undefined,
+      "x".repeat(55)
+    );
+    try {
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      expect(field.style.height).toBe("52px");
+      perLine = 25;
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+      expect([field.style.height, field.scrollHeight - field.clientHeight]).toEqual(["78px", 0]);
+    } finally {
+      host.restore();
+    }
+
+    const line = renderLookLine("x".repeat(55));
+    try {
+      expect(line.field.style.height).toBe("52px");
+      line.setFace(1.2);
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+      expect(line.field.style.height).toBe("78px");
+    } finally {
+      line.unmount();
+    }
+  } finally {
+    restore();
+    for (const name of ["clientHeight", "scrollHeight"] as const) {
+      const descriptor = before[name];
+      if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+      else Object.defineProperty(prototype, name, descriptor);
+    }
+  }
+});
 
 test("a look line that still fits its minimum height is not reset while typing", () => {
   const line = renderLookLine();
@@ -954,20 +1053,24 @@ test("a look line grows up to 150px and shrinks after deletions and host writes"
   }
 });
 
-test("a look line refits after width changes but ignores height-only observations", () => {
+test("a look line refits in the next frame after width changes but ignores height-only observations", async () => {
   const sizes = installResizeObserver();
   const line = renderLookLine("x".repeat(60));
   try {
     expect(line.field.style.height).toBe("52px");
     line.setWidth(100);
     sizes.resize(line.field);
+    expect(line.field.style.height).toBe("52px");
+    await nextFrame();
     expect(line.field.style.height).toBe("150px");
 
     line.setWidth(600);
     sizes.resize(line.field);
+    await nextFrame();
     expect(line.field.style.height).toBe("26px");
     line.readAtHeights.length = 0;
     sizes.resize(line.field);
+    await nextFrame();
     expect(line.readAtHeights).toEqual([]);
 
     line.rerender("x".repeat(61));
