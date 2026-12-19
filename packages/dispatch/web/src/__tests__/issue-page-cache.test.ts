@@ -103,11 +103,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     classification: "inside-issue-page",
     reason: "New issue page reads its own issue through useIssueRead under stored.",
   },
-  "features/issue-page/slots/header.tsx#HeaderSlot": {
-    allowedCallees: ["useIssueDetail"],
-    classification: "inside-issue-page",
-    reason: "New issue page header reads through useIssueDetail under stored.",
-  },
   "features/dashboard/DashboardTab.tsx#DashboardTab": {
     allowedCallees: ["useIssueRead"],
     classification: "inside-issue-page",
