@@ -130,7 +130,8 @@ held start of the generation (Go's `agentWaitReady` is false, `Step.lean:169-174
 def Blocked (s : State) (i : Nat) : Prop := (∃ a, OccupantHolds s i a) ∨ ∃ j, EarlierHolds s i j
 
 /-- Every held start of a task that waits for its agent has a blocker (`Blocked`): no held start's agent is free. The
-close's `AgentAvailable` leaves this (`Close.agentAvailable_blocked`), and the acts after it keep it. -/
+close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlocked.lean`), and the acts after it keep it
+(`Close.close_heldBlocked`). -/
 def HeldBlocked (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
 
@@ -348,11 +349,12 @@ def Contract (s : State) : Prop :=
 /-- No hold the spec forbids stands, and none can start: the tree does not linger (R41), no issue beneath, resting root
 or open Dispatch child holds a retro or a start (R5, R29, R37), and no task or held start is held: `held` (R42),
 `held_for_children` and `awaiting_children` (R29), an agent held by children (R29). The copy still has each of these
-holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, resting root, open child) and
-`awaiting_children`, a state and a fact that leave an open task with no next move, each with its control. The task
-states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []` (`ledger_unheld`), and no
-write makes them. An agent held by children leaves its held start unreleased, but M2 still reads it as a move (nothing
-holds the agent), so progress does not refute it: the no-obsolete-hold invariant would. A held start held by children
+holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, resting root, open child),
+`awaiting_children` and an agent held by children, a state and a fact that leave an open task with no next move, each
+with its control. The task states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []`
+(`ledger_unheld`), and no write makes them but the engine's holds of a ready task's start, which the split below takes.
+An agent held by children leaves its held start unreleased with nothing holding its agent, which M2 does not read as a
+move (`Blocked`; `agent_held_cx`). A held start held by children
 gives no counterexample on #10082 either: the re-admission, which on b66fed97's model made one its task's only current
 start, ends every wait for an agent and leaves no held start of its generation (`ProgressHolds.lean`,
 `readmit_ends_waits`, `stale_children_excluded`). The proof's
