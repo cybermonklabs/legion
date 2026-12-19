@@ -236,14 +236,23 @@ export async function acceptSuggestionCommand(
   );
 }
 
-/** `dispatch reject-suggestion`: take a suggestion out of its document. */
+/** `dispatch reject-suggestion`: take a suggestion out of its document. A suggestion tied to text
+ *  is rejected held to the document's token as the command reads it just before the write
+ *  (`rejectSuggestionHeld`): Dispatch then writes the document's next version in the reject's own
+ *  request, refusing kept text a concurrent change removed first, and refuses the reject where
+ *  the document changed between that read and the write. The command shows the caller no view of
+ *  the document, so the hold reaches back no further than that read. An unanchored suggestion's
+ *  reject writes no document, and goes as it always has. */
 export async function rejectSuggestionCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {
   const { client, actor } = context;
-  const { comment, label, details } = await writeOnComment(context, (id) =>
-    client.rejectSuggestion(id, actor)
-  );
+  const { comment, label, details } = await writeOnComment(context, async (id) => {
+    const { anchor } = (await client.getComment(id)).comment;
+    if (anchor === null || anchor === undefined) return client.rejectSuggestion(id, actor);
+    const { token } = await client.docRead(anchor.artifact_id);
+    return client.rejectSuggestionHeld(id, actor, { document: token });
+  });
   return withWriteRecipients(
     {
       text: `Rejected suggestion ${comment.id} on ${label}: it is out of the document, and its thread is resolved.`,
