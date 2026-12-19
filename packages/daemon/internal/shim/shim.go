@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 )
@@ -365,6 +366,11 @@ type shim struct {
 	warmedDirs map[string]bool
 	warmsOver  bool
 
+	// failed counts the failed dials and the dropped stream since the last ack, which decides
+	// which of them the log tells (run) and whether an ack says the stream is back (connect). Only
+	// run's goroutine, which connect runs on, touches it.
+	failed redial.Log
+
 	once sync.Once
 	code int
 	err  error
@@ -372,7 +378,10 @@ type shim struct {
 
 // run dials until the shim ends. A connection that was acked and then dropped is redialled at
 // once; a dial that fails, or a stream the daemon closes before its ack — a refused hello — is
-// retried with backoff (cmdWorkerShimConnect's dial loop, worker-shim.ts).
+// retried with backoff (cmdWorkerShimConnect's dial loop, worker-shim.ts). The failures are logged
+// as redial.Log asks: the first since the last ack, the dropped stream among them, each of another
+// text than the one before it, and else a line a minute that counts them, so a daemon that stays
+// away costs the log a line a minute and not one at each dial.
 func (s *shim) run() (int, error) {
 	failures := 0
 	for s.loop.Err() == nil {
@@ -382,12 +391,21 @@ func (s *shim) run() (int, error) {
 		}
 		if acked {
 			failures = 0
+			// connect started the count again at the ack, so the drop is the first failure
+			// since, which is always logged.
+			s.failed.Failed(s.clock.Now(), err)
 			s.log.Printf("[worker-shim] daemon stream %s closed (%v); reconnecting", s.cfg.Address, err)
 			continue
 		}
 		delay := min(reconnectBase<<min(failures, 5), reconnectCap)
 		failures++
-		s.log.Printf("[worker-shim] daemon stream %s unavailable (%v); retrying in %dms", s.cfg.Address, err, delay.Milliseconds())
+		switch s.failed.Failed(s.clock.Now(), err) {
+		case redial.Failure:
+			s.log.Printf("[worker-shim] daemon stream %s unavailable (%v); retrying in %dms", s.cfg.Address, err, delay.Milliseconds())
+		case redial.Still:
+			s.log.Printf("[worker-shim] daemon stream %s still unavailable (%v), %d failures since %s; retrying in %dms",
+				s.cfg.Address, err, s.failed.Failures(), s.failed.Since().UTC().Format(time.RFC3339), delay.Milliseconds())
+		}
 		select {
 		case <-s.clock.After(delay):
 		case <-s.loop.Done():
@@ -433,6 +451,12 @@ func (s *shim) connect() (acked bool, err error) {
 		// side's, so the URL rule reads it whole before it is cut (redact.Runes).
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
 	}
+	// The ack ends the failures before it, and a shim that logged them says once that the stream
+	// is back.
+	if n := s.failed.Failures(); n > 0 {
+		s.log.Printf("[worker-shim] daemon stream %s connected after %d failures since %s", s.cfg.Address, n, s.failed.Since().UTC().Format(time.RFC3339))
+	}
+	s.failed.Connected()
 	// Spawned here, before the next line is read: the daemon's first RPC frame may share a read
 	// with the ack, and it must find a child to go to (cmdWorkerShimConnect's ack, worker-shim.ts).
 	if !s.spawnOnce() {

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -114,9 +115,26 @@ type Config struct {
 	GHDir string
 }
 
-// reconnectDelay is the pause between daemon connections. A lost connection never stops the
-// child: a daemon restart re-adopts the role process the launcher still owns.
-const reconnectDelay = time.Second
+// reconnectDelay is the pause after the first failure since the daemon last accepted a role's
+// connection, the end of that connection among them, so a role is back a second after its daemon
+// restarts. Each failure after it doubles the pause, up to reconnectCap, which bounds how long a
+// role stays away once its daemon is back against a dial that often from each role of each pod
+// while it is not. A lost connection never stops the child: a daemon restart re-adopts the role
+// process the launcher still owns.
+const (
+	reconnectDelay = time.Second
+	reconnectCap   = 30 * time.Second
+)
+
+// reconnectPause is the pause after the nth failure since the daemon last accepted the role's
+// connection: reconnectDelay doubled for each failure before the nth, up to reconnectCap.
+func reconnectPause(n int) time.Duration {
+	pause := reconnectDelay
+	for i := 1; i < n && pause < reconnectCap; i++ {
+		pause *= 2
+	}
+	return min(pause, reconnectCap)
+}
 
 // redialClock is the part of clock.Clock that serveUntil reads and waits on between a role's
 // daemon connections.
@@ -398,24 +416,37 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 }
 
 // serveUntil serves one role's daemon connections until ctx ends, reconnecting between them, and
-// stops that role's child when it does.
+// stops that role's child when it does. It pauses between them by reconnectPause, and logs the
+// failures as redial.Log asks: the first since the daemon last accepted a connection, each of
+// another text than the one before it, and else a line a minute that counts them. serve logs each
+// connection the daemon accepts.
 func (m *manager) serveUntil(ctx context.Context, address string) error {
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
 	}
+	var failed redial.Log
 	for {
-		_, err := m.serve(ctx, address)
+		acknowledged, err := m.serve(ctx, address)
 		if ctx.Err() != nil {
 			m.stopActive()
 			return ctx.Err()
 		}
-		m.logf("launcher: daemon connection: %v; reconnecting", err)
+		if acknowledged {
+			failed.Connected()
+		}
+		switch failed.Failed(clk.Now(), err) {
+		case redial.Failure:
+			m.logf("launcher: daemon connection: %v; reconnecting", err)
+		case redial.Still:
+			m.logf("launcher: daemon connection: %v; still failing, %d failures since %s; reconnecting",
+				err, failed.Failures(), failed.Since().UTC().Format(time.RFC3339))
+		}
 		select {
 		case <-ctx.Done():
 			m.stopActive()
 			return ctx.Err()
-		case <-clk.After(reconnectDelay):
+		case <-clk.After(reconnectPause(failed.Failures())):
 		}
 	}
 }

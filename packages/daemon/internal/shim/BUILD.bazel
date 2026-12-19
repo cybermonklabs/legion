@@ -20,6 +20,7 @@ go_library(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redial",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/subreaper",

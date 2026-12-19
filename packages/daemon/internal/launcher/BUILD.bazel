@@ -45,6 +45,7 @@ go_library(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redial",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shimwire",
