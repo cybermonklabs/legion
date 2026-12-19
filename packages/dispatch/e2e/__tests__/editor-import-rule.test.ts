@@ -244,17 +244,16 @@ test("no file under packages/dispatch/web declares DocumentJSON and its consumer
   const web = join(dispatch, "web");
   const declarations: string[] = [];
   const importers = new Set<string>();
-  let read = 0;
+  let parsed = 0;
   for (const path of new Bun.Glob("**/*.{ts,tsx,mts,cts}").scanSync({ cwd: web })) {
     if (path.split("/").some((part) => part === "node_modules" || part.startsWith("dist"))) {
       continue;
     }
-    const source = ts.createSourceFile(
-      path,
-      readFileSync(join(web, path), "utf8"),
-      ts.ScriptTarget.Latest
-    );
-    read += 1;
+    const text = readFileSync(join(web, path), "utf8");
+    // A file whose text never names DocumentJSON can neither declare it nor import it by name.
+    if (!text.includes("DocumentJSON")) continue;
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+    parsed += 1;
     for (const statement of source.statements) {
       if (
         (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) &&
@@ -276,7 +275,7 @@ test("no file under packages/dispatch/web declares DocumentJSON and its consumer
       }
     }
   }
-  expect(read).toBeGreaterThan(0);
+  expect(parsed).toBeGreaterThan(0);
   expect(declarations).toEqual([]);
   for (const consumer of [
     "src/features/refs/markdown-parse.worker.ts",
