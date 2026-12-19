@@ -4,7 +4,9 @@
 # which bundles envoy.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package
 # whose license cannot be determined) and stages this plugin's skills. The listing shows
 # the tarball ships those and nothing of the Legion plugin's: no legion.js, no agents/, none of
-# its skills.
+# its skills. Then scripts/host-imports.ts checks the shipped bundle's imports from @oh-my-pi/*
+# against what each Oh My Pi host in scripts/host-exports.json serves an extension, since a host
+# that lacks one imported name refuses to load the whole extension.
 #
 # It rewrites package.json, so it runs in a copy of the package (the target's). The tarball goes
 # to <destination>, by default the target's undeclared outputs. The test-x86_64 leg retains it
@@ -36,4 +38,6 @@ for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-
     exit 1
   fi
 done
-echo "pack-check.sh: ${tarballs[0]} ships pi-envoy's bundle, notices and skills, and nothing of the Legion plugin's"
+tar xzf "${tarballs[0]}" -C "$scratch" package/dist/envoy.js
+bun scripts/host-imports.ts "$scratch/package/dist/envoy.js"
+echo "pack-check.sh: ${tarballs[0]} ships pi-envoy's bundle, notices and skills, nothing of the Legion plugin's, and imports from Oh My Pi only what every recorded host serves"
