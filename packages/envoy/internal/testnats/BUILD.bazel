@@ -190,13 +190,19 @@ go_test(
         "relay_test.go",
         "reply_test.go",
         "routes_settled_test.go",
+        "server_version_test.go",
         "stall_test.go",
         "statistics_test.go",
         "statistics_window_test.go",
         "stream_delete_cleanup_test.go",
         "update_stream_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # TestTheTestsRunTheClusteredHubsServerVersion reads HubImage's row of the CI images and
+        # the go.mod of packages/envoy and packages/envoy/infra.
+        "//:.github/ci-images.yaml",  # keep
+        "//:go_work",  # keep
+    ],
     deadline = 1800,  # keep
     embed = [":testnats"],
     race = "on",  # keep
