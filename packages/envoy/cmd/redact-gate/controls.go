@@ -106,12 +106,12 @@ const (
 	boxTSFile      = "packages/contracts/src/remote-text.ts"
 	printTable     = "packages/envoy/internal/redact/redacttest/printtable.go"
 	// githubRow is the GitHub check run's detail row, and githubBase the revision control (16)
-	// applies its test to: main before this change, a commit on origin, whose detail quoted GitHub's
-	// message raw. The row's test reads GitHub's refusal through an API that revision has too
-	// (githubapp.New, CommitCheckRuns, ciUnreadDetail), and computes its expected detail with the
-	// rule (redact.Field), so the rule's own file goes in with it.
+	// applies its test to: main before this change (the main this branch last merged), a commit on
+	// origin, whose detail quotes GitHub's message raw. The row's test reads GitHub's refusal through
+	// an API that revision has too (githubapp.New, CommitCheckRuns, ciUnreadDetail), and computes its
+	// expected detail with the rule (redact.Field), so the rule's own file goes in with it.
 	githubRow  = "results-ci"
-	githubBase = "87112a0b719fabfc6c6c44e0d7dc67c1ce8bfc3b"
+	githubBase = "08b377c8d86b79a5046e28de4d79d201faa38d02"
 )
 
 // leakBaseRefs is the refspec of origin's leak-row base refs, which hold the earlier heads of
