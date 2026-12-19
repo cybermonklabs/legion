@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   `oidc.NewKeysAt` accepts `WithWaitArm` for tests of a direct key source, and
-  `oidc.NewArmedTransport` bounds each request of a transport by a test's arm,
+  `oidc.NewArmedTransport` bounds each request of a transport by an arm,
   through its response body. `oauth.ExchangeConfig.KeysWaitArm` arms the token
   exchange's keys deadline. `kubernetes.Config.WaitArm` arms the provider's own
   issuer set, and `boot.Settings.WithWaitArm` passes an arm to providers built

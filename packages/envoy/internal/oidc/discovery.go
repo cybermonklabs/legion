@@ -257,8 +257,9 @@ func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
 	}
 }
 
-// WaitArm bounds one issuer call, given its context and the production bound.
-// The returned cancel function releases the call's context.
+// WaitArm bounds one call, given its context and the production bound. An arm must preserve an
+// earlier cancellation or deadline of the supplied context. The returned cancel function releases
+// the call's context.
 type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
 // or uses fallback when no arm was supplied.
@@ -275,7 +276,6 @@ func (arm WaitArm) or(fallback WaitArm) WaitArm {
 // and options apply in their order, so a nil arm after another restores them. Production sets no
 // arm: a test of an issuer's answers passes testwait.BoundArm, so that a slow local issuer is not
 // mistaken for an outage at a production timeout, and a test of one of those bounds passes none.
-// An arm must preserve an earlier cancellation or deadline of the supplied context.
 func WithWaitArm(arm WaitArm) LazyOption {
 	return func(d *lazyOptions) {
 		d.arm = arm

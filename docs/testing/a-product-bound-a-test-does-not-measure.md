@@ -29,7 +29,7 @@ A test that measures an issuer's answer, not these bounds, must not mistake a sl
   The sign-in membership fixtures use it because `Membership.Confirm` otherwise ends refresh at its own 15 s bound before the armed flow can read the answer.
   A broker test that does not measure those IO bounds gives it to the API server as `api.Deps.Clock` too, which replaces every `WithTimeout` on that clock, not only the route bounds.
   The identity keys deadline is the request's deadline less a reserve, so it follows the armed route bound.
-  The exchange's keys deadline runs on the wall clock whatever the request's deadline, so such a test also sets `oauth.ExchangeConfig.KeysWaitArm` to the test's arm.
+  The exchange's keys deadline is 3 s on the wall clock, which an armed request deadline does not extend, so such a test also sets `oauth.ExchangeConfig.KeysWaitArm` to the test's arm.
 
 - An earlier parent cancellation or deadline still wins.
   Under `-timeout 0`, the arm adds no deadline; the supplied context can still end the call.

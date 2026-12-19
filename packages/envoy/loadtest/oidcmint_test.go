@@ -298,15 +298,12 @@ type issuerAnswer[T any] struct {
 }
 
 // issuerAnswered asks read until the copy's issuer has answered it, and returns that answer.
-// An error that matches context.DeadlineExceeded and holds no dial error fails the test at once:
-// the read's own deadline, the verifier's bound or the test's give-up under its arm, ended it
-// before the issuer answered. None of this row's reads takes that as an answer, and another
-// attempt would hide which wait ended. This check comes first, because discovery's own wait can
-// end at that deadline with an error that is no *url.Error.
-// A dial error is a *net.OpError whose Op is "dial": net/http dials without the request's
-// deadline, and that deadline reaches the caller inside the *url.Error with no *net.OpError, so a
-// deadline beside a dial error is the dialer's own timeout, which a loaded machine can reach.
-// Any other transport error (*url.Error), that dial timeout and a refused or reset connection
+// An error its own deadline ended (endedByItsOwnDeadline) fails the test at once: the read's own
+// deadline, the verifier's bound or the test's give-up under its arm, ended it before the issuer
+// answered. None of this row's reads takes that as an answer, and another attempt would hide which
+// wait ended. This check comes first, because discovery's own wait can end at that deadline with
+// an error that is no *url.Error.
+// Any other transport error (*url.Error), the dialer's timeout and a refused or reset connection
 // among them, is no verdict on the issuer, and the row asks again.
 // Every other answer is returned at once: the refusals this row reads and faults such as a
 // discovery document or key set that does not parse or names another issuer.
@@ -326,7 +323,11 @@ func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T
 	return got.Value, got.Err
 }
 
-// endedByItsOwnDeadline is issuerAnswered's test for a read its own deadline ended.
+// endedByItsOwnDeadline reports whether a read's own deadline ended it: err matches
+// context.DeadlineExceeded and holds no dial error. A dial error is a *net.OpError whose Op is
+// "dial": net/http dials without the request's deadline, and that deadline reaches the caller
+// inside the *url.Error with no *net.OpError, so a deadline beside a dial error is the dialer's
+// own timeout, which a loaded machine can reach.
 func endedByItsOwnDeadline(err error) bool {
 	var op *net.OpError
 	return errors.Is(err, context.DeadlineExceeded) && (!errors.As(err, &op) || op.Op != "dial")

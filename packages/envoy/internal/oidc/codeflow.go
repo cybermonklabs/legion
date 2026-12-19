@@ -57,10 +57,10 @@ func armedTokenClient(arm WaitArm) *http.Client {
 }
 
 // NewArmedTransport sends each request through base, http.DefaultTransport when base is nil, on
-// the context arm gives it for bound, the production bound the arm replaces. The arm stays active
-// through the response body: a failed round trip releases it, and so does closing the body. The
-// client that sends through it keeps no Timeout of its own, which would end a call apart from the
-// arm.
+// the context arm gives it for bound. A test's arm replaces bound; production refresh passes the
+// flow clock's WithTimeout, which applies it. arm must not be nil. The arm stays active through
+// the response body: a failed round trip releases it, and so does closing the body. The client
+// that sends through it keeps no Timeout of its own, which would end a call apart from the arm.
 func NewArmedTransport(base http.RoundTripper, arm WaitArm, bound time.Duration) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport

@@ -63,9 +63,9 @@ func hiddenServer(t *testing.T, adjust ...func(*api.Deps)) (*testServer, *projec
 	return hiddenServerOn(t, clocktest.TimeoutsAtGiveUp(t, clock.Real()), adjust...)
 }
 
-// hiddenServerOn is hiddenServer on clk (newTestServerOf). Whatever clk is, its issuer reads and
-// the exchange's keys deadline are armed at the test's give-up (testwait.BoundArm): no caller
-// measures them. The identity keys deadline follows clk's route bounds.
+// hiddenServerOn is hiddenServer on clk (newTestServerOf), armed at the test's give-up
+// (testwait.BoundArm) as newTestServerOf says: no caller measures what that arm reaches. The
+// identity keys deadline follows clk's route bounds.
 func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
 	t.Helper()
 	access := &projectaccesstest.Swappable{}
