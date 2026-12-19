@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -24,13 +23,6 @@ import (
 // horizon (IndexUpkeepCleanHorizon) is above it. A served want covers each delete that committed
 // before tx ended, so a caller wants in a transaction that starts after each delete it must cover
 // has committed. The insert locks no row the upkeep writes, so tx, open or not, holds back no pass.
-//
-// Each call adds a row, and the upkeep deletes only the wants below the horizon of the rebuild it
-// recorded, so a want made while that rebuild ran outlives it and costs another. A caller therefore
-// asks once for what it waits on (StandingIndexUpkeepWant) and forgets its wants once it finds the
-// table clean (ForgetIndexUpkeepWants). The meaning vector pass is the one caller today, for the
-// meaning_vectors partitions it cleans (CleanMeaningVectorPartition); a second caller of the same
-// table would have its wants deleted by that pass once the pass finds the table clean.
 func WantIndexUpkeep(ctx context.Context, tx pgx.Tx, table string) (bool, error) {
 	schema, name, err := splitIndexUpkeepTable(table)
 	if err != nil {
@@ -55,33 +47,6 @@ func WantIndexUpkeep(ctx context.Context, tx pgx.Tx, table string) (bool, error)
 		return false, fmt.Errorf("want the index upkeep of %s: %w", table, err)
 	}
 	return true, nil
-}
-
-// StandingIndexUpkeepWant answers whether table, written <schema>.<table>, has a want of a rebuild
-// at or past xid, which the upkeep serves with a rebuild whose horizon is above it, and when the
-// oldest want of the table that still stands was recorded, zero where none stands.
-func StandingIndexUpkeepWant(ctx context.Context, q Queryer, table string, xid uint64) (bool, time.Time, error) {
-	var standing bool
-	var since *time.Time
-	if err := q.QueryRow(ctx, `select coalesce(bool_or(w.wanted_xid >= $2::text::xid8), false), min(w.wanted_at)
-		  from public.index_upkeep_wants w where w.table_name = $1`,
-		table, strconv.FormatUint(xid, 10)).Scan(&standing, &since); err != nil {
-		return false, time.Time{}, fmt.Errorf("read the wants of %s: %w", table, err)
-	}
-	if since == nil {
-		return standing, time.Time{}, nil
-	}
-	return standing, *since, nil
-}
-
-// ForgetIndexUpkeepWants deletes, inside tx, every want of table, written <schema>.<table>: the
-// caller found the table clean, so a want the upkeep has not served yet would cost a rebuild of
-// indexes that hold nothing the caller waited on.
-func ForgetIndexUpkeepWants(ctx context.Context, tx pgx.Tx, table string) error {
-	if _, err := tx.Exec(ctx, `delete from public.index_upkeep_wants where table_name = $1`, table); err != nil {
-		return fmt.Errorf("forget the wants of %s: %w", table, err)
-	}
-	return nil
 }
 
 // IndexUpkeepCleanHorizon answers the clean horizon of table, written <schema>.<table> as the

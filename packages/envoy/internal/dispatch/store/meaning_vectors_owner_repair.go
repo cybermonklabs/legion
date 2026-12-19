@@ -129,12 +129,12 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	// (meaning_vectors_repair_owner_batch, migration 20261215200438); the row stays queued until the
 	// owner's partition holds them all (meaning_vectors_owner_copied), so a large owner's repair goes
 	// on in later transactions, each within the statement bound. The call also deletes every copy of
-	// the owner that no longer belongs where it stands, so the row is swept after its first call: a
-	// partition the owner left waits for that call alone (swept_at), not for the copies into the
-	// owner's new partition. A call that leaves windows to copy also moves the row behind the queue
-	// (order_at), so the next claim takes the repairs queued after it before its next batch: one
-	// large owner does not take every pass's budget until it is done. seen_at keeps the first
-	// observation, so the gate and the stall warning still date the repair from then.
+	// the owner that no longer belongs where it stands. A call that leaves windows to copy moves the
+	// row behind the queue (order_at), so the next claim takes the repairs queued after it before its
+	// next batch: one large owner does not take every pass's budget until it is done. seen_at keeps
+	// the first observation, so the gate and the stall warning still date the repair from then. A
+	// repair hides no owner: a hiding write deletes the owner's copies in its own transaction
+	// (meaning_vectors_owner_hidden).
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner_batch($1, $2, $3)`, kind, owner, meaningVectorOwnerRepairWindows); err != nil {
 		if isLockNotAvailable(err) {
 			return false, id, nil
@@ -145,7 +145,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err := tx.QueryRow(ctx, `select public.meaning_vectors_owner_copied($1, $2)`, kind, owner).Scan(&finished); err != nil {
 		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)
 	}
-	step := `update public.meaning_vectors_owner_repairs set swept_at = coalesce(swept_at, clock_timestamp()), order_at = clock_timestamp() where id = $1`
+	step := `update public.meaning_vectors_owner_repairs set order_at = clock_timestamp() where id = $1`
 	if finished {
 		step = `delete from public.meaning_vectors_owner_repairs where id = $1`
 	}
@@ -210,14 +210,13 @@ func meaningVectorRepairWaitsFor(ctx context.Context, tx pgx.Tx) (*time.Time, *i
 }
 
 // MeaningVectorRepairStallBound is how long after its queueing a repair still queued is warned of:
-// the stall warning's bound (warnStalledMeaningVectorRepair), one a repair that still fails is
-// warned of past too (skipFailedMeaningVectorRepair), and the one past which the prewarm pass warns
-// of a partition still held.
+// the stall warning's bound (warnStalledMeaningVectorRepair), and one a repair that still fails is
+// warned of past too (skipFailedMeaningVectorRepair).
 const MeaningVectorRepairStallBound = 10 * time.Minute
 
 const meaningVectorRepairFailedLine = "dispatch: a meaning vector owner repair failed; the repairs after it go on, and it stays queued for a later pass"
 
-var meaningVectorRepairFailingLine = fmt.Sprintf("dispatch: a meaning vector owner repair queued over %d minutes ago still fails; a partition whose dirty rows wait on it stays out of search until it succeeds",
+var meaningVectorRepairFailingLine = fmt.Sprintf("dispatch: a meaning vector owner repair queued over %d minutes ago still fails; its owner's windows stay uncopied, and its project's meaning arms do not find them, until it succeeds",
 	int(MeaningVectorRepairStallBound/time.Minute))
 
 // skipFailedMeaningVectorRepair is repairOneMeaningVectorOwner's answer for a repair whose own work

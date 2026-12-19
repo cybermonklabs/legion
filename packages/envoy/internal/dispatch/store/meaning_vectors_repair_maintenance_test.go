@@ -253,3 +253,26 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 		})
 	}
 }
+
+// commentWithAWindow seeds a comment on LABL-1 with one window embedded at a vector whose first
+// axis is first, makes LABL's partition and builds its graph, then forgets the repairs the fixture
+// queued. It answers the comment's id and its window's id.
+func commentWithAWindow(t *testing.T, db *Store, first string) (comment, window string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := db.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body) values ('LABL-1', '{"kind":"user","id":"alice"}', 'A remark.') returning id::text`).Scan(&comment); err != nil {
+		t.Fatal(err)
+	}
+	window = "comment/" + comment + "#b1"
+	execFixture(t, ctx, db, "take away the windows the comment's triggers owed", `delete from embeddings where kind = 'comment_block'`)
+	execFixture(t, ctx, db, "embed the comment's window", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('comment_block', $1, 'text', 'h', 'h', ('[`+first+`,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector, 'model', now())`, window)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "forget the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
+	return comment, window
+}

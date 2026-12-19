@@ -1,20 +1,103 @@
-drop trigger meaning_vectors_document_mark_removed on public.artifact_deletions;
-drop trigger meaning_vectors_document_mark_changed on public.artifact_deletions;
+drop trigger meaning_vectors_document_unmarked on public.artifact_deletions;
 drop trigger meaning_vectors_document_marked on public.artifact_deletions;
-drop function public.meaning_vectors_document_mark_changed();
+drop function public.meaning_vectors_document_unmarked();
+drop function public.meaning_vectors_document_marked();
 drop trigger meaning_vectors_ask_hidden_delete on public.asks;
-drop trigger meaning_vectors_ask_hidden on public.asks;
 drop trigger meaning_vectors_message_hidden_delete on public.messages;
 drop trigger meaning_vectors_message_hidden on public.messages;
 drop trigger meaning_vectors_comment_hidden_delete on public.comments;
 drop trigger meaning_vectors_comment_hidden on public.comments;
 drop trigger meaning_vectors_artifact_hidden_delete on public.artifacts;
-drop trigger meaning_vectors_artifact_hidden on public.artifacts;
 drop trigger meaning_vectors_issue_hidden_delete on public.issues;
-drop trigger meaning_vectors_issue_hidden on public.issues;
 drop function public.meaning_vectors_owner_hidden();
-drop function public.meaning_vectors_hidden_copies(text, text, text[]);
-drop function public.meaning_vectors_mark_dirty(text, integer);
+drop function public.meaning_vectors_delete_copies(text, text, text[], text[]);
+create or replace function public.meaning_vectors_owner_changed() returns trigger
+language plpgsql as $$
+declare
+  v_id text;
+  v_issue text;
+  v_artifact uuid;
+  v_kind text;
+  v_old_project text;
+  v_new_project text;
+  r record;
+begin
+  if tg_table_name = 'issues' then
+    v_issue := case when tg_op = 'DELETE' then old.key else new.key end;
+    if tg_op = 'INSERT' then
+      perform public.meaning_vectors_queue_owner_if_source('issue', v_issue);
+      return null;
+    end if;
+    perform public.meaning_vectors_sync_owner('issue', v_issue);
+    for r in select id from public.comments where issue_key = v_issue loop
+      perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || r.id::text);
+    end loop;
+    for r in select id from public.messages where issue_key = v_issue loop
+      perform public.meaning_vectors_sync_owner('message_block', 'message/' || r.id::text);
+    end loop;
+    for r in select id from public.asks where issue_key = v_issue loop
+      perform public.meaning_vectors_sync_owner('ask_part', 'ask/' || r.id::text);
+    end loop;
+    return null;
+  elsif tg_table_name = 'artifacts' then
+    v_artifact := case when tg_op = 'DELETE' then old.id else new.id end;
+    if tg_op = 'INSERT' then
+      perform public.meaning_vectors_queue_owner_if_source('document_block', v_artifact::text);
+      return null;
+    else
+      perform public.meaning_vectors_sync_owner('document_block', v_artifact::text);
+    end if;
+    if tg_op = 'UPDATE' and old.project_key is not distinct from new.project_key then return null; end if;
+    for r in select c.id from public.comments c left join public.issues i on i.key = c.issue_key
+              where c.artifact_id = v_artifact and i.project_key is null loop
+      perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || r.id::text);
+    end loop;
+    for r in select k.id from public.asks k left join public.issues i on i.key = k.issue_key
+              where (k.artifact_id = v_artifact or (k.artifact_id is null and k.block_artifact_id = v_artifact))
+                and i.project_key is null loop
+      perform public.meaning_vectors_sync_owner('ask_part', 'ask/' || r.id::text);
+    end loop;
+    return null;
+  end if;
+  v_id := case when tg_op = 'DELETE' then old.id::text else new.id::text end;
+  case tg_table_name
+    when 'comments' then
+      v_kind := 'comment_block'; v_id := 'comment/' || v_id;
+      if tg_op = 'UPDATE' then
+        select case when old.deleted_at is null then coalesce(
+          (select i.project_key from public.issues i where i.key = old.issue_key),
+          (select a.project_key from public.artifacts a where a.id = old.artifact_id)) end,
+          case when new.deleted_at is null then coalesce(
+          (select i.project_key from public.issues i where i.key = new.issue_key),
+          (select a.project_key from public.artifacts a where a.id = new.artifact_id)) end
+          into v_old_project, v_new_project;
+      end if;
+    when 'messages' then
+      v_kind := 'message_block'; v_id := 'message/' || v_id;
+      if tg_op = 'UPDATE' then
+        select case when old.deleted_at is null then (select i.project_key from public.issues i where i.key = old.issue_key) end,
+               case when new.deleted_at is null then (select i.project_key from public.issues i where i.key = new.issue_key) end
+          into v_old_project, v_new_project;
+      end if;
+    when 'asks' then
+      v_kind := 'ask_part'; v_id := 'ask/' || v_id;
+      if tg_op = 'UPDATE' then
+        select coalesce((select i.project_key from public.issues i where i.key = old.issue_key),
+                 (select a.project_key from public.artifacts a where a.id = coalesce(old.artifact_id, old.block_artifact_id))),
+               coalesce((select i.project_key from public.issues i where i.key = new.issue_key),
+                 (select a.project_key from public.artifacts a where a.id = coalesce(new.artifact_id, new.block_artifact_id)))
+          into v_old_project, v_new_project;
+      end if;
+  end case;
+  if tg_op = 'UPDATE' and v_old_project is not distinct from v_new_project then return null; end if;
+  if tg_op = 'INSERT' then
+    perform public.meaning_vectors_queue_owner_if_source(v_kind, v_id);
+  else
+    perform public.meaning_vectors_sync_owner(v_kind, v_id);
+  end if;
+  return null;
+end;
+$$;
 create or replace function public.meaning_vectors_owner(p_kind text, p_id text)
 returns table (owner_id text, project_key text, author_kind text)
 language sql stable as $$
@@ -96,6 +179,4 @@ end;
 $$;
 drop function public.meaning_vectors_repair_owner_batch(text, text, integer);
 drop function public.meaning_vectors_window_copied(text, text, text, text, public.vector);
-alter table public.meaning_vectors_owner_repairs drop column queued_xid, drop column swept_at, drop column order_at;
-drop table public.meaning_vectors_graph_builds;
-drop table public.meaning_vectors_dirty;
+alter table public.meaning_vectors_owner_repairs drop column order_at;

@@ -11,12 +11,11 @@ import (
 // call (meaning_vectors_repair_owner_batch, migration 20261215200438): a comment of 3,100 windows,
 // moved with its issue from LABL into MVTO, whose partition has a graph, is repaired in steps of
 // RepairMeaningVectorOwners, each copying at most 100 windows under the repair's statement bound (a
-// step past it fails with PostgreSQL's statement timeout). LABL's partition is dirty and waits on
-// the repair while LABL still holds the comment's copies, and no longer once the repair's first call
-// has swept them (swept_at), though the repair stays queued for the batches that copy the comment
-// into MVTO; then MVTO holds all 3,100 copies and LABL none, and LABL waits on no repair. The
-// control calls the function with no limit: its first call copies all 3,100 windows in one
-// statement, which a graph large enough takes past the bound on every pass.
+// step past it fails with PostgreSQL's statement timeout). The repair's first call deletes LABL's
+// copies of the comment, though the repair stays queued for the batches that copy the comment into
+// MVTO; then MVTO holds all 3,100 copies and LABL none. The control calls the function with no
+// limit: its first call copies all 3,100 windows in one statement, which a graph large enough
+// takes past the bound on every pass.
 func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 	t.Parallel()
 	const (
@@ -67,8 +66,8 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			}
 			exec("clear the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
 			exec("move the comment's issue to MVTO", `update issues set project_key = 'MVTO', number = 1000 where key = 'LABL-1'`)
-			if index := labelIndex(t, db); len(index.Dirty) == 0 || !index.RepairsPending {
-				t.Fatalf("after the move LABL has dirty rows %v and a repair pending: %t, want both", index.Dirty, index.RepairsPending)
+			if queued := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); queued == 0 {
+				t.Fatal("the move queued no repair")
 			}
 			if control {
 				exec("repair the comment once, with no limit", `select public.meaning_vectors_repair_owner_batch('comment_block', 'comment/' || $1, null)`, comment)
@@ -96,18 +95,16 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 				if added := copies("MVTO") - before; added > 100 {
 					t.Errorf("repair step %d copied %d windows, want at most 100", steps, added)
 				}
-				left, pending := copies("LABL"), labelIndex(t, db).RepairsPending
+				left := copies("LABL")
 				switch {
-				case left > 0 && !pending:
-					t.Errorf("after repair step %d LABL still holds %d of the comment's copies but waits on no repair", steps, left)
-				case left == 0 && queued() > 0 && pending:
-					t.Errorf("after repair step %d the repair has swept LABL and is still copying into MVTO, and LABL waits on it", steps)
+				case steps == 1 && left > 0:
+					t.Errorf("after the repair's first step LABL still holds %d of the comment's copies, want none", left)
 				case left == 0 && queued() > 0:
 					sweptWhileQueued++
 				}
 			}
 			if sweptWhileQueued == 0 {
-				t.Error("no step left the repair queued after it swept LABL, so this reads nothing of the wait")
+				t.Error("no step left the repair queued after it deleted LABL's copies, so this reads nothing of the batches")
 			}
 			t.Logf("the repair took %d steps, the slowest %s", steps, slowest)
 			if m, l := copies("MVTO"), copies("LABL"); m != windows || l != 0 {
@@ -116,8 +113,8 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			if steps < windows/100 {
 				t.Errorf("the repair took %d steps, want at least %d of at most 100 windows", steps, windows/100)
 			}
-			if labelIndex(t, db).RepairsPending {
-				t.Error("after the repair LABL still waits on a repair")
+			if n := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); n != 0 {
+				t.Errorf("after the repair %d repairs are still queued", n)
 			}
 		})
 	}

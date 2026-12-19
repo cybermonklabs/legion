@@ -16,29 +16,40 @@ import (
 // The document and comment meaning arms of a search of the present read meaning_vectors
 // (migration 20261212052520): one list partition of every project's searchable windows, each
 // named project's partition with an HNSW index of its own over the first 1,024 dimensions of each
-// window's vector (store.BuildMeaningVectorIndexes). The arms run only over the partitions of the
-// projects the statement binds as their projects parameter, which runMeaningSearch reads for each
-// search (meaningVectorProjects): projects the search reads whose graph is valid and which this
-// process holds warm (MeaningVectorResidency). A search with no such project runs the statement it
-// ran before the arms, byte for byte, and a project without one keeps that statement's meaning
-// half within a search that has others: its documents and comments take the meaning of their own
-// windows where their keyword arms keep them (searchOwnWindowLegs, which leaves out the items of
-// the arms' projects so that no item's meaning is counted twice).
+// window's vector (store.BuildMeaningVectorIndexes). A partition holds only copies every reader of
+// its project may read: a write that hides an owner deletes its copies in its own transaction
+// (migration 20261215200438), and no searchable kind's window covers a block only some readers
+// may see (TestNoMeaningVectorKindCoversANodeReservedForItsAuthor). So no reader's walk passes a
+// vector that reader may not read, and rows outside a reader's access change none of that
+// reader's results (TestAHiddenRowChangesNoReadersMeaningResults).
 //
-// Each arm walks the partitions of its projects in one ordered scan, a merge of each partition's
-// graph walk by the prefix distance (meaningVectorPrefixDistance), and joins each walked window
-// to its owner, its source embeddings row and q inside the walk, so that a window the reader may
-// not see, one whose owner has moved to another project since the vector was copied (the owner's
-// project is not the partition's key until a repair moves it), one whose source changed since it
-// was embedded (embedded_hash is not content_hash), or one q's filters leave out takes no place in
-// the walk's limit. The walk stops at meaningVectorWalkDepth windows; the arm keeps the
-// searchWindowCandidates of them nearest by the full vector, the window's whole halfvec(1536) in
-// meaning_vectors, which the partition's prewarm reads with its TOAST: no vector the arm reads
-// leaves the partition, and its only other reads are its owner's and its source's rows.
-// Its cosine distance is the full vector's at half precision: on the production-shaped seeded
-// corpus of 2026-12-09 it differed from the vector(1536) distance every other arm reads off
-// embeddings by at most 1.7e-5 over the windows the two re-ranks shared, so it sits on the scale
-// the fusion's meaning list and the floor read (searchBM25FusedSQL, searchMeaningFloor).
+// Each arm reaches each project the search reads one of three ways, decided per kind and per
+// project in the search's own transaction (meaningVectorReach, store.ReadMeaningVectorReach): a
+// project whose partition holds at most store.MeaningVectorExactWindows copies of the arm's kind
+// is read exactly, every such copy by its full vector's distance; a larger one is walked through
+// its graph where a pass has read the graph into shared buffers (MeaningVectorResidency); and a
+// larger one whose graph is not so read, in the seconds after the server starts, in the minutes
+// after the database restarts, and until the pass after a rebuild of the graph, is skipped: its
+// documents and comments take the meaning of their own windows where their keyword arms keep them
+// (searchOwnWindowLegs), and the answer is marked degraded (contracts.SearchDegradedMeaningPartial).
+// No arm reads a graph of every project's vectors. A comment of no project, one on an agent
+// conversation's file, has no copy in any partition: a search of every project reads such
+// comments exactly from embeddings, its owner rule tested before any limit.
+//
+// Each arm walks the partitions of its walked projects in one ordered scan, a merge of each
+// partition's graph walk by the prefix distance (meaningVectorPrefixDistance), and joins each
+// walked window to its owner, its source embeddings row and q inside the walk, so that a window
+// the reader may not see, one whose owner is in another project than the partition's (a move a
+// repair has not reached yet), one whose source changed since it was embedded (embedded_hash is
+// not content_hash), or one q's filters leave out takes no place in the walk's limit. The walk
+// stops at meaningVectorWalkDepth windows; the arm keeps the searchWindowCandidates of them
+// nearest by the full vector, the window's whole halfvec(1536) in meaning_vectors, which the
+// partition's prewarm reads with its TOAST. The exact read takes the same tests in the order of
+// the full vector's distance. Its cosine distance is the full vector's at half precision: on the
+// production-shaped seeded corpus of 2026-12-09 it differed from the vector(1536) distance every
+// other arm reads off embeddings by at most 1.7e-5 over the windows the two re-ranks shared, so it
+// sits on the scale the fusion's meaning list and the floor read (searchBM25FusedSQL,
+// searchMeaningFloor).
 //
 // The walk runs under the meaning scan's own settings (searchMeaningScan): hnsw.ef_search 400,
 // hnsw.iterative_scan relaxed_order, and pgvector's default hnsw.max_scan_tuples, 20,000. On the
@@ -67,28 +78,137 @@ func (k searchKinds) hasVectorArm() bool {
 	return k&searchMeaningUnindexedKinds != searchMeaningUnindexedKinds
 }
 
+// meaningVectorKindParams is where a statement binds the projects one vector arm reaches: those it
+// walks (walked) and those it reads exactly (exact), each a text[].
+type meaningVectorKindParams struct{ walked, exact int }
+
+// meaningVectorParams is where a statement whose vector arms read meaning_vectors binds what they
+// reach, in the order meaningVectorReach.arguments gives it, from the parameter first
+// (searchBM25Params.vectors): the document arm's projects, the comment arm's, and whether the
+// comment arm reads the comments of no project (noProject, a boolean). A statement with no such
+// arm has first 0, and binds none of them.
+type meaningVectorParams struct {
+	document, comment meaningVectorKindParams
+	noProject         int
+}
+
+// meaningVectorParamsFrom is the numbering of meaningVectorParams from first, 0 for a statement
+// with no vector arm.
+func meaningVectorParamsFrom(first int) meaningVectorParams {
+	if first == 0 {
+		return meaningVectorParams{}
+	}
+	return meaningVectorParams{
+		document:  meaningVectorKindParams{walked: first, exact: first + 1},
+		comment:   meaningVectorKindParams{walked: first + 2, exact: first + 3},
+		noProject: first + 4,
+	}
+}
+
+// of is the projects kind's arm binds.
+func (p meaningVectorParams) of(kind int) meaningVectorKindParams {
+	if kind == searchCommentKind {
+		return p.comment
+	}
+	return p.document
+}
+
+// meaningVectorArmKind is one kind's part of the shared walk (searchMeaningVectorArm): everything
+// that differs between the kinds, and nothing else. The skeleton reads the kind's copies from
+// meaning_vectors v, its source embeddings row e (meaningVectorSourceRead) and q; the kind gives
+// the owner it joins (reads, over v.owner_id), the columns the kind's projection reads (selection,
+// whose window columns are e's), its live-row and visibility tests (live, over the acting
+// credential), its project rule (readable) and q's filters on the kind's own columns (filters),
+// and the projection that ranks its candidates. none, where the kind holds rows of no project,
+// reads those rows exactly from embeddings: no partition holds a copy of them. The issue, ask and
+// message arms take the same shape, each with its own owner table and join, visibility test and
+// project rule.
+type meaningVectorArmKind struct {
+	name, kind string
+	selection  string
+	reads      string
+	live       func(credential string) string
+	readable   string
+	filters    func(window searchWindow) string
+	projection string
+	none       *meaningVectorNoProjectRead
+}
+
+// meaningVectorNoProjectRead is a kind's exact read of its windows of no project, from embeddings
+// e, whose label (project_key) is null: reads joins the window's owner from e, and where holds
+// every test the owner must pass, its owner rule for a row of no project among them, so that a row
+// the reader may not read takes no place in the read's limit.
+type meaningVectorNoProjectRead struct {
+	reads string
+	where func(credential string) string
+}
+
+// meaningVectorDocumentArm and meaningVectorCommentArm are the two kinds whose arms read
+// meaning_vectors in this build.
+var (
+	meaningVectorDocumentArm = meaningVectorArmKind{
+		name: "meaning_document", kind: refs.DocumentWindowKind,
+		selection: `a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+         coalesce(i.updated_at, ds.created_at) as updated_at`,
+		reads:    meaningVectorDocumentReads,
+		live:     meaningVectorDocumentLive,
+		readable: searchJoinedReadable("p.key"),
+		filters: func(window searchWindow) string {
+			return searchRowFilters("i.status", "a.created_by", "ds.created_at", window)
+		},
+		projection: searchMeaningDocumentProjection,
+	}
+	meaningVectorCommentArm = meaningVectorArmKind{
+		name: "meaning_comment", kind: refs.ItemComment.WindowKind(),
+		selection: `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+         coalesce(i.updated_at, c.created_at) as updated_at`,
+		reads:    meaningVectorCommentReads,
+		live:     meaningVectorCommentLive,
+		readable: searchOwnedReadable(searchMeaningCommentProject, "a.session_id"),
+		filters: func(window searchWindow) string {
+			return searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
+		},
+		projection: searchMeaningCommentJoinedProjection + ",\n",
+		none: &meaningVectorNoProjectRead{
+			reads: `
+    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
+    left join issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+    left join projects p on p.key = a.project_key`,
+			where: func(credential string) string {
+				return `c.deleted_at is null and c.issue_key is null and a.project_key is null
+     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
+     and ` + refs.VisibleKind("comment", "c.id::text", credential) + `
+     and ` + searchOwnWindowComment.blocksSeen("e", "c", credential)
+			},
+		},
+	}
+)
+
 // searchMeaningVectorArms is the document and comment arms over meaning_vectors of the kinds of
 // searchMeaningUnindexedKinds the set ranks, each in the CTE names and columns the arm it replaces
 // gave the page (searchMeaningDocumentProjection, searchMeaningCommentJoinedProjection), under
-// window's filters, with the acting credential at seen and the arms' projects at projects, after
-// the CTE their walks' gate reads (meaningVectorGraphs).
-func searchMeaningVectorArms(window searchWindow, seen, projects int, kinds searchKinds) string {
-	arms := meaningVectorGraphs(projects)
+// window's filters, with the acting credential at seen and what they reach at p, after the CTE
+// their walks' gate reads (meaningVectorGraphs).
+func searchMeaningVectorArms(window searchWindow, seen int, p meaningVectorParams, kinds searchKinds) string {
+	arms := meaningVectorGraphs(p)
 	if kinds&(1<<searchDocumentKind) == 0 {
-		arms += searchMeaningVectorDocumentArm(window, seen, projects)
+		arms += searchMeaningVectorArm(meaningVectorDocumentArm, window, seen, p.document, 0)
 	}
 	if kinds&(1<<searchCommentKind) == 0 {
-		arms += searchMeaningVectorCommentArm(window, seen, projects)
+		arms += searchMeaningVectorArm(meaningVectorCommentArm, window, seen, p.comment, p.noProject)
 	}
 	return arms
 }
 
-// searchMeaningVectorWalk is a vector arm's walk and its re-ranked candidates (name_walk and
-// name_candidates): the windows selection reads from meaning_vectors v, of kind and of the
-// projects at projects, nearest first by the prefix distance, up to meaningVectorWalkDepth, then
-// the searchWindowCandidates of them nearest by distance, the full halfvec's. Where
-// meaningVectorGraphsGate is false, a rebuild has swapped a graph in since the search read which
-// it walks, and the walk does not start.
+// searchMeaningVectorArm is the shared walk of one kind (k): the windows of its walked projects
+// (name_walk), read from meaning_vectors v in the graph's order by the prefix distance up to
+// meaningVectorWalkDepth, where meaningVectorGraphsGate holds; the windows of its exactly read
+// projects (name_exact), read in the order of the full vector's distance; where k reads its rows of
+// no project and noProject is bound true, those rows (name_none), read from embeddings in the same
+// order; and of all of them the searchWindowCandidates nearest by the full vector
+// (name_candidates), which k's projection ranks. Each read makes every test of k before its limit,
+// so a window the reader may not read takes no place in it.
 //
 // e is the window's embeddings row, read by its key inside the walk for its covers and for the
 // tests that it holds the vector of the current text (embedded_hash is content_hash) under the
@@ -102,35 +222,74 @@ func searchMeaningVectorArms(window searchWindow, seen, projects int, kinds sear
 // walk of the graph above a read of every window of the kind joined to its owner and sorted. On the
 // production-shaped seeded corpus of 2026-12-09 that plan joined all 114,474 INFRA comment windows
 // and took 37.8 s. The tests pass nearly every window, as the neutral form says.
-func searchMeaningVectorWalk(name, kind, selection, joins, where string, projects int) string {
-	return name + `_walk as materialized (
-  select ` + selection + `,
+//
+// The exact read orders the partition's copies of the kind by distance in a subquery, which the
+// planner keeps whole (a subquery that sorts is not pulled up), and reads the owner and tests of
+// each in that order until searchWindowCandidates pass: it tests the fewest windows an exact
+// answer can.
+func searchMeaningVectorArm(k meaningVectorArmKind, window searchWindow, seen int, p meaningVectorKindParams, noProject int) string {
+	credential := searchParam(seen)
+	tests := `
+     and ` + k.live(credential) + `
+     and ` + k.readable + k.filters(window)
+	walk := k.name + `_walk as materialized (
+  select ` + k.selection + `,
          v.embedding <=> $9::vector::halfvec(1536) as distance
-    from meaning_vectors v` + joins + meaningVectorSourceRead(kind, "$11") + `, q
-   where ` + meaningVectorGraphsGate + ` and v.project_key = any(` + searchParam(projects) + `::text[]) and v.kind = '` + kind + `' and v.model = $11` + where + `
+    from meaning_vectors v` + k.reads + meaningVectorSourceRead(k.kind, "$11") + `, q
+   where ` + meaningVectorGraphsGate + ` and v.project_key = any(` + searchParam(p.walked) + `::text[]) and v.kind = '` + k.kind + `' and v.model = $11` + tests + `
    order by ` + meaningVectorPrefixDistance + `
    limit ` + strconv.Itoa(meaningVectorWalkDepth) + `
 ),
-` + name + `_candidates as (
-  select * from ` + name + `_walk
+`
+	exact := k.name + `_exact as materialized (
+  select ` + k.selection + `,
+         v.distance
+    from (select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
+            from meaning_vectors v
+           where v.project_key = any(` + searchParam(p.exact) + `::text[]) and v.kind = '` + k.kind + `' and v.model = $11
+           order by distance) v` + k.reads + meaningVectorSourceRead(k.kind, "$11") + `, q
+   where true` + tests + `
+   order by v.distance
+   ` + searchWindowLimit + `
+),
+`
+	reads := "select * from (select * from " + k.name + "_walk order by distance " + searchWindowLimit + ") w\n   union all select * from " + k.name + "_exact"
+	none := ""
+	if k.none != nil && noProject != 0 {
+		none = k.name + `_none as materialized (
+  select ` + k.selection + `,
+         e.embedding <=> $9::vector as distance
+    from embeddings e` + k.none.reads + `, q
+   where ` + searchParam(noProject) + `::boolean and e.kind = '` + k.kind + `' and e.project_key is null
+     and e.embedding is not null and e.model = $11
+     and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
+     and ` + k.none.where(credential) + k.filters(window) + `
    order by distance
    ` + searchWindowLimit + `
 ),
 `
+		reads += "\n   union all select * from " + k.name + "_none"
+	}
+	return walk + exact + none + k.name + `_candidates as (
+  select * from (` + reads + `) u
+   order by distance
+   ` + searchWindowLimit + `
+),
+` + k.projection
 }
 
 // meaningVectorTestNeutral writes test, true, false or null, as a null test of the same value
 // that passes where test is true, as searchPlanNeutral writes an access test and for the same
 // reason: the planner prices a null test of an expression it has no statistics of as passing
-// nearly every row (searchMeaningVectorWalk).
+// nearly every row (searchMeaningVectorArm).
 func meaningVectorTestNeutral(test string) string {
 	return `(nullif(` + test + `, false) is not null)`
 }
 
 // meaningVectorDocumentReads is the document arm's reads of a walked window's owner: its artifact
 // by its key, the artifact's issue, its project and its document's search row. The arm's walk
-// (searchMeaningVectorDocumentArm) and the prewarm of the rows it reads (meaningVectorRowsSQL)
-// both join it, so the prewarm reads what a walk reads.
+// (meaningVectorDocumentArm) and the prewarm of the rows it reads (meaningVectorRowsSQL) both join
+// it, so the prewarm reads what a walk reads.
 var meaningVectorDocumentReads = `
     join lateral (select * from artifacts a where a.id = ` + store.CanonicalUUID("v.owner_id") + ` limit 1) a on true
     left join issues i on i.key = a.issue_key
@@ -153,7 +312,9 @@ var meaningVectorCommentReads = `
 // read the mark the same way), the reader may see its node (refs.VisibleKind, one read of
 // graph_nodes by its key), and the reader may see every block the window covers
 // (searchOwnWindowKind.blocksSeen, the test the own-window legs make), with the acting credential
-// at seen.
+// at seen. A hiding write deletes the owner's copies in its own transaction, so these tests find
+// no hidden owner in a search's snapshot; they stay for a write made with the hiding triggers
+// disabled, and for a text change, which hides nothing.
 //
 // The deleted test is written in meaningVectorTestNeutral's form. A bare not exists becomes an
 // anti join, and over an artifact_deletions without statistics (empty, as production's is) the
@@ -168,20 +329,6 @@ func meaningVectorDocumentLive(seen string) string {
      and ` + searchOwnWindowDocument.blocksSeen("e", "a", seen)
 }
 
-// meaningVectorArmFinds is true where the vector arm of own's kind can find the leg's row l
-// (searchOwnWindowLeg): the partition of l's project holds a copy of it, of the search's model,
-// whose blocks the reader may see. A candidate the arm can find takes its meaning from the arm, so
-// its leg reads none of its windows. It sits beside the walk it must match: the walk's own project
-// rule for a comment is searchMeaningCommentProject over the walked row's aliases, and this is the
-// same rule, a comment's issue's project or its document's, over the leg's (searchOwnWindowComment's
-// project).
-func meaningVectorArmFinds(own searchOwnWindowKind, credential string) string {
-	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11") + `
-                            where v.project_key = ` + own.project + ` and v.kind = '` + own.windowKind + `'
-                              and v.owner_id = l.id and v.model = $11
-                              and ` + own.blocksSeen("e", own.blockRow, credential)
-}
-
 // meaningVectorCommentLive is the comment arm's tests of a walked window's live rows that read a
 // table: the comment is not deleted, its project (searchMeaningCommentProject) is the walked
 // partition's, the reader may see its node, and the reader may see every block the window covers,
@@ -192,31 +339,30 @@ func meaningVectorCommentLive(seen string) string {
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
-// searchMeaningVectorDocumentArm is the document arm over meaning_vectors: a document block's
-// window, owned by its artifact (meaning_vectors.owner_id), of a document whose project is the
-// partition's, with the document arm's tests (searchMeaningArms) and the document projection.
-func searchMeaningVectorDocumentArm(window searchWindow, seen, projects int) string {
-	return searchMeaningVectorWalk("meaning_document", refs.DocumentWindowKind,
-		`a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, ds.created_at) as updated_at`, meaningVectorDocumentReads, `
-     and `+meaningVectorDocumentLive(searchParam(seen))+`
-     and `+searchJoinedReadable("p.key")+
-			searchRowFilters("i.status", "a.created_by", "ds.created_at", window), projects) +
-		searchMeaningDocumentProjection
+// meaningVectorArmFinds is true where the vector arm of own's kind can find the leg's row l
+// (searchOwnWindowLeg) in its project's partition: the partition holds a copy of it, of the
+// search's model, whose source holds the vector of its current text and whose blocks the reader may
+// see. A candidate the arm can find takes its meaning from the arm, so its leg reads none of its
+// windows. It sits beside the walk it must match: the walk's own project rule for a comment is
+// searchMeaningCommentProject over the walked row's aliases, and this is the same rule, a comment's
+// issue's project or its document's, over the leg's (searchOwnWindowComment's project).
+func meaningVectorArmFinds(own searchOwnWindowKind, credential string) string {
+	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11") + `
+                            where v.project_key = ` + own.project + ` and v.kind = '` + own.windowKind + `'
+                              and v.owner_id = l.id and v.model = $11
+                              and ` + own.blocksSeen("e", own.blockRow, credential)
 }
 
-// searchMeaningVectorCommentArm is the comment arm over meaning_vectors: a comment block's window,
-// owned by its comment, of a comment not deleted whose project, its issue's or its document's
-// (searchMeaningCommentProject), is the partition's, with the joined comment arm's tests
-// (searchMeaningCommentArmJoined) and its projection.
-func searchMeaningVectorCommentArm(window searchWindow, seen, projects int) string {
-	return searchMeaningVectorWalk("meaning_comment", refs.ItemComment.WindowKind(),
-		`c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at`, meaningVectorCommentReads, `
-     and `+meaningVectorCommentLive(searchParam(seen))+`
-     and `+searchOwnedReadable(searchMeaningCommentProject, "a.session_id")+
-			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window), projects) +
-		searchMeaningCommentJoinedProjection + ",\n"
+// meaningVectorNoProjectFinds is meaningVectorArmFinds for a leg's row l of no project, which the
+// arm reads from embeddings (meaningVectorNoProjectRead): l holds a window of the search's model
+// whose source holds the vector of its current text and whose blocks the reader may see. The leg's
+// keyword read tested l's owner rule already.
+func meaningVectorNoProjectFinds(own searchOwnWindowKind, credential string) string {
+	return `select from embeddings e
+                            where e.kind = '` + own.windowKind + `' and split_part(e.id, '#', 1) = ` + own.ownerKey + `
+                              and e.embedding is not null and e.model = $11
+                              and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
+                              and ` + own.blocksSeen("e", own.blockRow, credential)
 }
 
 // meaningVectorSourceRead is a walk's read of a window's source embeddings row by its key, for
@@ -258,80 +404,199 @@ select (select count(*) from v), (select max(v.id) from v), `
          where ` + meaningVectorCommentLive("$2") + `)`
 }
 
-// explainSearchWalkedProjects answers the projects whose graphs a search like parameters walks on
-// this database: those whose partition the catalog, read in the explain's own transaction, names
-// with a graph the database records as read into shared buffers under the epoch of the server's
-// current start, and whose dirty rows leave it in search (store.ReadWalkableMeaningVectorProjects,
-// the read meaningVectorProjects makes). ExplainSearch runs from a pool, with no process's warm set
-// (meaningVectorCandidates), so this reads that record alone: a server process that has not read
-// the partition in its own pass runs the meaning forms without the arms until it does.
-func explainSearchWalkedProjects(ctx context.Context, tx pgx.Tx, parameters searchParameters) ([]string, error) {
-	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
-		return nil, nil
-	}
-	var projects []string
-	if parameters.project != "" {
-		projects = []string{parameters.project}
-	}
-	return store.ReadWalkableMeaningVectorProjects(ctx, tx, projects)
+// meaningVectorReach is how a search's vector arms reach the projects it reads, read in its own
+// transaction (meaningVectorReachOf): for each kind they rank, the projects walked and the projects
+// read exactly, the projects skipped, and whether the comment arm reads the comments of no
+// project (a search of every project). A search runs the vector forms where any arm reaches
+// anything, and is degraded where any project is skipped.
+type meaningVectorReach struct {
+	walked, exact, skipped map[int][]string
+	noProject              bool
 }
 
-// meaningVectorCandidates is the projects a search of the present reads whose partitions warm
-// holds warm and the caller may read: its one project, the projects it names, or, for a search of
-// every project, each warm one. None for a search at a cut, for a set that ranks neither documents
-// nor comments, and on a server with no residency (Deps.MeaningVectors).
-func meaningVectorCandidates(warm *meaningVectorsWarm, parameters searchParameters) []string {
-	if warm == nil || len(warm.projects) == 0 || parameters.versions != nil || !parameters.kinds.hasVectorArm() {
-		return nil
-	}
-	searched := parameters.projects
-	switch {
-	case parameters.projectScope() == searchSeveralProjects:
-	case parameters.project != "":
-		searched = []string{parameters.project}
-	default:
-		searched = slices.Collect(maps.Keys(warm.projects))
-	}
-	var projects []string
-	for _, project := range searched {
-		if _, ok := warm.projects[project]; ok && (parameters.viewer.All || slices.Contains(parameters.viewer.Sees, project)) {
-			projects = append(projects, project)
+// runs reports whether any vector arm reaches a project or the comments of no project.
+func (r meaningVectorReach) runs() bool {
+	return r.noProject || len(r.walked) > 0 || len(r.exact) > 0
+}
+
+// walks reports whether any vector arm walks a graph.
+func (r meaningVectorReach) walks() bool {
+	return len(r.walked) > 0
+}
+
+// degraded reports whether any vector arm skipped a project whose graph no search may walk now.
+func (r meaningVectorReach) degraded() bool {
+	return len(r.skipped) > 0
+}
+
+// arguments is what the vector forms bind after everything else, in meaningVectorParams' order.
+func (r meaningVectorReach) arguments() []any {
+	list := func(projects []string) []string {
+		if projects == nil {
+			return []string{}
 		}
+		return projects
+	}
+	return []any{
+		list(r.walked[searchDocumentKind]), list(r.exact[searchDocumentKind]),
+		list(r.walked[searchCommentKind]), list(r.exact[searchCommentKind]),
+		r.noProject,
+	}
+}
+
+// walkedProjects is every project some arm walks, sorted, the projects the gate reads
+// (meaningVectorGraphs).
+func (r meaningVectorReach) walkedProjects() []string {
+	var projects []string
+	for _, walked := range r.walked {
+		projects = append(projects, walked...)
 	}
 	slices.Sort(projects)
 	return slices.Compact(projects)
 }
 
-// meaningVectorsMayRun reports whether a search's statement may run a vector arm, by this
-// process's residency alone (meaningVectorCandidates): runSearch reads it before it takes a
-// meaning slot, as it reads whether the set runs any other meaning arm.
-func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
-	return s.deps.MeaningVectors != nil && len(meaningVectorCandidates(s.deps.MeaningVectors.warm.Load(), parameters)) > 0
+// meaningVectorArmKinds is each kind whose arm reads meaning_vectors, with its window kind.
+var meaningVectorArmKinds = [...]meaningVectorArmKind{meaningVectorDocumentArm, meaningVectorCommentArm}
+
+// meaningVectorSearchKind is the search kind of a vector arm's window kind.
+func meaningVectorSearchKind(windowKind string) int {
+	if windowKind == refs.ItemComment.WindowKind() {
+		return searchCommentKind
+	}
+	return searchDocumentKind
 }
 
-// meaningVectorProjects is the projects whose partitions a search's vector arms walk, read on its
-// own transaction tx: of meaningVectorCandidates, each whose graph the catalog still names valid
-// and the database records as read into shared buffers, by the files it holds now, in the epoch of
-// the server's current start, whose project's dirty rows do not take the graph out of search
-// (store.ReadWalkableMeaningVectorProjects). A graph rebuilt, dropped or made invalid since, a
-// partition or graph whose file a rewrite replaced, every graph after a crash or a restart, and the
-// graph of a project whose hiding writes since a build last passed them count
-// store.MeaningVectorHiddenCopiesCap copies or more, or one that is uncounted, drop out here until a
-// prewarm reads them again, so no search walks a graph no pass has read into shared buffers, nor
-// one whose hidden copies, live or dead, could use up the walk's visits. Below the cap the walk's
-// live-row re-check keeps each such copy out of every answer (meaningVectorDocumentLive,
-// meaningVectorCommentLive). tx's snapshot is the walk's: a write it sees has its dirty row seen
-// too, and a write it does not see hid nothing from it. The read runs in a savepoint of its own, as
-// embeddingProjectKeysFilled's does: a failure answers no project, which is the statement the search
-// ran before the arms, and rolls the savepoint back.
+// meaningVectorReadProjects is the projects a search of the present reads: its one project, the
+// projects it names, each kept where the caller may read it, or nil for a search of every project,
+// which reads each project the caller may read (viewer.All) or the ones it names (viewer.Sees).
+func meaningVectorReadProjects(parameters searchParameters) []string {
+	readable := func(projects []string) []string {
+		out := []string{}
+		for _, project := range projects {
+			if parameters.viewer.All || slices.Contains(parameters.viewer.Sees, project) {
+				out = append(out, project)
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	switch {
+	case parameters.projectScope() == searchSeveralProjects:
+		return readable(parameters.projects)
+	case parameters.project != "":
+		return readable([]string{parameters.project})
+	case parameters.viewer.All:
+		return nil
+	}
+	return readable(parameters.viewer.Sees)
+}
+
+// meaningVectorReachOf reads, on q, how the vector arms of parameters' kinds reach the projects it
+// reads (store.ReadMeaningVectorReach), walking a project only where walkable says this process may
+// (meaningVectorWalkable), with exact as the size bound of an exact read. A search at a cut, a set
+// that ranks neither documents nor comments, and a search of no readable project reach nothing.
+func meaningVectorReachOf(ctx context.Context, q store.Queryer, parameters searchParameters, exact int64, walkable func(project string) bool) (meaningVectorReach, error) {
+	var reach meaningVectorReach
+	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
+		return reach, nil
+	}
+	var kinds []string
+	for _, arm := range meaningVectorArmKinds {
+		if parameters.kinds&(1<<meaningVectorSearchKind(arm.kind)) == 0 {
+			kinds = append(kinds, arm.kind)
+		}
+	}
+	projects := meaningVectorReadProjects(parameters)
+	every := parameters.projectScope() != searchSeveralProjects && parameters.project == ""
+	reach.noProject = every && parameters.kinds&(1<<searchCommentKind) == 0
+	if projects != nil && len(projects) == 0 {
+		return reach, nil
+	}
+	read, err := store.ReadMeaningVectorReach(ctx, q, projects, kinds, exact)
+	if err != nil {
+		return meaningVectorReach{}, err
+	}
+	add := func(m *map[int][]string, kind int, project string) {
+		if *m == nil {
+			*m = map[int][]string{}
+		}
+		(*m)[kind] = append((*m)[kind], project)
+	}
+	for windowKind, byProject := range read {
+		kind := meaningVectorSearchKind(windowKind)
+		for _, project := range slices.Sorted(maps.Keys(byProject)) {
+			switch byProject[project] {
+			case store.MeaningVectorExact:
+				add(&reach.exact, kind, project)
+			case store.MeaningVectorWalked:
+				if walkable(project) {
+					add(&reach.walked, kind, project)
+				} else {
+					add(&reach.skipped, kind, project)
+				}
+			default:
+				add(&reach.skipped, kind, project)
+			}
+		}
+	}
+	return reach, nil
+}
+
+// meaningVectorWalkable is whether this process may walk project's graph: its last pass published
+// it (MeaningVectorResidency). The database's record decides the rest (store.ReadMeaningVectorReach).
+func (s *server) meaningVectorWalkable(project string) bool {
+	if s.forceMeaningVectorWalk {
+		return true
+	}
+	warm := s.deps.MeaningVectors.warm.Load()
+	if warm == nil {
+		return false
+	}
+	_, ok := warm.projects[project]
+	return ok
+}
+
+// meaningVectorExact is the size bound of an exact read this server runs under:
+// store.MeaningVectorExactWindows, a test's bound (meaningVectorExactBound), or -1 where a test
+// makes every arm walk (forceMeaningVectorWalk), which no project's copies are at or below.
+func (s *server) meaningVectorExact() int64 {
+	switch {
+	case s.forceMeaningVectorWalk:
+		return -1
+	case s.meaningVectorExactBound != 0:
+		return s.meaningVectorExactBound
+	}
+	return store.MeaningVectorExactWindows
+}
+
+// explainSearchReach answers how the vector arms of a search like parameters reach its projects on
+// this database (meaningVectorReachOf), with no process's published state: ExplainSearch runs from
+// a pool, so it walks each graph the database records as read into shared buffers under the epoch
+// of the server's current start.
+func explainSearchReach(ctx context.Context, tx pgx.Tx, parameters searchParameters) (meaningVectorReach, error) {
+	return meaningVectorReachOf(ctx, tx, parameters, store.MeaningVectorExactWindows, func(string) bool { return true })
+}
+
+// meaningVectorsMayRun reports whether a search's statement may run a vector arm: the server has
+// the arms (Deps.MeaningVectors), the search is of the present and its set ranks documents or
+// comments. runSearch reads it before it takes a meaning slot, as it reads whether the set runs any
+// other meaning arm: a project small enough is read exactly whatever is warm.
+func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
+	return s.deps.MeaningVectors != nil && parameters.versions == nil && parameters.kinds.hasVectorArm()
+}
+
+// meaningVectorReachIn is how a search's vector arms reach its projects, read on its own
+// transaction tx (meaningVectorReachOf): tx's catalog names the graphs it walks and their files,
+// and tx's snapshot is the walk's. The read runs in a savepoint of its own, as
+// embeddingProjectKeysFilled's does: a failure answers no reach, which runs the statement without
+// the vector arms, marked degraded where the set ranks their kinds, and rolls the savepoint back.
 //
-// Before the read, the savepoint plans a statement over the candidates' partitions
-// (meaningVectorLocksSQL), which takes ACCESS SHARE on each partition and on each of its indexes,
-// and a read that answers releases the savepoint, so those locks last to the transaction's end.
-// The read's own pg_relation_size calls hold theirs only for the call. A rebuild that gives the
-// partition or the graph a new file under the same OID, a REINDEX, a VACUUM FULL or a CLUSTER,
-// needs a lock that conflicts with them, so one started after the read waits for the search to end
-// rather than land between the read and the statement that walks.
+// Before the read, the savepoint plans a statement over the partitions of the projects the search
+// reads (meaningVectorLocksSQL), which takes ACCESS SHARE on each partition and on each of its
+// indexes, and a read that answers releases the savepoint, so those locks last to the transaction's
+// end. A rebuild that gives the partition or the graph a new file under the same OID, a REINDEX, a
+// VACUUM FULL or a CLUSTER, needs a lock that conflicts with them, so one started after the read
+// waits for the search to end rather than land between the read and the statement that walks.
 //
 // REINDEX CONCURRENTLY is not held off by any lock a search can take: its swap takes none that
 // conflicts with ACCESS SHARE, and it waits only for transactions whose snapshot predates the
@@ -341,26 +606,22 @@ func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
 // index the name `<partition>_hnsw` names, and the search's repeatable-read snapshot
 // (beginSearchScan) still shows the old one, so the statement that walks reads again, once
 // planned, whether the catalog names the graphs and files the snapshot named
-// (meaningVectorGraphsGate). Where a swap landed, no vector arm walks, and the own-window legs
-// read the windows of every project's candidates, as the statement of before the arms does,
-// though the search's record still names +vectors.
-func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameters searchParameters) []string {
-	if s.deps.MeaningVectors == nil {
-		return nil
-	}
-	candidates := meaningVectorCandidates(s.deps.MeaningVectors.warm.Load(), parameters)
-	if len(candidates) == 0 {
-		return nil
+// (meaningVectorGraphsGate). Where a swap landed, no walk starts, the own-window legs read the
+// windows of the walked projects' candidates, and the search is marked degraded
+// (meaningVectorGraphsHeld).
+func (s *server) meaningVectorReachIn(ctx context.Context, tx pgx.Tx, parameters searchParameters) (meaningVectorReach, bool) {
+	if !s.meaningVectorsMayRun(parameters) {
+		return meaningVectorReach{}, true
 	}
 	read, err := tx.Begin(ctx)
 	if err != nil {
 		slog.Warn(meaningVectorReadFailedLine, "error", err)
-		return nil
+		return meaningVectorReach{}, false
 	}
-	var projects []string
-	_, err = read.Exec(ctx, meaningVectorLocksSQL, candidates)
+	var reach meaningVectorReach
+	_, err = read.Exec(ctx, meaningVectorLocksSQL, meaningVectorReadProjects(parameters))
 	if err == nil {
-		projects, err = store.ReadWalkableMeaningVectorProjects(ctx, read, candidates)
+		reach, err = meaningVectorReachOf(ctx, read, parameters, s.meaningVectorExact(), s.meaningVectorWalkable)
 	}
 	if err == nil {
 		err = read.Commit(ctx)
@@ -368,39 +629,45 @@ func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameter
 	if err != nil {
 		_ = read.Rollback(context.WithoutCancel(ctx))
 		slog.Warn(meaningVectorReadFailedLine, "error", err)
-		return nil
+		return meaningVectorReach{}, false
 	}
-	return projects
+	return reach, true
 }
 
-// meaningVectorLocksSQL takes ACCESS SHARE on the partition of each project at $1 and on each of
-// its indexes, its graph among them, until the transaction it runs in ends, and reads no row: the
-// planner opens and locks every partition pruning leaves in, with its indexes, and it plans under
-// the custom plan every meaning scan takes (searchMeaningScan's plan_cache_mode), so it prunes by
-// $1 and locks no other project's partition, the default one among them. On a test database of 22
-// projects in a local container it took 0.23 ms for one project and 0.91 ms for 22 (medians of 200
-// warm runs, round trip included).
-const meaningVectorLocksSQL = `select 1 from public.meaning_vectors where project_key = any($1::text[]) limit 0`
+// meaningVectorLocksSQL takes ACCESS SHARE on the partition of each project at $1, every
+// partition where $1 is null, and on each of its indexes, its graph among them, until the
+// transaction it runs in ends, and reads no row: the planner opens and locks every partition
+// pruning leaves in, with its indexes, and it plans under the custom plan every meaning scan takes
+// (searchMeaningScan's plan_cache_mode), so it prunes by $1 and locks no other project's
+// partition. On a test database of 22 projects in a local container it took 0.23 ms for one
+// project and 0.91 ms for 22 (medians of 200 warm runs, round trip included).
+const meaningVectorLocksSQL = `select 1 from public.meaning_vectors where $1::text[] is null or project_key = any($1::text[]) limit 0`
 
-// meaningVectorGraphs is the CTE meaningVectorGraphsGate reads, over the projects bound at
-// projects: one row whose current is true where, for every one of them, the index the search's
-// snapshot names `<partition>_hnsw` is the one the catalog names so now, and the partition and
-// that index hold the files the snapshot gives them. The snapshot's view is read from pg_class;
-// the catalog's current one through to_regclass and pg_relation_filenode, which read the
-// catalog's own cache, as the planner does, so a swap the planner saw is seen here too. The
-// snapshot is the one meaningVectorProjects read the graphs in only because a search of the
-// present is a repeatable-read transaction (beginSearchScan): under read committed both views
-// would be the statement's own and the gate would hold whatever was swapped. In one project's
-// statement the CTE took 0.05 ms, and the statement's median moved from 62.2 to 62.5 ms against
-// the same text with the gate written true.
-func meaningVectorGraphs(projects int) string {
-	return `meaning_vector_graphs as materialized (
-  select coalesce(bool_and(coalesce(x.oid = to_regclass(format('public.%I', x.relname))::oid
+// meaningVectorGraphsSQL is one row whose current is true where, for every project in the text[]
+// expression projects, the index the transaction's snapshot names `<partition>_hnsw` is the one
+// the catalog names so now, and the partition and that index hold the files the snapshot gives
+// them, and false where projects is empty. The snapshot's view is read from pg_class; the
+// catalog's current one through to_regclass and pg_relation_filenode, which read the catalog's own
+// cache, as the planner does, so a swap the planner saw is seen here too. The snapshot is the one
+// the search read the graphs in only because a search of the present is a repeatable-read
+// transaction (beginSearchScan): under read committed both views would be the statement's own and
+// the gate would hold whatever was swapped. In one project's statement the read took 0.05 ms, and
+// the statement's median moved from 62.2 to 62.5 ms against the same text with the gate written
+// true.
+func meaningVectorGraphsSQL(projects string) string {
+	return `select coalesce(bool_and(coalesce(x.oid = to_regclass(format('public.%I', x.relname))::oid
                                     and x.relfilenode = pg_relation_filenode(x.oid)
                                     and c.relfilenode = pg_relation_filenode(c.oid), false)), false) as current
-    from unnest(` + searchParam(projects) + `::text[]) k
+    from unnest(` + projects + `) k
     left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(k)
-    left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + store.MeaningVectorGraphSuffix + `'
+    left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + store.MeaningVectorGraphSuffix + `'`
+}
+
+// meaningVectorGraphs is the CTE meaningVectorGraphsGate reads, over the projects either arm walks
+// (p's walked parameters).
+func meaningVectorGraphs(p meaningVectorParams) string {
+	return `meaning_vector_graphs as materialized (
+  ` + meaningVectorGraphsSQL(searchParam(p.document.walked)+"::text[] || "+searchParam(p.comment.walked)+"::text[]") + `
 ),
 `
 }
@@ -412,13 +679,41 @@ func meaningVectorGraphs(projects int) string {
 // candidate's windows where the walks do not start.
 const meaningVectorGraphsGate = `(select current from meaning_vector_graphs)`
 
-// meaningVectorWalked is true of a candidate whose project, as project writes it from the
-// candidate's row, is one of the projects bound at projects whose partitions the statement's
-// vector arms walk, while those walks start (meaningVectorGraphsGate): the own-window legs' test
-// of a candidate whose windows they may leave to an arm (searchOwnWindowLegs). It reads the
-// gate's CTE, which searchMeaningVectorArms writes.
-func meaningVectorWalked(project string, projects int) string {
-	return "(coalesce(" + project + " = any(" + searchParam(projects) + "::text[]), false) and " + meaningVectorGraphsGate + ")"
+// meaningVectorGraphsHeld answers, on the search's transaction tx after its statement, whether the
+// graphs it walked are still the ones its snapshot names (meaningVectorGraphsSQL): false where a
+// rebuild's swap landed before the check, so the gate kept the walks from starting, or after the
+// statement, which marks a search degraded whose walk ran. A failed check answers false.
+func meaningVectorGraphsHeld(ctx context.Context, tx pgx.Tx, walked []string) bool {
+	var held bool
+	if err := tx.QueryRow(ctx, meaningVectorGraphsSQL("$1::text[]"), walked).Scan(&held); err != nil {
+		slog.Warn(meaningVectorReadFailedLine, "error", err)
+		return false
+	}
+	return held
 }
 
-const meaningVectorReadFailedLine = "dispatch search: reading the meaning vector graphs failed, so the search ranks documents and comments without them"
+// meaningVectorReached is true of a candidate of own's kind whose project, as own.project writes it
+// from the candidate's row l, is one the kind's arm reaches: one it walks, while those walks start
+// (meaningVectorGraphsGate), or one it reads exactly. It is the own-window legs' test of a
+// candidate whose windows they may leave to an arm (searchOwnWindowLegs), beside
+// meaningVectorNoProjectReached for a candidate of no project. It reads the gate's CTE, which
+// searchMeaningVectorArms writes.
+func meaningVectorReached(own searchOwnWindowKind, p meaningVectorParams) string {
+	params := p.of(own.kind)
+	return "((coalesce(" + own.project + " = any(" + searchParam(params.walked) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
+		" or coalesce(" + own.project + " = any(" + searchParam(params.exact) + "::text[]), false))"
+}
+
+// meaningVectorNoProjectReached is true of a candidate of own's kind of no project where the kind's
+// arm reads such rows (meaningVectorNoProjectRead) and the statement binds that read on, and
+// false, a constant, for a kind with no such read.
+func meaningVectorNoProjectReached(own searchOwnWindowKind, p meaningVectorParams) string {
+	for _, arm := range meaningVectorArmKinds {
+		if arm.kind == own.windowKind && arm.none != nil {
+			return "(" + own.project + " is null and " + searchParam(p.noProject) + "::boolean)"
+		}
+	}
+	return "false"
+}
+
+const meaningVectorReadFailedLine = "dispatch search: reading how the meaning vector arms reach their projects failed, so the search ranks documents and comments without them, marked degraded"

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // vectorArmWorld is a searchAtCutWorld whose server walks the meaning vector graphs residency
@@ -37,12 +37,21 @@ type vectorArmWorld struct {
 
 // newVectorArmWorld writes project's issue, a comment and an issue document on it, each embedded
 // near the query (angledVector), and a message, and labels the embeddings' projects. No graph is
-// built or prewarmed: warm does that.
+// built or prewarmed: warm does that. Its server walks every graph the database records as read,
+// whatever its size (forceMeaningVectorWalk), so the arms' walk runs on the world's small
+// partitions as it runs on production's; newVectorArmWorldWith takes the server's options.
 func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 	t.Helper()
+	return newVectorArmWorldWith(t, project, testServerOptions{forceMeaningVectorWalk: true})
+}
+
+// newVectorArmWorldWith is newVectorArmWorld on a server of options, its residency set.
+func newVectorArmWorldWith(t *testing.T, project string, options testServerOptions) *vectorArmWorld {
+	t.Helper()
 	residency := NewMeaningVectorResidency()
+	options.meaningVectors = residency
 	const title, spec = "Rig the schooner", "The rigging plan."
-	w := &vectorArmWorld{searchAtCutWorld: newSearchAtCutWorldWith(t, testServerOptions{meaningVectors: residency}, project, title, spec),
+	w := &vectorArmWorld{searchAtCutWorld: newSearchAtCutWorldWith(t, options, project, title, spec),
 		residency: residency, project: project}
 	w.embedder.vectors[issueEmbeddingText(title, spec)] = angledVector(0.8, 2)
 	w.comment = w.searchAtCutWorld.comment(t, "The keel needs fresh varnish.")
@@ -68,79 +77,21 @@ func graphs(t *testing.T, database *store.Store) {
 	}
 }
 
-// ownByUpkeep records project's partition in the index upkeep's record of the tables it holds
-// (index_upkeep_tables), as the upkeep's pass after the partition's first graph does, so a pass's
-// want of a rebuild of it is recorded (store.WantIndexUpkeep).
-func ownByUpkeep(t *testing.T, database *store.Store, project string) {
-	t.Helper()
-	seedExec(t, database, "record "+project+"'s partition as the index upkeep's",
-		`insert into index_upkeep_tables (table_name, first_seen_option_off)
-		 values ('public.' || public.meaning_vectors_partition_name($1), false) on conflict (table_name) do nothing`, project)
-}
-
-// partitionWants is how many wants of a rebuild of project's partition index_upkeep_wants holds.
-func partitionWants(t *testing.T, database *store.Store, project string) int {
-	t.Helper()
-	var n int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from index_upkeep_wants
-		where table_name = 'public.' || public.meaning_vectors_partition_name($1)`, project).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
+// walkedVectorArguments is what a statement's vector forms bind after the bm25 read's answer for a
+// search whose arms walk the graphs of projects, and read none exactly and no comment of no project
+// (meaningVectorReach.arguments).
+func walkedVectorArguments(projects ...string) []any {
+	return meaningVectorReach{
+		walked: map[int][]string{searchDocumentKind: projects, searchCommentKind: projects},
+	}.arguments()
 }
 
 // meaningVectorClusterWait bounds the waits of these tests on the oldest transaction running in
-// the cluster, a pass's own among them (xminPastMark, and the loops that run passes until one asks
-// for a rebuild). pg_snapshot_xmin is the cluster's, so any parallel test of this package that
-// holds a write open, a held test's in-flight transaction or a long statement, holds every other
-// test's wait with it: a minute is not enough when the package runs in parallel. A wrong pass
-// fails these tests at once rather than late, so the bound costs time only where the code is right.
+// the cluster. pg_snapshot_xmin is the cluster's, so any parallel test of this package that holds
+// a write open, a held test's in-flight transaction or a long statement, holds every other test's
+// wait with it: a minute is not enough when the package runs in parallel. A wrong pass fails these
+// tests at once rather than late, so the bound costs time only where the code is right.
 const meaningVectorClusterWait = 4 * time.Minute
-
-// xminPastMark waits, within meaningVectorClusterWait, until the oldest transaction in the cluster
-// is at or past the newest mark of project's dirty rows (none waits for nothing), and answers that
-// snapshot xmin, the horizon of a rebuild or a first build begun then.
-func xminPastMark(t *testing.T, database *store.Store, project string) string {
-	t.Helper()
-	for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
-		var xmin string
-		var past bool
-		if err := database.Pool.QueryRow(context.Background(), `select pg_snapshot_xmin(pg_current_snapshot())::text,
-			pg_snapshot_xmin(pg_current_snapshot()) >= coalesce((select max(clean_after) from meaning_vectors_dirty where project_key = $1), '0'::xid8)`,
-			project).Scan(&xmin, &past); err != nil {
-			t.Fatal(err)
-		}
-		if past {
-			return xmin
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the oldest running transaction stayed at %s, below %s's mark", xmin, project)
-		}
-	}
-}
-
-// rebuildPastMark stands in for the index upkeep serving a want of project's partition, its
-// rebuild statement and the horizon it records: it owns the partition for the upkeep and, once the
-// oldest transaction in the cluster is at or past the newest mark of the project's dirty rows
-// (xminPastMark), rebuilds the graph with REINDEX INDEX CONCURRENTLY and records that xmin as the
-// rebuild's horizon on the new graph's OID and file node in index_upkeep, as the upkeep records the
-// snapshot xmin it reads just before its own REINDEX (store.IndexUpkeepCleanHorizon).
-func rebuildPastMark(t *testing.T, database *store.Store, project string) {
-	t.Helper()
-	ownByUpkeep(t, database, project)
-	var partition string
-	if err := database.Pool.QueryRow(context.Background(), `select public.meaning_vectors_partition_name($1)`, project).Scan(&partition); err != nil {
-		t.Fatalf("name %s's partition: %v", project, err)
-	}
-	horizon := xminPastMark(t, database, project)
-	seedExec(t, database, "rebuild "+project+"'s graph", `reindex index concurrently `+pgx.Identifier{"public", partition + store.MeaningVectorGraphSuffix}.Sanitize())
-	seedExec(t, database, "record the rebuild of "+project+"'s graph",
-		`insert into index_upkeep (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, baseline_at, rebuild_horizon, rebuild_filenode)
-		 select 'public.' || c.relname, 'public.' || $1, c.oid, 0, 0, 0, 0, now(), $2::text::xid8, c.relfilenode
-		   from pg_class c where c.oid = ('public.' || $1 || '`+store.MeaningVectorGraphSuffix+`')::regclass
-		 on conflict (index_name) do update set index_oid = excluded.index_oid, rebuild_horizon = excluded.rebuild_horizon,
-		   rebuild_filenode = excluded.rebuild_filenode`, partition, horizon)
-}
 
 // Warm is the projects whose partitions this process holds warm, sorted.
 func (r *MeaningVectorResidency) Warm() []string {
@@ -165,11 +116,12 @@ func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 }
 
 // meaningHits is the comments and documents a search of the present of target answers, and the
-// shape its record names.
+// shape its record names. An answer marked meaning_partial, an arm that skipped the project, is
+// still its meaning statement's answer; any other mark fails t.
 func (w *vectorArmWorld) meaningHits(t *testing.T, target string) (comments, documents []string, shape string) {
 	t.Helper()
 	answer := searchUnindexedKinds(t, w.handler, target)
-	if answer.degraded != "" {
+	if answer.degraded != "" && answer.degraded != contracts.SearchDegradedMeaningPartial {
 		t.Fatalf("%s answered degraded %q: its meaning statement did not answer", target, answer.degraded)
 	}
 	w.served.detached.Wait()
@@ -260,9 +212,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		if comments, documents, _ := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) {
 			t.Fatalf("control: before the moves the arm answered the comments %v and documents %v", comments, documents)
 		}
-		seedExec(t, w.database, "disable the moves' repairs and dirty rows",
-			`alter table issues disable trigger meaning_vectors_issue_changed; alter table artifacts disable trigger meaning_vectors_artifact_changed;
-			 alter table issues disable trigger meaning_vectors_issue_hidden; alter table artifacts disable trigger meaning_vectors_artifact_hidden`)
+		seedExec(t, w.database, "disable the moves' repairs",
+			`alter table issues disable trigger meaning_vectors_issue_changed; alter table artifacts disable trigger meaning_vectors_artifact_changed`)
 		seedExec(t, w.database, "move the comment's issue to VDST", `update issues set project_key = 'VDST', number = 1000 where key = $1`, w.issue)
 		seedExec(t, w.database, "move the notes to VDST", `update artifacts set project_key = 'VDST' where id = $1::uuid`, w.document)
 		var stale int
@@ -283,7 +234,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		ctx := context.Background()
 		read := func(viewer model.Viewer) []string {
 			parameters := searchParameters{text: searchAtCutQuery, project: "VACC", limit: searchDefaultLimit, viewer: viewer}
-			arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), []string{"VACC"})
+			arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), walkedVectorArguments("VACC")...)
 			return readStatementAnswer(t, ctx, w.database, parameters.kinds.statements().vectors.meaningScoped, arguments,
 				searchScanSettings(searchMeaningScan, searchStatementBound)).items
 		}
@@ -320,13 +271,6 @@ func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 	}
 }
 
-// staleCopies is how many windows TestAHideAtTheCapTakesItsGraphOutOfSearchUntilARebuildPassesIt
-// gives the owner it hides, each nearer the query than any readable window: past
-// store.MeaningVectorHiddenCopiesCap, so the hide takes the graph out of search, and more than the
-// walk's depth (meaningVectorWalkDepth), so a walk forced through the graph cannot reach the readable
-// windows while their entries stand.
-const staleCopies = meaningVectorWalkDepth + 100
-
 // publishedAnswer is target's answer from handler to alice as its JSON, without the fields that
 // differ between two runs of one statement (took_ms, search_id), and the id of its search record.
 func publishedAnswer(t *testing.T, handler http.Handler, target string) (answer, record string) {
@@ -362,426 +306,6 @@ func answerIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, ar
 		t.Fatalf("read the statement's answer: %v", err)
 	}
 	return answer
-}
-
-// otherLoginSnapshot connects to database as a login of its own (testdb.OtherLogin: a role that
-// may only connect, as production's read-only login is to the dispatch login) and answers a
-// repeatable-read transaction of it that has taken its snapshot and its transaction ID, as a write
-// in flight holds one. Only such a transaction holds a partition's clean: a rebuild builds from its
-// own MVCC snapshot, so a copy whose delete committed before it is in no graph it makes, whatever
-// read-only snapshots stay open; but a transaction with an ID below the mark keeps
-// pg_snapshot_xmin, the clean's reading and a rebuild's horizon, below the mark until it ends.
-func otherLoginSnapshot(t *testing.T, database *store.Store) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	conn := testdb.OtherLogin(t, database.Pool.Config().ConnConfig)
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take another login's snapshot and transaction ID: %v", err)
-	}
-	return tx
-}
-
-// TestAHideAtTheCapTakesItsGraphOutOfSearchUntilARebuildPassesIt holds a write that hides an owner
-// whose copies reach store.MeaningVectorHiddenCopiesCap in their partition (an owner moved to
-// another project, a comment soft-deleted, a document marked deleted) to taking that project's
-// graph out of search in its own transaction: the write writes a dirty row counting them (migration
-// 20261215200438), and a search walks no partition of a project whose dirty rows its snapshot sees
-// reach the cap, until the index upkeep has rebuilt the partition's graph past them and a prewarm
-// pass has read it. The hidden owner has 3,100 windows (staleCopies) beside a handful of readable
-// ones, each nearer the query than any readable one. Four proofs, each with its control:
-//
-//   - Right after the write, the search's answer is the fallback's exactly: that of a server with
-//     no residency on the same database, which runs the statement of before the arms, so the arms
-//     are off. The control disables the trigger that writes the dirty row: the search walks the
-//     partition (+vectors) and its answer is not the fallback's, as it is not in this world with no
-//     copy at all, so the comparison can tell the arms on from off.
-//   - A search whose snapshot predates the write sees neither the write nor its dirty row: its read
-//     of the graphs still finds the partition walkable, and its walk answers as before the write.
-//     The control is the same read in a snapshot after the write, which finds it out of search.
-//   - After the owner's repair deletes its copies, a walk forced through the graph does not answer
-//     the exact answer (the control for the rebuild); after a pass marks the row and asks for a
-//     rebuild, the rebuild past the mark, and the pass that then reads the partition, it answers
-//     exactly what a scan that reads no graph answers, through the graph, and the search walks the
-//     partition again.
-//   - With a transaction of another login that took its ID before the write open through the repair
-//     and the pass ("another login's transaction"), a rebuild then could record no horizon past the
-//     mark, so the pass leaves the partition out of search, asking for none, and the search keeps
-//     the fallback's answer; once it ends, the pass asks for the rebuild, and after it the forced
-//     walk answers the exact answer. The control is that pass, after the transaction ends.
-//
-// The walks here are forced through the graph (enable_sort off), since the planner reads a
-// partition this small without it and answers exactly at every phase, and a graph of 3,100
-// near-duplicate copies holds a forced walk off the readable windows at any walk setting: the
-// store's README, section "Meaning vectors", records that probe of 2026-12-17 ("In a world of a
-// handful of readable windows beside 3,100 deleted near-duplicate copies"). So this test holds the
-// cap's lifecycle against a graph its copies do crowd; the recall the cap protects in production
-// is measured on the INFRA partition (store.MeaningVectorHiddenCopiesCap's comment).
-func TestAHideAtTheCapTakesItsGraphOutOfSearchUntilARebuildPassesIt(t *testing.T) {
-	t.Parallel()
-	if staleCopies < store.MeaningVectorHiddenCopiesCap {
-		t.Fatalf("staleCopies %d is below the cap %d, so the hide takes no graph out of search", staleCopies, store.MeaningVectorHiddenCopiesCap)
-	}
-	near := `(select array_agg(case when d = 1 then 0.99 when d = 2 + g % 1000 then 0.1 when d = 1002 + g / 1000 then 0.0995 else 0 end order by d)
-	           from generate_series(1, 1536) d)::vector`
-	for _, row := range []struct {
-		name, project, kind, table, trigger, hide string
-		held                                      bool
-	}{
-		{"moved", "VSMV", "comment", "issues", "meaning_vectors_issue_hidden", `update issues set project_key = 'VSDS', number = 1000 where key = $1`, false},
-		{"deleted comment", "VSDL", "comment", "comments", "meaning_vectors_comment_hidden", `update comments set deleted_at = now() where issue_key = $1`, false},
-		{"deleted document", "VSDD", "document", "artifact_deletions", "meaning_vectors_document_marked",
-			`insert into artifact_deletions (artifact_id, deleted_at, deleted_by)
-			select a.id, now(), '{"kind":"user","id":"alice"}' from artifacts a where a.issue_key = $1 and a.slug = 'stale'`, false},
-		{"deleted comment, another login's transaction in flight", "VSOL", "comment", "comments", "meaning_vectors_comment_hidden",
-			`update comments set deleted_at = now() where issue_key = $1`, true},
-	} {
-		for _, control := range []bool{false, true} {
-			if row.held && control {
-				continue
-			}
-			name := row.name
-			if control {
-				name += ", control: " + row.trigger + " disabled"
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				project := row.project
-				if control {
-					project += "C"
-				}
-				w := newVectorArmWorld(t, project)
-				fallback, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: w.database, embedder: w.embedder})
-				worded := w.searchAtCutWorld.comment(t, "The "+searchAtCutQuery+" stays aboard.")
-				w.embedPost(t, "comment", worded, angledVector(0.9, 7))
-				processAllPending(t, w.database, w.embedder)
-				createInteractionIssue(t, w.handler, "VSDS", "Another subject", "Its text.")
-				other := createSearchIssue(t, w.handler, project, "Trim the jib", "The sail plan.")
-				ctx := context.Background()
-				var stale, windowKind, windowOwner string
-				if row.kind == "document" {
-					stale = asOfUpload(t, w.handler, "/api/v1/issues/"+other, "stale.md", "# Stale\n\nThe sheet plan.\n").ID
-					windowKind, windowOwner = refs.DocumentWindowKind, stale
-					seedExec(t, w.database, "name the stale document", `update artifacts set slug = 'stale' where id = $1::uuid`, stale)
-				} else {
-					stale = decodeBody[model.Comment](t, asOfWrite(t, w.handler, "POST", "/api/v1/issues/"+other+"/comments",
-						map[string]any{"body": "The jib needs a new sheet."}, "alice")).ID
-					windowKind, windowOwner = refs.ItemComment.WindowKind(), "comment/"+stale
-				}
-				// Each window's vector is at a cosine of 0.99 from the query (queryVector, the first
-				// axis), nearer than the world's windows at 0.95 and less, and no two are equal: each
-				// leans on a pair of axes of its own within the prefix. A graph of many equal vectors
-				// leaves some of them unreachable, and a walk that cannot reach a copy is not held to
-				// passing over it.
-				seedExec(t, w.database, "embed the hidden owner's windows near the query",
-					`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-					 select $1, $2 || '#s' || g, 'stale window', 'h' || g, 'h' || g, `+near+`, $3, now()
-					   from generate_series(1, $4::int) g`, windowKind, windowOwner, w.embedder.Identity(), staleCopies)
-				graphs(t, w.database)
-				warm := []string{project, "VSDS"}
-				slices.Sort(warm)
-				w.prewarm(t, warm...)
-				// Autovacuum would remove the deleted copies' entries on a timer of its own, so the
-				// rebuild is the only thing that does.
-				seedExec(t, w.database, "keep autovacuum off the partition",
-					`alter table meaning_vectors_p_`+strings.ToLower(project)+` set (autovacuum_enabled = false)`)
-				copies := func() int {
-					t.Helper()
-					var n int
-					if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`,
-						project, stale).Scan(&n); err != nil {
-						t.Fatal(err)
-					}
-					return n
-				}
-				if n := copies(); n != staleCopies {
-					t.Fatalf("before the write the partition holds %d of the hidden owner's %d copies, so this reads nothing", n, staleCopies)
-				}
-				target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
-				shape := func(record string) string {
-					t.Helper()
-					w.served.detached.Wait()
-					return oneSearchRecord(t, w.database, "id = $1::uuid", record).Shape
-				}
-				if _, record := publishedAnswer(t, w.handler, target); !strings.HasSuffix(shape(record), searchShapeVectors) {
-					t.Fatalf("before the write the search ran the shape %q, which walks no graph, so this reads nothing", shape(record))
-				}
-				parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
-				arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), []string{project})
-				statement := parameters.kinds.statements().vectors.meaningScoped
-				walk := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local enable_sort = off")
-				exact := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local enable_indexscan = off")
-				before := readStatementAnswer(t, ctx, w.database, statement, arguments, walk)
-				walkable := func(tx pgx.Tx) bool {
-					t.Helper()
-					read, err := store.ReadMeaningVectorIndexes(ctx, tx, []string{project})
-					if err != nil || len(read) != 1 {
-						t.Fatalf("read %s's graph: %v, %v", project, read, err)
-					}
-					return read[0].Resident
-				}
-				old, err := w.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = old.Rollback(ctx) }()
-				if !walkable(old) {
-					t.Fatalf("before the write a search's read finds %s's graph not walkable", project)
-				}
-				var held pgx.Tx
-				if row.held {
-					held = otherLoginSnapshot(t, w.database)
-					defer func() { _ = held.Rollback(ctx) }()
-				}
-				if control {
-					seedExec(t, w.database, "disable "+row.trigger, `alter table `+row.table+` disable trigger `+row.trigger)
-				}
-				seedExec(t, w.database, "hide the owner", row.hide, other)
-				if !control {
-					read, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, []string{project})
-					if err != nil || len(read) != 1 || !read[0].OutOfSearch || read[0].HiddenCopies < staleCopies {
-						t.Fatalf("after the write %s's graph reads %+v (error %v); want its dirty rows counting the %d hidden copies at least, at or past the cap %d",
-							project, read, err, staleCopies, store.MeaningVectorHiddenCopiesCap)
-					}
-				}
-
-				// A search whose snapshot predates the write.
-				if !control {
-					if !walkable(old) {
-						t.Errorf("a search whose snapshot predates the write finds %s's graph not walkable", project)
-					}
-					if during := answerIn(t, ctx, old, statement, arguments, walk); !slices.Equal(during.rows, before.rows) {
-						t.Errorf("a search whose snapshot predates the write answered %v, before the write %v", during.items, before.items)
-					}
-					fresh, err := w.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if walkable(fresh) {
-						t.Errorf("control: a search whose snapshot follows the write finds %s's graph walkable", project)
-					}
-					_ = fresh.Rollback(ctx)
-				}
-				if err := old.Rollback(ctx); err != nil {
-					t.Fatal(err)
-				}
-
-				// Right after the write: the fallback's answer exactly.
-				answered, record := publishedAnswer(t, w.handler, target)
-				fallen, _ := publishedAnswer(t, fallback, target)
-				walked := strings.HasSuffix(shape(record), searchShapeVectors)
-				if control {
-					if !walked || answered == fallen {
-						t.Errorf("control: with %s disabled the search ran the shape %q and answered the fallback's answer: %t, want a walk and another answer",
-							row.trigger, shape(record), answered == fallen)
-					}
-					return
-				}
-				if walked || answered != fallen {
-					t.Errorf("right after the write the search ran the shape %q and answered\n%s\nwhere the fallback answered\n%s", shape(record), answered, fallen)
-				}
-
-				// After the repair, its dead entries; after the pass, the exact answer.
-				queued := func() int {
-					t.Helper()
-					var n int
-					if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&n); err != nil {
-						t.Fatal(err)
-					}
-					return n
-				}
-				// The moved owner's repair copies its 3,100 windows into VSDS's graph 100 a step.
-				for deadline := time.Now().Add(5 * time.Minute); copies() != 0 || queued() != 0; time.Sleep(100 * time.Millisecond) {
-					if _, err := store.RepairMeaningVectorOwners(ctx, w.database.Pool, store.MeaningVectorOwnerRepairBatch); err != nil {
-						t.Fatal(err)
-					}
-					if time.Now().After(deadline) {
-						t.Fatalf("the owner's repair left %d of its copies in the partition and %d repairs queued", copies(), queued())
-					}
-				}
-				truth := readStatementAnswer(t, ctx, w.database, statement, arguments, exact)
-				for _, want := range []string{"comment/" + w.comment, "document/" + w.document, "comment/" + worded} {
-					if !slices.Contains(truth.items, want) {
-						t.Fatalf("the exact answer %v holds no %s, so this reads nothing", truth.items, want)
-					}
-				}
-				if dead := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); slices.Equal(dead.rows, truth.rows) {
-					t.Errorf("control: with the copies' entries in the graph the forced walk answered the exact answer %v, so this cannot tell the rebuild", truth.items)
-				}
-				ownByUpkeep(t, w.database, project)
-				if row.held {
-					w.residency.Prewarm(ctx, w.database, time.Minute)
-					if slices.Contains(w.residency.Warm(), project) {
-						t.Errorf("with another login's transaction in flight the pass published %s warm", project)
-					}
-					if wants := partitionWants(t, w.database, project); wants != 0 {
-						t.Errorf("with another login's transaction in flight the pass asked for %d rebuilds of %s, want none", wants, project)
-					}
-					fresh, err := w.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if walkable(fresh) {
-						t.Errorf("with another login's transaction in flight a search finds %s's graph walkable after the pass", project)
-					}
-					_ = fresh.Rollback(ctx)
-					answered, record := publishedAnswer(t, w.handler, target)
-					if fallen, _ := publishedAnswer(t, fallback, target); strings.HasSuffix(shape(record), searchShapeVectors) || answered != fallen {
-						t.Errorf("with another login's transaction in flight, after the pass the search ran the shape %q and answered\n%s\nwhere the fallback answered\n%s",
-							shape(record), answered, fallen)
-					}
-					if err := held.Rollback(ctx); err != nil {
-						t.Fatal(err)
-					}
-				}
-				for deadline := time.Now().Add(meaningVectorClusterWait); partitionWants(t, w.database, project) == 0; time.Sleep(50 * time.Millisecond) {
-					w.residency.Prewarm(ctx, w.database, time.Minute)
-					if time.Now().After(deadline) {
-						t.Fatalf("control: once no older transaction is open no pass asked for a rebuild of %s", project)
-					}
-				}
-				rebuildPastMark(t, w.database, project)
-				w.prewarm(t, warm...)
-				if cleaned := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); !slices.Equal(cleaned.rows, truth.rows) {
-					t.Errorf("after the pass the walk answered %v (total %d, reachable %d), the exact answer %v (total %d, reachable %d)",
-						cleaned.items, cleaned.total, cleaned.reachable, truth.items, truth.total, truth.reachable)
-				}
-				index := "meaning_vectors_p_" + strings.ToLower(project) + "_hnsw"
-				var through float64
-				for _, node := range explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, statement, walk, arguments...)) {
-					if node.Index == index {
-						through += node.Rows * node.Loops
-					}
-				}
-				if through == 0 {
-					t.Errorf("after the pass the statement read no row through %s: its walk is no graph walk, or the graph's entries still end it", index)
-				}
-				if _, record := publishedAnswer(t, w.handler, target); !strings.HasSuffix(shape(record), searchShapeVectors) {
-					t.Errorf("after the pass the search ran the shape %q, which walks no graph", shape(record))
-				}
-			})
-		}
-	}
-}
-
-// TestAHiddenOwnersNearestCopyIsInNoAnswerBelowTheCap holds access exact where a hide leaves its
-// partition walked (condition 3 of dispatch://INFRA-8556/artifact/meaning-arm-threshold-decision-md):
-// VACC's comment arm and document arm each find, nearest the query of any window, a copy of an
-// owner hidden from every reader, a comment soft-deleted and a document marked deleted, whose few
-// copies stay below store.MeaningVectorHiddenCopiesCap. After the hides, with the copies live, and
-// after their repair, with the copies deleted and their graph entries left (autovacuum is off and
-// no rebuild runs), the search still walks VACC's graph (+vectors), and neither hidden owner is in
-// its answer, in the statement's rows, or in its count (total), which is the two owners' items
-// fewer than before the hides. The statement's own reads are forced through the graph (enable_sort
-// off), where the planner would read a partition this small without it. The rule of every hide
-// taking the graph out of search fails it, as the search no longer walks. Its control runs in the
-// test, with the copies live: the walk with both arms' live-row re-checks of their owners written
-// true (meaningVectorDocumentLive, meaningVectorCommentLive) answers both hidden owners.
-func TestAHiddenOwnersNearestCopyIsInNoAnswerBelowTheCap(t *testing.T) {
-	t.Parallel()
-	const project = "VACC"
-	w := newVectorArmWorld(t, project)
-	ctx := context.Background()
-	hiddenComment := w.searchAtCutWorld.comment(t, "The mast needs a new stay.")
-	w.embedPost(t, "comment", hiddenComment, angledVector(0.99, 5))
-	hiddenDocument := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "# Rigging\n\nThe shrouds are slack.\n").ID
-	windowOwedOwners(t, w.served.deps)
-	embedWindowsAs(t, w.database, w.embedder, "document_block", hiddenDocument, angledVector(0.99, 6))
-	processAllPending(t, w.database, w.embedder)
-	graphs(t, w.database)
-	seedExec(t, w.database, "keep autovacuum off the partition, so the deleted copies' entries stay",
-		`alter table meaning_vectors_p_`+strings.ToLower(project)+` set (autovacuum_enabled = false)`)
-	w.prewarm(t, project)
-	parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), []string{project})
-	statement := parameters.kinds.statements().vectors.meaningScoped
-	walk := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local enable_sort = off")
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
-	hidden := []string{"comment/" + hiddenComment, "document/" + hiddenDocument}
-	before := readStatementAnswer(t, ctx, w.database, statement, arguments, walk)
-	for _, item := range hidden {
-		if !slices.Contains(before.items, item) {
-			t.Fatalf("before the hides the walk's answer %v holds no %s, so this reads nothing", before.items, item)
-		}
-	}
-	if comments, documents, shape := w.meaningHits(t, target); !slices.Contains(comments, hiddenComment) || !slices.Contains(documents, hiddenDocument) ||
-		shape != searchShapeMeaningScoped+searchShapeVectors {
-		t.Fatalf("before the hides the search answered the comments %v and the documents %v with the shape %q; want both owners, found by a walk", comments, documents, shape)
-	}
-	seedExec(t, w.database, "soft-delete the comment", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, hiddenComment)
-	seedExec(t, w.database, "mark the document deleted", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}')`, hiddenDocument)
-	read, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, []string{project})
-	if err != nil || len(read) != 1 || read[0].OutOfSearch || read[0].HiddenCopies == 0 || !read[0].Resident {
-		t.Fatalf("after the hides %s's graph reads %+v (error %v); want the hidden copies counted, below the cap, and the graph resident", project, read, err)
-	}
-	answers := func(phase string) {
-		t.Helper()
-		comments, documents, shape := w.meaningHits(t, target)
-		if shape != searchShapeMeaningScoped+searchShapeVectors {
-			t.Errorf("%s the search ran the shape %q; want it to walk %s's graph", phase, shape, project)
-		}
-		if slices.Contains(comments, hiddenComment) || slices.Contains(documents, hiddenDocument) {
-			t.Errorf("%s the search answered the comments %v and the documents %v, a hidden owner among them", phase, comments, documents)
-		}
-		answer := readStatementAnswer(t, ctx, w.database, statement, arguments, walk)
-		for _, item := range hidden {
-			if slices.Contains(answer.items, item) {
-				t.Errorf("%s the walk's answer %v holds the hidden %s", phase, answer.items, item)
-			}
-		}
-		if answer.total != before.total-int64(len(hidden)) {
-			t.Errorf("%s the walk counts %d items, before the hides %d; want the hidden owners' %d fewer", phase, answer.total, before.total, len(hidden))
-		}
-	}
-	answers("with the hidden copies live,")
-	// The control, in the suite, while the hidden copies are live: the same walk with each arm's
-	// live-row re-check of its owner written true, planted in the statement as
-	// search_project_access_plan_test.go plants its own
-	// fault, answers both hidden owners. The re-checks bind the acting credential at the statement's
-	// own parameter, so the control finds the one placeholder at which both arms' re-checks stand,
-	// each once; a rewritten arm fails here rather than passing an unplanted control.
-	var predicates []string
-	for number := 1; number <= len(arguments); number++ {
-		document, comment := meaningVectorDocumentLive(searchParam(number)), meaningVectorCommentLive(searchParam(number))
-		if strings.Count(statement, document) == 1 && strings.Count(statement, comment) == 1 {
-			predicates = append(predicates, document, comment)
-		}
-	}
-	if len(predicates) != 2 {
-		t.Fatalf("the walk's statement holds both arms' live-row re-checks, each once, at %d of its %d parameters, want one: the control plants no fault",
-			len(predicates)/2, len(arguments))
-	}
-	planted := statement
-	for _, predicate := range predicates {
-		planted = strings.Replace(planted, predicate, "true", 1)
-	}
-	without := readStatementAnswer(t, ctx, w.database, planted, arguments, walk)
-	for _, item := range hidden {
-		if !slices.Contains(without.items, item) {
-			t.Errorf("control: with the live-row re-checks written true the walk answered %v, which holds no %s; the re-check is what keeps the hidden owners out", without.items, item)
-		}
-	}
-	copies := func() int {
-		t.Helper()
-		var n int
-		if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = $1 and owner_id in ($2, $3)`,
-			project, hiddenComment, hiddenDocument).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	for deadline := time.Now().Add(time.Minute); copies() != 0; time.Sleep(100 * time.Millisecond) {
-		if _, err := store.RepairMeaningVectorOwners(ctx, w.database.Pool, store.MeaningVectorOwnerRepairBatch); err != nil {
-			t.Fatal(err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the hidden owners' repairs left %d copies in %s", copies(), project)
-		}
-	}
-	answers("with the hidden copies deleted and their graph entries left,")
 }
 
 // TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt holds a search of every project
@@ -838,7 +362,7 @@ func TestTheVectorArmsWalkTheirProjectsGraph(t *testing.T) {
 			t.Fatalf("control: the statement of before the arms walks %s in its %s arm", index, arm)
 		}
 	}
-	root, planJSON := planTreeOf(t, w.database, searchKinds(0).statements().vectors.meaningScoped, append(arguments, []string{"VPLN"}),
+	root, planJSON := planTreeOf(t, w.database, searchKinds(0).statements().vectors.meaningScoped, append(arguments, walkedVectorArguments("VPLN")...),
 		"set local enable_seqscan = off", "set local enable_sort = off")
 	for _, arm := range []string{"document", "comment"} {
 		t.Run(arm, func(t *testing.T) {
@@ -870,7 +394,7 @@ func TestNoVectorWalkPlansAnAntiJoin(t *testing.T) {
 	graphs(t, w.database)
 	ctx := context.Background()
 	parameters := searchParameters{text: "index test", project: "VANT", limit: searchDefaultLimit, viewer: everyProjectViewer}
-	arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), []string{"VANT"})
+	arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), walkedVectorArguments("VANT")...)
 	settings := searchScanSettings(searchMeaningScan, searchStatementBound)
 	antiJoinIn := func(statement, arm string) (bool, string) {
 		t.Helper()
@@ -930,7 +454,7 @@ func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 	if read := ownReads(searchKinds(0).statements().meaningScoped, arguments); read == 0 {
 		t.Fatal("control: the statement of before the arms read no comment or document window through its owner, so this reads nothing")
 	}
-	if read := ownReads(searchKinds(0).statements().vectors.meaningScoped, append(slices.Clone(arguments), []string{"VOWN"})); read != 0 {
+	if read := ownReads(searchKinds(0).statements().vectors.meaningScoped, append(slices.Clone(arguments), walkedVectorArguments("VOWN")...)); read != 0 {
 		t.Errorf("the vector form read %.0f windows of a warm project's keyword candidates through their owner, want none", read)
 	}
 	// The issue's own spec document can rank beside the notes, so the hits are held to holding the
@@ -1018,7 +542,7 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project string, items []string) (meaning, own []string) {
 	t.Helper()
 	parameters := searchParameters{text: query, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	arguments := append(presentMeaningArguments(t, t.Context(), w.database, parameters, queryVector(), w.embedder.Identity()), []string{project})
+	arguments := append(presentMeaningArguments(t, t.Context(), w.database, parameters, queryVector(), w.embedder.Identity()), walkedVectorArguments(project)...)
 	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: parameters.kinds.statements().vectors.meaningScoped, Args: arguments},
 		`select array(select kind || '/' || id from legs where list = 'meaning' order by 1),
 		        array(select kind || '/' || id from (select kind, id from own_window_comment union all select kind, id from own_window_document) o order by 1)`), 2)
@@ -1032,23 +556,18 @@ func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project strin
 // other search path applies (the arm over embeddings, the keyword arms' owner filter): once the
 // database holds the notes marked deleted in artifact_deletions, as a build of the marked delete
 // leaves them in a database this build serves (markDeleted: no route of this build writes the
-// mark), a search with the arms on no longer answers them. This build's removal deletes the
-// document's windows, and with them their copies (TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows),
-// and its artifact row in one transaction, whose delete trigger (meaning_vectors_artifact_hidden_delete)
-// marks the partition dirty in that transaction: the store holds that hiding write
-// (TestAWriteThatHidesAnOwnerMarksItsPartitionDirty, "a document deleted"). The mark's write marks
-// the partition dirty counting the notes' copies, below store.MeaningVectorHiddenCopiesCap, so the
-// search still walks the graph and the arm's re-check leaves the notes out of its walk ("dirty");
-// with the mark's triggers disabled, as a write they missed would leave the partition with no dirty
-// row, the re-check leaves them out just the same ("re-check"). The control is the same search
-// before the mark, which answers the notes by meaning alone; TestTheSearchArmsLeaveOutADeletedDocument,
+// mark), a search with the arms on no longer answers them. The mark's write deletes the notes'
+// copies at its commit (meaning_vectors_document_marked), so the walk finds none ("deleted"); with
+// the mark's trigger disabled, as a write it missed would leave the copies, the arm's live-row
+// re-check leaves them out just the same ("re-check"). The control is the same search before the
+// mark, which answers the notes by meaning alone; TestTheSearchArmsLeaveOutADeletedDocument,
 // which runs no residency, never reaches this arm.
 func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, project string
 		disable       bool
-	}{{"dirty", "VDEL", false}, {"re-check", "VDER", true}} {
+	}{{"deleted", "VDEL", false}, {"re-check", "VDER", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newVectorArmWorld(t, row.project)
@@ -1059,27 +578,23 @@ func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 				t.Fatalf("control: before the mark the arm answered the documents %v with shape %q, want %s by meaning", documents, shape, w.document)
 			}
 			if row.disable {
-				seedExec(t, w.database, "disable the mark's dirty row and repair", `alter table artifact_deletions disable trigger meaning_vectors_document_marked;
-					alter table artifact_deletions disable trigger meaning_vectors_document_mark_changed`)
+				seedExec(t, w.database, "disable the mark's delete of the copies", `alter table artifact_deletions disable trigger meaning_vectors_document_marked`)
 			}
 			markDeleted(t, w.database, w.document, 1)
 			var copies int
 			if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors
-				where project_key = $1 and kind = 'document_block' and owner_id = $2`, row.project, w.document).Scan(&copies); err != nil || copies == 0 {
-				t.Fatalf("before any repair the deleted notes left %d copies in the partition (error %v), so this reads nothing", copies, err)
+				where project_key = $1 and kind = 'document_block' and owner_id = $2`, row.project, w.document).Scan(&copies); err != nil {
+				t.Fatal(err)
 			}
-			if !row.disable {
-				read, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, []string{row.project})
-				if err != nil || len(read) != 1 || read[0].HiddenCopies != int64(copies) || read[0].OutOfSearch {
-					t.Fatalf("after the mark %s's graph reads %+v (error %v); want its dirty row counting the notes' %d copies, below the cap", row.project, read, err, copies)
-				}
+			if row.disable == (copies == 0) {
+				t.Fatalf("after the mark the partition holds %d copies of the notes, with the mark's trigger disabled: %t", copies, row.disable)
 			}
 			_, documents, shape := w.meaningHits(t, target)
 			if slices.Contains(documents, w.document) {
 				t.Errorf("after its delete the search (shape %q) answered the deleted notes %s among %v", shape, w.document, documents)
 			}
 			if !strings.HasSuffix(shape, searchShapeVectors) {
-				t.Errorf("after the delete the search ran the shape %q; want a walk below the cap", shape)
+				t.Errorf("after the delete the search ran the shape %q; want a walk", shape)
 			}
 		})
 	}

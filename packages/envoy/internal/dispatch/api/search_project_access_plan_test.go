@@ -147,9 +147,9 @@ type planCorpusStatement struct {
 // projects severalProjects lists where they name several, and of every project where they name
 // none. The present's seven meaning forms (searchMeaningForms.forms) are read twice, each over the
 // scope it is written for: as written, and in their vector form (searchStatements.vectors, named
-// with planCorpusVectorsSuffix), which runMeaningSearch runs where a searched project's graph is
-// warm, bound with the projects its arms walk as it binds them: each searched project viewer may
-// read whose partition has a graph (meaningVectorCandidates, over every such project held warm).
+// with planCorpusVectorsSuffix), which runMeaningSearch runs where its arms reach a searched
+// project, bound with the projects its arms walk as it binds them: each project the search reads
+// (meaningVectorReadProjects) whose partition has a graph, walked by both arms.
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
 	identity := f.served.deps.Embedder.Identity()
@@ -158,10 +158,6 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	if err := f.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(p.key order by p.key), '{}') from projects p
 		where to_regclass('public.' || meaning_vectors_partition_name(p.key) || '_hnsw') is not null`).Scan(&graphed); err != nil {
 		t.Fatalf("read the projects whose partitions have a graph: %v", err)
-	}
-	warm := &meaningVectorsWarm{projects: map[string]struct{}{}}
-	for _, project := range graphed {
-		warm.projects[project] = struct{}{}
 	}
 	versions := store.TextVersions{Cut: databaseCut(t, f.database).Time()}
 	who := model.Actor{Kind: "user", ID: "alice"}
@@ -185,11 +181,20 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if scope != nil {
 			scope(&parameters)
 		}
-		walked := meaningVectorCandidates(warm, parameters)
+		var walked []string
+		read := meaningVectorReadProjects(parameters)
+		if read == nil {
+			read = graphed
+		}
+		for _, project := range read {
+			if slices.Contains(graphed, project) {
+				walked = append(walked, project)
+			}
+		}
 		if len(walked) == 0 {
 			t.Fatalf("%s walks no graph of the projects with one, %v, so its arms read nothing", statement.name, graphed)
 		}
-		statement.arguments = append(statement.arguments, walked)
+		statement.arguments = append(statement.arguments, walkedVectorArguments(walked...)...)
 		return statement
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }

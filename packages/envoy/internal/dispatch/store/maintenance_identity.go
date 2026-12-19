@@ -14,8 +14,7 @@ const (
 	MaintenanceIndexBuildApplication   = MaintenanceApplicationPrefix + "index-build"
 	MaintenanceLeftoverDropApplication = MaintenanceApplicationPrefix + "leftover-drop"
 	// MeaningVectorPassApplicationName names the meaning vector prewarm pass's own transactions:
-	// its partition and row prewarms, and its marks, deletes and wants of a dirty partition's rows
-	// (CleanMeaningVectorPartition). None of them writes an embeddings row or a copy, so the owner
+	// its partition and row prewarms. Neither writes an embeddings row or a copy, so the owner
 	// repair's wait for older transactions leaves them out as it leaves out every maintenance
 	// backend (meaningVectorRepairWaitsFor).
 	MeaningVectorPassApplicationName = MaintenanceApplicationPrefix + "meaning-vector-pass"
