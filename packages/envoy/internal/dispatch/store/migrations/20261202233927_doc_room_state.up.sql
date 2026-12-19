@@ -9,6 +9,9 @@
 -- process that missed the removal reads it. The next removal deletes removed rows older than a day.
 -- No backfill: a backfill reads all of doc_updates, and a reader that finds no row reads the
 -- history, as the release before this one, which neither reads nor writes the table, does.
+--
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this
+-- one neither reads nor writes it, so it serves beside this release while a deploy rolls.
 create table doc_room_state (
   artifact_id uuid primary key,
   generation bigint not null default 0,

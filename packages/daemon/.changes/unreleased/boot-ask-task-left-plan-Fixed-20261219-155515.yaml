@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The daemon no longer exits at every start on a claim's ready or failure when the claim's last run
+  names a task that a later version of the issue's plan removed. Before, the boot's replay of that
+  fact failed with "ask the merge forward of <issue>'s task <task> again: its plan holds no such
+  task", and INFRA's daemon crash-looped on INFRA-8856's planner on 2026-12-19. Now the ask sent
+  again at a launch's ready, the hold of the sent worker and the merge clause of a failure's notice
+  each send nothing for that task: each logs a warning, and the ask and the hold tell the issue's
+  architect in a `checks-red` notice that names the issue, the task and the claim.
+time: 2026-12-19T15:55:15Z
+custom:
+    Issue: boot-ask-task-left-plan
