@@ -3217,8 +3217,9 @@ describe("a copy that reaches Bob before another writer's update it holds leaves
 });
 
 describe("a move in two transactions that reaches Bob before another writer's update it was built on: its cut's frame leaves his page parking a delete of that writer's letter, so the relay-race guard reads none of his hard breaks absent from its paste, and his break, which the paste's writer had, reads once, as at main; with the guard lifted, his page writes it a second time", () => {
-  // As the API writes a move of a list item: a cut, then a paste, each a transaction and a frame
-  // of its own. Bob puts a hard break at the start of c, a break and y, and Alice then deletes the
+  // As the outliner writes a move of an item (a drag, Alt-Up or Alt-Down): a cut, then a paste,
+  // each a transaction and a frame of its own; the API writes a move in one transaction. Bob puts a
+  // hard break at the start of c, a break and y, and Alice then deletes the
   // seed's c and break; every page has both. Carol types c before Bob's break, which reaches Alice
   // and the server, and Bob only after Alice's move. The cut's frame deletes the item, Carol's c
   // with it, which Bob's page does not hold, so that frame parks the delete; the paste's frame
@@ -3261,6 +3262,139 @@ describe("a move in two transactions that reaches Bob before another writer's up
           for (const page of room.pages) {
             const items = page.view.state.doc.child(0).children.map((item) => item.textContent);
             expect(items.slice(1)).toEqual(["first", "last"]);
+          }
+        });
+      await (guarded ? play() : withoutTheGuard(play));
+    });
+  }
+});
+
+describe("the previous release's room that is behind or loading, which the relay-race guard cannot see: it parks the delete of an update it lacks and sends the copy without it, so Bob's page parks nothing more and places as it did before the guard", () => {
+  const SEED = "by human:seed";
+  // Carol's letter reaches Alice and not the room, which is behind. Alice's Tab reaches the room,
+  // whose apply parks her delete of Carol's letter: a room's transaction holds only the deletes it
+  // applied, so the room relays her copy without that delete. Bob's page parks nothing more in the
+  // copy's frame, the guard does not act, and the page places as it did before the guard: it
+  // deletes Carol's b, or writes his break a second time. Delivered in order, every page and the
+  // room hold Carol's letter before the copy.
+  const OPTIONS = {
+    author: SEED_AUTHOR,
+    carol: true,
+    clients: { alice: 3, bob: 4, carol: 2 },
+    relay: "room" as const,
+  };
+  /** Hands Carol's writes to Alice alone, as a peer of another process gives them to her. */
+  const toAliceAlone = (room: Room, carol: Page) =>
+    Y.applyUpdate(
+      room.alice.doc,
+      Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(room.alice.doc)),
+      RELAY
+    );
+  for (const behind of [true, false]) {
+    test(`in xbayz Carol types b after b; Bob deletes b, which Alice gets; ${behind ? "Carol's b reaches Alice alone, and the room, behind, gets Alice's Tab before it" : "Carol's b reaches every page and the room before Alice's Tab (a control)"}, through the room relay: ${behind ? "the previous release's room behind or loading, which the guard cannot see: xayz, Carol's b deleted" : "xbayz"}`, async () => {
+      await withRoom("- first\n- xbayz\n- last\n", OPTIONS, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "xbayz");
+        typesAs(carol.view, unitId, 2, "b", "human:carol");
+        if (behind) toAliceAlone(room, carol);
+        else room.send(carol);
+        deletesAt(bob.view, unitId, 1);
+        room.send(bob);
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice, true);
+        expect(carryWork.withheld).toEqual([]);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        expect(parkedReading.parkedOf(room.server).deletes !== null).toBe(behind);
+        room.send(carol);
+        room.send(bob);
+        await room.settle();
+        expectHeld(room, unitId, { text: behind ? "xayz" : "xbayz" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+            `x (${SEED})`,
+            ...(behind ? [] : ["b (by human:carol)"]),
+            `a (${SEED})`,
+            `y (${SEED})`,
+            `z (${SEED})`,
+          ]);
+        }
+      });
+    });
+  }
+  for (const behind of [true, false]) {
+    test(`in c, a break and y, Bob puts a break at the start and Alice deletes the seed's c and break, which every page has; Carol types c before his break; ${behind ? "Carol's c reaches Alice alone, and the room, behind, gets Alice's Tab before it" : "Carol's c reaches every page and the room before Alice's Tab (a control)"}, through the room relay: ${behind ? "the previous release's room behind or loading, which the guard cannot see: his break reads twice, once written by his page" : "his break reads once, Alice's copy of it"}`, async () => {
+      await withRoom(listSeed("c\ny", { last: true }), OPTIONS, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "c\ny");
+        bobWrites(["break", 0])(bob.view, unitId);
+        room.send(bob);
+        await room.settle();
+        bobWrites(["delete", 1, 2])(alice.view, unitId);
+        room.send(alice);
+        await room.settle();
+        typesAs(carol.view, unitId, 0, "c", "human:carol");
+        if (behind) toAliceAlone(room, carol);
+        else room.send(carol);
+        expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice, true);
+        expect(carryWork.withheld).toEqual([]);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        expect(parkedReading.parkedOf(room.server).deletes !== null).toBe(behind);
+        await room.settle();
+        expectHeld(room, unitId, {
+          text: behind ? "<hardbreak>c<hardbreak>y" : "c<hardbreak>y",
+        });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(breakWriters(doc, unitId)).toEqual(behind ? [4, 3] : [3]);
+        }
+      });
+    });
+  }
+});
+
+describe("the relay-race guard withholds for the whole frame: where the frame parks more for an update outside the replaced element, Bob's hard break that the copy cannot hold is lost, as at main; with the guard lifted, it is carried", () => {
+  // Carol types q in last, which reaches Alice and Bob only after her frame. Alice, who saw none
+  // of Bob's edits, deletes q and Tabs, in one frame: on Bob's page that frame parks her delete of
+  // q, in another item than the one she replaced, and the guard reads none of his breaks absent,
+  // so his break, which her copy cannot hold, pairs with her copy of the seed's break, as at main.
+  for (const guarded of [true, false]) {
+    test(`in d, a break and dd, Bob deletes the break and the d after it, then the first d, and puts a break after the d left; Carol types q in last, which Alice gets; Alice, who saw none of Bob's edits, deletes q and Tabs, in one frame, which reaches Bob before Carol's q, through the sender relay: ${guarded ? "his break, which her copy cannot hold, is lost, as at main" : "with the guard lifted (a control), his break stands at the end, written by his page"}`, async () => {
+      const options = {
+        author: SEED_AUTHOR,
+        carol: true,
+        clients: { alice: 3, bob: 4, carol: 2 },
+        relay: "sender" as const,
+      };
+      const play = () =>
+        withRoom(listSeed("d\ndd", { last: true }), options, async (room) => {
+          const { alice, bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no Carol");
+          const unitId = textblockId(bob.view.state.doc, "d\ndd");
+          const lastId = textblockId(bob.view.state.doc, "last");
+          typesAs(carol.view, lastId, 0, "q", "human:carol");
+          relayPastBob(room, carol);
+          bobWrites(["delete", 1, 2], ["delete", 0, 1], ["break", 1])(bob.view, unitId);
+          deletesAt(alice.view, lastId, 0);
+          alicePresses("Tab")(room, unitId);
+          resetCarryWork();
+          room.send(alice, true);
+          expect(parkedReading.parkedOf(bob.doc).deletes).not.toBeNull();
+          expect(carryWork.withheld?.map(({ client, kind }) => [client, kind])).toEqual(
+            guarded ? [[4, "node"]] : []
+          );
+          room.send(bob);
+          await room.settle();
+          expectHeld(room, unitId, {
+            text: guarded ? "d<hardbreak>dd" : "d<hardbreak>dd<hardbreak>",
+          });
+          for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+            expect(breakWriters(doc, unitId)).toEqual(guarded ? [3] : [3, 4]);
+            expect(textOf(elementById(doc, lastId))).toBe("last");
           }
         });
       await (guarded ? play() : withoutTheGuard(play));
@@ -4639,6 +4773,26 @@ function watchOtherWrites(room: Room, unitId: string): OtherWrites {
   return { aliceSaw, copy: () => copy, deleters, roomDeleted };
 }
 
+/**
+ * The seeds a generator runs, from `<envPrefix>_SEEDS` (a count, `defaultCount` where unset) and
+ * `<envPrefix>_SEEDS_FROM` (the first seed, 1 where unset). A window from seed 1 is :bun_test's:
+ * it runs `pinned` past its count as well. A window that starts later is a merge group's sweep,
+ * which leaves `pinned` out, since :bun_test runs them.
+ */
+function seedRuns(envPrefix: string, defaultCount: number, pinned: Iterable<number>): number[] {
+  const count = Number(process.env[`${envPrefix}_SEEDS`] ?? String(defaultCount));
+  if (!Number.isInteger(count) || count < 1) throw new Error(`${envPrefix}_SEEDS is no count`);
+  const first = Number(process.env[`${envPrefix}_SEEDS_FROM`] ?? "1");
+  if (!Number.isInteger(first) || first < 1 || first > count) {
+    throw new Error(`${envPrefix}_SEEDS_FROM is no seed of the run`);
+  }
+  const pins = new Set(pinned);
+  const window = Array.from({ length: count - first + 1 }, (_, index) => first + index);
+  return first === 1
+    ? [...window, ...[...pins].filter((run) => run > count)]
+    : window.filter((run) => !pins.has(run));
+}
+
 describe("generated: Bob deletes letters and inserts or deletes hard breaks beside a stale Tab", () => {
   const LETTERS = "bcdfghjkmnp";
   // The oracle, on every page and the server, read from Bob's document by item: Alice's Z reads
@@ -4682,19 +4836,11 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   // lets go, or that another writer deleted, or around the seed's break where he deleted it,
   // which may come back, as at main.
   // CI runs 150 seeds and the pinned ones; the merge group's break sweep runs seeds 151 to 1,150
-  // with the same bytes.
-  const SEEDS = Number(process.env.STRUCTURAL_CARRY_BREAK_SEEDS ?? "150");
-  if (!Number.isInteger(SEEDS) || SEEDS < 1) {
-    throw new Error("STRUCTURAL_CARRY_BREAK_SEEDS is no count");
-  }
-  const FIRST_SEED = Number(process.env.STRUCTURAL_CARRY_BREAK_SEEDS_FROM ?? "1");
-  if (!Number.isInteger(FIRST_SEED) || FIRST_SEED < 1 || FIRST_SEED > SEEDS) {
-    throw new Error("STRUCTURAL_CARRY_BREAK_SEEDS_FROM is no seed of the run");
-  }
+  // with the same bytes (`seedRuns`).
   /**
-   * Seeds that run whatever `SEEDS` holds, whose read misses the trace where Bob's page reads none
-   * of its own inline nodes absent from the copy: of the first 1,150 the only ones, and 6864 and
-   * 7490 beyond them.
+   * Seeds :bun_test runs past its count (`seedRuns`), whose read misses the trace where Bob's page
+   * reads none of its own inline nodes absent from the copy: of the first 1,150 the only ones, and
+   * 6864 and 7490 beyond them.
    */
   const PINNED: readonly number[] = [1038, 1040, 6864, 7490];
   const ANY_LETTER = "any letter";
@@ -5371,10 +5517,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     });
     return judged;
   };
-  for (const run of [
-    ...Array.from({ length: SEEDS - FIRST_SEED + 1 }, (_, index) => FIRST_SEED + index),
-    ...(FIRST_SEED === 1 ? PINNED.filter((run) => run > SEEDS) : []),
-  ]) {
+  for (const run of seedRuns("STRUCTURAL_CARRY_BREAK", 150, PINNED)) {
     test(`seed ${run}`, async () => {
       const { failures, scenario } = await judgeBreaks(run);
       expect(failures, scenario).toEqual([]);
@@ -6442,17 +6585,11 @@ function describeLook(look: string): string {
 describe("generated: other writers type beside Bob's deletes, then a structural edit", () => {
   const ALPHABET = "abcde";
   // CI runs 60 seeds; a sweep runs more with the same bytes. The merge group's sweep starts past
-  // the seeds :bun_test runs.
-  const SEEDS = Number(process.env.STRUCTURAL_CARRY_SEEDS ?? "60");
-  if (!Number.isInteger(SEEDS) || SEEDS < 1) throw new Error("STRUCTURAL_CARRY_SEEDS is no count");
-  const FIRST = Number(process.env.STRUCTURAL_CARRY_SEEDS_FROM ?? "1");
-  if (!Number.isInteger(FIRST) || FIRST < 1 || FIRST > SEEDS) {
-    throw new Error("STRUCTURAL_CARRY_SEEDS_FROM is no seed of the run");
-  }
+  // the seeds :bun_test runs (`seedRuns`).
   /**
    * Each stated case, and each spare the carry may leave out, with a seed whose document needs it:
-   * a control takes it away, and the carry's run then misses the trace further. Each seed runs
-   * whatever `SEEDS` holds.
+   * a control takes it away, and the carry's run then misses the trace further. :bun_test runs each
+   * seed past its count (`seedRuns`).
    */
   const STATED: readonly (readonly [number, Without])[] = [
     [8, "b"],
@@ -6493,10 +6630,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     [100, "collected items"],
   ];
   /**
-   * Seeds that run whatever `SEEDS` holds, with no case of their own: each holds its letters as
-   * the trace gives only where the carry deletes by item and reads looks as each writer wrote
-   * them, 254 the looks Bob's page wrote its own letters with before its format cleanup, and 1014
-   * and 1431 the letter Bob typed again, which her copy's equal letter elsewhere (her paste of
+   * Seeds :bun_test runs past its count (`seedRuns`), with no case of their own: each holds its
+   * letters as the trace gives only where the carry deletes by item and reads looks as each writer
+   * wrote them, 254 the looks Bob's page wrote its own letters with before its format cleanup, and
+   * 1014 and 1431 the letter Bob typed again, which her copy's equal letter elsewhere (her paste of
    * his earlier one, or that earlier one) does not stand for.
    */
   const PINNED: readonly number[] = [520, 927, 254, 1014, 1431];
@@ -10297,14 +10434,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse };
   }
 
-  // A run that starts past seed 1 is the merge group's lane, where :bun_test runs the stated and
-  // pinned seeds too.
-  const pinned = new Set([...STATED.map(([run]) => run), ...PINNED]);
-  const runs = Array.from({ length: SEEDS - FIRST + 1 }, (_, index) => FIRST + index).filter(
-    (run) => FIRST === 1 || !pinned.has(run)
-  );
-  const stated = FIRST === 1 ? [...pinned].filter((run) => run > SEEDS) : [];
-  for (const run of [...runs, ...stated]) {
+  for (const run of seedRuns("STRUCTURAL_CARRY", 60, [...STATED.map(([run]) => run), ...PINNED])) {
     test(`seed ${run}`, async () => {
       const { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse } =
         await judgeSeed(run);

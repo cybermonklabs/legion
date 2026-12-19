@@ -4489,6 +4489,25 @@ describe("an inline node of the page's that the copy cannot hold, below the boun
   const firstBreak = [{ content: [HARD_BREAK], offset: 0 }];
 
   /**
+   * Bob's edits of `unitId`, which reads b, c, a break and d: he deletes d and then the break,
+   * which his Undo keeps, then puts a break at the start and another after c.
+   */
+  function deletesThenPutsBreaks(page: Writer, unitId: string): void {
+    const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
+      trackedOrigins: new Set([ySyncPluginKey]),
+    });
+    writeRaw(page, (doc) => {
+      const last = elementById(doc, unitId).get(2);
+      if (!(last instanceof Y.XmlText)) throw new Error("d is not in the third child");
+      last.delete(0, 1);
+    });
+    writeRaw(page, (doc) => elementById(doc, unitId).delete(1, 1));
+    writeRaw(page, (doc) => elementById(doc, unitId).insert(0, [rawBreak()]));
+    writeRaw(page, (doc) => elementById(doc, unitId).insert(2, [rawBreak()]));
+    expect(undo.undoStack.length).toBeGreaterThan(0);
+  }
+
+  /**
    * In bc, a break and d, Bob deletes d and then the break, which his Undo keeps, puts a break at
    * the start and another after c, and Alice, who saw none of it, Tabs; where `edits`, she then
    * bolds her copy's c, types y after its b and x at its end, in the frame of her Tab. His members
@@ -4502,18 +4521,7 @@ describe("an inline node of the page's that the copy cannot hold, below the boun
     const unit = textblockId(list.doc, "bc\nd");
     const { page, watch } = bookedPage(list);
     const alice = new Writer(ALICE, list);
-    const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
-      trackedOrigins: new Set([ySyncPluginKey]),
-    });
-    writeRaw(page, (doc) => {
-      const last = elementById(doc, unit).get(2);
-      if (!(last instanceof Y.XmlText)) throw new Error("d is not in the third child");
-      last.delete(0, 1);
-    });
-    writeRaw(page, (doc) => elementById(doc, unit).delete(1, 1));
-    writeRaw(page, (doc) => elementById(doc, unit).insert(0, [rawBreak()]));
-    writeRaw(page, (doc) => elementById(doc, unit).insert(2, [rawBreak()]));
-    expect(undo.undoStack.length).toBeGreaterThan(0);
+    deletesThenPutsBreaks(page, unit);
     const breaks = elementById(page.doc, unit)
       .toArray()
       .flatMap((child) => (child instanceof Y.XmlElement && child._item ? [child._item.id] : []));
@@ -4584,18 +4592,7 @@ describe("an inline node of the page's that the copy cannot hold, below the boun
         state.tr.insert(positionIn(state.doc, cell, 2), schema.nodes.hardbreak.create()).doc
     );
     alice.receive(page.flush());
-    const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
-      trackedOrigins: new Set([ySyncPluginKey]),
-    });
-    writeRaw(page, (doc) => {
-      const last = elementById(doc, cell).get(2);
-      if (!(last instanceof Y.XmlText)) throw new Error("d is not in the third child");
-      last.delete(0, 1);
-    });
-    writeRaw(page, (doc) => elementById(doc, cell).delete(1, 1));
-    writeRaw(page, (doc) => elementById(doc, cell).insert(0, [rawBreak()]));
-    writeRaw(page, (doc) => elementById(doc, cell).insert(2, [rawBreak()]));
-    expect(undo.undoStack.length).toBeGreaterThan(0);
+    deletesThenPutsBreaks(page, cell);
     page.flush();
     const headerParagraph = elementItemId(alice.doc, header);
     alice.write(promote(header));

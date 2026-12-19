@@ -1,8 +1,9 @@
 /**
  * What a Yjs document parks: the structs it cannot integrate yet, since it lacks an item they
  * name, and the deletes of items it does not hold. yjs 13.6.32 exposes both only through these
- * `StructStore` internals, each as the update bytes it keeps, which it replaces rather than
- * changes, so bytes read earlier still say what it parked then.
+ * `StructStore` internals: each as the update bytes it keeps, which it replaces rather than
+ * changes, so bytes read earlier still say what it parked then, and the clients its parked structs
+ * wait for as a map it changes in place. This is the one module that reads them.
  */
 
 import * as Y from "yjs";
@@ -15,6 +16,11 @@ export interface Parked {
 
 export function parkedOf(doc: Y.Doc): Parked {
   return { deletes: doc.store.pendingDs, structs: doc.store.pendingStructs?.update ?? null };
+}
+
+/** The clients whose clocks `doc` waits for to integrate the structs it parks, as they are now. */
+export function missingClientsOf(doc: Y.Doc): Set<number> {
+  return new Set(doc.store.pendingStructs?.missing.keys() ?? []);
 }
 
 /** Whether `doc` parks a struct or a delete that it did not park when `before` was read. */

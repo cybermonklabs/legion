@@ -5,7 +5,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import { addsPendingDeletes } from "./parked-updates";
+import { addsPendingDeletes, missingClientsOf, parkedOf } from "./parked-updates";
 import {
   memoryPendingEdits,
   type PendingEdits,
@@ -194,21 +194,19 @@ function scratchOf(doc: Y.Doc): Y.Doc {
 /**
  * Applies a restored row to `scratch` and says whether it parked something the scratch did not
  * already park: a missing client, or a delete of items it does not hold, which is what a row typed
- * against a history the server rebuilt since does. yjs 13.6.32 exposes parked structs and deletes
- * only through these `StructStore` internals. `encodeStateAsUpdate` carries the live document's
- * own parked structs and deletes into the scratch, so only what the row adds counts.
+ * against a history the server rebuilt since does. `encodeStateAsUpdate` carries the live
+ * document's own parked structs and deletes into the scratch, so only what the row adds counts.
  */
 function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
-  const beforeMissing = new Set(scratch.store.pendingStructs?.missing.keys() ?? []);
-  const beforeDeletes = scratch.store.pendingDs;
+  const beforeMissing = missingClientsOf(scratch);
+  const beforeDeletes = parkedOf(scratch).deletes;
 
   Y.applyUpdate(scratch, update);
 
-  const afterMissing = scratch.store.pendingStructs?.missing;
-  const addsMissingClient = [...(afterMissing?.keys() ?? [])].some(
+  const addsMissingClient = [...missingClientsOf(scratch)].some(
     (client) => !beforeMissing.has(client)
   );
-  return addsMissingClient || addsPendingDeletes(beforeDeletes, scratch.store.pendingDs);
+  return addsMissingClient || addsPendingDeletes(beforeDeletes, parkedOf(scratch).deletes);
 }
 
 /**
