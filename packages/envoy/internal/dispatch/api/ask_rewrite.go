@@ -550,7 +550,9 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 }
 
 // sendRewriteSideQuestion is askRewriteSideQuestion's goroutine where it asks: the question sent,
-// and its answer awaited (awaitRewriteSideQuestion).
+// and its answer awaited (awaitRewriteAnswer). The run's row names the question in the transaction
+// that stores the message (createMessageInput.recordWith), so a press that can find the question
+// sent finds it waiting too (waitingAskRewriteQuestion) and asks no second one.
 func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
 	question, err := reviewer.RewriteQuestion(s.askAddress(ctx, run.askID), subject.Text)
 	if err != nil {
@@ -563,21 +565,33 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
+	input.recordWith = func(b *store.WriteBatch, messageID string) {
+		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
+	}
 	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
 	if err != nil {
+		// A send that failed after the message's commit leaves the message stored with an attempt
+		// the delivery sweep sends, and the row naming it, so a later press within its wait joins
+		// it rather than asking again; this run reads no answer.
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	return s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, message.ID, question, deadline)
+	return s.awaitRewriteAnswer(waiting, subject.Writer, message.ID, question, deadline)
 }
 
-// awaitRewriteSideQuestion keeps message, the side question asked as question, on the run's row,
-// and waits on waiting until deadline for writer's answer to it.
+// awaitRewriteSideQuestion keeps message, the side question an earlier run asked as question and
+// this run joins, on the run's row, and waits for writer's answer to it (awaitRewriteAnswer).
 func (s *server) awaitRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, writer, message, question string, deadline time.Time) sideAnswer {
 	if _, err := s.deps.Store.Pool.Exec(ctx, `
 		update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, message); err != nil {
 		slog.Warn("dispatch: record a rewrite's side question", "ask", run.askID, "error", err)
 	}
+	return s.awaitRewriteAnswer(waiting, writer, message, question, deadline)
+}
+
+// awaitRewriteAnswer waits on waiting until deadline for writer's answer to message, the side
+// question asked as question.
+func (s *server) awaitRewriteAnswer(waiting context.Context, writer, message, question string, deadline time.Time) sideAnswer {
 	answer := reviewer.Answer{Question: question, Text: s.awaitSideAnswer(waiting, message, writer, deadline)}
 	return sideAnswer{answer: answer, message: message}
 }

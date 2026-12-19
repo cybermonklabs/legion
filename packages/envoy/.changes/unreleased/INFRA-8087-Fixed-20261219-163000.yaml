@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A second press of Rewrite right after the first run's side question reached the asking session
+  no longer sends that session a second question. The run used to name its side question on its
+  row only after the send had stored the message and its delivery as sent, so a press that read
+  the row in between found no question waiting and its run asked again. The run's row now names
+  the question in the same transaction that stores the message, so a press that can find the
+  question sent finds it waiting and waits for its answer.
+time: 2026-12-19T16:30:00Z
+custom:
+    Issue: INFRA-8087

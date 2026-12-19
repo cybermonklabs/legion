@@ -46,6 +46,10 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	// recordWith queues a caller's own record of the message in the transaction that stores it,
+	// after its first delivery attempt, so no reader can find the message sent and that record
+	// missing: a Rewrite's run names its side question on its row this way (sendRewriteSideQuestion).
+	recordWith func(b *store.WriteBatch, messageID string)
 }
 
 // messageRead is one conversation as a route answers it: its root message and every message
@@ -685,6 +689,9 @@ func (s *server) createStoredMessage(
 				                                urgency, connected_only)
 				values ($1, 1, $2, '', 'pending', $3, $4, $5)
 			`, messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly))
+		}
+		if input.recordWith != nil {
+			input.recordWith(b, messageID)
 		}
 		return nil
 	}); err != nil {
