@@ -1878,10 +1878,12 @@ func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder p
 		}
 		before := r.activity(t, ctx, backend)
 		held := r.locksHeld(t, ctx, backend)
+		time.Sleep(20 * time.Millisecond)
 		queued, err := storetest.QueuedBehind(ctx, holder, backend)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
+		time.Sleep(50 * time.Millisecond)
 		after := r.activity(t, ctx, backend)
 		if queued && sameStatement(before, after) &&
 			!slices.ContainsFunc(held, func(lock tableLock) bool { return slices.Contains(earlier, lock) }) {

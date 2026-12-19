@@ -287,6 +287,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			waits, cancel = context.WithTimeout(r.Context(), artifactRemovalLockWait)
 			defer cancel()
 		}
+		time.Sleep(200 * time.Millisecond)
 		refused, err := pool.WaitForRefusedTry(waits, busy)
 		switch {
 		case !refused, err != nil && r.Context().Err() == nil:
