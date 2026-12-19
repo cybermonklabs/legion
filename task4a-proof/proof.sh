@@ -9,7 +9,7 @@ say() { echo "PROOF-$*"; }
 fail() { echo "PROOF-FAILED $*"; exit 1; }
 HEAD_ROOT=$PWD
 BASE_ROOT=${RT_SECOND_ROOT:?the base checkout}
-SERVER=${DISPATCH_TEST_DATABASE_URL:?the Job's Postgres}
+SERVER=${DISPATCH_TEST_DATABASE_URL:?the Job Postgres URL}
 SQL=$HEAD_ROOT/packages/dispatch/e2e/backlink-count-catalog-difference.sql
 export GOFLAGS=-modcacherw
 mkdir -p /work/proof
