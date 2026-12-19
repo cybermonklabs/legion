@@ -128,11 +128,13 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 // no predicate of the registry's, with the reason that holds. Such a read answers a count the
 // backlink worker stored, which the worker counted with the issue read's own statement for each
 // reader its links tell apart (BacklinkCounts' statement, which the census above holds to the
-// registry), and it picks the viewer's own part of that count by the bound side of the author
-// rule over the viewer's credential (graphstore.BoundAuthorSQL), the side the visibility
-// predicate binds the credential by, so the stored sum is the count that statement gives the
-// viewer. requireAReadOfStoredCounts holds each statement of such a read to that, and the code-rule
-// analyzer storereads holds each name to an exported read of this package that takes a viewer.
+// registry), and it picks the viewer's author part of that count by the bound side of the author
+// rule over the viewer's credential (graphstore.BoundAuthorSQL), and the viewer's credential part
+// by the bound side of the credential comparison (graphstore.BoundCredentialSQL), the sides the
+// visibility predicates bind the credential by, so the stored sum is the count that statement
+// gives the viewer. requireAReadOfStoredCounts holds each statement of such a read to the author
+// rule's bound side, and the code-rule analyzer storereads holds each name to an exported read of
+// this package that takes a viewer.
 var readsOfStoredCounts = map[string]string{
 	"QueueStoredBacklinkCount": storedBacklinkCountReason,
 	"ReadStoredBacklinkCount":  storedBacklinkCountReason,
@@ -141,11 +143,11 @@ var readsOfStoredCounts = map[string]string{
 // storedBacklinkCountReason is why the stored read of an issue's backlink count binds no
 // predicate.
 const storedBacklinkCountReason = "it reads the issue's stored backlink count, counted by the worker with the issue read's own statement, " +
-	"and picks the viewer's own part by the bound side of the author rule"
+	"and picks the viewer's author part and credential part by the bound sides of the author rule and the credential comparison"
 
 // requireAReadOfStoredCounts holds read, a read readsOfStoredCounts names, which binds marks
 // predicates and makes tests tests of `visibility` in all, to its rule: it issues at least one
-// statement, each reads issue_backlink_counts and finds the viewer's part by
+// statement, each reads issue_backlink_counts and finds the viewer's author part by
 // graphstore.BoundAuthorSQL over $3, the viewer's credential as every predicate binds it, and none
 // binds a predicate or tests a node's visibility, which would make it a read of the graph the
 // registry's rule holds.

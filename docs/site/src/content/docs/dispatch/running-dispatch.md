@@ -960,7 +960,7 @@ two servers never count one issue at once, since each count takes that issue's o
   The sweep finds a mark that was lost after its write committed.
   It compares every stored count of every issue,
   the issues with the most links first, with the count made now under that issue's claim, each
-  author's part included, and marks each issue a part of which differs, so the mark loop counts it
+  author's and each credential's part included, and marks each issue a part of which differs, so the mark loop counts it
   again; it stores nothing itself. Each part that differs is
   logged, at WARN, as
   `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`,
@@ -1004,7 +1004,7 @@ On `/api/v2`, `include=referenced_by_count` answers what the read with no form a
 
 The page subscribes to `{kind: "backlink_count", issue}` on its existing `/ws/live` socket, with no resume or other view fields.
 An invalid view is `INVALID_FRAME`; a missing issue and one the caller cannot read are both `NOT_FOUND`.
-The relay registers first, then sends `{type: "backlink_count", sub, issue, count}` with the caller's stored count: its public part plus that caller's own part, never another author's, or null if none is stored or no definition is held.
+The relay registers first, then sends `{type: "backlink_count", sub, issue, count}` with the caller's stored count: its public part plus that caller's author part and credential part, never another author's or another credential's, or null if none is stored or no definition is held.
 The page reads the issue again only if that first count is null or differs from the number shown.
 Each later `{type: "backlink_count", sub, issue}` has no count and makes the page read the issue again.
 It follows a changed count stored by any build, after a fresh check of the caller's access; unchanged counts send no notice, and neither frame appends an event or changes the issue's history.

@@ -59,7 +59,7 @@ const backlinkRelayApplicationPrefix = "dispatch-backlink-relay "
 
 // backlinkGenerationsSQL is the generation each definition stores of each issue of $1: the highest
 // of the issue's parts', which a count writes all of under one generation, so one that moved only
-// an author's part moves it too.
+// an author's or a credential's part moves it too.
 const backlinkGenerationsSQL = `
 	select issue_key, definition_id, pg_catalog.max(generation)
 	from public.issue_backlink_counts
@@ -260,9 +260,9 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 
 // subscribedCount reads the first frame's count: the subscriber's stored count of its issue, read
 // as the issue read reads it for that reader (readIssueParts), the issue's empty part plus the
-// reader's own part under the process's definition, which it answers beside the count. A process
-// that holds no definition reads nothing, and answers none under no definition. ok is false once
-// ctx has ended.
+// reader's author part and credential part under the process's definition, which it answers
+// beside the count. A process that holds no definition reads nothing, and answers none under no
+// definition. ok is false once ctx has ended.
 func (r *backlinkCountRelay) subscribedCount(ctx context.Context, subscription *backlinkCountSub) (definition string, count refs.StoredBacklinkCount, ok bool) {
 	held, holds := r.server.backlinkDefinition()
 	if !holds {
