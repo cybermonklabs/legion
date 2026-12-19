@@ -167,7 +167,7 @@ func (tr *tracer) declare(file *ast.File) {
 		}
 		tr.declared[fn] = true
 		if receiver := fn.Signature().Recv(); receiver != nil {
-			tr.opaque[receiver] = "a receiver, whose value the rule does not follow"
+			_ = receiver // control (t): the rule no longer refuses a receiver
 		}
 		signature := fn.Signature()
 		params := signature.Params()
