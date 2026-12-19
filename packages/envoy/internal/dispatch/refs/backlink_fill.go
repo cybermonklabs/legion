@@ -307,16 +307,17 @@ func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backli
 // committed after the slot statement's snapshot is refused (40001), as any claim in an older
 // snapshot is.
 func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backlinkFillCursor) (backlinkFillTry, error) {
+	release, free := backlinkFillProcessSlot(w.Definition, slots)
+	if !free {
+		return backlinkFillNoSlot, nil
+	}
+	defer release()
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var slot int
-	switch err := tx.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&slot); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return backlinkFillNoSlot, nil
-	case err != nil:
+	if _, err := tx.Exec(ctx, `select 1`); err != nil {
 		return 0, fmt.Errorf("take a fill slot of backlink count definition %s: %w", w.Definition, err)
 	}
 	issue, ok := cursor.take()
@@ -343,6 +344,23 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		return backlinkFillCounted, nil
 	}
 	return backlinkFillSkipped, nil
+}
+
+// backlinkFillProcessSlots is control 5's slot bound: each definition's N slots, held in this
+// process alone, in place of backlinkFillSlotSQL's advisory locks that every process shares.
+var backlinkFillProcessSlots sync.Map
+
+// backlinkFillProcessSlot takes one of this process's slots of definition, and its release, or
+// false where the process holds all of them.
+func backlinkFillProcessSlot(definition string, slots int) (func(), bool) {
+	held, _ := backlinkFillProcessSlots.LoadOrStore(definition, make(chan struct{}, slots))
+	semaphore := held.(chan struct{})
+	select {
+	case semaphore <- struct{}{}:
+		return func() { <-semaphore }, true
+	default:
+		return nil, false
+	}
 }
 
 // endFill records the end of the definition's fill, in one REPEATABLE READ transaction whose
