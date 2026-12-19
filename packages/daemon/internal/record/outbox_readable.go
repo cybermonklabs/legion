@@ -1,7 +1,6 @@
 package record
 
 import (
-	"encoding"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -132,8 +131,6 @@ var sqlCannotCheck = []string{
 	"issue_bundle:$.role", "step_record:$.step", "task_copy_remove:$.branch", "task_branch:$.heads.*",
 }
 
-func sqlLiteral(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
-
 func requiredKeysClause(kind OutboxKind) builtSQL {
 	var scopes []requiredKeyScope
 	for scope := range requiredKeys {
@@ -148,11 +145,11 @@ func requiredKeysClause(kind OutboxKind) builtSQL {
 	for _, scope := range scopes {
 		var keys []string
 		for _, key := range requiredKeys[scope] {
-			keys = append(keys, "outbox.payload ? "+sqlLiteral(key))
+			keys = append(keys, "outbox.payload ? "+sqlText(key))
 		}
 		clause := "(" + strings.Join(keys, " and ") + ")"
 		if scope.Discriminator != "" {
-			clause = "(outbox.payload->>" + sqlLiteral(scope.Discriminator) + " is distinct from " + sqlLiteral(scope.Value) + " or " + clause + ")"
+			clause = "(outbox.payload->>" + sqlText(scope.Discriminator) + " is distinct from " + sqlText(scope.Value) + " or " + clause + ")"
 		}
 		clauses = append(clauses, clause)
 	}
@@ -166,10 +163,10 @@ func jsonType(t reflect.Type) string {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t.Kind() == reflect.Interface || reflect.PointerTo(t).Implements(reflect.TypeFor[json.Unmarshaler]()) {
+	if t.Kind() == reflect.Interface || reflect.PointerTo(t).Implements(jsonUnmarshaler) {
 		return ""
 	}
-	if reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
+	if reflect.PointerTo(t).Implements(textUnmarshaler) {
 		return "string"
 	}
 	switch t.Kind() {
@@ -278,34 +275,41 @@ func readableRows() builtSQL {
 			if string(allowed) == "null" {
 				allowed = []byte("[]")
 			}
-			clauses := []string{"(not (outbox.payload ? 'crit') or (jsonb_typeof(outbox.payload->'crit') = 'array' and outbox.payload->'crit' <@ " + sqlLiteral(string(allowed)) + "::jsonb))", string(requiredKeysClause(kind))}
+			clauses := []string{"(not (outbox.payload ? 'crit') or (jsonb_typeof(outbox.payload->'crit') = 'array' and outbox.payload->'crit' <@ " + sqlText(string(allowed)) + "::jsonb))", string(requiredKeysClause(kind))}
 			types := readableFieldTypes(reflect.TypeOf(payload))
 			for _, name := range slices.Sorted(maps.Keys(types)) {
-				clauses = append(clauses, "coalesce(jsonb_typeof(outbox.payload->"+sqlLiteral(name)+"), 'null') in ("+sqlLiteral(types[name])+", 'null')")
+				clauses = append(clauses, "coalesce(jsonb_typeof(outbox.payload->"+sqlText(name)+"), 'null') in ("+sqlText(types[name])+", 'null')")
 			}
-			for _, entry := range enumeratedFields {
-				if entry.Kind != kind {
-					continue
-				}
-				var comparisons []string
-				comparisons = append(comparisons, "@ != null")
-				for _, value := range entry.Values {
-					quoted, err := json.Marshal(value)
-					if err != nil {
-						panic(err)
-					}
-					comparisons = append(comparisons, "@ != "+string(quoted))
-				}
-				if entry.Empty {
-					comparisons = append(comparisons, `@ != ""`)
-				}
-				path := entry.Path + " ? (" + strings.Join(comparisons, " && ") + ")"
-				clauses = append(clauses, "not jsonb_path_exists(outbox.payload, "+sqlLiteral(path)+", '{}'::jsonb, true)")
-			}
-			arms = append(arms, "when "+sqlLiteral(string(kind))+" then (case when jsonb_typeof(outbox.payload) = 'null' then true when jsonb_typeof(outbox.payload) <> 'object' then false else ("+strings.Join(clauses, " and ")+") end)")
+			clauses = append(clauses, enumeratedClauses(kind)...)
+			arms = append(arms, "when "+sqlText(string(kind))+" then (case when jsonb_typeof(outbox.payload) = 'null' then true when jsonb_typeof(outbox.payload) <> 'object' then false else ("+strings.Join(clauses, " and ")+") end)")
 		}
 	}
 	return builtSQL("(case outbox.kind " + strings.Join(arms, " ") + " else false end)")
+}
+
+// enumeratedClauses is a clause for each of kind's enumeratedFields that holds every value at its
+// path to JSON null or one of the values it may take.
+func enumeratedClauses(kind OutboxKind) []string {
+	var clauses []string
+	for _, entry := range enumeratedFields {
+		if entry.Kind != kind {
+			continue
+		}
+		comparisons := []string{"@ != null"}
+		for _, value := range entry.Values {
+			quoted, err := json.Marshal(value)
+			if err != nil {
+				panic(err)
+			}
+			comparisons = append(comparisons, "@ != "+string(quoted))
+		}
+		if entry.Empty {
+			comparisons = append(comparisons, `@ != ""`)
+		}
+		path := entry.Path + " ? (" + strings.Join(comparisons, " && ") + ")"
+		clauses = append(clauses, "not jsonb_path_exists(outbox.payload, "+sqlText(path)+", '{}'::jsonb, true)")
+	}
+	return clauses
 }
 
 var outboxReadable = readableRows()

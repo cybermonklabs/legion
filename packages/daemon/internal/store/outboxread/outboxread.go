@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,19 @@ type Decode func(id int64, kind, issue string, payload []byte) error
 type registration struct {
 	decode   Decode
 	readable string
+	// statements is LockReadable's statement for each candidates text, built once: each holds the
+	// whole predicate of readable rows, and each connection keeps the text of every statement it
+	// prepares, so one shared string spares a copy per call and per connection.
+	statements sync.Map
+}
+
+func (r *registration) statement(candidates string) string {
+	if built, ok := r.statements.Load(candidates); ok {
+		return built.(string)
+	}
+	built, _ := r.statements.LoadOrStore(candidates,
+		`select id, kind, issue, payload from outbox where (`+candidates+`) and (`+r.readable+`) order by id for update`)
+	return built.(string)
 }
 
 var registered atomic.Pointer[registration]
@@ -37,13 +51,14 @@ type Locked struct {
 }
 
 // LockReadable locks candidates admitted by the registered predicate in ID order.
-// Its row locks remain held by tx until the caller ends the transaction.
+// Its row locks remain held by tx until the caller ends the transaction. candidates is a fixed SQL
+// text whose values are args: LockReadable keeps a statement for each text it is given.
 func LockReadable(ctx context.Context, tx pgx.Tx, candidates string, args ...any) (Locked, error) {
 	reader := registered.Load()
 	if reader == nil {
 		return Locked{}, ErrNoDecoder
 	}
-	rows, err := tx.Query(ctx, `select id, kind, issue, payload from outbox where (`+candidates+`) and (`+reader.readable+`) order by id for update`, args...)
+	rows, err := tx.Query(ctx, reader.statement(candidates), args...)
 	if err != nil {
 		return Locked{}, fmt.Errorf("lock readable outbox rows: %w", err)
 	}

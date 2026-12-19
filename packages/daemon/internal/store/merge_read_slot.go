@@ -109,14 +109,15 @@ var mergeReadProgressKeys = []string{
 // A row this build cannot read (outboxread.LockReadable) is left as it is, and answers false, as
 // a row the lease no longer holds does.
 func CheckpointMergeRead(ctx context.Context, tx pgx.Tx, id int64, lease string, progress json.RawMessage) (bool, error) {
-	locked, err := outboxread.LockReadable(ctx, tx, `id = $1 and lease_token = $2 and kind = 'merge_read'`, id, lease)
+	const leasedMergeRead = `id = $1 and lease_token = $2 and kind = 'merge_read'`
+	locked, err := outboxread.LockReadable(ctx, tx, leasedMergeRead, id, lease)
 	if err != nil {
 		return false, fmt.Errorf("save the progress of merge read row %d: %w", id, err)
 	}
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}',
 			((case when jsonb_typeof(payload->'progress') = 'object' then payload->'progress' else '{}'::jsonb end) - $4::text[])
 			|| ($3::jsonb - 'refreshes') || coalesce(jsonb_strip_nulls(jsonb_build_object('refreshes', payload->'progress'->'refreshes')), '{}'::jsonb))
-		where id = $1 and lease_token = $2 and kind = 'merge_read' and outbox.id = any($5) and `+outboxReadable,
+		where `+leasedMergeRead+` and outbox.id = any($5) and `+outboxReadable,
 		id, lease, string(progress), mergeReadProgressKeys, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("save the progress of merge read row %d: %w", id, err)

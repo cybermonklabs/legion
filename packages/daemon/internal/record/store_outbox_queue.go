@@ -576,7 +576,7 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		}
 		return opened.NextAt, true, nil
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox where id = $1 and `+string(outboxReadable), locked.IDs[0]))
+	row, err := scanOutbox(tx.QueryRow(ctx, string(lockedRowSQL), locked.IDs[0]))
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
 	}

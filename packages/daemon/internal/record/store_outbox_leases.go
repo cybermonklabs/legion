@@ -40,9 +40,7 @@ import (
 // different key, and no transaction takes both — a lane claims in a transaction of its own, and no
 // fact handler claims a row — so no lock ordering arises between them.
 //
-// After the advisory locks, the claim takes its row through outboxread.LockReadable, which locks
-// it and decodes it: a row this build cannot read is neither locked nor claimed, and false is
-// answered as for any row a lane may not run. The advisory locks come first so that a claim and
+// The advisory locks come before the row's lock (outboxread.LockReadable), so that a claim and
 // DropCatchUps, which takes the catch-up lock before its own row locks, lock in one order.
 func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, leaseFor time.Duration) (OutboxRow, bool, error) {
 	if leaseFor <= 0 {
@@ -65,7 +63,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `outbox.id = $8 and `+string(outboxClaimable), outboxDueArgs(now, id)...)
+	locked, err := outboxread.LockReadable(ctx, tx, string(claimRowCandidates), outboxDueArgs(now, id)...)
 	if err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
@@ -221,13 +219,13 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if through <= head.StateSeq {
 		return nil
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4 and state_tx is not null`,
-		head.Issue, head.StateTx, head.StateSeq, through)
+	const stateRowsThrough = `issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4 and state_tx is not null`
+	locked, err := outboxread.LockReadable(ctx, tx, stateRowsThrough, head.Issue, head.StateTx, head.StateSeq, through)
 	if err != nil {
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4
-		and state_tx is not null and outbox.id = any($5) and `+string(outboxReadable), head.Issue, head.StateTx, head.StateSeq, through, locked.IDs); err != nil {
+	if _, err := tx.Exec(ctx, `delete from outbox where `+stateRowsThrough+` and outbox.id = any($5) and `+string(outboxReadable),
+		head.Issue, head.StateTx, head.StateSeq, through, locked.IDs); err != nil {
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
 	return nil

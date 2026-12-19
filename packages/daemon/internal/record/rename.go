@@ -301,29 +301,24 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the %s rows of %s: %w", to, from, RenameTableOutbox, issue, err)
 	}
+	rename := []any{issue, from, to}
 	for _, write := range []struct {
 		table RenameTable
 		sql   string
-		// args are the statement's own, where it names any: every other statement takes the
-		// issue, the old name and the new one.
-		args []any
+		args  []any
 	}{
-		{RenameTableProductionChecks, "update production_checks set repo = $3 where issue = $1 and lower(repo) = lower($2)", nil},
-		{RenameTableRepoNotes, "update repo_notes set resolved_repo = $3 where issue = $1 and lower(resolved_repo) = lower($2)", nil},
+		{RenameTableProductionChecks, "update production_checks set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
+		{RenameTableRepoNotes, "update repo_notes set resolved_repo = $3 where issue = $1 and lower(resolved_repo) = lower($2)", rename},
 		{RenameTableMergeSnapshot, `update issues set
 			merge_repo = case when lower(merge_repo) = lower($2) then $3 else merge_repo end,
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
-			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`, nil},
-		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)", nil},
+			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`, rename},
+		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
 		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
 			where ` + string(renamedOutboxRows) + ` and outbox.id = any($4) and ` + string(outboxReadable), []any{issue, from, to, locked.IDs}},
-		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)", nil},
+		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
 	} {
-		args := write.args
-		if args == nil {
-			args = []any{issue, from, to}
-		}
-		tag, err := tx.Exec(ctx, write.sql, args...)
+		tag, err := tx.Exec(ctx, write.sql, write.args...)
 		if err != nil {
 			return RenameWrite{}, fmt.Errorf("write %s over %s on the %s row of %s: %w", to, from, write.table, issue, err)
 		}

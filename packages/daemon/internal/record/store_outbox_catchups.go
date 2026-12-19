@@ -99,8 +99,8 @@ func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, out CatchUpLet
 	if !out.Due.IsZero() {
 		due = out.Due.UTC()
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`,
-		id, CatchUpHeldAt)
+	const heldCatchUp = `id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`
+	locked, err := outboxread.LockReadable(ctx, tx, heldCatchUp, id, CatchUpHeldAt)
 	if err != nil {
 		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)
 	}
@@ -108,7 +108,7 @@ func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, out CatchUpLet
 		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_at', to_jsonb($3::timestamptz))
 			|| jsonb_strip_nulls(jsonb_build_object('paced_due', $5::timestamptz, 'paced_passed_by', nullif($6::int, 0),
 				'paced_left_ahead', nullif($7::int, 0), 'paced_late', nullif($8::bigint, 0)))
-		where id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up' and outbox.id = any($9) and `+string(outboxReadable),
+		where `+heldCatchUp+` and outbox.id = any($9) and `+string(outboxReadable),
 		id, CatchUpHeldAt, out.At.UTC(), out.Turns, due, out.PassedBy, out.LeftAhead, int64(out.Late), locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)

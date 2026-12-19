@@ -25,8 +25,8 @@ import (
 // lock would not: once the lock is granted, Postgres checks the locked row's new version against
 // that statement's where clause, but reads every other row, the newer one among them, as the
 // statement's first snapshot held it. A queue that waits on this lock instead takes these heads
-// off once this transaction commits. A row this build cannot read is neither locked nor written,
-// and held is false, as for a lease lost.
+// off once this transaction commits. A row this build cannot read is not written, and held is
+// false, as for a lease lost.
 func CheckpointTaskBranch(ctx context.Context, tx pgx.Tx, id int64, lease string, heads map[string]string) (held, kept bool, err error) {
 	describe := fmt.Sprintf("keep the needs' heads on task branch row %d", id)
 	encoded, err := json.Marshal(heads)

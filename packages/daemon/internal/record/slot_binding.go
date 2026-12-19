@@ -56,8 +56,9 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 // lose the slot mark on their queued past-review starts, in the same statement. A start this build
 // cannot read (outboxread.LockReadable) keeps its mark.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
+	const markedStarts = phaseStartRow + ` and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)`
 	locked, err := outboxread.LockReadable(ctx, tx, `issue in (select key from issues where `+string(by)+` = $1 and slot_binding_tree is not null)
-		and `+phaseStartRow+` and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)`, key, pastReviewSlotPhases[:])
+		and `+markedStarts, key, pastReviewSlotPhases[:])
 	if err != nil {
 		return fmt.Errorf("clear admission slot bindings and unmark their starts for %s: %w", key, err)
 	}
@@ -69,8 +70,7 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 		where `+string(by)+` = $1 and slot_binding_tree is not null returning key
 	), unmarked as (
 		update outbox set payload = payload - 'needsSlot'
-		where issue in (select key from cleared) and `+phaseStartRow+`
-			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2) and outbox.id = any($3) and `+string(outboxReadable)+`
+		where issue in (select key from cleared) and `+markedStarts+` and outbox.id = any($3) and `+string(outboxReadable)+`
 	)
 	select exists (select 1 from cleared)`, key, pastReviewSlotPhases[:], locked.IDs).Scan(&cleared)
 	if err != nil {

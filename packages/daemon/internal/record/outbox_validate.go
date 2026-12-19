@@ -794,7 +794,6 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
-// validSuperviseOps is every operation a supervise row may carry.
 var validSuperviseOps = []SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
 
 func validSuperviseOp(op SuperviseOp) bool {
@@ -810,7 +809,6 @@ func validWakeKind(kind string) bool {
 	return slices.Contains(validWakeKinds, kind)
 }
 
-// stepRecordResults is every result a step record may name.
 var stepRecordResults = []string{steprecord.ResultPassed, steprecord.ResultFailed, steprecord.ResultStopped}
 
 // validAgentDecision checks that a notice of kind carries a decision's account when, and only

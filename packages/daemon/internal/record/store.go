@@ -1483,6 +1483,13 @@ var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $1
 		where outbox.id = $8 and outbox.id = any($11) and ` + outboxClaimable + ` and ` + outboxReadable + `
 		returning ` + outboxColumns
 
+// claimRowCandidates is the row ClaimRow locks and reads (outboxread.LockReadable) before its
+// update, built once.
+var claimRowCandidates = `outbox.id = $8 and ` + outboxClaimable
+
+// lockedRowSQL reads row $1, which outboxread.LockReadable locked and admitted, built once.
+var lockedRowSQL = `select ` + outboxColumns + ` from outbox where id = $1 and ` + outboxReadable
+
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
 // (lifecycleKindInList), identical to the partial index predicate of outbox_project_kind_due, so the

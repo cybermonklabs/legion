@@ -584,7 +584,7 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 		}
 		return s.EnqueueID(ctx, tx, opened)
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox where id = $1 and `+string(outboxReadable), locked.IDs[0]))
+	row, err := scanOutbox(tx.QueryRow(ctx, string(lockedRowSQL), locked.IDs[0]))
 	if err != nil {
 		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
 	}
