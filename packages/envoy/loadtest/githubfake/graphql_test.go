@@ -53,7 +53,9 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	const owner, name, repository = "acme", "widgets", "acme/widgets"
 	sample := sampleOf(nil, 0, 3)
 	// paged is an open head whose reviews fill more than the merge window's page of 20, and
-	// reviewed one with one or two; the copy's closed head is no open pull request.
+	// reviewed one with one or two; the copy's closed head is no open pull request, and its two
+	// merged heads take numbers past the search for paged and reviewed, which the merge window's
+	// and the CI reconcile's subtests leave alone.
 	paged, reviewed := 0, 0
 	for number := 10; paged == 0 || reviewed == 0; number++ {
 		switch count := githubfake.ReviewCount(githubfake.HeadSHA(repository, number)); {
@@ -68,7 +70,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	}
 	heads := []githubfake.Head{
 		{Repository: repository, Number: paged, State: "open"}, {Repository: repository, Number: reviewed, State: "open"},
-		{Repository: repository, Number: 7, State: "merged"}, {Repository: repository, Number: 8, State: "merged"},
+		{Repository: repository, Number: 20001, State: "merged"}, {Repository: repository, Number: 20002, State: "merged"},
 		{Repository: repository, Number: 9, State: "closed"},
 	}
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sample, Heads: heads})
@@ -177,12 +179,16 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 			return byNumber
 		}
 		whole := search(since, until)
-		if !slices.Equal(slices.Sorted(maps.Keys(whole)), []int{7, 8}) {
-			t.Fatalf("the search of the backfill's window found pull requests %v; want the merged heads 7 and 8", slices.Sorted(maps.Keys(whole)))
+		if !slices.Equal(slices.Sorted(maps.Keys(whole)), []int{20001, 20002}) {
+			t.Fatalf("the search of the backfill's window found pull requests %v; want the merged heads 20001 and 20002", slices.Sorted(maps.Keys(whole)))
 		}
 		for number, pull := range whole {
 			if pull.MergedAt == nil || pull.MergedAt.Before(since) || !pull.MergedAt.Before(until) || pull.Author != "legion-bot" {
-				t.Errorf("merged head %d read as merged at %v by %q; want a merge time in %s..%s, by the author searched", number, pull.MergedAt, pull.Author, since, until)
+				t.Fatalf("merged head %d read as merged at %v by %q; want a merge time in %s..%s, by the author searched", number, pull.MergedAt, pull.Author, since, until)
+			}
+			fetched, err := delivery.FetchPullRequest(t.Context(), clock.Real(), client, owner, name, number)
+			if err != nil || fetched.MergedAt == nil || !fetched.MergedAt.Equal(*pull.MergedAt) {
+				t.Errorf("the read of merged head %d alone read merged at %v, %v; want the merge time the search found, %v", number, fetched.MergedAt, err, *pull.MergedAt)
 			}
 		}
 		middle := since.Add(until.Sub(since) / 2)

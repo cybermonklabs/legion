@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,10 +19,11 @@ import (
 // by field from the objects of the fake's schema (queryRoot), with the request's variables. The
 // schema holds the facts the REST answers hold: a pull request is open at the head the copy's seed
 // writes for it (HeadSHA), a commit's rollup is the state of its check runs (headCheckRuns), a
-// file is empty, and there is no merge queue, no merged pull request, no review and no timeline
-// event. A document the fake cannot read, and a field its schema does not hold, are a query it
-// cannot answer: ServeHTTP answers it 501 and counts it unhandled, as it does a REST path no
-// route names, so a query the fake does not know shows in a run as a count, never as data that
+// pull request's reviews are drawn from its head (ReviewCount), a search of merged pull requests
+// finds the copy's merged heads (mergedSearch), a file is empty, and there is no merge queue and
+// no timeline event. A document the fake cannot read, and a field its schema does not hold, are a
+// query it cannot answer: ServeHTTP answers it 501 and counts it unhandled, as it does a REST path
+// no route names, so a query the fake does not know shows in a run as a count, never as data that
 // lacks what its reader needs.
 func (c *call) graphQL() answer {
 	var request struct {
@@ -267,13 +269,24 @@ func (f *Fake) queryRoot() *graphQLObject {
 // a backfill that starts within two hours of the fake finds every merged head.
 const mergedWindow = 28*24*time.Hour - 2*time.Hour
 
+// mergedAt is when pull request number of repository full merged, drawn from its head's sha over
+// mergedWindow before the fake started, where the copy's heads hold it merged (Options.Heads); ok
+// is false for any other pull request, which is open. Each read of a pull request answers it.
+func (f *Fake) mergedAt(full string, number int) (at time.Time, ok bool) {
+	if _, ok = slices.BinarySearch(f.merged[strings.ToLower(full)], number); !ok {
+		return time.Time{}, false
+	}
+	sum := sha256.Sum256([]byte("merged " + HeadSHA(full, number)))
+	drawn := binary.BigEndian.Uint64(sum[:8])
+	return f.started.Add(-time.Duration(drawn%uint64(mergedWindow/time.Second)) * time.Second), true
+}
+
 // mergedSearch answers a search of merged pull requests, in the form the server's delivery package
 // writes it (repo:OWNER/NAME for each repository, is:pr is:merged, merged:FROM..TO in RFC 3339,
 // and author:LOGIN for each author), with each merged head of each repository named whose merge
-// time is FROM or later and before TO. A head's merge time is drawn from its sha over
-// mergedWindow before the fake started, and the window is half-open, so the halves of a window
-// that the server splits find each head once. Its author is the first author the search names,
-// as GitHub finds only pull requests of an author named. Any other search finds nothing.
+// time (mergedAt) is FROM or later and before TO. The window is half-open, so the halves of a
+// window that the server splits find each head once. Its author is the first author the search
+// names, as GitHub finds only pull requests of an author named. Any other search finds nothing.
 func (f *Fake) mergedSearch(query string) []*graphQLObject {
 	var repositories, authors []string
 	var from, to time.Time
@@ -303,19 +316,10 @@ func (f *Fake) mergedSearch(query string) []*graphQLObject {
 	var found []*graphQLObject
 	for _, full := range repositories {
 		for _, number := range f.merged[strings.ToLower(full)] {
-			sha := HeadSHA(full, number)
-			drawn, err := strconv.ParseUint(sha[:15], 16, 64)
-			if err != nil {
-				continue
-			}
-			at := f.started.Add(-time.Duration(drawn%uint64(mergedWindow/time.Second)) * time.Second)
-			if at.Before(from) || !at.Before(to) {
+			if at, _ := f.mergedAt(full, number); at.Before(from) || !at.Before(to) {
 				continue
 			}
 			pull := f.pullRequestObject(full, number)
-			pull.fields["state"] = scalar("MERGED")
-			pull.fields["mergedAt"] = scalar(at)
-			pull.fields["createdAt"] = scalar(at.Add(-time.Hour))
 			pull.fields["author"] = object(func() *graphQLObject { return objectOf("User", fields{"login": scalar(author)}) })
 			found = append(found, pull)
 		}
@@ -445,11 +449,16 @@ func ReviewCount(sha string) int {
 	return int(n % 3)
 }
 
-// pullRequestObject is pull request number of repository full, open at the head the copy's seed
-// writes for it (HeadSHA), as its REST read answers it, with the reviews its head draws
-// (ReviewCount), no stack and no timeline event.
+// pullRequestObject is pull request number of repository full at the head the copy's seed writes
+// for it (HeadSHA), as its REST read answers it: open, or merged at its merge time where the
+// copy's heads hold it merged (mergedAt); with the reviews its head draws (ReviewCount), no stack
+// and no timeline event.
 func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	head := HeadSHA(full, number)
+	state, created, updated, merged := "OPEN", recorded, recorded, any(nil)
+	if at, ok := f.mergedAt(full, number); ok {
+		state, created, updated, merged = "MERGED", at.Add(-time.Hour), at, at
+	}
 	actor := func(login string) func() *graphQLObject {
 		return func() *graphQLObject { return objectOf("User", fields{"login": scalar(login)}) }
 	}
@@ -462,12 +471,12 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	}
 	return objectOf("PullRequest", fields{
 		"number":            scalar(number),
-		"state":             scalar("OPEN"),
+		"state":             scalar(state),
 		"title":             scalar("Pull request " + strconv.Itoa(number)),
 		"url":               scalar("https://github.com/" + full + "/pull/" + strconv.Itoa(number)),
-		"createdAt":         scalar(recorded),
-		"updatedAt":         scalar(recorded),
-		"mergedAt":          scalar(nil),
+		"createdAt":         scalar(created),
+		"updatedAt":         scalar(updated),
+		"mergedAt":          scalar(merged),
 		"headRefOid":        scalar(head),
 		"headRefName":       scalar("head-" + strconv.Itoa(number)),
 		"baseRefName":       scalar("main"),
