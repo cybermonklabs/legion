@@ -106,6 +106,16 @@ export interface ProbeHandshake {
   readonly statusText: string;
 }
 
+/** One frame the probe's socket received, as Chromium's DevTools protocol reports it
+ *  (`Network.webSocketFrameReceived`), in the order of `frames`. */
+export interface ProbeReceipt {
+  /** When Chromium received the frame, in epoch milliseconds: its monotonic timestamp placed on
+   *  the wall clock by the socket's handshake request, which Chromium stamps with both clocks.
+   *  Undefined where Chromium reported no handshake request before the frame. */
+  readonly at: number | undefined;
+  readonly bytes: Uint8Array;
+}
+
 export interface RoomProbe {
   readonly process: DispatchProcess;
   /** The signed-in context the probe's page runs in, whose cookies a record must never hold. */
@@ -116,6 +126,11 @@ export interface RoomProbe {
   readonly closes: readonly WireClose[];
   /** The server's answer to the socket's upgrade. */
   readonly handshakes: readonly ProbeHandshake[];
+  /** Every frame the socket received, timed by Chromium as it took the frame. `frames` is timed by
+   *  this process as it handles Playwright's event, which comes later, by tens of milliseconds on
+   *  a loaded machine. This record comes off a DevTools session of the probe's own, so it can
+   *  trail `frames`. */
+  readonly received: readonly ProbeReceipt[];
   /** The scope the server's authentication granted, once it has answered. */
   scope(): string | undefined;
   /** Why the probe failed: a malformed frame, an update it could not apply or that left its
@@ -236,6 +251,27 @@ async function probeIn(
   devtools.on("Network.webSocketHandshakeResponseReceived", ({ response }) => {
     handshakes.push({ at: Date.now(), status: response.status, statusText: response.statusText });
   });
+  // Chromium stamps a socket's frames with its monotonic clock alone, and its handshake request
+  // with that clock and the wall clock at once, which places each frame on the wall clock.
+  const receipts: ProbeReceipt[] = [];
+  let socketRequest: string | undefined;
+  let clock: { readonly monotonic: number; readonly wall: number } | undefined;
+  devtools.on("Network.webSocketCreated", ({ requestId, url }) => {
+    if (new URL(url).pathname.startsWith("/ws/doc/")) socketRequest ??= requestId;
+  });
+  devtools.on("Network.webSocketWillSendHandshakeRequest", ({ requestId, timestamp, wallTime }) => {
+    if (requestId === socketRequest) clock ??= { monotonic: timestamp, wall: wallTime };
+  });
+  devtools.on("Network.webSocketFrameReceived", ({ requestId, timestamp, response }) => {
+    if (requestId !== socketRequest) return;
+    receipts.push({
+      at: clock === undefined ? undefined : (clock.wall + timestamp - clock.monotonic) * 1000,
+      bytes:
+        response.opcode === 1
+          ? new TextEncoder().encode(response.payloadData)
+          : new Uint8Array(Buffer.from(response.payloadData, "base64")),
+    });
+  });
   await devtools.send("Network.enable");
   await page.exposeBinding(
     "witnessRoomProbeClosed",
@@ -302,6 +338,7 @@ async function probeIn(
     handshakes,
     holds: (update) => containsUpdate(doc, update),
     process,
+    received: receipts,
     scope: () => scope,
     sent,
     state: () => Y.encodeStateAsUpdate(doc),
