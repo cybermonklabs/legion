@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -269,6 +270,14 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+				var busy *busyInsert
+				for index, cut := range cuts {
+					// A part that starts at a bound's cut is a try's statement and its restore: a
+					// refusal at the statement's parse ends the batch before its own reader runs.
+					if index%2 == 0 && cut == start && IsLockNotAvailable(err) && !errors.As(err, &busy) {
+						return &busyInsert{statement: queued[start].SQL, args: queued[start].Arguments, cause: err}
+					}
+				}
 				return err
 			}
 			for index := start; index < end; index++ {
