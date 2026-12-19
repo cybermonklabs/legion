@@ -498,6 +498,25 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
+	// The caller rule refuses a credential that holds neither person nor issue-create before its
+	// body is read, so a body the decoders would refuse gets the rule's 403. A credential that holds
+	// issue-create passes the rule whatever project it names, so the same body gets the decoders'
+	// 400: the project it names is the create's to judge once the body is read
+	// (refuseIssueCreateWithoutScope), which refused controller A in project B above.
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("the rule refuses the unmarked issue pod before its body is read "+path, func(t *testing.T) {
+			rig.requireCreateRefused(t, func() *http.Request {
+				return workerA.presenting(t, http.MethodPost, path, workerAToken, map[string]any{"project": projectA, "title": 7, "force": true})
+			})
+		})
+		t.Run("controller A passes the rule and its body is read before its project is judged "+path, func(t *testing.T) {
+			response := rig.serve(ctrlA.presenting(t, http.MethodPost, path, ctrlAToken1, map[string]any{"project": projectB, "title": 7, "force": true}))
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("a body naming project B whose title is no string: %d %s, want the decoder's 400", response.Code, response.Body.String())
+			}
+		})
+	}
+
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		t.Run("controller B creates in B "+path, func(t *testing.T) {
 			serial++

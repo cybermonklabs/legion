@@ -149,11 +149,8 @@ func (s *server) resultsNow() time.Time {
 type comparisonReader struct {
 	server *server
 	// readOnly is whether the request the reader reads for was made with a read-only credential
-	// (model.Credential.ReadOnly), read once when the reader is made from the caller the read-only
-	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
-	// be read-only there, a broker-issued token and a personal token alike, and a cookie, the
-	// shared token and a service-account token never are. optionalActor answers the handler the
-	// same caller, and it cannot change within one read.
+	// (model.Credential.ReadOnly), as the route's caller gate admitted its caller, and false for a
+	// read outside the routes, the merge bot's (readIssueChecks). It cannot change within one read.
 	readOnly bool
 	// at is the one commit the reader named, and noCommitNamed where it named none.
 	at             string
@@ -365,9 +362,9 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
+func newComparisonReader(ctx context.Context, s *server, at string, readOnly bool) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: readOnly, at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},

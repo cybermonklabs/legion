@@ -67,9 +67,9 @@ type approveRoute struct {
 // and no other but the caller-introspection routes, whole or for the state its entry names, so
 // the two versions cannot drift.
 //
-// The list is the routes whose OAuthScopes name approve, the routes that settle what a person
-// settles, less two: the mint and the change of a personal token, since a token they made or
-// widened would be an approve credential written to the box the session runs on, which is what
+// The list is the routes whose caller rule is callerPersonApprove, the routes that settle what a
+// person settles, less two: the mint and the change of a personal token, since a token they made
+// or widened would be an approve credential written to the box the session runs on, which is what
 // the proxy exists to keep off it. The revoke of a personal token stays. Beside them is the answer
 // of an ask, which checks approve in its handler for an approval request and refuses an
 // approve-only token the answer of every other ask. The answer's entry names the state answered:
@@ -211,12 +211,12 @@ func approveOnlyRefusalFor(routes []apiRoute) string {
 // (apiRoute.ApproveStates): an approve-only token that sends such a row a state outside those, or a
 // body that names none, is answered 403 APPROVE_ONLY_TOKEN and nothing runs. register wraps it just
 // outside gateV2Authorities, so it runs on the body the decoder read within the row's bound: after
-// the route's scope, login, project and session checks, and before the authority gate's rules and
-// the keyed layer, so a refused request claims no idempotency key. register mounts it only on a row
-// the decoder reads, and applyApprovePolicy refuses a list that names a state of any other row. A
-// request of any other credential passes untouched, and so does a row the list names whole or not
-// at all, which is returned unwrapped. A state the row does not declare never reaches it: the
-// decoder refused that 400 STATE_INVALID.
+// the route's caller gate and its login and project checks, and before the authority gate's rules,
+// the late part of the caller rule and the keyed layer, so a refused request claims no idempotency
+// key. register mounts it only on a row the decoder reads, and applyApprovePolicy refuses a list
+// that names a state of any other row. A request of any other credential passes untouched, and so
+// does a row the list names whole or not at all, which is returned unwrapped. A state the row does
+// not declare never reaches it: the decoder refused that 400 STATE_INVALID.
 func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.ApproveStates) == 0 {
 		return next
@@ -231,7 +231,11 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
 			return
 		}
-		if approveOnlyRequest(r) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if credential.ApproveOnly {
 			if state, outside := decoded.stateOutside(states); outside {
 				writeError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
 					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
@@ -251,7 +255,11 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 	}
 	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
 	return func(w http.ResponseWriter, r *http.Request) {
-		if signInApproveRequest(r) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if credential.SignInApprove {
 			decoded, ok := decodedV2(r)
 			if !ok || !decoded.bodyRead {
 				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
@@ -311,7 +319,15 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
+		if _, keyed, _ := requestKeyHeader(r); !keyed {
+			next(w, r)
+			return
+		}
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if !credential.ApproveOnly {
 			next(w, r)
 			return
 		}
@@ -357,23 +373,25 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	return kind, nil
 }
 
-// approveOnlyRequest reports whether decideBrokerToken resolved r's caller to an approve-only
-// credential (model.Credential.ApproveOnly), read as readOnlyCredential reads a read-only one
-// (resolvedCredential). The person actor a handler acts as (actingPerson) carries no credential,
-// so a handler that holds such a token to less than its route reads it here: the answer of an ask,
-// which holds it to approval requests alone.
+// approveOnlyRequest reports whether the caller decided before the route's caller gate
+// (resolvedCredential) holds an approve-only credential (model.Credential.ApproveOnly): the
+// limited-token gate's read (refuseLimitedToken), which runs outside the caller gate. Every layer
+// and handler behind the caller gate reads the caller the gate admitted instead
+// (admittedCredential): the person actor a handler acts as (actingPerson) carries no credential,
+// so a handler that holds such a token to less than its route reads it there, as the answer of an
+// ask does, which holds it to approval requests alone.
 func approveOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ApproveOnly
 }
 
 // approveOnlyAnswerRefusal is the refusal of an answer to an ask of kind sent under an approve-only
-// token (approveOnly, from approveOnlyRequest), and nil for any other credential and for an
-// approval request: the token answers an approval request and no other ask, 403 APPROVE_ONLY_TOKEN
-// under the approve-only checks' own code. recordAnswer holds every answer to it inside its
-// transaction, PUT /api/v2/asks/{id}/state holds the answer it would answer as it stands to it
-// (putAskStateV2), so that no-op tells the token nothing about an ask it may not answer, and
-// gateApproveOnlyAskAnswer holds a keyed answer to it before any key is judged.
+// token (approveOnly, of the caller the route's caller gate admitted: admittedCredential), and nil
+// for any other credential and for an approval request: the token answers an approval request and
+// no other ask, 403 APPROVE_ONLY_TOKEN under the approve-only checks' own code. recordAnswer holds
+// every answer to it inside its transaction, PUT /api/v2/asks/{id}/state holds the answer it would
+// answer as it stands to it (putAskStateV2), so that no-op tells the token nothing about an ask it
+// may not answer, and gateApproveOnlyAskAnswer holds a keyed answer to it before any key is judged.
 func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
 	if approveOnly && kind != "approval" {
 		return errorf(apicode.ApproveOnlyToken,

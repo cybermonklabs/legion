@@ -71,9 +71,6 @@ const LegionObservationsPageQuery = `select issue_key, field, value, observed_at
 // daemon is called and nothing is written. Its two statements are read-committed statements of
 // their own, so the page and the total are not one snapshot.
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	// Ahead of the project check, which reads the pool too: a server with no store is answered
 	// DATABASE_UNAVAILABLE rather than a read of a pool it does not have.
 	pool, err := s.readyPool()

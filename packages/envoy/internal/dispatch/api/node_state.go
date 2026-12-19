@@ -291,11 +291,12 @@ type nodeStateRule struct {
 }
 
 // writeNodeStateAs is the one body of POST /api/v1/issues/{key}/nodes/{id}/state and of its
-// settle: one write of asked on the node {id} names, by the caller, under rule. The caller is
-// resolved once, and its writer by the one rule of both routes: a person - a browser's cookie, or a
-// token holding the person scope - as the person it acts for (actingPerson), whichever of her
-// credentials made the write, and any other caller as the actor it records (actorFrom), so one
-// person's move of a node into proposed and her settle of it name one writer. The value is held to
+// settle: one write of asked on the node {id} names, by the caller the route's caller gate
+// admitted, under rule. Its writer is decided by the one rule of both routes: a person - a
+// browser's cookie, or a token holding the person scope - as the person it acts for
+// (actingPerson), whichever of her credentials made the write, and any other caller as the actor
+// it records (requireActor), so one person's move of a node into proposed and her settle of it
+// name one writer. The value is held to
 // the five the node state takes (graphstore.CheckAttributeValue), so a word that is none of them is
 // 400 INVALID_ATTRIBUTE_VALUE, naming the attribute and the word, and nothing is read or stored.
 // The node is found under the issue for the caller (findWrittenNode): 404 NOT_FOUND for a node the
@@ -309,15 +310,15 @@ type nodeStateRule struct {
 // among them, is 410 ARTIFACT_DELETED there, under the issue's owner lock and before the route's
 // rule, and the refusal stores nothing either.
 func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
-	proving, resolved, ok := s.resolveCaller(w, r)
+	proving, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var writer model.Actor
 	if proving.Credential.Holds(model.ScopePerson) {
-		writer, ok = s.actingPerson(w, resolved)
+		writer, ok = s.actingPerson(w, r)
 	} else {
-		writer, ok = s.requireActor(w, resolved, supplied)
+		writer, ok = s.requireActor(w, r, supplied)
 	}
 	if !ok {
 		return

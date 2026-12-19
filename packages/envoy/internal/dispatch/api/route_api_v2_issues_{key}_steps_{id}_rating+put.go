@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Caller: callerRule{Kind: callerLegionDaemon, Record: "a step record"}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: fmt.Sprintf("Write the rating of a retro's run, a bearer naming its session in actor: rating, %d to %d, is how well "+
 			"the plan the issue ran fit its work in the view of the agent that did the retro, and rating_reason its "+

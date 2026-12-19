@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/session-groups", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/session-groups", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Create a Delivery session group, answering 201 the group. " +
 			sessionGroupText + " A blank name, no " +

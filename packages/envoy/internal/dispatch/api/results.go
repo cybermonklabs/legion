@@ -759,7 +759,8 @@ type issueCheckResults struct {
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
 		return
 	}
 	if refuseResultsCommitAtCut(w, r) {
@@ -777,7 +778,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
+	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, credential.ReadOnly, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -793,12 +794,15 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. trees is the
-// request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn);
-// the caller resolves it. At a cut it reads the checks of the Verification document's version
-// then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing,
-// and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+// An issue with no Verification document answers no check and a nil reader. readOnly is whether
+// the caller's credential is read-only (model.Credential.ReadOnly), so the comparison writes
+// nothing it reads (comparisonReader.readOnly): a route's caller as its caller gate admitted it,
+// and false for the merge bot's read outside the routes (GateReader). trees is the request's own
+// reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn); the caller
+// resolves it. At a cut it reads the checks of the Verification document's version then
+// (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing, and
+// answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
 		return issueCheckResults{}, nil, err
@@ -848,7 +852,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 			}
 			defer func() { <-s.resultsReads }()
 		}
-		reader = newComparisonReader(ctx, s, at)
+		reader = newComparisonReader(ctx, s, at, readOnly)
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
 		if err != nil {

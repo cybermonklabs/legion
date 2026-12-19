@@ -35,9 +35,6 @@ import (
 // GET /api/v1/settings/delivery answers a setting nobody wrote. An unknown project is 404
 // PROJECT_NOT_FOUND.
 func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return

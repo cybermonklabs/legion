@@ -1,6 +1,6 @@
---- a/packages/envoy/internal/dispatch/api/server.go
-+++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -1883,7 +1883,7 @@
+--- a/packages/envoy/internal/dispatch/api/route_callers.go
++++ b/packages/envoy/internal/dispatch/api/route_callers.go
+@@ -415,7 +415,7 @@
  			return
  		}
  		for _, scope := range scopes {
@@ -9,12 +9,14 @@
  				refuseMissingScope(w, r, scope, fmt.Sprintf(
  					"this request's credential does not hold the %s scope, which this route requires", scope))
  				return
-@@ -2271,7 +2271,7 @@
- 		s.writeAuthenticationError(w, r, err)
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -2583,7 +2583,7 @@
+ 	if !ok {
  		return model.Actor{}, false
  	}
 -	if !actor.Credential.Holds(model.ScopePerson) {
 +	if !actor.Credential.Holds(model.ScopePerson) && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
- 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
- 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
- 		return model.Actor{}, false
+ 		// The route's caller gate, or the handler's own test of the scope, admits no other caller
+ 		// here: reaching here with one is the server's own mistake, answered 500, and never a
+ 		// refusal a caller could act on.

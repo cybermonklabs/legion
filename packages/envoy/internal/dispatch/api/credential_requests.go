@@ -207,11 +207,12 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 
 // --- POST .../{id}/approve, .../{id}/deny, .../machine-lookup ---
 
-// brokerApproverAtBrowser reads the human caller resolved by the route's scope gate.
-// The incoming browser header is never used to decide who made the request.
+// brokerApproverAtBrowser is whether the caller the route's caller gate admitted is a person at a
+// browser (admittedCallerOf). The incoming browser header is never used to decide who made the
+// request.
 func brokerApproverAtBrowser(r *http.Request) bool {
-	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	return caller.human
+	_, human, _ := admittedCallerOf(r)
+	return human
 }
 
 // approveCredentialRecord and denyCredentialRecord decide a machine login, whose decision carries

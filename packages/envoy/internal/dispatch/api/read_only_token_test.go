@@ -84,6 +84,13 @@ const theReadOnlyRefusal = "this request's credential is a read-only token, whic
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 
+// readWalkRuleRefusal is readOnlyAnswer's answer for a read whose caller rule refuses a read-only
+// token with a code of the rule's own (callerRule.refusalCode): no such token is a person at a
+// browser or a listed service account's token, the covered repositories' rule admits only one
+// that names a service, no person and no project (provesServiceAlone), and the Legion admission
+// blocks' rule refuses a broker token that names one project (callerUnscoped).
+const readWalkRuleRefusal = "the caller rule's own refusal"
+
 // gateRefusalOf is the code and message response carries, and empty for an answer that is no
 // refusal: a walk reads every row's answer, a list or a text among them, so it never fails on the
 // shape.
@@ -119,16 +126,26 @@ func readOnlyTable() []apiRoute {
 }
 
 // readOnlyWalkToken is one read-only token the walks below send: what a failure calls it, the
-// token, the cut it carries (empty for none), the credential Dispatch makes of it, and whether it
-// is a personal token, which its agent presents as a bearer, rather than one the stub broker
-// answers for, which its holder presents under DPoP (presenting).
+// token, the cut it carries (empty for none), the caller and the credential Dispatch makes of it,
+// whether it is a personal token, which its agent presents as a bearer, rather than one the stub
+// broker answers for, which its holder presents under DPoP (presenting), and whether the covered
+// repositories' rule admits it (readOnlyServiceAloneTokens).
 type readOnlyWalkToken struct {
-	name       string
-	token      string
-	cut        string
-	credential *model.Credential
-	personal   bool
+	name                      string
+	token                     string
+	cut                       string
+	actor                     model.Actor
+	credential                *model.Credential
+	personal                  bool
+	servesCoveredRepositories bool
 }
+
+// readOnlyServiceAloneTokens names each read-only token the covered repositories' rule
+// (callerServiceAlone) admits, stated here rather than read off the rule's own test: the token
+// narrowed from a pod's entry that names no person, which names a service, no person and, under
+// the project scope named, no project, as the broker token of an account entry does. Every other
+// read-only token names a person, or names its service under the project scope none or person.
+var readOnlyServiceAloneTokens = []string{"the token narrowed from a pod-entry-no-person"}
 
 // readOnlyWalkTokens is every kind of read-only token Dispatch serves. The broker's, each said to
 // the rig's stub broker for caller's key: the read entry's token (the project scope none beside
@@ -168,10 +185,16 @@ func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller)
 		if cut != "" {
 			cuts++
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, credential: actor.Credential})
+		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, actor: actor, credential: actor.Credential,
+			servesCoveredRepositories: slices.Contains(readOnlyServiceAloneTokens, name)})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
+	}
+	for _, name := range readOnlyServiceAloneTokens {
+		if _, sent := answers[name]; !sent {
+			t.Fatalf("readOnlyServiceAloneTokens names %q, which is no token the walk sends", name)
+		}
 	}
 	return append(tokens, readOnlyPersonalTokens(t, rig)...)
 }
@@ -208,17 +231,18 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
 				set.name, credential, err)
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true})
+		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, actor: actor, credential: actor.Credential, personal: true})
 	}
 	return tokens
 }
 
-// readOnlyAnswer is the refusal the gate, or the row's own scopes, answer token on route, and
-// empty where the row's handler runs. Caller-introspection routes skip the read-class and cut
-// refusals. Elsewhere, every row that is not a read, every write among them, answers
-// READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami, GET /api/v2/me,
-// a read of several records or a route of kind answers returns AS_OF_TOKEN_NOT_SERVED. A read
-// whose scopes the token's credential does not hold returns OAUTH_SCOPE_REQUIRED. This includes the scopes of each
+// readOnlyAnswer is the refusal the gate, or the scopes the row's caller rule implies, answer
+// token on route, and empty where the row's handler runs. Caller-introspection routes skip the
+// read-class and cut refusals. Elsewhere, every row that is not a read, every write among them,
+// answers READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami,
+// GET /api/v2/me, a read of several records or a route of kind answers returns
+// AS_OF_TOKEN_NOT_SERVED. A read whose scopes the token's credential does not hold returns
+// OAUTH_SCOPE_REQUIRED. This includes the scopes of each
 // authority rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
 // as the decoder reads it, which names no query key and no body member a read takes, so a rule
 // that holds for a key's absence (a list form that names no slug) holds for it. The class and the
@@ -241,9 +265,21 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 			return contracts.DispatchReadOnlyToken
 		}
 	}
-	for _, scope := range route.OAuthScopes {
+	for _, scope := range route.Caller.scopes() {
 		if !token.credential.Holds(scope) {
 			return readWalkScopeCode
+		}
+	}
+	switch route.Caller.Kind {
+	case callerBrowser, callerProjectRepositoryReader:
+		return readWalkRuleRefusal
+	case callerServiceAlone:
+		if !token.servesCoveredRepositories {
+			return readWalkRuleRefusal
+		}
+	case callerUnscoped:
+		if !token.personal && token.actor.Project != nil && *token.actor.Project != "" {
+			return readWalkRuleRefusal
 		}
 	}
 	probe := &v2Request{}
@@ -301,7 +337,7 @@ func liveSocketAnswer(token readOnlyWalkToken) string {
 
 // readOnlyTally counts what one token's walk met, for its log line.
 type readOnlyTally struct {
-	walked, readOnly, cut, scopes, served int
+	walked, readOnly, cut, scopes, rule, served int
 }
 
 // count adds one row whose expected answer was want, where "" is a row that served the token.
@@ -314,6 +350,8 @@ func (tally *readOnlyTally) count(want string) {
 		tally.cut++
 	case readWalkScopeCode:
 		tally.scopes++
+	case readWalkRuleRefusal:
+		tally.rule++
 	default:
 		tally.served++
 	}
@@ -324,8 +362,10 @@ func (tally *readOnlyTally) count(want string) {
 // body and a valid Idempotency-Key under every kind of read-only token (readOnlyWalkTokens).
 // Caller-introspection routes skip the read-class and cut refusals. Elsewhere, a non-read
 // answers 403 READ_ONLY_TOKEN without a challenge and never runs its handler. A read runs its
-// handler once for a token without a cut, unless the row's own scopes refuse it first
-// (OAUTH_SCOPE_REQUIRED, which the gate never answers). With a cut, GET /api/v1/whoami,
+// handler once for a token without a cut, unless its caller rule refuses it first: by the scopes
+// the rule implies (OAUTH_SCOPE_REQUIRED, which the read-only gate never answers), or with the
+// rule's own code on a row that admits a person at a browser alone or a listed service account's
+// token alone (readWalkRuleRefusal). With a cut, GET /api/v1/whoami,
 // GET /api/v2/me, the reads of several records and rows of kind answers do so; other reads answer
 // 403 AS_OF_TOKEN_NOT_SERVED naming the cut and run nothing. The walk replaces the socket in GET /ws/live's
 // own chain (liveSocketHandler); it answers the cut token 403 AS_OF_TOKEN_NOT_SERVED and
@@ -363,6 +403,11 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
 						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
 				}
+			case readWalkRuleRefusal:
+				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its caller rule's 403 %s and no handler",
+						token.name, name, ran, response.Code, response.Body.String(), route.Caller.refusalCode())
+				}
 			default:
 				if ran != 0 {
 					t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
@@ -389,9 +434,9 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		t.Logf("%s: walked %d of the table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d ran their handler; GET %s refused %s",
+		t.Logf("%s: walked %d of the table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d by their caller rule's own code, %d ran their handler; GET %s refused %s",
 			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.rule, tally.served, liveSocketPattern, liveWant)
 	}
 	t.Logf("walked the table's %d rows and GET %s with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }
@@ -431,6 +476,10 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			case readWalkScopeCode:
 				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
 					t.Errorf("%s: %s answered %d %s, want its scopes' 403 %s", token.name, name, response.Code, response.Body.String(), readWalkScopeCode)
+				}
+			case readWalkRuleRefusal:
+				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) {
+					t.Errorf("%s: %s answered %d %s, want its caller rule's 403 %s", token.name, name, response.Code, response.Body.String(), route.Caller.refusalCode())
 				}
 			default:
 				if why := notTheGatesRefusal(response, want, token.cut); why != "" {

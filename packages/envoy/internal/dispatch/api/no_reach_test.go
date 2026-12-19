@@ -87,7 +87,7 @@ func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 }
 
 // onePersonRead: the store's one new read is one row of the table, with its own description and
-// its own auth mode, and nothing in it lets a caller choose what the store is asked.
+// its own caller rule, and nothing in it lets a caller choose what the store is asked.
 func onePersonRead(t *testing.T) {
 	rows := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	var found []apiRoute
@@ -111,12 +111,9 @@ func onePersonRead(t *testing.T) {
 			t.Fatalf("%s %s shares its description with the person read", other.Method, other.Pattern)
 		}
 	}
-	if read.Auth != authAny {
-		t.Fatalf("the person read is %q, want %q: a person reaches it and nobody else", read.Auth, authAny)
-	}
-	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.OAuthScopes), want) {
-		t.Fatalf("the person read needs %v, want %v, which is how gateRouteScopes refuses the shared token",
-			read.OAuthScopes, want)
+	if read.Caller.Kind != callerPerson {
+		t.Fatalf("the person read's caller rule is %s, want %s: a person reaches it and nobody else, and the caller gate (gateCallerRule) refuses the shared token, which holds no %s scope",
+			read.Caller.Kind, callerPerson, model.ScopePerson)
 	}
 	// What a caller may hand it: the login the path names, and the page. A node kind, a filter
 	// or an edge to walk is what this route exists not to take.
@@ -475,25 +472,31 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     decoder reads (decoded), which refuses every query key its row does not declare (R4),
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
 func threeBadRequests(t *testing.T) {
+	// A listed reader's service-account token reads the project repositories' row, which refuses
+	// every other caller at its caller gate, before the decoder reads the traversal probe's query.
+	issuer := newServiceTokenIssuer(t)
 	// The store of the dashboard builds' files holds one source map, which the traversal probe's
 	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		dashboardAssets: holdingSourceMap(storedSourceMapName),
-		ciStamps:        stampedCIStamps{},
+		dashboardAssets:          holdingSourceMap(storedSourceMapName),
+		ciStamps:                 stampedCIStamps{},
+		oidc:                     issuer.verifier(t),
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 	})
+	reader := issuer.mintAs(t, projectRepositoryReader)
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
-		if route.Auth == authPublic {
+		if route.Caller.Kind == callerNone {
 			continue
 		}
 		response := personPageRequest(t, handler, routeProbePath(route.Pattern), "")
 		if route.Method != http.MethodGet {
 			response = probeWithoutCredential(t, handler, route)
 		}
-		if refused, _ := authRefusal(response); !refused {
+		if refused, _ := authRefusal(response, route.Caller); !refused {
 			t.Errorf("%s %s answers an anonymous caller %d %s, want a refusal",
 				route.Method, route.Pattern, response.Code, firstLine(response.Body.String()))
 		}
@@ -563,7 +566,7 @@ func threeBadRequests(t *testing.T) {
 		} else if code == contracts.StepInputCode {
 			t.Errorf("%s refuses the probe's body %d %s rather than the identifier's project, so the probe proves nothing about it: %s",
 				route.Method+" "+target, response.Code, code, firstLine(response.Body.String()))
-		} else if refused, why := authRefusal(response); refused {
+		} else if refused, why := authRefusal(response, route.Caller); refused {
 			t.Errorf("%s refuses the probe's caller %s before it reads the identifier, so the probe proves nothing about it",
 				route.Method+" "+target, why)
 		}
@@ -621,6 +624,20 @@ func threeBadRequests(t *testing.T) {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
 	queries := routeProbeQueries(owned)
+	// read sends a GET of target as a caller route's rule admits: alice, the listed reader, or on
+	// the covered repositories' rows the service account the rule admits (coveredRepositoriesReader).
+	read := func(route apiRoute, target string) *httptest.ResponseRecorder {
+		switch route.Caller.Kind {
+		case callerProjectRepositoryReader:
+			return agentRequest(t, handler, http.MethodGet, target, nil, reader)
+		case callerServiceAlone:
+			request := newDispatchRequest(t, route.Method, target, nil, "")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, coveredRepositoriesReader)))
+			return response
+		}
+		return dispatchRequest(t, handler, route.Method, target, nil, "alice")
+	}
 	answered := 0
 	for _, route := range rows {
 		if route.Method != http.MethodGet {
@@ -631,7 +648,7 @@ func threeBadRequests(t *testing.T) {
 		if query, held := queries[name]; held {
 			target += "?" + query
 		}
-		plain := dispatchRequest(t, handler, route.Method, target, nil, "alice")
+		plain := read(route, target)
 		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
@@ -646,7 +663,7 @@ func threeBadRequests(t *testing.T) {
 		if _, held := queries[name]; held {
 			walkedTarget = target + "&" + walk
 		}
-		walked := dispatchRequest(t, handler, route.Method, walkedTarget, nil, "alice")
+		walked := read(route, walkedTarget)
 		if reason, exempt := routesNoSeedAnswers[name]; exempt {
 			if plain.Code < 400 {
 				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
@@ -712,7 +729,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
 	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
-	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",
@@ -734,7 +750,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
-	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
@@ -743,9 +758,6 @@ var routesNoSeedAnswers = map[string]string{
 	// Served at both versions by one row; every caller of the probe is a header identity.
 	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
-
-	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
-	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -1368,12 +1380,13 @@ func ownedNamed(answer string, owned crossProject) string {
 //
 //   - the step write, its commits write, its rating, its experiment and the plan write each record
 //     only for the session of the Legion daemon of the key's project and refuse any other writer
-//     403 STEP_WRITER before they read the id (putIssueStep, putIssueStepCommits, the rating's,
-//     the experiment's and putIssuePlan's requireIssueDaemon, and the /api/v2 handlers alike),
-//     so each is sent over the deployment's shared agent credential, which proves no session,
-//     naming the session of the other project's daemon, with a body each accepts: the rating
-//     carries one, the experiment write an experiment and its variant, and the plan write the
-//     default plan of a run (defaultPlanBody);
+//     403 STEP_WRITER before they read the id (their caller rule, callerLegionDaemon, which the
+//     caller gate holds them to: gateCallerRule refuses a credential that holds person, and
+//     gateCallerRuleLate the writer a body names that is no daemon of the key's issue), so each is
+//     sent over the deployment's shared agent credential, which proves no session, naming the
+//     session of the other project's daemon, with a body each accepts: the rating carries one, the
+//     experiment write an experiment and its variant, and the plan write the default plan of a run
+//     (defaultPlanBody);
 //   - a named version requires a summary and refuses a body without one 400 INVALID_VERSION before
 //     it reads the slug (createNamedVersion), so its body carries one.
 func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {

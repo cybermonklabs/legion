@@ -17,14 +17,14 @@ type rebuildArtifactInput struct {
 }
 
 // rebuildArtifact discards only a history ygo cannot load and replaces it with one seed update
-// from the latest saved markdown, or supplied markdown. It needs the person scope (its route's OAuthScopes)
-// because a rebuild intentionally deletes durable history, so only a credential acting as its
-// person may ask for one; a document that loads is refused unchanged. The rebuild,
-// the version supplied markdown writes, its artifact.version event and the move of the open
-// approval request to that version commit in one transaction, so no refusal or failure leaves a
-// changed document without them. A closed issue's document is rebuilt with the close's ask states
-// written into its seed (docs.Service.RebuildDocument), so a block whose ask the close withdrew
-// reads resolved once the rebuild commits, not open as the latest version saved it.
+// from the latest saved markdown, or supplied markdown. It needs the person scope (its route's
+// caller rule, callerPerson) because a rebuild intentionally deletes durable history, so only a
+// credential acting as its person may ask for one; a document that loads is refused unchanged.
+// The rebuild, the version supplied markdown writes, its artifact.version event and the move of
+// the open approval request to that version commit in one transaction, so no refusal or failure
+// leaves a changed document without them. A closed issue's document is rebuilt with the close's
+// ask states written into its seed (docs.Service.RebuildDocument), so a block whose ask the close
+// withdrew reads resolved once the rebuild commits, not open as the latest version saved it.
 //
 // Two kinds of write may rebuild without a person: an upload of a whole document whose live state
 // would pass the decode cap (docs.Service.ReplaceText, rebuildUpload), under any credential that
@@ -119,9 +119,6 @@ func (s *server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Reques
 
 // injectArtifactForTest runs a docs test hook on the request's document and answers 204.
 func (s *server) injectArtifactForTest(w http.ResponseWriter, r *http.Request, inject func(ctx context.Context, artifactID string) error) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

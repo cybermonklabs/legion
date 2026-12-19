@@ -4,7 +4,7 @@ import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/staging", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/merge-bot/staging", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		// The merge queue's own report, as every other merge-bot read is (groups, shadow): a
 		// restricted member reads none of them. Its rows of an issue project the viewer does not
 		// see are redacted besides.

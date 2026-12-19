@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
 	Description: "Read a document's metadata and current version. " + documentRetiredText +
 		" At a cut the header comes from the retirement record as it stood then. Writes of a retired document's " +

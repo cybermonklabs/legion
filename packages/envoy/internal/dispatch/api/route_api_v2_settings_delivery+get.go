@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/settings/delivery", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/settings/delivery", Caller: callerRule{Kind: callerSignedIn},
 		// The record names its last writer, which can be a session of a private project: held
 		// until a slice masks that writer by what the caller sees.
 		Sight:       sightUntilPrivate,

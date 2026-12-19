@@ -14,9 +14,6 @@ import (
 // leaving the issues' artifacts in. Its access line names include_deleted=true and unlinked=set
 // where the request asks them (readShape).
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	includeDeleted, ok := includeDeletedQuery(w, r)
 	if !ok {
 		return

@@ -65,7 +65,10 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-// The refusals of a follow and an unfollow of an ask (changeAskFollowerV2, askFollowerActor).
+// The refusals of a follow and an unfollow of an ask: a blank session in the path
+// (followerPathSession), and, for a credential that holds no person scope, acting as a session
+// other than the path's, which the follower rule of the route's caller gate refuses
+// (gateCallerRuleLate).
 var (
 	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
@@ -218,12 +221,13 @@ type askV2Include struct {
 }
 
 // askIncludeOf reads include's members: thread, and mark, which is the caller's own and so needs
-// the person the caller acts for (actingPerson, which the row's authority has already held to the
-// person scope). It writes a refusal itself and answers false.
+// the person the caller acts for (requireActingPerson: the row's caller rule implies no scope, and
+// its authority holds include=mark to the person scope before the handler runs). It writes a
+// refusal itself and answers false.
 func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []string) (askV2Include, bool) {
 	read := askV2Include{thread: slices.Contains(include, "thread")}
 	if slices.Contains(include, "mark") {
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return askV2Include{}, false
 		}
@@ -660,9 +664,8 @@ func askSource(source string) (kind, id string, err error) {
 // source's document, one row per question block, paged in memory, since one document's questions
 // are few.
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -708,7 +711,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(askedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -734,7 +737,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer := askListV2{}
 	var rows []askV2
 	var asOf time.Time
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
@@ -825,9 +828,6 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 // holds to the person scope, answered with the ask read on the write's transaction
 // (writtenAskV2).
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -842,7 +842,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
 		return
 	case input.AskedOf != nil:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -865,9 +865,6 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 // the decline by the actor who wrote it. An approval request's answer from a credential that does
 // not hold approve is refused before that compare (approvalAnswerRefusal).
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -880,7 +877,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	written := s.newWrittenAskV2(r)
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -891,7 +888,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
 			// carries an Idempotency-Key was refused before this, ahead of its key
 			// (gateApproveOnlyAskAnswer); this is the same rule for the request that carries none.
-			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
+			credential, ok := s.admittedCredential(w, r)
+			if !ok {
+				return
+			}
+			if err := approveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -933,7 +934,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case declineAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -982,9 +983,8 @@ func actorIdentity(actor model.Actor) string {
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false
 	}
 	askID := r.PathValue("id")
@@ -1085,9 +1085,6 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 // opens (openAsk), answered as the ask row, read on the write's transaction (writtenAskV2), with
 // the write's advice beside it.
 func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return

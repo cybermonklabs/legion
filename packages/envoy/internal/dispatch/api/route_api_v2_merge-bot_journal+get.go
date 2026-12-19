@@ -4,7 +4,7 @@ import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/journal", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/merge-bot/journal", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		// The merge bot's journal of one repository's landed units, which no project holds: its
 		// handler reads no viewer, so the gate holds it as the other merge-bot reports.
 		Sight:    sightOpenOnly,

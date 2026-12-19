@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/search-coverage", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/search-coverage", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/search/coverage"),
 		Description: "Meaning search's coverage: the configured " +

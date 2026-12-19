@@ -38,12 +38,10 @@ type documentTestHooks interface {
 // park when the request names no ?wait.
 const liveWriteParkedWait = 10 * time.Second
 
-// requireDocumentTestHooks authenticates the caller, as every test hook does, and answers the
-// document service's test hooks.
+// requireDocumentTestHooks answers the document service's test hooks. The route of each document
+// test hook, each handler in this file that calls this, admits any caller that signs in
+// (callerSignedIn), which the caller gate holds the request to before this runs (gateCallerScopes).
 func (s *server) requireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (documentTestHooks, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	hooks, ok := s.deps.Docs.(documentTestHooks)
 	if !ok {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)

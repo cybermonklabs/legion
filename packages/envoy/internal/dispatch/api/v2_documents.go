@@ -478,7 +478,7 @@ func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id st
 
 // agentArtifactListAuthority is the authority of GET /api/v2/agents/{session_id}/artifacts's list
 // form, the read that names no slug: the person scope GET /api/v1/agents/{session_id}/artifacts
-// needs (its declaration's OAuthScopes), since a conversation's files are part of the conversation. The form that
+// needs (its route's caller rule, callerPerson), since a conversation's files are part of the conversation. The form that
 // names a slug reads one file, which GET /api/v1/agents/{session_id}/artifacts/{slug} reads with
 // no scope of its own.
 var agentArtifactListAuthority = authorityRule{
@@ -488,8 +488,10 @@ var agentArtifactListAuthority = authorityRule{
 // listAgentArtifactsV2 answers GET /api/v2/agents/{session_id}/artifacts: the files and images of
 // one conversation, the list GET /api/v1/agents/{session_id}/artifacts reads and the row GET
 // /api/v1/agents/{session_id}/artifacts/{slug} reads. The list form, which names no slug, admits
-// the callers GET /api/v1/agents/{session_id}/artifacts admits. Its access line names whether
-// slug= was given and its page size (readShape).
+// the callers GET /api/v1/agents/{session_id}/artifacts admits: the route's caller rule
+// (callerSignedIn) implies no scope, so the list form, which needs the person scope
+// (agentArtifactListAuthority), reads the person through requireActingPerson. Its access line
+// names whether slug= was given and its page size (readShape).
 func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentArtifactsV2Query](r)
 	var shape readShape
@@ -497,11 +499,9 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
 	if query.Slug == "" {
-		if _, ok := s.actingPerson(w, r); !ok {
+		if _, ok := s.requireActingPerson(w, r); !ok {
 			return
 		}
-	} else if !s.requireAuthenticated(w, r) {
-		return
 	}
 	session, err := requestSessionID(r)
 	if err != nil {
@@ -523,9 +523,6 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // Its access line names its include= members, include_deleted=true where the query asks it,
 // whether slug= was given and its page size (readShape).
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[artifactListV2Query](r)
 	var shape readShape
 	shape.list("include", query.Include)
@@ -555,9 +552,6 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // access line names its include= members, include_deleted=true where the query asks it, whether
 // issue= and slug= were given and its page size (readShape).
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[projectArtifactsV2Query](r)
 	var shape readShape
 	shape.list("include", query.Include)
@@ -594,9 +588,6 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 // markdown in the form the Dispatch-Asks header reads (documentText), so the route declares
 // VariesOnAsks. Its access line names its include= members (readShape).
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	include := v2Query[artifactReadV2Query](r).Include
 	var shape readShape
 	shape.list("include", include)
@@ -652,7 +643,7 @@ func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 // /api/v2 write of one answers it (askWriteV2), read on the write's transaction (writtenAskV2), so
 // the request's ask carries its opened_event_id (R6).
 func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireArtifactV2(w, r, r.PathValue("id")) {
+	if !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
@@ -738,9 +729,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/artifacts/{id}/asks opens (openAsk), answered as the ask row, read on the write's
 // transaction (writtenAskV2), with the write's advice beside it.
 func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -762,9 +750,6 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 // stands in the live document, as GET /api/v1/artifacts/{id}/blocks/{block_id} reads it, a block the
 // document does not hold answered as the object the path names (BLOCK_NOT_FOUND).
 func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -811,9 +796,6 @@ func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasi
 // GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
 // kept under the /api/v2 route's own key.
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -853,9 +835,6 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
 // /api/v1/artifacts/{id}/comments writes (writeComment).
 func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -867,9 +846,6 @@ func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 // /api/v1/artifacts/{id}/edits applies (applyEdits), which refuses a replace by the members the
 // body's bytes name and then reads the artifact.
 func (s *server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.applyEdits(w, r, v2Body[editArtifactInput](r), v2BodyBytes(r))
 }
 
@@ -918,9 +894,6 @@ type artifactReferenceV2 struct {
 // listArtifactReferencesV2 answers GET /api/v2/artifacts/{id}/references: one of the lists GET
 // /api/v1/artifacts/{id}/references answers together, by direction, one page of it.
 func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -982,9 +955,6 @@ type artifactReviewsV2Query struct {
 // listArtifactReviewsV2 answers GET /api/v2/artifacts/{id}/reviews: one page of the reviews GET
 // /api/v1/artifacts/{id}/reviews lists (loadReviews), newest first.
 func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1052,10 +1022,9 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 // unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
 // removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
 // document read first (pathDocument), then the writer subscriptionRemover resolves from the body the
-// decoder read, a body the request may leave out, then the refusal of an artifact that is no project
-// document. The caller is resolved once, for all three.
+// decoder read, a body the request may leave out, reading the caller the route's caller gate
+// admitted (admittedCaller), then the refusal of an artifact that is no project document.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
@@ -1081,9 +1050,6 @@ type artifactVersionsV2Query struct {
 // version row states them (model.StateFileTokens), so a replacement of the file names the token
 // this list answers.
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	var total int
 	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
@@ -1123,7 +1089,7 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 // createNamedVersionV2 answers POST /api/v2/artifacts/{id}/versions: the named version POST
 // /api/v1/artifacts/{id}/versions writes (nameVersion), once the path's artifact is held to exist.
 func (s *server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireArtifactV2(w, r, r.PathValue("id")) {
+	if !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.nameVersion(w, r, v2Body[createVersionInput](r))
@@ -1143,9 +1109,6 @@ type artifactVersionV2Query struct {
 // as its row alone, and a number that names no version of it answered as the object the path names
 // (VERSION_NOT_FOUND). Its access line names download= and its include= members (readShape).
 func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[artifactVersionV2Query](r)
 	var shape readShape
 	shape.flag("download", query.Download)
@@ -1209,9 +1172,6 @@ func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 // uploadProjectArtifactV2 answers POST /api/v2/projects/{key}/artifacts: the upload POST
 // /api/v1/projects/{key}/artifacts stores, once the path's project is held to exist.
 func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1223,9 +1183,6 @@ func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request)
 // uploadAgentArtifactV2 answers POST /api/v2/agents/{session_id}/artifacts: the upload POST
 // /api/v1/agents/{session_id}/artifacts stores into the conversation.
 func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

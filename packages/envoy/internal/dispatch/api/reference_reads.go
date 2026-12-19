@@ -116,20 +116,15 @@ type referenceRead struct {
 }
 
 // listReferenceReads answers GET /api/v2/reference-reads, and the same row at its /api/v1 path:
-// one page of the members, in the request's order, a read named twice answered twice. Like the
-// single reads it holds (authAny, requireAuthenticated in each handler), it answers only a signed-in
-// caller: a request whose caller does not resolve is refused as a whole, with the refusal
-// requireAuthenticated writes, before any member is read. It resolves the caller once and hands
-// that decision to every member (resolvedCallerKey), as the layers of one route hand it on, so no
-// member resolves a credential again: a broker token's DPoP proof is spent once. The reads run
-// referenceReadsAtOnce at a time, each on a hold mark of its own (poolguard.ForConcurrentRead), so each
-// takes one connection and the pool refuses it a second as it refuses any request.
+// one page of the members, in the request's order, a read named twice answered twice. Its caller
+// rule (callerSignedIn) refuses a request whose caller does not resolve as a whole, before any
+// member is read, and the caller its gate admitted rides the request's context to every member
+// (resolvedCallerKey), as it rides through the layers of one route: each member's own caller gate
+// holds that caller to the member's rule, and no member resolves a credential again, so a broker
+// token's DPoP proof is spent once. The reads run referenceReadsAtOnce at a time, each on a hold
+// mark of its own (poolguard.ForConcurrentRead), so each takes one connection and the pool refuses
+// it a second as it refuses any request.
 func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
 	query := v2Query[referenceReadsQuery](r)
 	if len(query.Read) == 0 {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "read is required, once per single read"))
@@ -144,7 +139,7 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := pageOf(query.Read, query.pageQuery)
-	ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+	ctx := r.Context()
 	answers := make([]referenceRead, len(listed.Items))
 	var panicked atomic.Pointer[memberPanic]
 	var group errgroup.Group

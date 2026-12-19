@@ -431,12 +431,13 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 }
 
 // requestViewerOf is r carrying what its caller sees, and that viewer: the read r carries already,
-// else the read of the caller optionalActor resolves, carried beside that caller (resolvedCallerKey,
-// withRequestViewer) so no layer behind resolves either again. A caller whose credential does not
-// resolve, or whose lookup fails (an identity service that cannot answer), is that refusal (err),
-// and so is a caller whose viewer read fails (viewerReadRefusal): the gate writes the refusal and
-// passes nothing on, so no request reaches a handler with a viewer nobody read. resolved is false,
-// with no error, only for a server with no store, which reads no row at all.
+// else the read of the caller the route's caller gate admitted (admittedCallerOf), carried beside
+// that caller (withRequestViewer) so no layer behind reads it again. A request that carries no
+// caller the gate admitted never passed a gate, which is the server's own fault (errNoAdmittedCaller,
+// answered 500), and a caller whose viewer read fails is that refusal (viewerReadRefusal): the gate
+// writes the refusal and passes nothing on, so no request reaches a handler with a viewer nobody
+// read. resolved is false, with no error, only for a server with no store, which reads no row at
+// all.
 func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer); carried && lazy.read.Load() {
 		if lazy.err != nil {
@@ -447,12 +448,9 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-		r = s.withResolvedCaller(r)
-	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return r, model.Viewer{}, false, err
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return r, model.Viewer{}, false, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, actor)
 	viewer, err := s.requestViewer(r.Context())
@@ -477,8 +475,8 @@ func viewerReadRefusal(err error) error {
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
 // Every class but sightOwn and sightDeployment reads the caller's viewer (requestViewerOf), and a
 // caller whose viewer it could not read is refused with that failure: no class passes such a
-// request on. One request a class passes on unread: a browser's on a sightPath route that admits a
-// bearer alone, which that route refuses whatever row its path names. A project-scoped
+// request on. A browser on a route that admits a bearer alone never reaches it: the route's caller
+// gate further out refuses one whatever row its path names (gateCallerRule). A project-scoped
 // credential's write of a project's row (scopeProject) is held to no class: it is the project
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 // person reads for a private document its path names by id, and a restricted member's token is
@@ -499,15 +497,18 @@ func viewerReadRefusal(err error) error {
 // answer, the gate's own 404 (sightNotFound), before any of those reads the request. No
 // idempotency key is claimed, the route decodes no body, and no header or word of the route's own
 // answer tells the two apart. (The outer drain still reads what is left of the body while the
-// answer is written, alike for both.)
+// answer is written, alike for both.) That write branch reads the project the credential names
+// from the caller the route's caller gate admitted (callerProject), and answers 500 a request that
+// carries none (admittedCaller): it is mounted on writes alone, inside the gate's scope part, so
+// every request that reaches it passed the gate.
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
 	if route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
+		if _, _, ok := s.admittedCaller(w, r); !ok {
+			return
 		}
 		if listed, scoped := s.callerProject(r); scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
@@ -566,15 +567,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			}
 		}
 		notFound, noun := sightNotFound(route)
-		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
-				// The route refuses a browser whatever row its path names, so the gate answers
-				// it no row's sight: a refusal of its own would tell a hidden row from a missing
-				// one.
-				next(w, r)
-				return
-			}
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
@@ -625,20 +618,20 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 	}
 }
 
-// browserViewer is r carrying what the person r's browser credential signs in sees at a browser,
-// and that viewer: the sign-in cookie, or the upgrade's IAP assertion, and nothing else r carries,
-// which is the one credential the document socket admits (signInStillResolves). The document check
-// behind it reads the viewer r carries (roomReadBy, viewerAt), so an upgrade resolves its viewer
-// once. A sign-in it cannot read, or that names nobody, is a signInFailure, which the document
-// socket refuses as its service refuses a sign-in that does not resolve (refuseDocumentSocket).
-// resolved is false for a server with no Identity or no store.
+// browserViewer is r carrying what the person the document socket's caller gate admitted r as sees
+// at a browser, and that viewer: the login that gate read from the sign-in cookie, or the upgrade's
+// IAP assertion, and nothing else r carries (admittedLogin, gateBrowserCaller), which is the one
+// credential the document socket admits (signInStillReadsRoom). The document check behind it reads
+// the viewer r carries (roomReadBy, viewerAt), so an upgrade resolves its viewer once. A request
+// that reaches it with no login that gate admitted never passed the gate, which is the server's own
+// fault and refused as one. resolved is false for a server with no store.
 func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if s.deps.Identity == nil || s.deps.Store == nil {
-		return r, model.Viewer{}, false, nil
+	login, admitted := admittedLogin(r)
+	if !admitted {
+		return r, model.Viewer{}, false, errors.New("browserViewer: the request reached the sight gate with no login the document socket's caller gate admitted")
 	}
-	login, err := s.deps.Identity.Login(r)
-	if err != nil {
-		return r, model.Viewer{}, false, signInFailure{err: err}
+	if s.deps.Store == nil {
+		return r, model.Viewer{}, false, nil
 	}
 	r = requestWithViewer(r, model.BrowserActor(login))
 	viewer, err := s.requestViewer(r.Context())
@@ -646,26 +639,6 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 		return r, model.Viewer{}, false, err
 	}
 	return r, viewer, true, nil
-}
-
-// signInFailure is browserViewer's failure to read a request's sign-in.
-type signInFailure struct{ err error }
-
-func (f signInFailure) Error() string { return f.err.Error() }
-func (f signInFailure) Unwrap() error { return f.err }
-
-// refuseDocumentSocket refuses a document socket's request its gate could not read: a sign-in it
-// could not read (signInFailure) as the document service refuses a sign-in that does not resolve
-// (documentSocket.RefuseSignIn: 401, or 503 where the issuer could not be asked), and any other
-// failure as the API refuses it.
-func (s *server) refuseDocumentSocket(socket documentSocket) func(http.ResponseWriter, *http.Request, error) {
-	return func(w http.ResponseWriter, r *http.Request, err error) {
-		if failed := (signInFailure{}); errors.As(err, &failed) {
-			socket.RefuseSignIn(w, failed.err)
-			return
-		}
-		s.writeHandlerError(w, r, err)
-	}
 }
 
 // sightResolver reads the row a request's path names and whether viewer sees it: found is false
@@ -760,7 +733,7 @@ func (s *server) sightOf(of projectPath) (sightResolver, bool) {
 
 // sightClassRefusals names, in the table's order, every route whose sight class the gate cannot
 // hold: a route that states none; a sightPath route whose path names no row; a route that answers
-// a caller with no credential (authPublic) stating any class but sightDeployment, since such a
+// a caller with no credential (callerNone) stating any class but sightDeployment, since such a
 // caller sees no project; a project's write (scopeProject) stating any class but sightPath, the one
 // that holds the row its path names to its caller (sightUntilPrivate admits every full member, so
 // it holds no row); and a route whose path names a project's row stating sightOwn or
@@ -776,7 +749,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": no sight class (its declaration's Sight)")
 		case route.Sight == sightPath && !addressed:
 			refused = append(refused, name+": classed sightPath, and its path names no row whose sight is read (ProjectOf)")
-		case route.Auth == authPublic && route.Sight != sightDeployment:
+		case route.Caller.Kind == callerNone && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
 		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath:

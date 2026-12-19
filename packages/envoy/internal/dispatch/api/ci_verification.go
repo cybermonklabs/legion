@@ -46,8 +46,6 @@ type ciVerificationResponse struct {
 var ciVerificationIssueVisible = `select ` + access.IssueProjectClause("$1::text", "$2")
 
 func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
-	// No wrapper authenticates an authAny row (routes_table.go), so the caller is authenticated
-	// here, before the query's own checks could answer an anonymous caller 400.
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)

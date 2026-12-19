@@ -314,8 +314,8 @@ type authorityWhere struct {
 	Name string
 }
 
-// authorityRule is the authority one value of a request needs (R1.8), beside the route's own
-// OAuthScopes, which every request to it needs: a body member's value (`state` `accepted` needs
+// authorityRule is the authority one value of a request needs (R1.8), beside the scopes the
+// route's caller rule implies (callerRule.scopes), which every request to it needs: a body member's value (`state` `accepted` needs
 // `person`), a body member's presence, where Value is empty (`default_assignee` needs `person`),
 // a query value (`waiting_on` `me` needs `person`; a value of a comma list such as `include`
 // is one of its members), or, where Absent, a query key's absence: the form of a read that names
@@ -381,8 +381,10 @@ type routeRow struct {
 	// is the row with an empty Pattern. On an apiRoute it is the whole pattern the route is
 	// mounted at.
 	Pattern string
-	// Auth is who may call the route, as its handler checks it.
-	Auth routeAuth
+	// Caller is who may call the route (callerRule, route_callers.go), which the router enforces
+	// before the handler (gateCallerRule, gateCallerRuleLate) and register refuses a row that does
+	// not state (callerRuleRefusals).
+	Caller callerRule
 	// Sight is what a caller that does not see a row the route reads or writes reaches
 	// (sightClass), at every version it is served in (routeDecl.Sight).
 	Sight sightClass
@@ -454,9 +456,8 @@ type routeRow struct {
 	// and for a route that is no list: a route is a list when its Query takes a limit.
 	List listBounds
 
-	// OAuthScopes are the scopes every request to the route needs (gateRouteScopes).
-	OAuthScopes routeScopeSet
-	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
+	// Authorities are the scopes one value of a request needs beside the scopes the caller rule
+	// implies (R1.8).
 	Authorities []authorityRule
 	// CreatesCredential marks a whole route a box sign-in with approve cannot call.
 	// CreatesCredentialStates marks only the listed states of a route that takes several.
@@ -471,9 +472,11 @@ type routeRow struct {
 	// to on every method (holdToSight). A row that names none takes the object its pattern names
 	// (mountRow, projectPathOf).
 	ProjectOf projectPath
-	// SessionPath is the path value that names the one session a scopeSession write belongs to
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	// empty where the path names none.
+	// SessionPath is the path value that names a session (`session_id`): set on every /api/v1
+	// route whose pattern holds {session_id} (v1Route) and on each /api/v2 row that states it, and
+	// empty where the path names none. On a scopeSession write (addressesOneSession) it names the
+	// session the write belongs to, which the caller gate of a callerOwnSession rule holds to the
+	// session the credential proved (gateCallerRule).
 	SessionPath string
 	// IDs is what the path's {id} and {block_id} name, which the prefix layer resolves
 	// (resolveIDPrefixes); every route whose pattern carries one names it, and nil means none.
@@ -626,9 +629,9 @@ func (route apiRoute) shape() routeShape {
 // /api/v1 route these are the facts register has always read.
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
+		Scope: declaration.WriteClass, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks,
 	}

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/ci-verification", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/ci-verification", Caller: callerRule{Kind: callerSignedIn},
 		Read: readNoHistory,
 		// Its one statement over the issue binds the caller's viewer (ciVerificationIssueVisible).
 		Sight: sightFiltered,

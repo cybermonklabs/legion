@@ -54,8 +54,10 @@ func keyedRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
-// keyedRig is one write route behind the keyed layer, as register mounts every route it keys
-// (keyedMethod), whose handler counts its runs and answers as the test says.
+// keyedRig is one write route behind the route's caller gate and the keyed layer, as register
+// mounts every route it keys (keyedMethod), whose handler counts its runs and answers as the test
+// says. Its caller rule admits every caller that resolves (callerSignedIn), and the keyed layer
+// reads the caller the gate admitted (admittedCaller).
 type keyedRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -84,10 +86,11 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.gateCallerScopes(route, served.keyedWrites(
+		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	))))
 	rig.handler = mux
 	return rig
 }
@@ -1052,9 +1055,20 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // read without its test hooks. A route whose body is a union is sent a body its decoder reads
 // (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds.
+// Each row is sent as a caller its own caller rule admits, since the caller gate answers before
+// the keyed layer: alice or the shared agent token (asTheRuleAdmits), the shared token with a
+// body naming the daemon of the path's issue on a Legion daemon's row, and a CI job's results
+// token, which the rig's broker answers, on the results write of the project the token names.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	handler := rig.handler
+	const resultsToken = "results-token"
+	results := newBrokerCaller(t)
+	rig.broker.Says(resultsToken, resultsOnlyToken(results.jkt, resultsTokenProject))
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": resultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", resultsTokenProject, created.Code, created.Body.String())
+	}
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
 			continue
@@ -1064,6 +1078,9 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		if union {
 			body = probe
 		}
+		if kind := route.Caller.Kind; kind == callerLegionDaemon || kind == callerRoleHolderDaemon {
+			body = routeProbeBodyAs(route, legionDaemonSessionOf("x"))
+		}
 		target := route.Pattern
 		for _, name := range patternWildcards(route.Pattern) {
 			value := "x"
@@ -1071,12 +1088,20 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 				// A union keyed by a mark's kind reads the kind from the path where it holds one.
 				value = arm
 			}
+			if route.Caller.Kind == callerResultsToken && name == "key" {
+				value = resultsTokenProject
+			}
 			target = strings.Replace(target, "{"+name+"}", value, 1)
 			target = strings.Replace(target, "{"+name+"...}", value, 1)
 		}
-		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
+		var request *http.Request
+		if route.Caller.Kind == callerResultsToken {
+			request = results.presenting(t, route.Method, target, resultsToken, json.RawMessage(body))
+		} else {
+			request = httptest.NewRequest(route.Method, target, strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set(asTheRuleAdmits(route))
+		}
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)

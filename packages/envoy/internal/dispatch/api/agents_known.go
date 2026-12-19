@@ -104,9 +104,6 @@ const knownSessionIDMax = text.MaxTargetBytes
 // is read by nothing, so it changes no answer (no_reach_test.go,
 // TestTheStoreAddsNoReachAndNoReadChangesShape).
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -116,7 +113,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 // knownSessionsOf is the work GET /api/v1/agents/known and GET /api/v2/known-sessions
-// (listKnownSessionsV2) both do once each has authenticated its caller: asked held to
+// (listKnownSessionsV2) both do for a caller their caller gate admitted: asked held to
 // the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
 // sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
 func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
@@ -174,9 +171,6 @@ type knownSessionsV2Query struct {
 // listKnownSessionsV2 answers GET /api/v2/known-sessions: the sessions GET /api/v1/agents/known
 // answers (knownSessionsOf), to every authenticated caller, as one page of the list envelope.
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[knownSessionsV2Query](r)
 	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
 	if err != nil {

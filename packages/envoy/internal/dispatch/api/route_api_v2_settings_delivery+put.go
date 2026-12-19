@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/settings/delivery", Auth: authAny,
+		Method: http.MethodPut, Pattern: "/settings/delivery", Caller: callerRule{Kind: callerSignedIn},
 		Sight:       sightOpenOnly,
 		Description: "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem.",
 		Handler:     s.putDeliverySettings,

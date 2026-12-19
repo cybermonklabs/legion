@@ -7,7 +7,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/going-actions", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/going-actions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightDeployment,
 		Read:  declaredRead("GET " + goingCataloguePath),
 		// The description names no count of the tool specs, as goingCatalogueDescription says.

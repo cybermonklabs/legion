@@ -66,9 +66,9 @@ var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"
 
 // issueWriter is who makes a write of an issue.
 type issueWriter struct {
-	// actor is the actor the write records (actorFrom).
+	// actor is the actor the write records (recordedActor).
 	actor model.Actor
-	// credential is the credential of the caller that optionalActor resolved, which actor no
+	// credential is the credential of the caller the route's caller gate admitted, which actor no
 	// longer carries (model.Actor.Recorded). It is nil for the fix, which has no request.
 	credential *model.Credential
 	// caller is the request's caller as optionalActor resolved it, credential included: the
@@ -85,13 +85,14 @@ type issueWriter struct {
 	callerProject string
 }
 
-// requestWriter is the writer of a request: the actor that actorFrom records, the credential of
-// the caller that optionalActor resolved, and the one project that credential names. It resolves
-// the caller once and refuses what actorFrom refuses.
+// requestWriter is the writer of a request: the actor that recordedActor records of the caller
+// the route's caller gate admitted (admittedCallerOf), that caller's credential, and the one
+// project that credential names. It refuses what recordedActor refuses, and answers a request
+// that carries no caller the gate admitted the server's own fault (errNoAdmittedCaller).
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		return issueWriter{}, err
+	caller, human, ok := admittedCallerOf(r)
+	if !ok {
+		return issueWriter{}, errNoAdmittedCaller
 	}
 	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {

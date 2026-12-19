@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/server-processes", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/server-processes", Caller: callerRule{Kind: callerSignedIn},
 		// The deployment's process registry, which holds no project's row.
 		Sight: sightDeployment,
 		Read:  readNoHistory, // Reads the live rows of server_processes (processes.Live).

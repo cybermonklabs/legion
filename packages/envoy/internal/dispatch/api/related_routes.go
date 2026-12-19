@@ -47,9 +47,6 @@ func (request relatedRequest) checkText() string {
 // title and text. They ride in the URL, so they are capped together as `dispatch search` caps q;
 // a longer text goes through POST.
 func (s *server) getRelated(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	// keywords_only is read as search's own ?keywords_only= is (parseQueryBool), in the reading
 	// this route has always given it: the first value as it stands, untrimmed, and no value or a
@@ -81,9 +78,6 @@ func (s *server) getRelated(w http.ResponseWriter, r *http.Request) {
 // text. The title is capped as an issue's is, and the text, like a new issue's spec, by the body's
 // own bound (decodeJSON's maxJSONRequestBytes).
 func (s *server) postRelated(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var request relatedRequest
 	if err := decodeJSON(r, &request); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -275,9 +269,6 @@ var RelatedCheckReasons = []string{
 // recorded within [from, to), of one project and one source kind when given
 // (relatedChecksReportOf).
 func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	var report model.RelatedChecksReport
 	var projects []string

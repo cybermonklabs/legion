@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -117,19 +119,37 @@ func asOfNotServedMessage(name string) string {
 }
 
 // asOfProbe is the request the walks below send route: the probe path (readOnlyProbePath) with
-// query, the probe body (routeProbeBody), a valid Idempotency-Key and the person alice by the
-// test identity's header, whose credential holds every scope a row asks for.
-func asOfProbe(route apiRoute, query string) *http.Request {
+// query, the probe body (routeProbeBody), a valid Idempotency-Key and a caller the row's own
+// caller rule admits: the person alice by the test identity's header, whose credential holds
+// every scope a row asks for, or the shared agent token on a row whose rule refuses a person
+// (asTheRuleAdmits), or reader, a listed reader's service-account token, on the project
+// repositories' row, or coveredRepositoriesReader on the covered repositories' rows, so the probe
+// reaches the as_of gate behind the caller gate.
+func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
 		target += "?" + query
 	}
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
+	switch route.Caller.Kind {
+	case callerProjectRepositoryReader:
+		request.Header.Set("Authorization", "Bearer "+reader)
+	case callerServiceAlone:
+		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, coveredRepositoriesReader))
+	default:
+		request.Header.Set(asTheRuleAdmits(route))
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
+
+// coveredRepositoriesReader is a caller the covered repositories' rule admits
+// (callerServiceAlone): a verified service-account token, carried on a walk's request as a caller
+// already decided. A walk's server that lists a project repositories' reader resolves such a token
+// on that route alone (servesServiceToken), and no other credential a walk presents is one the
+// rule admits.
+var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: serviceAccountCredential}}
 
 // cutRecorder is a row's handler replaced: it counts its runs and keeps the cut each run's
 // context carried, empty for a run with none.
@@ -313,8 +333,8 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
-// request with as_of, its probe body and a valid Idempotency-Key from a person whose credential
-// holds every scope. Every row that does not answer as_of, every method, answers 400
+// request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
+// rule admits (asOfProbe). Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -324,13 +344,17 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
 // records the person it resolves, a write, and the store refuses every write under a cut, so a row
-// whose own scopes resolve the caller behind the gate (GET /api/v1/inbox) runs its handler only
-// when the gate resolved the caller before it put the cut on the context. Each row is counted
-// once its assertions have run, and the count is held to the rows the registered server mounts at
-// both versions, so a walk that skipped a row fails.
+// whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
+// resolved the caller before the as_of gate put the cut on the context. Each row is counted once
+// its assertions have run, and the count is held to the rows the registered server mounts at both
+// versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	issuer := newServiceTokenIssuer(t)
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+	})
+	reader := issuer.mintAs(t, projectRepositoryReader)
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
@@ -348,7 +372,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		chain := served.routeHandler(route)
 
 		response := httptest.NewRecorder()
-		chain.ServeHTTP(response, asOfProbe(route, query))
+		chain.ServeHTTP(response, asOfProbe(route, query, reader))
 		if route.decoded() {
 			unknownKey, _ := renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 			invalidQuery, _ := renderCode(route.Version, apicode.InvalidQuery, 0)
@@ -358,7 +382,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw))
+				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
 				if refusal := gateRefusalOf(refusedRaw); len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != invalidQuery {
 					t.Errorf("%s declares no as_of, and the query %q answered %d %s with %d handler runs, want 400 %s and none",
 						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.runs), invalidQuery)
@@ -379,7 +403,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw))
+				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
 				refusal := gateRefusalOf(refusedRaw)
 				if len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
 					t.Errorf("%s holds no history, and the query %q answered %d %s with %d handler runs, want 400 %s %q and none",
@@ -396,7 +420,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		}
 		recorder.runs = nil
 		present := httptest.NewRecorder()
-		chain.ServeHTTP(present, asOfProbe(route, ""))
+		chain.ServeHTTP(present, asOfProbe(route, "", reader))
 		if present.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) {
 			t.Errorf("%s answers as_of, and a request with none answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut",
 				name, present.Code, strings.TrimSpace(present.Body.String()), recorder.runs)
@@ -439,7 +463,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		recorder := &cutRecorder{}
 		route.Handler = recorder.handler
 		response := httptest.NewRecorder()
-		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query))
+		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query, ""))
 		return response, recorder
 	}
 	// requireRefused holds the answer to query to 400 INVALID_AS_OF naming as_of, with no run of

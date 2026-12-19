@@ -4,12 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/asks/by-session", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/me/asks/by-session", Caller: callerRule{Kind: callerPerson},
 		Sight: sightUntilPrivate,
 		Read:  readNoHistory,
 		Description: "The caller's counts (the person scope) of the open asks each session wrote, over the rows of " +
@@ -28,7 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 				"and most reads find them as they were: a read that names the tag of the counts it holds is answered " +
 				"304 with no body.",
 		},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
 	}
 })

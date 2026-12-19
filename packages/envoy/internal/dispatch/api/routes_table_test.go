@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/routefile"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestWholeDurationUnits(t *testing.T) {
@@ -113,10 +112,10 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 				t.Fatal(err)
 			}
 			type printedEntry struct {
-				Method      string    `json:"method"`
-				Path        string    `json:"path"`
-				Auth        routeAuth `json:"auth"`
-				Description string    `json:"description"`
+				Method      string `json:"method"`
+				Path        string `json:"path"`
+				Auth        string `json:"auth"`
+				Description string `json:"description"`
 			}
 			var printed struct {
 				Routes []printedEntry `json:"routes"`
@@ -150,8 +149,8 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 					t.Errorf("%s %s missing from the printed index", route.Method, route.Pattern)
 					continue
 				}
-				if entry.Auth != route.Auth || entry.Description != route.Description {
-					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, route.Auth, route.Description)
+				if entry.Auth != route.Caller.auth() || entry.Description != route.Description {
+					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, route.Caller.auth(), route.Description)
 				}
 			}
 			for _, entry := range entries {
@@ -200,11 +199,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		}
 		if route.Handler == nil {
 			t.Fatalf("route %q has no handler", key)
-		}
-		switch route.Auth {
-		case authPublic, authAny, authBearer:
-		default:
-			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
 	}
 	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
@@ -557,7 +551,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 		t.Fatalf("%d route(s) whose id the prefix layer cannot decide:\n%s", len(undecided), strings.Join(undecided, "\n"))
 	}
 	withID := func(pattern string, entry *idRoute) apiRoute {
-		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, IDs: entry}}
+		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, IDs: entry}}
 	}
 
 	t.Run("a route that states no ID fails this walk", func(t *testing.T) {
@@ -639,7 +633,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 }
 
 // routeProbePath fills a mux pattern's wildcards with well-formed placeholders so the request
-// reaches the handler's auth gate rather than a pattern mismatch.
+// reaches the route's caller gate rather than a pattern mismatch.
 func routeProbePath(pattern string) string {
 	replacements := []struct{ from, to string }{
 		{"/projects/{key}", "/projects/TEST"},
@@ -663,33 +657,70 @@ func routeProbePath(pattern string) string {
 	return path
 }
 
-// routeProbeBody is the JSON body a probe sends. Every mutation that decodes before it
-// authenticates accepts `actor` (a bearer's self-identification). Kinds of route need more:
-// a review route refuses a body without a valid state (400 INVALID_REVIEW) before it reads the
-// document, so its probe is an approval; a reply route answers REPLY_FORBIDDEN to a malformed
-// reply as well as to the wrong caller, so its probe must be a complete reply to reach the caller
-// check; and a /api/v2 route whose body is a union is decoded before its handler runs, and its
-// decoder refuses a body naming no arm 400 before the authority gate judges the scope an arm needs
-// (gateV2Authorities), so its probe is an arm its decoder reads that no scope gates (unionProbe).
+// asTheRuleAdmits is the credential header a walk of the table sends a row's probe with, so the
+// probe reaches the layers behind the caller gate that the walk holds: the shared agent token on a
+// row whose caller rule refuses a person at a browser (callerBearer, and the Legion daemon's
+// rules, which refuse every credential that holds person), and the person alice by the test
+// identity's header on every other row. A daemon's row also needs its body to name the daemon
+// (routeProbeBodyAs with legionDaemonSessionOf), and the results write a results token, which
+// only a walk on a rig with a broker presents.
+func asTheRuleAdmits(route apiRoute) (header, value string) {
+	switch route.Caller.Kind {
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon:
+		return "Authorization", "Bearer agent-token"
+	}
+	return "X-Dispatch-User", "alice"
+}
+
+// routeProbeBody is the JSON body a probe sends, naming the session s1 as its actor
+// (routeProbeBodyAs).
 func routeProbeBody(route apiRoute) string {
+	return routeProbeBodyAs(route, "s1")
+}
+
+// routeProbeBodyAs is the JSON body a probe sends, naming session as its actor. Every mutation
+// that decodes before it authenticates accepts `actor` (a bearer's self-identification). Kinds of
+// route need more: a review route refuses a body without a valid state (400 INVALID_REVIEW) before
+// it reads the document, so its probe is an approval; a reply route answers REPLY_FORBIDDEN, the
+// refusal its caller rule names, to a malformed reply as well as to the wrong caller, so its probe
+// must be a complete reply for a bearer the caller gate admits to read as admitted; and a /api/v2
+// route whose body is a union is decoded before its handler runs, and its decoder refuses a body
+// naming no arm 400 before the authority gate judges the scope an arm needs (gateV2Authorities),
+// so its probe is an arm its decoder reads that no authority rule gates (unionProbe).
+func routeProbeBodyAs(route apiRoute, session string) string {
+	id, _ := json.Marshal(session)
+	actor := `{"kind":"session","id":` + string(id) + `}`
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
-		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
 	}
-	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
+	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": session}}); union {
 		return probe
 	}
-	return `{"actor":{"kind":"session","id":"s1"}}`
+	return `{"actor":` + actor + `}`
 }
 
 // authRefusal reports whether a response is the server turning the caller away for what its
-// credential is: 401, or a 403 whose code names the credential (OAUTH_SCOPE_REQUIRED is a
-// credential that holds none of the row's scopes; HANDOFF_FORBIDDEN is a cookie caller on the
-// bearer-only handoff write). Other 4xx/5xx are the handler proceeding past the gate on
+// credential is, under the route's caller rule: 401; a 403 OAUTH_SCOPE_REQUIRED, a credential
+// that holds none of the scopes the row needs, or a session's removal of another session's
+// subscription on a subscription remover's route; a 403 under the rule's own code
+// (callerRule.refusalCode), which the caller gate answers a caller the rule does not admit
+// (route_callers.go): a person at a browser on a bearer route (REPLY_FORBIDDEN, ACCEPT_FORBIDDEN,
+// HANDOFF_FORBIDDEN), a credential that holds person, or a writer that is no daemon of the path's
+// issue, on a Legion daemon's route (STEP_WRITER, ROLE_HOLDER_FORBIDDEN), a credential that is no
+// CI job's results token (RESULTS_SCOPE_REQUIRED), one that names no author
+// (GOING_ASKER_NAMES_NOBODY), a session that follows or unfollows for another (FOLLOWER_FORBIDDEN),
+// a credential that is no browser's on a browser's row (BROWSER_SIGN_IN_REQUIRED), one that is no
+// listed service account's on the read of a project's repositories
+// (PROJECT_REPOSITORY_READER_REQUIRED), and one that names a person or a project on the read of
+// the covered repositories (SERVICE_CALLER_REQUIRED); and, on a callerOwnSession route, a 403
+// SESSION_SCOPE, a credential that proved a session other than the path's. The same code from a
+// route whose rule names none of them is a handler's check of a value of the request, not a
+// refusal of the caller, and so are other 4xx/5xx: the handler proceeding past the gate on
 // placeholder input.
-func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
+func authRefusal(response *httptest.ResponseRecorder, rule callerRule) (bool, string) {
 	switch response.Code {
 	case http.StatusUnauthorized:
 		return true, "401"
@@ -698,12 +729,19 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		switch body.Code {
-		case apicode.OAuthScopeRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
+		if code := rule.refusalCode(); answersCode(body.Code, apicode.OAuthScopeRequired) ||
+			!code.IsZero() && answersCode(body.Code, code) ||
+			rule.Kind == callerOwnSession && answersCode(body.Code, apicode.SessionScope) {
 			return true, "403 " + body.Code
 		}
 	}
 	return false, ""
+}
+
+// answersCode is whether name, the code a refusal's body carries, is code under the name either
+// version answers it by.
+func answersCode(name string, code apicode.Code) bool {
+	return name != "" && (name == code.Name() || name == code.V1Name())
 }
 
 // personalTokenHolding mints a personal agent token of alice's on the test store holding exactly
@@ -739,108 +777,11 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 	return plaintext
 }
 
-// Every row's auth cell is checked against what its handler does to a cookie caller, a bearer,
-// and an anonymous request, so GET /api/v1 cannot describe a route the server refuses (or
-// admits) differently. A row that names OAuth scopes is checked against three bearers: the
-// deployment's shared token, which holds no scope and is refused OAUTH_SCOPE_REQUIRED; a
-// person's own token holding exactly the scopes the row declares, which is admitted; and, on a
-// row that names `approve`, a token of that person holding `person` alone, which is refused.
-// That last probe is what holds the gate to the table: without it a row the table declares
-// `approve` whose gate asked only for `person` would pass every test here. A row whose authority
-// rule holds on the probe itself - one that holds where a query key names no value, which the
-// probe never sends (GET /api/v2/agents/{session_id}/artifacts's list form) - is checked as a
-// row naming that rule's scopes is.
-//
-// A token holding `person`, `approve` and `p0`, the widest set a person's token may hold, keeps
-// every route the others reach (G4 of dispatch://INFRA-5637): it is admitted on every row that
-// admits the token holding `person` and `approve`, and on every `any` row that names no scope,
-// where the shared token is admitted. No probe body names a priority (routeProbeBody), so no
-// probe meets the check a priority of 0 makes.
-func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
-	personOnly := personalTokenHolding(t, database, model.ScopePerson)
-	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
-	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
-	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
-	// loaded machine held past it, and the route then answered 5xx where it would have refused.
-	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
-		request.Header.Set("Content-Type", "application/json")
-		switch credential {
-		case "cookie":
-			request.Header.Set("X-Dispatch-User", "alice")
-		case "anonymous":
-		case "bearer":
-			request.Header.Set("Authorization", "Bearer agent-token")
-		default:
-			// A personal token's plaintext, presented as the person's own credential.
-			request.Header.Set("Authorization", "Bearer "+credential)
-		}
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			answered <- response
-		}()
-		return testwait.Receive(t, fmt.Sprintf("the %s caller's probe of %s %s to answer", credential, route.Method, route.Pattern), answered)
-	}
-	expectAdmitted := func(t *testing.T, route apiRoute, credential string) {
-		t.Helper()
-		response := probe(t, route, credential)
-		if refused, why := authRefusal(response); refused {
-			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
-		}
-	}
-	expectRefused := func(t *testing.T, route apiRoute, credential string) {
-		t.Helper()
-		response := probe(t, route, credential)
-		if refused, _ := authRefusal(response); !refused {
-			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
-		}
-	}
-	expectScopeRefusal := func(t *testing.T, route apiRoute, credential string) {
-		t.Helper()
-		response := probe(t, route, credential)
-		refused, why := authRefusal(response)
-		if !refused || why != "403 "+apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.OAuthScopes, credential, response.Code, response.Body.String())
-		}
-	}
-	for _, route := range (&server{}).routes() {
-		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			switch route.Auth {
-			case authPublic:
-				expectAdmitted(t, route, "anonymous")
-			case authAny:
-				expectRefused(t, route, "anonymous")
-				expectAdmitted(t, route, "cookie")
-				if len(route.OAuthScopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
-					expectScopeRefusal(t, route, "bearer")
-					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
-						expectScopeRefusal(t, route, personOnly)
-					}
-					expectAdmitted(t, route, personal)
-					expectAdmitted(t, route, withP0)
-					return
-				}
-				expectAdmitted(t, route, "bearer")
-				expectAdmitted(t, route, withP0)
-			case authBearer:
-				expectRefused(t, route, "anonymous")
-				expectRefused(t, route, "cookie")
-				expectAdmitted(t, route, "bearer")
-			}
-		})
-	}
-}
-
-// Every route that only a browser reached before Dispatch had the `person` scope names that scope,
-// and so does each other row the list below names with its reason; no other route of the /api/v1
-// table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The exceptions are the writes that record the writer
+// Every route that only a browser reached before Dispatch had the `person` scope has a caller rule
+// that implies that scope (callerPerson or callerPersonApprove, callerRule.scopes), and so does
+// each other row the list below names with its reason; no other route of the /api/v1 table has
+// one: the routes whose rule implies a scope are exactly the list's, read from the declarations
+// alone with nothing mounted. The exceptions are the writes that record the writer
 // correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`,
 // whose author is a session for an agent's comment, so a person scope would shut
 // every author of one out of its own edit, and the route holds the caller to that author instead
@@ -849,8 +790,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // exceptions too, open to every authenticated caller: the people list and the sessions Dispatch
 // holds a record of, which belong to no project, and the subscriber lists of an issue and of a
 // document, which their handlers hold to the projects the caller sees. So is a subscription's
-// removal: a session removes its own with no scope, and the handler holds the removal of another
-// session's to the person scope (subscriptionRemover).
+// removal: a session removes its own with no scope, and its caller rule holds the removal of
+// another session's to the person scope (callerSubscriptionRemover).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
@@ -943,17 +884,17 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)
-		if !declared || !slices.Contains(route.OAuthScopes, model.ScopePerson) {
-			t.Errorf("%s names %v (declared=%t), want the %s scope among them", name, route.OAuthScopes, declared, model.ScopePerson)
+		if !declared || !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
+			t.Errorf("%s names %v (declared=%t), want the %s scope among them", name, route.Caller.scopes(), declared, model.ScopePerson)
 		}
 	}
 	scoped := 0
 	for _, route := range routeRegistry {
-		if len(route.OAuthScopes) > 0 {
+		if len(route.Caller.scopes()) > 0 {
 			scoped++
 		}
 	}
 	if scoped != len(browserOnly) {
-		t.Errorf("%d routes declare OAuth scopes, want exactly the %d above", scoped, len(browserOnly))
+		t.Errorf("%d routes' caller rules imply a scope, want exactly the %d above", scoped, len(browserOnly))
 	}
 }

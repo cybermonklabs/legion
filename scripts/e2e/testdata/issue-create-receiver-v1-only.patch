@@ -23,3 +23,10 @@
 -		return
 -	}
  	actor := caller.actor
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_issues+post.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues+post.go
+@@ -13,3 +13,3 @@
+ 	return routeRow{
+-		Method: http.MethodPost, Pattern: "/issues", Caller: callerRule{Kind: callerIssueCreator}, Versions: onlyV2,
++		Method: http.MethodPost, Pattern: "/issues", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+ 		Sight: sightOpenOnly,

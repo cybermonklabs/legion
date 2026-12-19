@@ -825,12 +825,12 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	operation.WithID(openAPIOperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 
-	extensions := map[string]any{"x-auth": string(route.Auth)}
+	extensions := map[string]any{"x-auth": route.Caller.auth()}
 	if route.Scope != "" {
 		extensions["x-write-scope"] = string(route.Scope)
 	}
-	if len(route.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
+	if scopes := route.Caller.scopes(); len(scopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(scopes)
 	}
 	if hook {
 		extensions["x-test-hook"] = true
@@ -949,8 +949,8 @@ var callerCodes = []apicode.Code{
 //     leaves that refusal in each member's body, not the envelope's code list); a route without
 //     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
 //     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
-//   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
-//     every code that resolution answers (callerCodes);
+//   - a route whose caller rule is not callerNone, whose caller gate resolves the caller, and one
+//     whose authority gate resolves it: every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
 //   - the sight gate's answer for the route's class (holdToSight): a sightPath route's 404 for a
@@ -961,8 +961,9 @@ var callerCodes = []apicode.Code{
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
 //     by the row's class, and the drain's 413 for a body past the route's bound, a write that
 //     reads no body among them;
-//   - a write into one session's rows, by its path or by its body: the session check's
-//     SESSION_SCOPE;
+//   - a write into one session's rows, by its path (addressesOneSession) or by its body
+//     (addressesSessions): SESSION_SCOPE, the caller gate's for the session the path of a
+//     callerOwnSession row names and the authority gate's for a session the body names;
 //   - a route that reads a JSON body or an upload: the body decoder's;
 //   - an upload to an issue: the closed-issue check's ISSUE_CLOSED and ISSUE_NOT_FOUND;
 //   - a keyed write: the keyed layer's;
@@ -970,7 +971,7 @@ var callerCodes = []apicode.Code{
 //     ACTOR_SESSION_MISMATCH for an actor naming another session than the credential proved, and,
 //     where the route does not act as the person on every request, bearerSessionActor's ACTOR_KIND
 //     for a bearer that proves no session and names none;
-//   - a route that acts as the person on every request (its OAuthScopes hold person): the acting
+//   - a route that acts as the person on every request (the scopes its caller rule implies hold person): the acting
 //     person's ACTOR_SESSION_MISMATCH for a `session` parameter naming another session than the
 //     credential proved (actingPerson).
 //
@@ -1005,8 +1006,8 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-	if route.Auth != authPublic || gated {
+	gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
+	if route.Caller.Kind != callerNone || gated {
 		codes = append(codes, callerCodes...)
 	}
 	if query, err := compileV2Query(route.Query); err == nil {
@@ -1082,7 +1083,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
+	actsAsPerson, namesWriter := slices.Contains(route.Caller.scopes(), model.ScopePerson), bodyNamesWriter(route.Body)
 	if namesWriter || actsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}

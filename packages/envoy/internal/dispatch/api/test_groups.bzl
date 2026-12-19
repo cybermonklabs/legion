@@ -1029,6 +1029,7 @@ GROUPS = [
         "TestTheResultsReadOfEachCodeState",
         "TestTheResultsReadOfEachLiveState",
         "TestTheRiskRouteReadsAnOwedSpecsDecisionAndRefusesItsCheck",
+        "TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit",
         "TestTheSearchArmsLeaveOutADeletedDocument",
         "TestTheSettleSettlesAnOwedSpecsDecisionAndRefusesItsOtherBlocks",
         "TestTheShadowReportRequiresTheTestedBase",

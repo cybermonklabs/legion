@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/agents/{session_id}/artifacts",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerOwnSession},
 	// The path's session is held to the caller's sight (projectPathSession): a session the caller
 	// does not see is one nobody holds, and nothing is written.
 	Sight: sightPath,

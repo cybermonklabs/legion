@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: goingCataloguePath,
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightDeployment,
 	Description: goingCatalogueDescription() +
 		" The catalogue uses Dispatch tool specs from packages/contracts/src/dispatch-tools.ts. The response " +

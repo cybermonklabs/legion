@@ -8,7 +8,7 @@ import (
 )
 
 func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.invokeLensFrom(w, r, v2Body[lensInvocationInput](r))

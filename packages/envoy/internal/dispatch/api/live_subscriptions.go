@@ -47,7 +47,7 @@ type liveStreamer interface {
 	SendWait(ctx context.Context, frame any) error
 	// Holds reports whether the caller's credential holds one OAuth scope, as the socket kept
 	// that credential at the upgrade: the gate a view only a person's credential may watch uses,
-	// since gateRouteScopes gates a route and no frame carries a credential.
+	// since the caller gate (gateCallerRule) gates a route and no frame carries a credential.
 	Holds(scope string) bool
 }
 

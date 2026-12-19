@@ -39,7 +39,8 @@ import (
 // that proves no session of its own and acts for no person, such as the shared token, which names
 // that session in the body (bearerSessionActor); or the session of another project's daemon that
 // the request's broker token proves while it holds legion-status and names that project. The
-// route refuses any other actor with 403 ROLE_HOLDER_FORBIDDEN before it opens a transaction. A
+// route's caller rule, callerRoleHolderDaemon, refuses any other actor with 403
+// ROLE_HOLDER_FORBIDDEN before the handler runs (gateCallerRule, gateCallerRuleLate). A
 // credential that acts for a person, a personal token among them, is refused so whatever session
 // it names. The project's proven_sessions setting refuses the unproven actor with 403
 // ROLE_HOLDER_NOT_PROVEN.
@@ -228,7 +229,7 @@ func legionProjectOf(key string) string {
 }
 
 // legionDaemonSessionPrefix is the broker's spelling, so the session a daemon's token proves and
-// the one putIssueRoleHolders compares are one string.
+// the one isIssueDaemon compares are one string.
 const legionDaemonSessionPrefix = ciphertoken.LegionDaemonSessionPrefix
 
 // legionDaemonSessionOf is the session of the Legion daemon of the issue key's project:
@@ -272,15 +273,16 @@ func legionRoleTokenOf(key, role string) string {
 // records as itself, legion-daemon:<P>. Only a broker token proves that session, so the request's
 // broker token must prove the actor's session, name the project P and hold legion-status. A
 // credential that proves no session, such as the shared token, cannot write as another project's
-// daemon by naming its session in the body.
+// daemon by naming its session in the body. It reads the caller the route's caller gate admitted
+// (admittedCallerOf); a request that carries none writes no issue's records.
 func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
 	if actor.Kind != "session" {
 		return false
 	}
 	if actor.ID == legionDaemonSessionOf(key) {
-		caller, _, err := s.optionalActor(r)
+		caller, _, ok := admittedCallerOf(r)
 		switch {
-		case err != nil || caller.Credential.Holds(model.ScopePerson):
+		case !ok || caller.Credential.Holds(model.ScopePerson):
 			return false
 		case credentialProvesSession(caller):
 			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)
@@ -499,9 +501,10 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 
 // putIssueRoleHoldersFrom publishes the session of each role of an issue, input's whole set by
 // session (a /api/v1 or role-holder-set body maps to it with asSetInput, naming no claim). It reads
-// the request's credential as optionalActor resolved it (requestWriter), and refuses what
-// requireActor refuses. An actor that is not a daemon that writes the issue's records
-// (isIssueDaemon) is refused 403 ROLE_HOLDER_FORBIDDEN (this file's comment).
+// the writer from the caller the route's caller gate admitted (requestWriter), and refuses what
+// requireActor refuses. The route's caller rule, callerRoleHolderDaemon, has already refused 403
+// ROLE_HOLDER_FORBIDDEN an actor that is not a daemon that writes the issue's records
+// (isIssueDaemon, gateCallerRuleLate; this file's comment).
 //
 // The write reaches both tables, and does every read before its first write, so the transaction
 // takes its transaction id only at that write and holds it across no read: route_xid_window_test.go
@@ -538,18 +541,10 @@ func putIssueRoleHoldersFrom[A any](
 ) {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
-	// Whether the actor is a daemon that writes the issue's records: the issue's project's daemon,
-	// or another project's daemon whose broker token proves its session and names its project.
-	if !s.isIssueDaemon(r, writer.actor, key) {
-		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
-			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
-			key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
-		return
-	}
 	if input.Holders == nil {
 		writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 			"holders is required: the session of each role of %s, or [] when no session holds a role.", key))
@@ -785,9 +780,6 @@ func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 // getRoleHolders is the shared body of the role-holder GET handlers: it reads the stored set that
 // read answers and writes it, 404 ISSUE_NOT_FOUND for a key no issue carries.
 func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	set, found, err := read(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
