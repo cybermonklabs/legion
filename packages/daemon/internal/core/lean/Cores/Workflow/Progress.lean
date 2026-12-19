@@ -598,6 +598,70 @@ theorem isDone_carriedOf (t : Task) : isDone (carriedOf t) = isDone t := by
   · have h' : (t.state == TaskVerifying) = false := by simpa using h
     simp only [h', Bool.false_eq_true, ↓reduceIte]
 
+/-- **Each task a version writes is a task of the plan in force, or waits at no act** (`VersionRules.written`): a
+started task keeps where it stands, a task of the plan that waits at no act takes the version's steps and needs and
+waits there still, and a task the version adds waits at no act. -/
+theorem written_mem_or_unstarted {s : State} {v : VersionRules.Version} {w : Task}
+    (hw : w ∈ VersionRules.written s v) : w ∈ s.tasks ∨ Unstarted w := by
+  unfold VersionRules.written at hw
+  obtain ⟨t, ht, he⟩ := List.mem_map.mp hw
+  revert he
+  cases hf : s.tasks.find? (fun u => u.id == t.id) with
+  | some x =>
+    intro he
+    have hx := List.mem_of_find?_eq_some hf
+    by_cases hun : VersionRules.unstarted x = true
+    · right
+      simp only [hun, ↓reduceIte] at he
+      unfold VersionRules.unstarted at hun
+      simp only [Bool.and_eq_true, beq_iff_eq] at hun
+      exact ⟨by rw [← he]; exact hun.1.1, by rw [← he]; exact hun.1.2, by rw [← he]; exact hun.2⟩
+    · left
+      have hun' : VersionRules.unstarted x = false := by simpa using hun
+      simp only [hun', Bool.false_eq_true, ↓reduceIte] at he
+      exact he ▸ hx
+  | none =>
+    intro he
+    right
+    rw [← he]
+    exact ⟨rfl, rfl, rfl⟩
+
+/-- A task that waits at no act is carried waiting at no act: it does not stand verifying, so the change keeps its
+state, place and wait. -/
+theorem carriedOf_unstarted {t : Task} (h : Unstarted t) : Unstarted (carriedOf t) := by
+  have hv : (t.state == TaskVerifying) = false := by rw [h.1]; decide
+  refine ⟨?_, h.2.1, h.2.2⟩
+  show (if t.state == TaskVerifying then TaskDone else t.state) = TaskRunning
+  rw [hv]
+  exact h.1
+
+/-- A task the change carries waiting at no act waited at no act: the change writes done where a task stood
+verifying, and keeps every other state, the place and the wait. -/
+theorem unstarted_of_carriedOf {t : Task} (h : Unstarted (carriedOf t)) : Unstarted t := by
+  have hs : (if t.state == TaskVerifying then TaskDone else t.state) = TaskRunning := h.1
+  refine ⟨?_, h.2.1, h.2.2⟩
+  split at hs
+  · exact absurd hs (by decide)
+  · exact hs
+
+/-- A version writes the ids of its own tasks (`VersionRules.written`: each task it writes takes the version's id). -/
+theorem written_ids (s : State) (v : VersionRules.Version) :
+    (VersionRules.written s v).map (·.id) = v.tasks.map (·.id) := by
+  unfold VersionRules.written
+  rw [List.map_map]
+  refine List.map_congr_left fun t ht => ?_
+  show (match s.tasks.find? (fun u => u.id == t.id) with
+    | some x => if VersionRules.unstarted x then { x with line := t.line, needs := t.needs } else x
+    | none => _).id = t.id
+  cases hf : s.tasks.find? (fun u => u.id == t.id) with
+  | none => rfl
+  | some x =>
+    have hid : x.id = t.id := by simpa using List.find?_some hf
+    dsimp only
+    split
+    · exact hid
+    · exact hid
+
 /-- A task the version writes over a plan whose every task finished is a task of that plan, or one the version adds,
 waiting at no act, whose id the plan does not hold (`VersionRules.written`: a started task keeps where it stands). -/
 theorem written_mem {s : State} {v : VersionRules.Version}

@@ -2893,7 +2893,8 @@ var witnessesHeadsRoutes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Wi
 	"Workflow.Witnesses.HeadsRoutes.r4",
 	"Workflow.Witnesses.HeadsRoutes.endedRerun_route",
 	"Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route",
-	"Workflow.Witnesses.HeadsRoutes.keptRequest_stalls")
+	"Workflow.Witnesses.HeadsRoutes.keptRequest_stalls",
+	"Workflow.Witnesses.HeadsRoutes.keptChange_moves")
 
 func TestLean_Witnesses_HeadsRoutes_r1(t *testing.T) {
 	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.r1")
@@ -2921,6 +2922,10 @@ func TestLean_Witnesses_HeadsRoutes_endChangeNoMerge_route(t *testing.T) {
 
 func TestLean_Witnesses_HeadsRoutes_keptRequest_stalls(t *testing.T) {
 	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.keptRequest_stalls")
+}
+
+func TestLean_Witnesses_HeadsRoutes_keptChange_moves(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.keptChange_moves")
 }
 
 var progressHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeads",

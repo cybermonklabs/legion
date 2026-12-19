@@ -163,7 +163,7 @@ theorem r2 :
     by decide +kernel⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
-  · exact ⟨_, _, EngineWrite.readyJoin mid2 2 (by decide +kernel)⟩
+  · exact ⟨_, _, EngineWrite.readyJoin mid2 2 (by decide +kernel) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -317,22 +317,40 @@ def rankW (x : String) : Nat := if x = "t" ∨ x = "w" then 1 else 0
 /-- The version that adds `w` over `ended`, as `VersionRules` reads it (the plan in force is version 1). -/
 def v2 : VersionRules.Version := { number := 2, tasks := versionTasks }
 
-/-- **keptRequest_stalls** (the named gap of `EngineWrite.versionChange`'s docstring; LEGION 2026-12-19 09:17:15Z's rule
-pending in VersionInVerifying): where the issue does not start its change in place, the version that adds `w` over
-`ended` is written and its request kept for the judge (`VersionRules.take` answers `.kept`), nothing started. The copy
-admits no such write: `VersionAtWork` refuses a version that adds a task over an issue in verifying. Were it
-admitted, the engine's start of `w` (`readyJoin`, `startReady` reads no phase) at the ended generation would leave a
-join that never answers (`joinInputs`: `b`, done at `""`, is no carried need marked unmerged). FactNext,
-`scratch/FactNext/KeptRequest.md` on `infra-6532/progress-b`. -/
+/-- `ended` as a child of another root whose tree runs nothing: where Go keeps the version's request for the judge
+(`RequestInPlace` false, `workflow/merge_read.go:267-276`; `VersionKeptPlace`). -/
+def keptChild : State := { ended with issue := "LEG-8", treeWaits := true }
+
+/-- The state the kept request leaves: the version written, nothing started. -/
+def keptState : State := { keptChild with tasks := VersionRules.written keptChild v2 }
+
+/-- **keptRequest_stalls**: where the issue does not start its change in place (`VersionKeptPlace`: a child whose tree
+runs nothing), the version that adds `w` is written and its request kept for the judge (`VersionRules.take` answers
+`.kept`; `EngineWrite.versionKept`), nothing started. The task it adds waits at no act with every need done, so the
+engine would start it (`ReadyAt`) — and that start leaves a join that never answers (`joinInputs`: `b`, done at `""`,
+is no carried need marked unmerged, since only the change marks them). The copy refuses that start while the issue
+stands in verifying (`EngineWrite.readyJoin`'s and `engineMove`'s premise), and the judge's change starts it instead
+(`keptChange_moves`, LEGION 2026-12-19 09:17:15Z). -/
 theorem keptRequest_stalls :
-    VersionRules.take { s := ended, inForce := 1, inPlace := false } v2 = .kept afterVersion ∧
-      ¬ VersionAtWork ended versionTasks ∧ Contract afterVersion ∧ ¬ HeadsKept afterVersion ∧
-      ¬ EndedState afterVersion ∧ ReadyAt afterVersion 4 ∧ (joined.tasks.getD 4 default).wait = WaitJoin ∧
-      (joinInputs joined.tasks (joined.tasks.getD 4 default)).2 = false := by
-  refine ⟨by decide +kernel, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
-  unfold Contract
-  refine ⟨?_, ?_, ?_, ⟨rankW, ?_⟩, ?_⟩ <;> decide +kernel
+    Inv keptChild ∧ keptChild.outOfWorkflow = false ∧ keptChild.lingers = false ∧
+      VersionRules.take { s := keptChild, inForce := 1, inPlace := false } v2 = .kept keptState ∧
+      VersionKeptPlace keptChild ∧ VersionRules.verifying keptChild = true ∧ Inv keptState ∧
+      ReadyAt keptState 4 ∧ ¬ HeadsKept keptState ∧
+      (joinInputs (joinStart keptState 4).tasks ((joinStart keptState 4).tasks.getD 4 default)).2 = false := by
+  refine ⟨by heads_inv_dec rankW, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by heads_inv_dec rankW, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-- **The judge's change starts the kept request's task** (`EngineWrite.keptChange`, `startChangeIfDue`,
+`workflow/next_change.go:737-777`): it carries the plan into the next generation, marking `b` carried unmerged, so the
+added task's join reads nothing of it and answers at once, and the state keeps `HeadsKept`. -/
+theorem keptChange_moves :
+    (VersionRules.openChange keptState keptState.tasks).generation = keptChild.generation + 1 ∧
+      ((VersionRules.openChange keptState keptState.tasks).tasks.getD 2 default).endedUnmerged = true ∧
+      HeadsKept (VersionRules.openChange keptState keptState.tasks) ∧
+      ReadyAt (VersionRules.openChange keptState keptState.tasks) 4 ∧
+      joinInputs (joinStart (VersionRules.openChange keptState keptState.tasks) 4).tasks
+        ((joinStart (VersionRules.openChange keptState keptState.tasks) 4).tasks.getD 4 default) = ([], true) := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 end HeadsRoutes
 end Witnesses
@@ -358,3 +376,7 @@ info: 'Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route' depends on axioms:
 info: 'Workflow.Witnesses.HeadsRoutes.keptRequest_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.keptRequest_stalls
+/--
+info: 'Workflow.Witnesses.HeadsRoutes.keptChange_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.keptChange_moves

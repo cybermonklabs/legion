@@ -706,11 +706,12 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
   | versionChange v hli hout hver hadd hfin hkeep hnd =>
     refine frame_of_loader hC hL ?_
     intro u hu
-    rcases versionChange_task hfin hu with ⟨t, ht, rfl⟩ | ⟨t, -, rfl, -⟩
-    · have hc := hF.ind t ht
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hu
+    rcases written_mem_or_unstarted ht with hx | hs
+    · have hc := hF.ind t hx
       have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
       by_cases hv : t.state = TaskVerifying
-      · refine clause_congr (clause_endTask true hc) rfl rfl ?_ rfl (hfin t ht).2 rfl
+      · refine clause_congr (clause_endTask true hc) rfl rfl ?_ rfl (hfin t hx).2 rfl
         rw [e]
         simp [hv]
       · refine clause_congr hc rfl rfl ?_ rfl rfl rfl
@@ -718,7 +719,31 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
         have h' : (t.state == TaskVerifying) = false := by simpa using hv
         rw [h']
         rfl
-    · exact clause_unstarted (hC.1.2.2 _ hu) (addedOf_unstarted t)
+    · exact clause_unstarted (hC.1.2.2 _ hu) (carriedOf_unstarted hs)
+  | versionKept v _ _ _ hfin _ _ =>
+    refine frame_of_loader hC hL ?_
+    intro u hu
+    rcases written_mem_or_unstarted hu with hx | hs
+    · exact hF.ind u hx
+    · exact clause_unstarted (hC.1.2.2 _ hu) hs
+  | keptChange _ _ _ _ hfin =>
+    refine frame_of_loader hC hL ?_
+    intro u hu
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hu
+    rcases (hfin t ht).1 with hp | hd | hs
+    · have hc := hF.ind t ht
+      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
+      refine clause_congr hc rfl rfl ?_ rfl rfl rfl
+      rw [e, show (t.state == TaskVerifying) = false by rw [hp]; decide]
+    · have hc := hF.ind t ht
+      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
+      by_cases hv : t.state = TaskVerifying
+      · refine clause_congr (clause_endTask true hc) rfl rfl ?_ rfl (hfin t ht).2 rfl
+        rw [e]
+        simp [hv]
+      · refine clause_congr hc rfl rfl ?_ rfl rfl rfl
+        rw [e, show (t.state == TaskVerifying) = false by simpa using hv]
+    · exact clause_unstarted (hC.1.2.2 _ hu) (carriedOf_unstarted hs)
   | engineMove i t merger ra hi hfields hpass hhead hahead hrec hown _hstart _hready _hfin hcase hmerger hsnap =>
     obtain ⟨ht1, ht2, ht3⟩ := moveWrite_fields s i t merger
     refine frame_of_loader hC hL (ind_congr (ind_set hF.ind ?_) ht1 ht2 ht3)

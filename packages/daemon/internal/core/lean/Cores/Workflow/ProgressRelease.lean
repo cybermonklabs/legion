@@ -940,7 +940,7 @@ where no step attests: `readyWrite_engineMove`), running and waiting for nothing
 the fact but where its first step is a merge whose own pull request merged into another issue's branch; the start of
 its run (`EngineWrite.startRun`, `CloseAct.startRun`) gives it: the task is started, idle, its run open (M3). -/
 theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s i)
-    (hN : (s.tasks.map (·.id)).Nodup)
+    (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
@@ -970,7 +970,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
   have hg1 : s1.generation = s.generation := by rw [hs1]; exact fG
   have hW1 : EngineWrite s s1 (if ¬ (phaseAt t1 = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, 1)] else []) [] := by
-    have h := readyWrite_engineMove s i hi hu hstep1 hneeds
+    have h := readyWrite_engineMove s i hi hu hstep1 hneeds hV
     rw [← hra1] at h
     exact h
   have hlt1 : i < s1.tasks.length := by rw [hT1, List.length_set]; exact hi
@@ -997,9 +997,11 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
 ready task that joins its needs is the close's `CloseAct.readyJoin` (`EngineWrite.readyJoin`, `joinStart`): the task
 runs at its first step (place 1), waiting for its join, its handoff cleared; its case is M5 (`NextMove.join`). The
 join's answer and the start of its run (`join_run`) then give the start: the task is started, idle, its run open
-(M3). -/
+(M3). The engine starts no task while the issue stands in verifying (`hV`): there the change is over, and a task
+waiting at no act is one a kept request added, which the judge's change starts (`EngineWrite.keptChange`, LEGION
+2026-12-19 09:17:15Z). -/
 theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool)
-    (r : OpenRun) (hR : ReadyAt s i) (hN : (s.tasks.map (·.id)).Nodup)
+    (r : OpenRun) (hR : ReadyAt s i) (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
@@ -1040,7 +1042,7 @@ theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs :
       rw [hpr1, hch1]
       exact hM hph' hm)
     (by rw [hru1, hen1]; exact hE)
-  exact ⟨CloseAct.readyJoin s i hR, EngineWrite.readyJoin s i hR, hget, fun _ => NextMove.join hu.1 rfl, hW2, hW3,
+  exact ⟨CloseAct.readyJoin s i hR, EngineWrite.readyJoin s i hR hV, hget, fun _ => NextMove.join hu.1 rfl, hW2, hW3,
     hC3, hget3, hidle, fun h => by have h3 : (1 : Int64) = 0 := h.2.2; exact absurd h3 (by decide), hopen⟩
 
 /-- **M9 for the run's task with no plan** (`noPlanTask`, id `""`, the one task a new generation with no plan rows

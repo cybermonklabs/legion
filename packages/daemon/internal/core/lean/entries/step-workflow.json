@@ -6671,6 +6671,11 @@
       "test": "TestLean_Witnesses_HeadsRoutes_keptRequest_stalls"
     },
     {
+      "name": "Workflow.Witnesses.HeadsRoutes.keptChange_moves",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_keptChange_moves"
+    },
+    {
       "name": "Workflow.Progress.Heads.factOf_headsKept",
       "module": "Cores.Workflow.ProgressHeads",
       "test": "TestLean_Progress_Heads_factOf_headsKept"

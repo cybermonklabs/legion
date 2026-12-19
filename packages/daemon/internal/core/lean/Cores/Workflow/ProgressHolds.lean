@@ -465,13 +465,28 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     exact he
   | versionChange v _ _ _ _ hfin _ _ =>
     intro t ht
-    rcases versionChange_task hfin ht with ⟨u, hu, rfl⟩ | ⟨u, -, rfl, -⟩
-    · rcases (hfin u hu).1 with hp | hd
+    obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ht
+    rcases written_mem_or_unstarted hu with hx | hs
+    · rcases (hfin u hx).1 with hp | hd
       · refine passed_unheld ?_
         show (if u.state == TaskVerifying then TaskDone else u.state) = TaskPassed
         rw [hp]; decide
       · exact isDone_unheld (by rw [isDone_carriedOf]; exact hd)
-    · exact running_unheld rfl
+    · exact running_unheld (carriedOf_unstarted hs).1
+  | versionKept v _ _ _ hfin _ _ =>
+    intro t ht
+    rcases written_mem_or_unstarted ht with hx | hs
+    · exact h t hx
+    · exact running_unheld hs.1
+  | keptChange _ _ _ _ hfin =>
+    intro t ht
+    obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ht
+    rcases (hfin u hu).1 with hp | hd | hs
+    · refine passed_unheld ?_
+      show (if u.state == TaskVerifying then TaskDone else u.state) = TaskPassed
+      rw [hp]; decide
+    · exact isDone_unheld (by rw [isDone_carriedOf]; exact hd)
+    · exact running_unheld (carriedOf_unstarted hs).1
   | replan tasks rows planRoles _ _ hstart hnew hnd =>
     intro t' ht'
     by_cases hex : ∃ t ∈ s.tasks, t.id = t'.id ∧ ¬ Unstarted t

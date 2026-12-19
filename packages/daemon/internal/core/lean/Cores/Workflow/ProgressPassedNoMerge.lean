@@ -1728,6 +1728,22 @@ theorem write_passedNoMerge {s s' : State} {Q R : List (String × Int64)} (hw : 
   | reviewHandler «at» v => exact (pnOut_reviewHandler s «at» v hN).passedNoMerge h
   | roundSettle «at» task before said answered =>
     exact (pnOut_roundSettle s «at» task before said answered hN).passedNoMerge h
+  | versionKept v _ _ _ _ _ _ =>
+    intro T hT hp
+    rcases written_mem_or_unstarted hT with hx | hu
+    · exact h T hx hp
+    · rw [hu.1] at hp
+      exact absurd hp (by decide)
+  | keptChange _ _ _ _ _ =>
+    intro T hT hp
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hT
+    have hp' : t.state = TaskPassed := by
+      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
+      rw [show (carriedOf t).state = _ from e] at hp
+      split at hp
+      · exact absurd hp (by decide)
+      · exact hp
+    exact h t ht hp'
   | _ => exact h
 
 /-- Every act list the contract on acts admits, from a state whose task ids are distinct, keeps `PassedNoMerge`, keeps
