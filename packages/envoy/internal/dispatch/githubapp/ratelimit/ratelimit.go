@@ -15,13 +15,14 @@
 // resource and reset (githubapp.WindowScope, installation:<id>/<resource>/<reset epoch>): GitHub
 // keeps several windows of one installation's counter at once, so such a refusal holds only the
 // calls whose route last answered on that window. Held reads a scope's row and its windows' rows
-// together; Record deletes the window rows that ended a day ago.
+// together; Record then deletes the window rows that ended a day ago.
 package ratelimit
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -138,12 +139,14 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 // at the later of now() plus wait and a limit already recorded: two processes meeting one limit
 // moments apart never shorten it. It writes in a transaction of its own, as every write a keyed
 // request makes is: a request whose GitHub call meets a limit is one, and the transaction's
-// commit step marks that request's Idempotency-Key committed with the write. In the same
-// transaction it deletes every window row (a scope holding "/", githubapp.WindowScope) that ended
-// a day ago: each refused window of each installation makes a row of its own, a few a day, which
-// no later refusal writes again once its window has reset, and a day keeps each one readable for
-// the day it was met. No other row is deleted: an App's or an installation's row is written again
-// by its next limit, and the redelivery sweep reads its strikes back.
+// commit step marks that request's Idempotency-Key committed with the write. Once that commits it
+// deletes every window row (a scope holding "/", githubapp.WindowScope) that ended a day ago: each
+// refused window of each installation makes a row of its own, a few a day, which no later refusal
+// writes again once its window has reset, and a day keeps each one readable for the day it was
+// met. No other row is deleted: an App's or an installation's row is written again by its next
+// limit, and the redelivery sweep reads its strikes back. The deletion is no part of the record: a
+// deletion that fails, as one waiting behind another process's identical deletion past its
+// caller's bound does, is logged, and the next Record deletes those rows.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -157,11 +160,12 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) er
 	`, scope, wait.Seconds()); err != nil {
 		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from github_rate_limits where position('/' in scope) > 0 and until < now() - interval '1 day'`); err != nil {
-		return fmt.Errorf("record the GitHub rate limit of %s: delete the window rows that ended a day ago: %w", scope, err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+	}
+	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where position('/' in scope) > 0 and until < now() - interval '1 day'`); err != nil {
+		slog.Warn("dispatch ratelimit: the GitHub rate limit was recorded, and the window rows that ended a day ago were not deleted; the next record deletes them",
+			"scope", scope, "error", err)
 	}
 	return nil
 }

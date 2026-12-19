@@ -257,3 +257,39 @@ func TestAWindowHoldEndsAtItsResetAndIsPrunedADayLater(t *testing.T) {
 		t.Fatalf("a window row still in force was deleted: found=%v err=%v", found, err)
 	}
 }
+
+// The deletion of window rows that ended a day ago is no part of recording a limit: a deletion
+// that fails, as one waiting behind another process's identical deletion past its bound does,
+// leaves the limit recorded and is only logged. A trigger refuses every deletion from the table,
+// and one window row ended two days ago, so the cleanup has a row to delete and fails.
+func TestAFailedCleanupOfEndedWindowRowsStillRecordsTheLimit(t *testing.T) {
+	database := storetest.Open(t)
+	store := New(database.Pool)
+	ctx := t.Context()
+	ended := windowScope(9, time.Now().Add(-48*time.Hour))
+	if err := store.Record(ctx, ended, time.Minute); err != nil {
+		t.Fatalf("record %s: %v", ended, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update github_rate_limits set until = now() - interval '2 days' where scope = $1`, ended); err != nil {
+		t.Fatalf("end %s two days ago: %v", ended, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		create function refuse_rate_limit_delete() returns trigger language plpgsql as $$
+		begin raise exception 'this test refuses every deletion of a GitHub rate limit'; end $$;
+		create trigger refuse_rate_limit_delete before delete on github_rate_limits
+		for each row execute function refuse_rate_limit_delete();
+	`); err != nil {
+		t.Fatalf("make deletions from github_rate_limits fail: %v", err)
+	}
+
+	if err := store.Record(ctx, "installation:9", time.Minute); err != nil {
+		t.Fatalf("Record failed with its cleanup: %v; want the limit recorded and the cleanup's failure logged", err)
+	}
+
+	if limit, found, err := store.Get(ctx, "installation:9"); err != nil || !found || limit.Wait <= 0 {
+		t.Fatalf("the limit whose cleanup failed reads as %+v, found=%v, err=%v; want it recorded and in force", limit, found, err)
+	}
+	if _, found, err := store.Get(ctx, ended); err != nil || !found {
+		t.Fatalf("the ended window row reads found=%v, err=%v; want it kept, its deletion refused", found, err)
+	}
+}
