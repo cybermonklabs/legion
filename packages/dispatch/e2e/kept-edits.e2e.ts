@@ -821,9 +821,9 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
  *  document's lock. */
 const STORE_GATE_WAIT_MS = 30_000;
 
-/** How long the failed-store row holds the room's own append of Y's edit (`holdPersistence`):
- *  longer than two tabs take to open and type under load, so the append asks whether to fail
- *  only after tab X has resent Y's rows and the row has armed the failure. */
+/** How long the failed-store row holds the room's own appends (`holdPersistence`), from before
+ *  tab Y opens: longer than two tabs take to open and type under load, so the room's first append
+ *  asks whether to fail only after tab X has resent Y's rows and the row has armed the failure. */
 const FAILED_STORE_HOLD_MS = 20_000;
 
 /** Of `rows`, the ones whose bytes tab X's first document socket has not sent. */
@@ -843,8 +843,11 @@ async function unsentRows(
  * (`holdDocumentLock`). `hold-persistence` alone cannot hold the store here: it holds only the
  * room's own append (`StoreUpdateStored`), and a settlement, 250 ms after the edit in this harness
  * (`run-server.sh`'s settle delay), flushes the room's queue to `doc_updates` past it.
- * `appendHoldMs`, where given, also holds the room's own append that long
- * (`holdPersistence`), before it asks whether to fail. Tab Y types `text` online, tab X opens and
+ * `appendHoldMs`, where given, also holds the room's own appends that long (`holdPersistence`),
+ * armed before tab Y opens: a page's admission can send an update of its own, and the room's
+ * appends run one at a time, so an append that asked before the failure was armed and then waited
+ * for the lock the gate holds would keep every later append of the room, the held one included,
+ * from asking until the gate goes. Tab Y types `text` online, tab X opens and
  * receives Y's edit from the room before Postgres holds it, and Y's socket is cut so that no
  * receipt reaches Y. X's admission then replays Y's rows, which add nothing to X's copy, and
  * resends their bytes. Answers the gate, which the caller commits or closes, X, a hold of X's
@@ -863,12 +866,12 @@ async function addsNothing(
   x: Page;
 }> {
   await setSafeDeleteSwitches(stack.process, { hold_off_artifact: document.id });
+  if (appendHoldMs !== undefined) await holdPersistence(document.id, appendHoldMs);
   const y = await alice.newPage();
   const yTransport = await documentTransport(y);
   await openWritable(y, document);
   const gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
   try {
-    if (appendHoldMs !== undefined) await holdPersistence(document.id, appendHoldMs);
     const rows = await typeRows(y, document.id, text);
     const x = await alice.newPage();
     const xTransport = await documentTransport(x);
