@@ -1,4 +1,4 @@
--- 20261214120300_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
+-- 20261218150000_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
 --
 -- The daemon no longer releases an issue pod that a claim holds for idle time, arms no backstop,
 -- pairs no wake with a release, and holds no pod for a project pause. This drops the tables only
@@ -22,7 +22,8 @@
 -- kinds), so a rollback past this migration runs its way back first, the last paragraph of this
 -- header (migrations.WayBack), with every daemon of the database stopped. It restores the
 -- constraint that admits the source `released`, makes each dropped table again, empty and in the
--- shape the release before reads (pod_resumes with its clock trigger, its indexes and its pause
+-- shape the release before reads (pod_resumes with its clock trigger, its indexes, main's
+-- pod_resumes_woken_claim among them (20261215160039_pod_resumes_woken_claim), and its pause
 -- key; pod_wake_backstops; pod_release_give_ups; project_pause_pod_holds; listener_reports), adds
 -- the dropped columns back with their defaults, and deletes this migration's version row, so a roll
 -- forward runs this file again. pod_wake_marks stays gone: 20261105183200 dropped it, and nothing
@@ -60,6 +61,7 @@
 -- create index if not exists pod_resumes_pause on pod_resumes (pause_id) where pause_id is not null;
 -- create index if not exists pause_resumes_issue on pod_resumes (project, issue) where pause_id is not null;
 -- create index if not exists pause_resumes_late on pod_resumes (project, clock_at) where pause_id is not null;
+-- create index if not exists pod_resumes_woken_claim on pod_resumes (project, issue, claim) where closed_at is null;
 -- create or replace function pod_resumes_clock_from_at() returns trigger language plpgsql as $$
 -- begin
 --   if new.clock_at is null then
@@ -101,7 +103,7 @@
 -- create unique index if not exists project_pause_pod_holds_one_open on project_pause_pod_holds (project, issue) where ended_at is null;
 -- create index if not exists pause_holds_pause_issue on project_pause_pod_holds (pause_id, issue);
 -- create index if not exists pause_holds_recent_end on project_pause_pod_holds (project, ended_at) where ended_at is not null;
--- delete from schema_version where version = 20261214120300;
+-- delete from schema_version where version = 20261218150000;
 -- commit;
 update claims set suspended_by = 'daemon' where suspended_by = 'released';
 alter table claims drop constraint if exists claims_suspended_by_check;

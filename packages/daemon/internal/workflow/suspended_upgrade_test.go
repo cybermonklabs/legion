@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimSuspensionRemovedMigration20261215 is 20261215171155_claim_suspension_removed, the
-// migration that releases every suspended claim.
-const claimSuspensionRemovedMigration20261215 = 20261215171155
+// claimSuspensionRemovedUpgrade is 20261218151500_claim_suspension_removed, the migration that
+// releases every suspended claim.
+const claimSuspensionRemovedUpgrade = 20261218151500
 
 // This release has no suspension, so the upgrade releases every claim a v28 database holds
 // suspended, whatever recorded it: the operator, the controller, the idle release, the daemon, a
@@ -60,7 +60,7 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 			}
 			// v28's schema of claims: the way back of the migration under test puts the state
 			// and the two columns back, and v28's check admits all six sources.
-			wayBack, err := migrations.WayBack(claimSuspensionRemovedMigration20261215)
+			wayBack, err := migrations.WayBack(claimSuspensionRemovedUpgrade)
 			if err != nil {
 				t.Fatalf("read the way back: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 			}
 			seedGivenEntry(t, pool, token, seededEntry-1)
 
-			upgrade(t, pool, claimSuspensionRemovedMigration20261215)
+			upgrade(t, pool, claimSuspensionRemovedUpgrade)
 
 			var state, session string
 			var processGone bool

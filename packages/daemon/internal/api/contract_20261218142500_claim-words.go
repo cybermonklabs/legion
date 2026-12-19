@@ -1,6 +1,6 @@
 package api
 
-// 20261216212342 claim-words: a claim's state is one of the words of a session's start and run
+// 20261218142500 claim-words: a claim's state is one of the words of a session's start and run
 // (amendment v10 R42: a session is starting, running or failed to start;
 // dispatch://SAMI-1/comment/35c0397e-d495-4e7f-83ee-99070beafe51), so no claim is `retired` or
 // `launch_uncertain` any more. What each former producer does now:
@@ -19,7 +19,7 @@ package api
 // record, and the agent actions'), nor `retired` as a stranded claim's. Each stays a recorded
 // value of its field, because a value, once a contract admits it, stays admitted, so every reader,
 // this release's and an older one, still parses it and reads this daemon's answers as before.
-const claimWordsContract = 20261216212342
+const claimWordsContract = 20261218142500
 
 func init() {
 	registerEntry(contractEntry{id: claimWordsContract, slug: "claim-words"})

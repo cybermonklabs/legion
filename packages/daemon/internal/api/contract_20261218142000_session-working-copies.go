@@ -1,6 +1,6 @@
 package api
 
-// 20261215233108 session-working-copies: each agent session works in a working copy of its own. The
+// 20261218142000 session-working-copies: each agent session works in a working copy of its own. The
 // daemon tells every issue role LEGION_AGENT, the name its claim token ends in, and opens every
 // phase task with `legion working-copy --branch <branch>`, the issue's own branch included, which
 // makes that session's copy, `<key>[.<part>].agent.<agent>` beside the issue's workspace; every
@@ -9,7 +9,7 @@ package api
 // tells no role its agent: a start of a phase task waits for the pod's update round
 // (sandbox.Contracts.BelowWorkingCopy).
 // The task-dirs fixture names its agent. No route, key or table row moves.
-const sessionWorkingCopiesContract = 20261215233108
+const sessionWorkingCopiesContract = 20261218142000
 
 // DaemonAPISessionWorkingCopies is the number this build gives the session-working-copies entry:
 // the first contract whose issue pods tell each role its agent session and whose `legion` makes

@@ -1,6 +1,6 @@
 package api
 
-// 20261215125644 claim-registration-view: every claim view of `GET /legion/v1/state` and of `GET
+// 20261218141000 claim-registration-view: every claim view of `GET /legion/v1/state` and of `GET
 // /legion/v1/issues/{key}/record` (`api.ClaimView`) whose claim's process a machine watches for
 // registration gains three keys: `registrationDeadline`, when the daemon retires and relaunches
 // that process if its agent has not registered and said it is ready by then; `launchFailures`, how
@@ -29,7 +29,7 @@ package api
 // names the release's newest entry): a session whose plugin speaks a contract below it is
 // relaunched onto the current plugin rather than served. No release carries a plugin at any entry
 // of this release below it.
-const claimRegistrationViewContract = 20261215125644
+const claimRegistrationViewContract = 20261218141000
 
 func init() {
 	registerEntry(contractEntry{

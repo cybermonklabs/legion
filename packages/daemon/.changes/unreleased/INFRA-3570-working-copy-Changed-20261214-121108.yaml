@@ -13,7 +13,7 @@ body: |-
   gives each pushed commit the author of the role its `Legion-Role` trailer names. The daemon's log
   lines of the adoption go.
 
-  The worker image must carry a `legion` of daemon API contract entry `20261214113738`
+  The worker image must carry a `legion` of daemon API contract entry `20261218140500`
   (working-copy-command) or above. A start whose task names a task's own branch, or a next
   change's start at the issue's branch, waits, with its start row's last error beginning
   `the start waits for its issue's pod: `, while the issue's live pod was made by a daemon below
