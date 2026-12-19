@@ -33,8 +33,10 @@
 --   gains a project_key), so the session-key lock always comes before any lock on the file, the
 --   order a placement takes them in (its exclusive lock, then its re-key's update of the file):
 --   taken the other way, a placement that took the exclusive lock between the two would wait on
---   the row while the writer waited on the lock. store.lockOwnerRows and events.lockEventOwner,
---   which take a document's row as its owner, call it before that row too.
+--   the row while the writer waited on the lock. store.lockOwnerRows, which takes a document's row
+--   as its owner, calls it before that row too. An event's append (events.lockEventOwner) takes no
+--   session key: a conversation file owns no events (api's artifactTarget.ownsEvents), and an
+--   append to one fails before any lock, where that function scans the file's null project_key.
 -- - dispatch_try_share_session_key(project_key, session_id) tries the same lock without waiting
 --   and answers whether the transaction holds it, true for a document that is no conversation
 --   file: the owner lock's level that skips (store.ownerRowsArtifactsTry) leaves out a file whose
