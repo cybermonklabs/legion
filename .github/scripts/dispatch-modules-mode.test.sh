@@ -4,10 +4,11 @@
 # event and each kind of change.
 #
 # The fixture origin's main: a root that holds the lint file (packages/envoy/.golangci-boundaries.yml,
-# a rule written by hand and nothing between its markers, as it is committed), the outputs (two
-# lint package markers in packages/envoy/internal/dispatch/tables/lint-packages) and a Go package;
-# a commit that adds a marker, as main moves on under an open pull request; one that adds
-# tools/moves/registry/registry_test.go; and a pushed commit that adds another marker.
+# a rule written by hand and nothing between its markers, as it is committed), write's outputs (two
+# lint package markers in packages/envoy/internal/dispatch/tables/lint-packages, and the baseline),
+# a module note that claims one of the two Go packages; a commit that adds a marker, as main moves
+# on under an open pull request; one that adds tools/moves/registry/registry_test.go; and a pushed
+# commit that adds another marker.
 # Each pull request's branch forks at the root, and the commit a run checks out for it is a merge
 # commit onto main, its first parent main and its second the branch, as GitHub makes
 # refs/pull/<n>/merge: so the diff from the second parent, or from the merge base, holds main's own
@@ -113,10 +114,25 @@ swap_markers() {
   put "$markers/internal--dispatch--issues" ./internal/dispatch/asks/...
 }
 edit_lint_file() { lint_file '            - "**/cmd/dispatch/**"'; }
+note=.dispatch/architecture/dispatch-asks.md
+baseline=packages/envoy/cmd/dispatch-modules/baseline.txt
+# asks_note <depends_on> <claim>...: the module note of asks.
+asks_note() {
+  local depends=$1
+  shift
+  put "$note" '---' 'parent: dispatch-server' "depends_on: [$depends]" 'paths:' "${@/#/  - }" '---'
+}
+add_claim() { asks_note dispatch-lib packages/envoy/internal/dispatch/asks packages/envoy/internal/dispatch/feed; }
+edit_depends() { asks_note 'dispatch-lib, dispatch-graph' packages/envoy/internal/dispatch/asks; }
+add_baseline_line() { printf '%s\n' 'internal/dispatch/issues internal/dispatch/model dispatch-module-order-issues INFRA-2' >> "$seed/$baseline"; }
+add_package() { put packages/envoy/internal/dispatch/feed/feed.go 'package feed'; }
+add_test_package() { put packages/envoy/internal/dispatch/feedtest/feed_test.go 'package feedtest'; }
 
 lint_file
 put "$markers/internal--dispatch--asks" ./internal/dispatch/asks/...
 put "$markers/internal--dispatch--issues" ./internal/dispatch/issues/...
+asks_note dispatch-lib packages/envoy/internal/dispatch/asks
+put "$baseline" 'internal/dispatch/asks internal/dispatch/model dispatch-module-order-asks INFRA-1'
 put "$asks" 'package asks'
 put packages/envoy/internal/dispatch/issues/issues.go 'package issues'
 root=$(commit 'the root: the outputs and two packages')
@@ -157,6 +173,16 @@ pull_request pr-neither "$registry" edit_go
 neither_merge=$merge
 pull_request pr-lint "$registry" edit_lint_file
 lint_merge=$merge
+pull_request pr-claim "$registry" add_claim
+claim_merge=$merge
+pull_request pr-depends "$registry" edit_depends
+depends_merge=$merge
+pull_request pr-baseline "$registry" add_baseline_line
+baseline_merge=$merge
+pull_request pr-package "$registry" add_package
+package_merge=$merge
+pull_request pr-test-package "$registry" add_test_package
+test_package_merge=$merge
 
 # The commit the queue builds for a group's one entry: pr-list's change on main.
 git_fixture -C "$seed" checkout -q --detach "$registry"
@@ -274,13 +300,13 @@ check "it prints check --exact: a manifest's name alone is no move" "$(is "$out"
 check "it names the change and why" \
   "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $listed, the first parent of $swap_merge, changes $markers/internal--dispatch--asks and $markers/internal--dispatch--issues, and it adds tools/moves/registry/swapped/manifest.json but the head holds no $registry_test, so it is no move\$")"
 
-echo "case: a pull_request that edits no marker runs check"
+echo "case: a pull_request that changes no input of write's outputs runs check"
 dir=$(checkout pr-neither)
 choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes no marker of $markers\$")"
+  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes no input of write's outputs: no marker of $markers, not $baseline, no claim of a note under .dispatch/architecture, and no package that it adds or empties\$")"
 
 echo "case: a pull_request that changes only $config runs check: the lint file is no output of write"
 dir=$(checkout pr-lint)
@@ -289,7 +315,38 @@ choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $lint_merge, changes no marker of $markers\$")"
+  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $lint_merge, changes no input of write's outputs: ")"
+
+# exact_case <branch> <what it does> <merge> <named>: a pull request whose change is an input of
+# write's outputs runs check --exact and names that input.
+exact_case() {
+  local branch=$1 does=$2 merge=$3 named=$4
+  echo "case: $branch, which $does, runs check --exact"
+  dir=$(checkout "$branch")
+  choose "$dir" pull_request
+  check "it answers" "$(is "$status" 0)"
+  check "it prints check --exact" "$(is "$out" 'check --exact')"
+  check "it names the change and why" \
+    "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $merge, changes $named, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
+}
+exact_case pr-claim 'adds a claim to a module note' "$claim_merge" "$note (a claim)"
+exact_case pr-baseline 'adds a line to the baseline' "$baseline_merge" "$baseline"
+exact_case pr-package 'adds a package' "$package_merge" "packages/envoy/internal/dispatch/feed (a package it adds)"
+
+# check_case <branch> <what it does> <merge>: a pull request whose change is no input of write's
+# outputs runs check.
+check_case() {
+  local branch=$1 does=$2 merge=$3
+  echo "case: $branch, which $does, runs check"
+  dir=$(checkout "$branch")
+  choose "$dir" pull_request
+  check "it answers" "$(is "$status" 0)"
+  check "it prints check" "$(is "$out" check)"
+  check "it names why" \
+    "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $merge, changes no input of write's outputs: ")"
+}
+check_case pr-depends "changes a module note's depends_on and no claim" "$depends_merge"
+check_case pr-test-package 'adds a directory of test files alone' "$test_package_merge"
 
 echo "case: a workflow_dispatch and a schedule run check, in a checkout one commit deep: no event but a pull request reads history"
 dir=$(shallow_checkout main)
@@ -308,7 +365,7 @@ choose "$dir" pull_request
 check "it exits 2" "$(is "$status" 2)"
 check "it prints no check" "$(is "$out" "")"
 check "it names the commit whose first parent it cannot read, what is unknown, and the step that fetches the history" \
-  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$list_merge, the commit this pull_request run checked out, has no first parent this checkout can read, so whether the change is a move, or changes a marker of $markers, is unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history\$")"
+  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$list_merge, the commit this pull_request run checked out, has no first parent this checkout can read, so whether the change is a move, or changes an input of write's outputs, is unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history\$")"
 check "it fetches nothing to settle it: the first parent is still not in the checkout" \
   "$(is "$(holds "$dir" "$registry")" false)"
 check "and leaves the checkout one commit deep" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"

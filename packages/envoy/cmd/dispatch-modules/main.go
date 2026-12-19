@@ -6,6 +6,7 @@
 //	go run ./cmd/dispatch-modules check [--exact]
 //	go run ./cmd/dispatch-modules patterns
 //	go run ./cmd/dispatch-modules prove [--golangci-lint <path> | --rows]
+//	go run ./cmd/dispatch-modules build-golangci-lint <path>
 //
 // write writes a marker for each lint pattern in internal/dispatch/tables/lint-packages, which
 // holds the pattern, and removes each other file there; and rewrites
@@ -18,19 +19,20 @@
 // notes and the source tree make, and an exclusion for each line of the baseline, printed between
 // its marker comments, and every other byte as committed, and runs golangci-lint run -c <that
 // file> from packages/envoy over the patterns that patterns prints. It takes golangci-lint from
-// --golangci-lint, else builds the pinned release from tools/pinned/golangci-lint, and refuses one
-// whose release is not the pinned one, as prove does. It refuses what write refuses, fails where
-// check fails or golangci-lint reports a finding or fails, and writes nothing in the checkout. The
-// committed file holds nothing between its markers.
+// --golangci-lint, else builds the pinned release as build-golangci-lint does, and refuses one
+// whose release is not the pinned one, as prove does. It lints nothing where the notes have an
+// order problem or the fill fails, fails where check fails or golangci-lint reports a finding or
+// fails, and writes nothing in the checkout. The committed file holds nothing between its markers.
 //
 // check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
 // on a Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module holds; where
 // the committed markers' patterns and write's cover different packages that the lint must load;
-// where a section of the committed .golangci-boundaries.yml holds a line, or lint's fill of it
-// would fail; and on a refused import that no line of the baseline holds. It prints a warning,
-// which leaves its status as it is, for what a move leaves and the next write drops. check --exact
-// also fails where a byte of a marker or of the sorted baseline differs from write's, and on a
-// marker that write does not write.
+// where internal/dispatch/tables/lint-packages.txt, which the markers replace, is there; where a
+// section of the committed .golangci-boundaries.yml holds a line, or lint's fill of it would fail;
+// and on a refused import that no line of the baseline holds. It prints a warning, which leaves its
+// status as it is, for what a move leaves and the next write drops. check --exact also fails where
+// a byte of a marker or of the sorted baseline differs from write's, and on a marker that write does
+// not write.
 //
 // patterns prints each pattern of the committed markers that covers a package that go's ...
 // wildcard loads, sorted: the lint's input.
@@ -45,6 +47,10 @@
 // refuses one whose release is not GolangciVersion of tools/quality/internal/tools/golangci.go,
 // whether that executable is the stock build or a custom build of that release. prove --rows
 // prints the rows and runs neither go list nor golangci-lint. prove writes nothing in the checkout.
+//
+// build-golangci-lint builds golangci-lint from tools/pinned/golangci-lint at the path it names,
+// outside the repository's Go workspace, and refuses one whose release is not GolangciVersion:
+// the build that //.github/scripts:dispatch_boundary passes to lint and prove.
 package main
 
 import (
@@ -74,15 +80,18 @@ commands:
   prove           plant the proof's rows in two scratch trees, check that each loads, run golangci-lint's
                   depguard over them and hold its report to each row's expected refusals; --golangci-lint
                   <path> names the executable (else golangci-lint on PATH), and --rows only prints the rows
+  build-golangci-lint <path>
+                  build the pinned golangci-lint at path
 `
 
 // commands are the subcommands, each run with the working directory and its own arguments.
 var commands = map[string]func(dir string, args []string, stdout io.Writer) error{
-	"write":    runWrite,
-	"lint":     runLint,
-	"check":    runCheck,
-	"patterns": runPatterns,
-	"prove":    runProve,
+	"write":               runWrite,
+	"lint":                runLint,
+	"check":               runCheck,
+	"patterns":            runPatterns,
+	"prove":               runProve,
+	"build-golangci-lint": runBuildGolangci,
 }
 
 // errUsage is a command line that names no command or a wrong one.

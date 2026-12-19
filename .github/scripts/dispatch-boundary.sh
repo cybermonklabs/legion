@@ -14,34 +14,25 @@
 # whose committed form holds nothing between the markers of its module rules and its baseline
 # exclusions, and runs golangci-lint with it. dispatch-modules also proves each rule's refusals
 # with the same golangci-lint (`prove`). The script records each command's status and fails at its
-# end when any failed; the version read, the build and the mode script fail it at once.
+# end when any failed; the build and the mode script fail it at once.
 #
 # The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
 # the first parent of the commit the run checked out from the checkout, which the leg's step
 # "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
-# golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint,
-# whose go.mod and go.sum hold its version and its modules; the check refuses that module where
-# its release is not GolangciVersion.
+# `dispatch-modules build-golangci-lint` builds golangci-lint into this run's own scratch
+# directory from tools/pinned/golangci-lint, whose go.mod and go.sum hold its version and its
+# modules, and refuses a release that is not GolangciVersion: the same build that a local `lint`
+# makes.
 #
 # Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/../../packages/envoy"
 
-version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
-[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this check reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
 quality_cache=$(mktemp -d)
 trap 'rm -rf "$quality_cache"' EXIT
-golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
-pinned_module=../../tools/pinned/golangci-lint
-go_version=$(cd "$golangci_staging" && GOWORK=off GOFLAGS='' go env GOVERSION) || true
-[ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
-pinned=$(GOWORK=off GOFLAGS='' go -C "$pinned_module" list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) || true
-[ "$pinned" = "$version" ] || { echo "::error file=tools/pinned/golangci-lint/go.mod::this module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together"; exit 1; }
-golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
-GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci_staging/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
-mv "$golangci_staging" "$golangci_dir"
-golangci="$golangci_dir/golangci-lint"
+golangci="$quality_cache/golangci-lint"
+go run ./cmd/dispatch-modules build-golangci-lint "$golangci"
 mode=$(../../.github/scripts/dispatch-modules-mode.sh)
 case $mode in
   'check --exact') exact=--exact ;;

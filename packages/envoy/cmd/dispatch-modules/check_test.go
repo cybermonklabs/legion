@@ -262,7 +262,9 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			after: func(t *testing.T, root string) {
 				editList(t, root, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
 			},
-			want: []string{tables.EnvoyTree + "/internal/cistore: the second list covers it and the first does not"}},
+			want: []string{tables.EnvoyTree + "/internal/cistore: the second list covers it and the first does not", "\nthe remedy: " + remedy}},
+		{name: "the list that the markers replace, kept", after: put(map[string]string{tables.EnvoyTree + "/" + oldListFile: "./internal/dispatch/...\n"}),
+			want: []string{oldListFile + ": no program reads it, since each pattern is a marker of " + lintPackagesDir}},
 		{name: "a file that no module holds", after: put(map[string]string{dispatchDir + "/zzorphan/orphan.go": "package zzorphan\n"}),
 			want: []string{dispatchDir + "/zzorphan/orphan.go: no module holds the file"}},
 		{name: "a non-test file whose name starts with _", after: put(map[string]string{dispatchDir + "/asks/_part.go": "package asks\n"}),

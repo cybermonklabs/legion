@@ -179,31 +179,43 @@ func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 		}
 	})
 
-	for _, tc := range []struct {
+	type refusal struct {
 		name    string
 		version string
 		// after changes the fixture after write ran.
 		after func(t *testing.T, root string)
 		want  []string
-	}{
+	}
+	refusals := []refusal{
 		{name: "another release of golangci-lint", version: "2.14.0", want: []string{"is the release 2.14.0", "pins v2.15.0"}},
-		{name: "a lint file without a marker", version: "2.15.0", after: func(t *testing.T, root string) {
-			editText(t, root, fixtureLint, func(text string) string { return strings.Replace(text, rulesSection.begin+"\n", "", 1) })
-		}, want: []string{lintFile, rulesSection.begin, "absent"}},
 		{name: "notes with an order problem", version: "2.15.0", after: func(t *testing.T, root string) {
 			modules := checkModules()
 			modules["asks"].deps = append(modules["asks"].deps, "dispatch-posts")
 			putFiles(t, root, moduleNotes(modules))
-		}, want: []string{"the module notes break the module order", "dispatch-asks -> dispatch-posts -> dispatch-asks"}},
+		}, want: []string{"the depends_on edges of the module notes make a cycle: dispatch-asks -> dispatch-posts -> dispatch-asks", "golangci-lint did not run"}},
 		{name: "a rule written by hand with the name of a rule that lint fills in", version: "2.15.0", after: func(t *testing.T, root string) {
 			editText(t, root, fixtureLint, func(text string) string {
 				return strings.Replace(text, "        hand-written-before:\n", "        "+orderPrefix+"lib:\n", 1)
 			})
-		}, want: []string{lintFile + " does not read as YAML once written", orderPrefix + "lib"}},
+		}, want: []string{lintFile + " does not read as YAML once written", orderPrefix + "lib", "golangci-lint did not run"}},
 		{name: "markers that load no package", version: "2.15.0", after: func(t *testing.T, root string) {
 			editList(t, root, func(string) string { return "./internal/dispatch/zzgone/...\n" })
 		}, want: []string{"hold no pattern that covers a package, so the lint would load nothing"}},
-	} {
+	}
+	for _, marker := range []string{rulesSection.begin, rulesSection.end, exclusionsSection.begin, exclusionsSection.end} {
+		refusals = append(refusals, refusal{name: "a lint file without " + marker, version: "2.15.0", after: func(t *testing.T, root string) {
+			editText(t, root, fixtureLint, func(text string) string {
+				var kept []string
+				for line := range strings.Lines(text) {
+					if strings.TrimSpace(line) != marker {
+						kept = append(kept, line)
+					}
+				}
+				return strings.Join(kept, "")
+			})
+		}, want: []string{lintFile, marker, "absent", "golangci-lint did not run"}})
+	}
+	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := lintRepo(t)

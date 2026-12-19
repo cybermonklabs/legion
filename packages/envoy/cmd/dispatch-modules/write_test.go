@@ -513,25 +513,36 @@ func TestTheFillKeepsEveryLineOutsideItsMarkers(t *testing.T) {
 			}
 		})
 	}
+}
 
-	for _, marker := range []string{rulesSection.begin, rulesSection.end, exclusionsSection.begin, exclusionsSection.end} {
-		t.Run("without "+marker, func(t *testing.T) {
+func TestListProblemsNameEachRuleThatDepguardMisreads(t *testing.T) {
+	t.Parallel()
+	under := func(name, list string) string {
+		return "the rule " + name + ": the entry example.com/b/c$ of its " + list + " list sorts under its prefix entry example.com/b/, so depguard stops testing the prefix for each import that sorts after the entry"
+	}
+	for _, tc := range []struct {
+		name string
+		r    rule
+		want []string
+	}{
+		{"a rule with a positive files entry and exact and prefix entries apart", rule{Name: "apart", Files: []string{"**/a/*.go", "!$test"},
+			Deny: []string{"example.com/a$", "example.com/b/"}, Allow: []string{"example.com/c$"}}, nil},
+		{"a rule whose files are ! entries alone", rule{Name: "negative", Files: []string{"!$test", "!**/a/*.go"}},
+			[]string{"the rule negative has no positive files entry, and depguard matches such a rule to every file"}},
+		{"an exact deny entry under a prefix entry of its list", rule{Name: "deny", Files: []string{"**/a/*.go"}, Deny: []string{"example.com/b/", "example.com/b/c$"}},
+			[]string{under("deny", "deny")}},
+		{"an exact allow entry under a prefix entry of its list", rule{Name: "allow", Files: []string{"**/a/*.go"}, Allow: []string{"example.com/b/", "example.com/b/c$"}},
+			[]string{under("allow", "allow")}},
+		{"an exact entry under a prefix entry of the other list", rule{Name: "across", Files: []string{"**/a/*.go"}, Deny: []string{"example.com/b/"}, Allow: []string{"example.com/b/c$"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var kept []string
-			for line := range strings.Lines(handLintFile) {
-				if strings.TrimSpace(line) != marker {
-					kept = append(kept, line)
-				}
+			var got []string
+			for _, err := range listProblems(tc.r) {
+				got = append(got, err.Error())
 			}
-			files := fixture(map[string]string{fixtureLint: strings.Join(kept, "")})
-			root := writeRepo(t, files)
-			before := outputs(t, root)
-			status, stderr := runCommand(t, root, "lint")
-			if status != 1 || !strings.Contains(stderr, lintFile) || !strings.Contains(stderr, marker) || !strings.Contains(stderr, "absent") {
-				t.Errorf("lint exits %d: %s; want 1, naming %s and the absent marker %q", status, stderr, lintFile, marker)
-			}
-			if after := outputs(t, root); !maps.Equal(before, after) {
-				t.Errorf("a lint that refused the lint file changed the checkout")
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("listProblems(%+v) = %q, want %q", tc.r, got, tc.want)
 			}
 		})
 	}
@@ -604,6 +615,8 @@ func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 		{"--golangci-lint with no path", "", []string{"lint", "--golangci-lint"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
 		{"--golangci-lint= with no path", "", []string{"lint", "--golangci-lint="}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
 		{"--exact twice", "", []string{"lint", "--exact", "--exact"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
+		{"build-golangci-lint with no path", "", []string{"build-golangci-lint"}, 2, "build-golangci-lint takes the path of the executable to build"},
+		{"build-golangci-lint with two paths", "", []string{"build-golangci-lint", "a", "b"}, 2, "build-golangci-lint takes the path of the executable to build"},
 		{"lint without go.mod", tables.EnvoyTree + "/go.mod", []string{"lint"}, 1, "go.mod is absent"},
 		{"check without go.mod", tables.EnvoyTree + "/go.mod", []string{"check"}, 1, "go.mod is absent"},
 		{"patterns without notes", tables.ArchitectureDir, []string{"patterns"}, 1, "../../.dispatch/architecture is absent"},

@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 // golangciModule is the module that golangci-lint is built from, from the repository's root: its
@@ -16,14 +18,14 @@ const golangciModule = "tools/pinned/golangci-lint"
 
 // runLint is lint, the one command that //.github/scripts:dispatch_boundary and a local run both
 // lint with, so that a local run sees what CI sees. It runs check, or check --exact with --exact,
-// and then, whatever check found, golangci-lint: it makes write's model, with write's refusals
-// (buildModel), writes the committed lint file with its two sections filled from the model
-// (lintConfigOf) into a temporary directory, and runs golangci-lint run -c <that file> from
-// packages/envoy over the patterns that patterns prints, its output and errors on stdout. It fails
-// where check fails, or where golangci-lint reports a finding or fails. golangci-lint is the
-// executable that --golangci-lint names, else one built from golangciModule into the temporary
-// directory, and findGolangci refuses one that is not the pinned release. It writes nothing in the
-// checkout.
+// and then, whatever else check found, golangci-lint: it writes the lint file that check filled
+// with its two sections from write's model into a temporary directory, and runs golangci-lint run
+// -c <that file> from packages/envoy over the markers' patterns that cover a package, its output
+// and errors on stdout. It runs no golangci-lint where the notes have an order problem, which write
+// refuses, or the fill fails. It fails where check fails, or where golangci-lint reports a finding
+// or fails. golangci-lint is the executable that --golangci-lint names, else one that
+// buildGolangci builds into the temporary directory, and findGolangci refuses one that is not the
+// pinned release. It writes nothing in the checkout.
 func runLint(dir string, args []string, stdout io.Writer) error {
 	exact, exeFlag, err := lintArgs(args)
 	if err != nil {
@@ -33,21 +35,16 @@ func runLint(dir string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	checked := checkRepository(repo, exact, stdout)
-	return errors.Join(checked, golangciRun(repo, exeFlag, stdout))
+	c, checked := checkRepository(repo, exact, stdout)
+	if c.lintConfig == nil {
+		return errors.Join(checked, errors.New("golangci-lint did not run: the lint file could not be filled from these notes"))
+	}
+	return errors.Join(checked, golangciRun(repo, c, exeFlag, stdout))
 }
 
-// golangciRun is lint's run of golangci-lint, after check.
-func golangciRun(repo repository, exeFlag string, stdout io.Writer) error {
-	m, err := buildModel(repo)
-	if err != nil {
-		return err
-	}
-	config, err := lintConfigOf(repo, m)
-	if err != nil {
-		return err
-	}
-	patterns, err := loadingPatterns(repo)
+// golangciRun is lint's run of golangci-lint with the lint file that check filled.
+func golangciRun(repo repository, c *checker, exeFlag string, stdout io.Writer) error {
+	patterns, err := tables.LoadingPatterns(repo.root, c.committed)
 	if err != nil {
 		return err
 	}
@@ -59,17 +56,12 @@ func golangciRun(repo repository, exeFlag string, stdout io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	if exeFlag == "" {
-		if exeFlag, err = buildGolangci(repo, scratch, stdout); err != nil {
-			return err
-		}
-	}
-	lint, err := findGolangci(repo, exeFlag, os.Getenv("PATH"))
+	lint, err := golangciAt(repo, exeFlag, filepath.Join(scratch, golangciName), stdout)
 	if err != nil {
 		return err
 	}
 	file := filepath.Join(scratch, lintFile)
-	if err := os.WriteFile(file, config, 0o644); err != nil {
+	if err := os.WriteFile(file, c.lintConfig, 0o644); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "golangci-lint: %s, version %s\n", lint.path, lint.version)
@@ -90,20 +82,54 @@ func golangciRun(repo repository, exeFlag string, stdout io.Writer) error {
 	}
 }
 
-// buildGolangci builds golangci-lint from golangciModule into dir, as
-// .github/scripts/dispatch-boundary.sh does: outside the repository's Go workspace, which does not
-// list that module, and with none of the caller's GOFLAGS. It returns the executable.
-func buildGolangci(repo repository, dir string, stdout io.Writer) (string, error) {
-	exe := filepath.Join(dir, golangciName)
+// golangciAt gives the golangci-lint that exeFlag names, else the one that buildGolangci builds at
+// exe, each held to the pinned release by findGolangci.
+func golangciAt(repo repository, exeFlag, exe string, stdout io.Writer) (golangci, error) {
+	if exeFlag == "" {
+		if err := buildGolangci(repo, exe, stdout); err != nil {
+			return golangci{}, err
+		}
+		exeFlag = exe
+	}
+	return findGolangci(repo, exeFlag, os.Getenv("PATH"))
+}
+
+// runBuildGolangci is build-golangci-lint: it builds the pinned golangci-lint at the path its one
+// argument names, which //.github/scripts:dispatch_boundary then passes to lint and prove, and
+// refuses one that is not the pinned release.
+func runBuildGolangci(dir string, args []string, stdout io.Writer) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("%w: build-golangci-lint takes the path of the executable to build, and got %q", errUsage, args)
+	}
+	repo, err := findRepository(dir)
+	if err != nil {
+		return err
+	}
+	exe, err := filepath.Abs(args[0])
+	if err != nil {
+		return err
+	}
+	lint, err := golangciAt(repo, "", exe, stdout)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "golangci-lint: %s, version %s\n", lint.path, lint.version)
+	return nil
+}
+
+// buildGolangci builds golangci-lint from golangciModule at exe: outside the repository's Go
+// workspace, which does not list that module, and with none of the caller's GOFLAGS. It is the one
+// build of golangci-lint that the lint and CI's boundary check take.
+func buildGolangci(repo repository, exe string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "building golangci-lint from %s\n", golangciModule)
 	cmd := exec.Command("go", "-C", filepath.Join(repo.root, filepath.FromSlash(golangciModule)), "build", "-o", exe,
 		"github.com/golangci/golangci-lint/v2/cmd/golangci-lint")
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 	cmd.Stdout, cmd.Stderr = stdout, stdout
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("build golangci-lint from %s: %w", golangciModule, err)
+		return fmt.Errorf("build golangci-lint from %s: %w", golangciModule, err)
 	}
-	return exe, nil
+	return nil
 }
 
 // lintArgs reads lint's command line: --exact, and --golangci-lint <path> (also
