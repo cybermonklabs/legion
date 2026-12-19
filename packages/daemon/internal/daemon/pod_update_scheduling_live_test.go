@@ -581,7 +581,7 @@ func (r *schedulingRig) logLines(message, round string) []map[string]any {
 	}
 	return found
 }
-func lineTime(line map[string]any, key string) (time.Time, bool) {
+func schedulingLineTime(line map[string]any, key string) (time.Time, bool) {
 	s, ok := line[key].(string)
 	if !ok {
 		return time.Time{}, false
@@ -638,9 +638,9 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 			if line["claim"] != string(token) {
 				continue
 			}
-			loggedAt, dated := lineTime(line, "enqueuedAt")
-			opened, openOK := lineTime(line, "roundOpenedAt")
-			ready, readyOK := lineTime(line, "lastReady")
+			loggedAt, dated := schedulingLineTime(line, "enqueuedAt")
+			opened, openOK := schedulingLineTime(line, "roundOpenedAt")
+			ready, readyOK := schedulingLineTime(line, "lastReady")
 			r.require("enqueue-fields/"+string(token), line["issue"] == issue && line["pod"] == row["pod"] && line["role"] == string(role) && line["session"] == row["session"] && dated && openOK && readyOK &&
 				sameSchedulingTime(opened, row["openedAt"].(time.Time)) && sameSchedulingTime(ready, row["lastReady"].(time.Time)) && loggedAt.Sub(at).Abs() <= 2*time.Second,
 				"enqueue identity/times must match independent snapshot and committed row")
@@ -694,9 +694,9 @@ func (r *schedulingRig) decide(row map[string]any, earliest, deadline time.Time)
 	row["decisions"] = lines
 	r.require("decision/"+row["issue"].(string), len(lines) > 0, "no scheduling decision by "+deadline.Format(time.RFC3339Nano))
 	for _, line := range lines {
-		at, ok := lineTime(line, "decidedAt")
-		bound, boundOK := lineTime(line, "effectiveBound")
-		opened, openedOK := lineTime(line, "roundOpenedAt")
+		at, ok := schedulingLineTime(line, "decidedAt")
+		bound, boundOK := schedulingLineTime(line, "effectiveBound")
+		opened, openedOK := schedulingLineTime(line, "roundOpenedAt")
 		r.require("decision-time/"+round, ok && boundOK && openedOK && sameSchedulingTime(opened, row["openedAt"].(time.Time)) &&
 			sameSchedulingTime(bound, row["effectiveBound"].(time.Time)) && !at.Before(earliest) && !at.After(deadline),
 			"decision must carry its own time, opening and the independent effective bound")

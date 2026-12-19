@@ -41,7 +41,7 @@ func (r *schedulingRig) firstCall(issue string, opened time.Time) (time.Time, bo
 func (r *schedulingRig) decidedAt(issue, round string, opened time.Time) (time.Time, bool) {
 	first, found := r.firstCall(issue, opened)
 	for _, line := range r.logLines(schedulingDecisionLog, round) {
-		if at, ok := lineTime(line, "decidedAt"); ok && (!found || at.Before(first)) {
+		if at, ok := schedulingLineTime(line, "decidedAt"); ok && (!found || at.Before(first)) {
 			first, found = at, true
 		}
 	}
@@ -229,7 +229,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			pRow["decisions"] = lines
 			r.require("P-decision", pAnswered && len(lines) > 0, "missing P decision after settled C answer and before P bound")
 			for _, line := range lines {
-				at, ok := lineTime(line, "decidedAt")
+				at, ok := schedulingLineTime(line, "decidedAt")
 				settled, known := pRow["answersSettledAt"].(time.Time)
 				r.require("P-decision-time", ok && known && !at.Before(settled.Add(-time.Second)) && at.Before(pb), "P decision must follow the answer/report and precede its bound")
 			}
@@ -450,8 +450,8 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 		r.require("reads-held/"+issue, readHeld, "a read of the standing record's act must wait from before Q's bound until the hold ends")
 		spanned := false
 		for _, line := range r.logLines(schedulingFinishLog, "") {
-			startedAt, started := lineTime(line, "startedAt")
-			completedAt, completed := lineTime(line, "completedAt")
+			startedAt, started := schedulingLineTime(line, "startedAt")
+			completedAt, completed := schedulingLineTime(line, "completedAt")
 			seconds, timed := line["seconds"].(float64)
 			spanned = spanned || line["issue"] == issue && started && completed && timed && seconds >= 0 &&
 				startedAt.Before(qb) && !completedAt.Before(held.Add(-2*time.Second))
@@ -459,7 +459,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 		r.require("finish-duration/"+issue, spanned, "the finish of the standing issue's records must log its start, end and seconds across the held read")
 		var late []string
 		for _, line := range r.logLines(schedulingDecisionLog, rounds[issue]) {
-			if at, ok := lineTime(line, "decidedAt"); !ok || !at.Before(failedAt[issue]) {
+			if at, ok := schedulingLineTime(line, "decidedAt"); !ok || !at.Before(failedAt[issue]) {
 				late = append(late, fmt.Sprint(line["decidedAt"]))
 			}
 		}
@@ -509,7 +509,7 @@ func (r *schedulingRig) checkUnanswered(line map[string]any, token claim.Token) 
 	for _, value := range rows {
 		if entry, ok := value.(map[string]any); ok && entry["claim"] == string(token) {
 			found = true
-			ready, dated := lineTime(entry, "lastReady")
+			ready, dated := schedulingLineTime(entry, "lastReady")
 			state, _ := entry["deliveryState"].(string)
 			var expected map[string]any
 			for _, row := range r.selected {
@@ -542,8 +542,8 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 		if !ok || orphanSeconds < 1200 {
 			continue
 		}
-		start, started := lineTime(line, "startedAt")
-		end, ended := lineTime(line, "completedAt")
+		start, started := schedulingLineTime(line, "startedAt")
+		end, ended := schedulingLineTime(line, "completedAt")
 		total, totalOK := line["seconds"].(float64)
 		valid := started && ended && totalOK && total >= 1200 && total >= end.Sub(start).Seconds()-1
 		sum := 0.0
@@ -564,8 +564,8 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 			r.failOnce("scheduler-mode", "scheduling pass must identify its actual walk or ask-only work")
 			continue
 		}
-		start, started := lineTime(line, "startedAt")
-		end, ended := lineTime(line, "completedAt")
+		start, started := schedulingLineTime(line, "startedAt")
+		end, ended := schedulingLineTime(line, "completedAt")
 		total, totalOK := line["seconds"].(float64)
 		active, activeKnown := line["activeReplacements"].(float64)
 		valid := started && ended && totalOK && activeKnown && active >= 0 && total >= end.Sub(start).Seconds()-1
@@ -580,8 +580,8 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 	}
 	r.require("scheduler-pass-log", schedulerLogged, "independent scheduling pass timings are required separately from orphan work")
 	for _, line := range r.logLines(schedulingOperationLog, "") {
-		start, a := lineTime(line, "startedAt")
-		end, b := lineTime(line, "completedAt")
+		start, a := schedulingLineTime(line, "startedAt")
+		end, b := schedulingLineTime(line, "completedAt")
 		seconds, ok := line["seconds"].(float64)
 		operation, named := line["operation"].(string)
 		outcome, classified := line["outcome"].(string)

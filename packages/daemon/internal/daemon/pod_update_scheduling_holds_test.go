@@ -268,7 +268,7 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 	row["dueAtBound"] = true
 	r.decide(row, bound, bound.Add(schedulingLimit))
 	for _, line := range r.logLines(schedulingDecisionLog, round) {
-		logged, ok := lineTime(line, "effectiveBound")
+		logged, ok := schedulingLineTime(line, "effectiveBound")
 		r.require("nearbound-no-new-grace", ok && sameSchedulingTime(logged, bound), "near-bound readiness must not extend grace")
 	}
 }
