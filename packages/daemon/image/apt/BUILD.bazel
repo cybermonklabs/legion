@@ -1,0 +1,194 @@
+load("@rules_distroless//distroless:defs.bzl", "cacerts")
+load("@worker_apt//:packages.bzl", "PACKAGES")
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/image:defs.bzl", "base_file")
+load("//bazel/image:dpkg.bzl", "apt_set", "deb_layer", "dpkg_db")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The worker image's packages (bazel/image/dpkg.bzl says how each rule reads them): @worker_apt's
+# resolved Debian set and the PGDG rows of packages/daemon/image/image.MODULE.bazel, over the
+# worker's base, @worker_base's linux/amd64 image. The image is linux/amd64 alone, and the set holds
+# amd64 alone, so every target here is that platform's.
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+_IMAGE = ["//packages/daemon/image:__subpackages__"]
+
+base_file(
+    name = "base_status",
+    image = "@worker_base_linux_amd64",
+    path = "/var/lib/dpkg/status",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+base_file(
+    name = "base_dpkg_filters",
+    image = "@worker_base_linux_amd64",
+    path = "/etc/dpkg/dpkg.cfg.d/docker",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# Each PGDG row by its repository: a row's package and version are its control's, so a relock that
+# moves a row rewrites its urls and sha256 and no line here.
+_PGDG_ROWS = [
+    "@pgdg_libpq5",
+    "@pgdg_postgresql_18",
+    "@pgdg_postgresql_18_pg_textsearch",
+    "@pgdg_postgresql_18_pgvector",
+    "@pgdg_postgresql_client_18",
+    "@pgdg_postgresql_client_common",
+    "@pgdg_postgresql_common",
+]
+
+apt_set(
+    name = "apt_set",
+    packages = PACKAGES,
+    pgdg_rows = {"amd64": _PGDG_ROWS},
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    visibility = _IMAGE,
+)
+
+filegroup(
+    name = "index",
+    srcs = [":apt_set"],
+    output_group = "index",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# The modes no install script decides, which both layers below take: the package ships
+# ssh-keysign setuid, and the image's own step makes it 0755 (chmod u-s). Any other path's owner and
+# mode come from :postinst_parity_test's modes.tsv, so the two layers differ by that file alone.
+_MODES = {"/usr/lib/openssh/ssh-keysign": "0755"}
+
+deb_layer(
+    name = "debs",
+    apt_set = ":apt_set",
+    base_status = ":base_status",
+    modes = _MODES,
+    modes_file = "//packages/daemon/image:postinst/modes.tsv",
+    path_filters = ":base_dpkg_filters",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _IMAGE,
+)
+
+# The layer as the packages ship it, which only //packages/daemon/image:postinst_parity_test
+# compares the installed owners and modes with: it reads neither :debs nor the committed
+# modes.tsv, so a modes.tsv line whose path left the packages, which :debs refuses, cannot keep the
+# test that rewrites the file from building.
+deb_layer(
+    name = "debs_shipped",
+    testonly = True,
+    apt_set = ":apt_set",
+    base_status = ":base_status",
+    modes = _MODES,
+    path_filters = ":base_dpkg_filters",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _IMAGE,
+)
+
+dpkg_db(
+    name = "dpkg_db",
+    apt_set = ":apt_set",
+    base_status = ":base_status",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _IMAGE,
+)
+
+# The status :dpkg_db writes, which :pgdg_set_test and :postinst_parity_test read.
+genrule(
+    name = "dpkg_status",
+    srcs = [":dpkg_db"],
+    outs = ["dpkg_status"],
+    cmd = "$(BSDTAR_BIN) -xOf $< ./var/lib/dpkg/status > $@",
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+    visibility = _IMAGE,
+)
+
+# Each entry's control and data tars under ./<package>/, for :postinst_parity_test, which packs
+# each pair into a .deb in its container and installs the set with apt. A tar of the tars as they
+# are, so the test reads each by the name index.tsv pairs it under.
+genrule(
+    name = "parity_set",
+    testonly = True,
+    srcs = [
+        ":apt_set",
+        ":index",
+    ],
+    outs = ["parity_set.tar"],
+    cmd = """
+spec=$$(mktemp -d)/set.mtree
+{
+  echo '#mtree'
+  while IFS="$$(printf '\\t')" read -r name version data control; do
+    for tar in "$$control" "$$data"; do
+      echo "./$$name/$${tar##*/} type=file uid=0 gid=0 mode=0644 time=0 contents=$$tar"
+    done
+  done < $(execpath :index)
+} > $$spec
+$(BSDTAR_BIN) -cf $@ --format=gnutar @$$spec
+""",
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+    visibility = _IMAGE,
+)
+
+# rules_distroless runs no install script, and ca-certificates' writes the bundle, so the image
+# takes /etc/ssl/certs/ca-certificates.crt from the set's ca-certificates by rules_distroless's own
+# rule, which //bazel/image:cacerts_test holds to update-ca-certificates' bundle.
+cacerts(
+    name = "cacerts",
+    package = {entry["name"]: entry for entry in PACKAGES["amd64"]}["ca-certificates"]["data"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _IMAGE,
+)
+
+# The control stanza of each PGDG row, out of its control tar, each after a blank line.
+genrule(
+    name = "pgdg_controls",
+    srcs = [row + "//:control" for row in _PGDG_ROWS],
+    outs = ["pgdg_controls"],
+    cmd = "\n".join(["set -e", "exec > $@"] + [
+        "$(BSDTAR_BIN) -xOf $(execpath %s//:control) ./control; echo" % row
+        for row in _PGDG_ROWS
+    ]),
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+)
+
+# The worker's PostgreSQL packages are its PGDG rows, each at its control's version, and the status
+# :dpkg_db writes holds every package of :apt_set (pgdg-set-check.sh).
+harness_test(
+    name = "pgdg_set_test",
+    src = "pgdg-set-check.sh",
+    args = [
+        "$(rootpath :dpkg_status)",
+        "$(rootpath :index)",
+        "$(rootpath :pgdg_controls)",
+    ],
+    data = [
+        ":dpkg_status",
+        ":index",
+        ":pgdg_controls",
+    ],
+    tags = ["x86_64"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# pgdg-set-check.sh over the fixtures of testdata/, which pass and which it refuses.
+harness_test(
+    name = "pgdg_set_check_test",
+    src = "pgdg-set-check.test.sh",
+    data = [
+        "pgdg-set-check.sh",
+        "testdata/index.tsv",
+        "testdata/rows",
+        "testdata/status",
+        "testdata/status-debian-libpq5",
+        "testdata/status-extra-pgdg",
+    ],
+)
+
+all_files()

@@ -1,0 +1,61 @@
+Package: base-files
+Essential: yes
+Status: install ok installed
+Architecture: amd64
+Version: 13.8+deb13u1
+Description: Debian base system miscellaneous files
+
+Package: libc6
+Status: install ok installed
+Architecture: amd64
+Multi-Arch: same
+Version: 2.41-12+deb13u6
+Description: GNU C Library: Shared libraries
+
+Package: libpq5
+Status: install ok installed
+Architecture: amd64
+Version: 19.0-2.pgdg13+1
+Description: PostgreSQL C client library
+
+Package: postgresql-18
+Status: install ok installed
+Architecture: amd64
+Version: 18.7-1.pgdg13+5
+Description: The World's Most Advanced Open Source Relational Database
+
+Package: postgresql-18-pg-textsearch
+Status: install ok installed
+Architecture: amd64
+Version: 1.5.1-3.pgdg13+2
+Description: BM25 text search for PostgreSQL
+
+Package: postgresql-18-pgvector
+Status: install ok installed
+Architecture: amd64
+Version: 1.0.0-1.pgdg13+1
+Description: Open-source vector similarity search for PostgreSQL
+
+Package: postgresql-client-18
+Status: install ok installed
+Architecture: amd64
+Version: 18.7-1.pgdg13+5
+Description: front-end programs for PostgreSQL 18
+
+Package: postgresql-client-common
+Status: install ok installed
+Architecture: all
+Version: 297.pgdg13+1
+Description: manager for multiple PostgreSQL client versions
+
+Package: postgresql-common
+Status: install ok installed
+Architecture: all
+Version: 297.pgdg13+1
+Description: PostgreSQL database-cluster manager
+
+Package: ssl-cert
+Status: install ok installed
+Architecture: all
+Version: 1.1.3
+Description: simple debconf wrapper for OpenSSL

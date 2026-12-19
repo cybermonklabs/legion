@@ -1,0 +1,46 @@
+Package: libpq5
+Version: 19.0-2.pgdg13+1
+Architecture: amd64
+Maintainer: Fixture <fixture@example.invalid>
+Description: PostgreSQL C client library
+
+Package: postgresql-18
+Version: 18.7-1.pgdg13+5
+Architecture: amd64
+Maintainer: Fixture <fixture@example.invalid>
+Depends: libpq5 (>= 18.7), postgresql-client-18, postgresql-common (>= 252~), ssl-cert
+Description: The World's Most Advanced Open Source Relational Database
+
+Package: postgresql-18-pg-textsearch
+Version: 1.5.1-3.pgdg13+2
+Architecture: amd64
+Maintainer: Fixture <fixture@example.invalid>
+Depends: postgresql-18
+Description: BM25 text search for PostgreSQL
+
+Package: postgresql-18-pgvector
+Version: 1.0.0-1.pgdg13+1
+Architecture: amd64
+Maintainer: Fixture <fixture@example.invalid>
+Depends: postgresql-18
+Description: Open-source vector similarity search for PostgreSQL
+
+Package: postgresql-client-18
+Version: 18.7-1.pgdg13+5
+Architecture: amd64
+Maintainer: Fixture <fixture@example.invalid>
+Depends: libpq5 (>= 18.7), postgresql-client-common (>= 182~)
+Description: front-end programs for PostgreSQL 18
+
+Package: postgresql-client-common
+Version: 297.pgdg13+1
+Architecture: all
+Maintainer: Fixture <fixture@example.invalid>
+Description: manager for multiple PostgreSQL client versions
+
+Package: postgresql-common
+Version: 297.pgdg13+1
+Architecture: all
+Maintainer: Fixture <fixture@example.invalid>
+Depends: postgresql-client-common, ssl-cert
+Description: PostgreSQL database-cluster manager
