@@ -142,6 +142,21 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		first.requireHeld(t, "the first publish", kept, false)
 		repeat.requireHeld(t, "the repeated publish", kept, true)
 	})
+
+	// An explicit dedupe_key is the same promise: the daemon publishes each outbox row's message to
+	// its state topic under the row's own key (record.OutboxKey) and publishes it again after a
+	// finish that failed, counting on the stream to hold the one copy.
+	t.Run("case: a repeat under an explicit dedupe_key of the caller's own form answers 200 with the stored copy and duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		const sender = "ses_repeat_explicit_key_publish"
+		subject := topic()
+		key := map[string]any{"dedupe_key": "legion-outbox:" + id.New()}
+		first := held(t, rig.publishFrom(t, sender, subject, key))
+		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"dedupe_key": key["dedupe_key"], "message": "the repeat's own body"}))
+		kept := heldCopy(t, rig.harness.client, subject)
+		first.requireHeld(t, "the first publish", kept, false)
+		repeat.requireHeld(t, "the repeated publish", kept, true)
+	})
 }
 
 // TestARepeatWhoseStoredCopyCannotBeReadAnswers503 is check c-unreadable-copy. The listener's NATS
