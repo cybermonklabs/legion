@@ -68,11 +68,14 @@ import { type RefObject, useLayoutEffect } from "react";
  * - `status` (`--foot-status-inset`): the shell's status corner - Pending changes, the note on
  *   drafts the tab cannot keep, and the connection pill (`app.tsx`). It reads the banner layer's
  *   property, and its floor is 5rem below `xl` and 0 from `xl` up.
- * - `top` (no property): the Conversation's `Jump to latest` (`ConversationTab`) while it shows,
- *   with a floor of 5rem, 9rem from `sm` up and 6rem from `xl` up; and the chord indicator
- *   (`ChordIndicator`) while a chord is pending, with a floor of 8rem, and 4rem from `xl` up.
- *   Both read the status layer's property. No float sits above them, so this layer publishes no
- *   property.
+ * - `top` (`--foot-top-inset`): the Conversation's `Jump to latest` (`ConversationTab`) while it
+ *   shows, with a floor of 5rem, 9rem from `sm` up and 6rem from `xl` up. It reads the status
+ *   layer's property.
+ * - `chord` (no property): the chord indicator (`ChordIndicator`) while a chord is pending, with a
+ *   floor of 8rem, and 4rem from `xl` up. It reads the top layer's property, so it stands above
+ *   `Jump to latest` while both show: both keep to the right edge of the page, where in one layer
+ *   they would stand in one band, one over the other. No float sits above it, so this layer
+ *   publishes no property.
  *
  * Not in the stack: the search palette and the phone Contents sheet, each a whole-screen surface
  * over the page while it is open, with nothing at the foot beside it; the margin's expanded sheet
@@ -382,7 +385,8 @@ export const FOOT_LAYERS = [
   { name: "page", property: "--foot-page-inset" },
   { name: "banner", property: "--foot-banner-inset" },
   { name: "status", property: "--foot-status-inset" },
-  { name: "top", property: null },
+  { name: "top", property: "--foot-top-inset" },
+  { name: "chord", property: null },
 ] as const;
 
 /** The name of one layer of `FOOT_LAYERS`. */

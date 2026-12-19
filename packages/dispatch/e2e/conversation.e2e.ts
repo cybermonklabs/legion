@@ -912,6 +912,57 @@ test("the chord indicator stands inside the page, clear of the margin and its co
   }
 });
 
+// The chord indicator and Jump to latest both keep to the right edge of the page, so the chord
+// indicator stands above the pill while both show, and meets it nowhere, at every width: the
+// reader at the Conversation's end, where the pill shows, half types a chord. The chord times out
+// in a second, so each reading's two reads are 50 ms apart, and the chord is ended by a key bound
+// to nothing (`F2`) before the next width.
+// SLOW(>=2s): forty messages seeded one at a time, and the Conversation read at five widths and a
+// phone's.
+test("the chord indicator stands above Jump to latest while both show, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const chord = page.getByTestId("chord-indicator");
+    const indicator: ColumnAsk = {
+      beside: { "Jump to latest": '[data-testid="jump-to-latest"]' },
+      box: "border",
+      column: "#main-content",
+      float: '[data-testid="chord-indicator"]',
+    };
+    const problems: string[] = [];
+    for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
+      await resizeTo(page, size);
+      await toConversationEnd(page);
+      // The chord's keys go to the page, not to a field that holds the focus.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("g");
+      await expect(chord).toBeVisible();
+      problems.push(
+        ...(await columnProblems(
+          page,
+          `${size.width}x${size.height}`,
+          indicator,
+          ["Jump to latest"],
+          { intervals: [50], timeout: 800 }
+        ))
+      );
+      await page.keyboard.press("F2");
+      await expect(chord).toHaveCount(0);
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("the iPhone Conversation fits controls and keeps the composer above the review panel @phone @phone-only", async ({
   browser,
 }, testInfo) => {
