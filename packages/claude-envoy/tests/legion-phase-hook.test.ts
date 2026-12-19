@@ -1067,58 +1067,50 @@ for (const [label, call] of [
 // A later turn that runs tools before it too ends in a StopFailure may have started work of its
 // own, a helper's background build say, which no owed task follows: the kept work's safety bound
 // starts again at that turn's end. A failure that follows with no tool between keeps the first's
-// moment, so repeated failures cannot hold the copy past the bound.
-test("a StopFailure after a turn that ran tools starts the kept work's safety bound again", async () => {
-  const { endpoint, reports, lines, close } = await harness({
-    record: recorded("active", 0),
-    claim: implementer,
-    owed: owesNothing,
-    unlistedTaskSafetyBoundMs: 300,
-  })
-  try {
-    await endpoint.handle({ event: "PostToolUse", toolName: "Read", agentId: "" })
-    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
-    await Bun.sleep(200)
-    // A new turn whose helper agent starts a background build, which the worker is owed nothing of.
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on." })
-    await endpoint.handle({
-      event: "PostToolUse",
-      toolName: "Bash",
-      agentId: "a1d33537539ac42d6",
-      backgroundTaskId: "b7helper",
+// moment, so repeated failures cannot hold the copy past the bound. Each case reads the moment the
+// record keeps (`retainedSince`) on a clock the test sets, so no scheduling delay decides it; the
+// cases above hold that the timer then releases the hold at that moment plus the bound.
+for (const [label, between, kept] of [
+  [
+    "a StopFailure after a turn that ran tools starts the kept work's safety bound again",
+    [
+      {
+        event: "PostToolUse",
+        toolName: "Bash",
+        agentId: "a1d33537539ac42d6",
+        backgroundTaskId: "b7helper",
+      },
+    ],
+    1_090,
+  ],
+  [
+    "a StopFailure that follows another with no tool between keeps the first's safety bound",
+    [],
+    1_000,
+  ],
+] as const) {
+  test(label, async () => {
+    let clock = 1_000
+    const { endpoint, record, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: owesNothing,
+      now: () => clock,
     })
-    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
-    // Past the first failure's bound, the second's still runs: nothing is to happen yet.
-    await Bun.sleep(200)
-    expect(safetyWarnings(lines)).toBe(0)
-    expect(reports.at(-1)?.activity.backgroundWork.running).toBe(true)
-    await waitFor(async () => safetyWarnings(lines) === 1, "the second failure's safety bound")
-  } finally {
-    await close()
-  }
-})
-
-test("a StopFailure that follows another with no tool between keeps the first's safety bound", async () => {
-  const { endpoint, lines, close } = await harness({
-    record: recorded("active", 0),
-    claim: implementer,
-    owed: owesNothing,
-    unlistedTaskSafetyBoundMs: 300,
+    try {
+      await endpoint.handle({ event: "PostToolUse", toolName: "Read", agentId: "" })
+      await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+      clock = 1_090
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on." })
+      for (const call of between) await endpoint.handle(call)
+      await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+      const saved = (await record()) as { backgroundReading?: { retainedSince?: number } }
+      expect(saved.backgroundReading?.retainedSince).toBe(kept)
+    } finally {
+      await close()
+    }
   })
-  try {
-    const started = Date.now()
-    await endpoint.handle({ event: "PostToolUse", toolName: "Read", agentId: "" })
-    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
-    await Bun.sleep(200)
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on." })
-    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
-    await waitFor(async () => safetyWarnings(lines) === 1, "the first failure's safety bound")
-    // Well before the bound would have passed had the second failure started it again.
-    expect(Date.now() - started).toBeLessThan(450)
-  } finally {
-    await close()
-  }
-})
+}
 
 // The channel server builds the endpoint before the claim registers, so the bound of a task the
 // predecessor recorded is run on at the claim's boot, and one already past is dropped before the
