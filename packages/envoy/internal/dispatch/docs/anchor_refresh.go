@@ -630,9 +630,9 @@ func (s *Service) anchorRefreshEvent(
 		}
 	} else {
 		payload := comments[anchor.mark.id]
-		if payload.Comment.Anchor != nil {
+		if payload.Anchor != nil {
 			refreshedAnchor := anchor.refreshed
-			payload.Comment.Anchor = &refreshedAnchor
+			payload.Anchor = &refreshedAnchor
 		}
 		payload.ClearedBlockID, payload.OrphanedBefore = refresh.ClearedBlockID, &refresh.OrphanedBefore
 		event = model.Event{

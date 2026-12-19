@@ -393,7 +393,7 @@ func (s *Service) respellAnchorArtifact(ctx context.Context, table string, kind 
 	if err != nil {
 		return false, fmt.Errorf("begin the %s anchor %s spelling: %w", table, id, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	switch found, err := refs.LockItemOwner(ctx, tx, kind, id); {
 	case err != nil:

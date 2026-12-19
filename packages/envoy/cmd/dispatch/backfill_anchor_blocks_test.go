@@ -89,7 +89,7 @@ func (w *anchorCommandWorld) write(t *testing.T, what string, run func(ctx conte
 	if err != nil {
 		t.Fatalf("begin the transaction to %s: %v", what, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := w.documents.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := run(joined); err != nil {

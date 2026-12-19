@@ -218,7 +218,7 @@ func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testin
 	if err != nil {
 		t.Fatalf("begin the hold of the comment's owner: %v", err)
 	}
-	defer hold.Rollback(ctx)
+	defer func() { _ = hold.Rollback(ctx) }()
 	if err := store.LockOwners(ctx, hold, store.IssueOwner("DOC-2")); err != nil {
 		t.Fatalf("hold the comment's owner lock: %v", err)
 	}

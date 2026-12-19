@@ -477,7 +477,7 @@ func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, mar
 	}
 	joined, ledger := service.Join(ctx, tx)
 	if _, err := service.ReplaceText(joined, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, precondition); err != nil {
-		tx.Rollback(ctx)
+		_ = tx.Rollback(ctx)
 		ledger.Discard()
 		t.Fatalf("upload the document: %v", err)
 	}

@@ -95,7 +95,7 @@ func TestTheIncreasingRunTakesTheTablesPlaces(t *testing.T) {
 		}
 		var want []anchorPlace
 		for _, place := range alignRefIncreasing(reference) {
-			want = append(want, anchorPlace{next: place.next, live: place.live})
+			want = append(want, anchorPlace(place))
 		}
 		if got := increasingPlaces(places); !slices.Equal(got, want) {
 			t.Fatalf("increasingPlaces of uploaded places %v = %v, want the table's %v", next, got, want)
