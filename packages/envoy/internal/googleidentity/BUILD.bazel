@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/googleidentity",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/redact",
         "@org_golang_x_oauth2//:oauth2",
     ],
@@ -20,7 +20,7 @@ go_test(
     ],
     embed = [":googleidentity"],
     deps = [
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],

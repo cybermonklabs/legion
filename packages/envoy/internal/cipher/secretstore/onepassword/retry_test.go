@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // A refusal still makes a client call, so the fake and Postgres both count it.

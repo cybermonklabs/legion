@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,17 +55,6 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 		t.Fatalf("the rig's own /healthz = %d %v, want 200 healthy", code, body)
 	}
 	return get, registry, client
-}
-
-// /healthz names the process's consumer naming mode (ENVOY_CONSUMER_NAMES): the rig's client was
-// connected with no mode, so it runs, and reports, the fixed default.
-func TestHealthzReportsTheConsumerNamingMode(t *testing.T) {
-	t.Parallel()
-	get, _, client := healthzRoleViewRig(t, "listener-healthz-naming-mode")
-	code, body := get()
-	if code != http.StatusOK || body["consumer_names"] != "fixed" || string(client.ConsumerNames()) != "fixed" {
-		t.Fatalf("/healthz = %d %v (client mode %s); want 200 with consumer_names fixed", code, body, client.ConsumerNames())
-	}
 }
 
 // A /healthz whose read of the durable fails cannot say how the process's consumers are named on

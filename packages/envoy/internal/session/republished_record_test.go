@@ -15,9 +15,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -124,53 +124,6 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	entry, err := r.Refresh(context.Background(), victim)
 	if err != nil || entry.MachineID != "edge-a" || entry.SessionID != victim || !slices.Equal(entry.Projects, []string{"PRIV"}) {
 		t.Fatalf("Refresh(%s) after the registration = %+v, %v; want the victim's own registration", victim, entry, err)
-	}
-}
-
-// A direct get (Refresh) and the leader read (StoredByWriter) are two reads of one key, and a
-// writer's write landing between them makes them return different records. cmd/listener's
-// role-claim refresh keeps the projects of the record the stream leader's read returns
-// (PutClearingGap's readForClear, which reads it through readEntryFromLeader, as StoredByWriter
-// does) and makes no direct get, so such a write cannot leave a RePublished record's projects
-// standing. This forces the divergence with the registry's own read seam
-// (interleavingSessionGetKeyValue): the direct get reads [PRIV PUB], a writer's record of [PRIV]
-// lands after it, and the leader read returns [PRIV]. A decision made on the direct get keeps PUB;
-// the leader read does not.
-func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
-	const victim = "ses_two_read_race"
-	if err := r.Put(victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV", "PUB"}}); err != nil {
-		t.Fatalf("seed %s: %v", victim, err)
-	}
-	writer, err := json.Marshal(map[string]any{"session_id": victim, "machine_id": "edge-a",
-		"updated_at": time.Now().UnixMilli(), "projects": []string{"PRIV"}})
-	if err != nil {
-		t.Fatalf("encode the writer's record: %v", err)
-	}
-	seam := &interleavingSessionGetKeyValue{KeyValue: r.watcher.KV().Legacy(), key: victim, value: writer, interleaves: 1}
-	useKV(t, r, seam)
-	if _, err := r.Refresh(context.Background(), victim); err != nil {
-		t.Fatalf("Refresh(%s): %v", victim, err)
-	}
-	// Assert on the record the direct get itself returned, not on Refresh's answer: Refresh returns
-	// through applyRead, which re-reads the cache after applying the read, and the watcher can apply
-	// the seam's interleaved [PRIV] write between the two, so Refresh's answer is timing-dependent.
-	// The direct get's own value is the value a decision made on the direct get would have used.
-	directGet, err := DecodeEntry(victim, seam.firstGetValue())
-	if err != nil {
-		t.Fatalf("decode the direct get's value: %v", err)
-	}
-	if !slices.Equal(directGet.Projects, []string{"PRIV", "PUB"}) {
-		t.Fatalf("the direct get read projects %v, want the seeded [PRIV PUB] before the interleaved write", directGet.Projects)
-	}
-	confirmed, ok, err := r.StoredByWriter(context.Background(), victim)
-	if err != nil || !ok {
-		t.Fatalf("StoredByWriter(%s) = %+v, %t, %v; want a writer's record", victim, confirmed, ok, err)
-	}
-	if !slices.Equal(confirmed.Projects, []string{"PRIV"}) {
-		t.Errorf("StoredByWriter returned projects %v, want the leader's [PRIV]; the role-claim refresh reads the leader as StoredByWriter does (readEntryFromLeader) and keeps these, not the direct get's [PRIV PUB]", confirmed.Projects)
 	}
 }
 

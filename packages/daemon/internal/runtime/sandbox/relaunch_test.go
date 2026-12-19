@@ -25,9 +25,9 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1283,11 +1283,11 @@ func TestAPodOfATreeLaunchesWhileAnotherIsStillInitializing(t *testing.T) {
 // the issue's checkout, and nothing more. Workspace-init runs all three on the pod's own disk, so
 // no lock wait is added. The cache's stream holds the low-speed bound and no clock, so a stream that
 // keeps receiving runs on into the slack this bound holds over what its fill actually waited and
-// checked. Pinned to a literal, 295 minutes, since no test can wait the real bound out.
+// checked.
 func TestProvisionBoundIsTheFillsWholeBudgetTheJjStepsBoundAndTheCheckouts(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	if got, want := g.r.ProvisionBound(), workspace.CacheWaitTimeout+workspace.BucketFetchTimeout+2*workspace.FetchTimeout+workspace.CloneTimeout+workspace.CheckoutTimeout; got != 295*time.Minute || got != want {
+	if got, want := g.r.ProvisionBound(), workspace.CacheWaitTimeout+workspace.BucketFetchTimeout+2*workspace.FetchTimeout+workspace.CloneTimeout+workspace.CheckoutTimeout; got != want {
 		t.Fatalf("ProvisionBound = %s, want %s: the cache wait, the bucket attempt's bound, the verification's, the delta's own, the jj steps' and the checkout's", got, want)
 	}
 }

@@ -30,9 +30,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Timeout bounds one read of Dispatch, the dial included: past it the read is an error.

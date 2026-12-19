@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // TestAnInProcessResendThatWaitsOutAReconnectNamesIt drives publishPastInProcess with a send the

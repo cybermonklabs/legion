@@ -1,6 +1,6 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/clock"
+import "github.com/sjawhar/envoy/clock"
 
 const LargeArgumentBytesForTest = largeArgumentBytes
 

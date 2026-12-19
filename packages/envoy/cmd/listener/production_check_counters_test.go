@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,9 +15,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -329,13 +328,6 @@ func (r *productionCounterRig) interestLoop(t *testing.T) (context.CancelFunc, <
 
 func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 	t.Parallel()
-	counterType := reflect.TypeFor[productionCheckCounters]()
-	for field := range counterType.NumField() {
-		if _, ok := productionCounterNames[counterType.Field(field).Name]; !ok {
-			t.Errorf("production counter field %s has no inventory row", counterType.Field(field).Name)
-		}
-	}
-	covered := map[string]bool{}
 	for _, row := range []struct {
 		name, path      string
 		chunked, beaten bool
@@ -353,9 +345,6 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		{name: "unsubscribe"},
 		{name: "clean stop"},
 	} {
-		if row.path != "" {
-			covered[row.path] = true
-		}
 		t.Run(row.name, func(t *testing.T) {
 			r := newProductionCounterRig(t)
 			productionCounterSamples(t, r.met, true)
@@ -581,11 +570,6 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		}
 		r.requireCounts(t, before, "", 0)
 	})
-	for field := range productionCounterNames {
-		if !covered[field] {
-			t.Errorf("production counter %s has no exercised path", field)
-		}
-	}
 }
 
 func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {

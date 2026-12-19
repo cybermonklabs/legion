@@ -93,7 +93,7 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 		}
 	})
 
-	t.Run("the two-file fixture of TestAPreparedCarryPassesCheck at its carry's head", func(t *testing.T) {
+	t.Run("a carry that leaves only an unclaimed file in a shared package", func(t *testing.T) {
 		t.Parallel()
 		root := sharedPieceCarryHead(t)
 		envoy := filepath.Join(root, tables.EnvoyTree)

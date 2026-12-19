@@ -32,8 +32,8 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":going"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/going/goingtest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/logtest",

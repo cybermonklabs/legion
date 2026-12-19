@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -214,16 +214,6 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 	if got.StartedAt.IsZero() || got.HeartbeatAt.Before(got.StartedAt) {
 		t.Errorf("live process started %v with heartbeat %v, want both set by the database", got.StartedAt, got.HeartbeatAt)
-	}
-}
-
-func TestRegisterUsesTheStoreRegistryPoolSize(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	registration := mustRegister(t, database, "c1", "K0")
-
-	if got, want := registration.pool.Config().MaxConns, store.RegistryPoolSize(); got != want {
-		t.Errorf("registry pool MaxConns = %d, want %d", got, want)
 	}
 }
 

@@ -61,7 +61,7 @@ import (
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const (

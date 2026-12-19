@@ -40,7 +40,7 @@
 // caller that went away before its answer (NoteCallerEnded). A request with no Recorder notes
 // nothing, so a handler notes whether or not it runs behind Middleware.
 //
-// It is a leaf: the standard library, internal/metrics and internal/clock, so the packages that
+// It is a leaf: the standard library, internal/metrics and clock, so the packages that
 // note on it (api, approval, oauth, requests) take nothing else through it.
 package answer
 
@@ -63,7 +63,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 

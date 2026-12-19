@@ -54,7 +54,7 @@ type Guard struct {
 	clock retryClock
 }
 
-// retryClock is the part of internal/clock's Clock that the reaper's retry waits on.
+// retryClock is the part of packages/envoy/clock's Clock that the reaper's retry waits on.
 type retryClock interface {
 	After(d time.Duration) <-chan time.Time
 }

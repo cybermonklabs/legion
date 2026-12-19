@@ -6,9 +6,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectrepos",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
     ],
 )
 
@@ -21,11 +21,10 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":projectrepos",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
-        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testwait",
     ],
 )

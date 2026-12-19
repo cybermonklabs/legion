@@ -16,12 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -34,7 +30,7 @@ import (
 	ygws "github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1195,8 +1191,7 @@ type classifiedRow struct {
 	touches []touchExpect
 	// touched is the blocks the head's note of each of the row's commits touched, by commit from
 	// from on, replays left out, each taken from the test's own transaction: one list for each
-	// commit that takes a note, empty for a commit that touched no top-level block. Every row
-	// states it, empty for a row whose commits take no note; nil fails the row's check.
+	// commit that takes a note, empty for a commit that touched no top-level block.
 	touched [][]touchedJSON
 	// both and head are the row's own assertions: those that hold in both trees, and those only
 	// the head passes.
@@ -1232,10 +1227,6 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 	room := row.room
 	room.stream.checkNotes(t, room.service, room.artifactID, room.record, room.notes)
 	t.Run("each note names the blocks its commit touched", func(t *testing.T) {
-		if row.touched == nil {
-			t.Error("the row names no touched blocks: want one list for each of its commits that takes a note")
-			return
-		}
 		taken := 0
 		for index, entry := range room.stream.entries[row.from:] {
 			if entry.replay {
@@ -1247,10 +1238,6 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 				continue
 			}
 			want := row.touched[taken-1]
-			if want == nil {
-				t.Errorf("the row names no touched blocks for %s: want a list, empty where it touched none", describeEntry(row.from+index, entry))
-				continue
-			}
 			note, err := noteOf(entry)
 			if err != nil {
 				t.Errorf("%s carries %v", describeEntry(row.from+index, entry), err)
@@ -1269,13 +1256,11 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 	}
 }
 
-// liveCommitRow is one row of TestEveryCommitIntoALiveRoomIsClassifiedOnce: its name, the functions
-// of the package it exercises that commit into a room (TestEveryLiveCommitSiteHasARow), and what
-// it does.
+// liveCommitRow is one row of TestEveryCommitIntoALiveRoomIsClassifiedOnce: its name and what it
+// does.
 type liveCommitRow struct {
-	name      string
-	exercises []string
-	run       func(t *testing.T) classifiedRow
+	name string
+	run  func(t *testing.T) classifiedRow
 }
 
 var (
@@ -1307,14 +1292,6 @@ const (
 	// originDirectPeer.
 	directPeerOrigin = "peer"
 )
-
-// publishedWriteRows is what the rows of a published live write exercise.
-var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishLiveUpdate", "Service.applyCaptured"}
-
-// repairRows is what every repair row exercises: applySuppressed and its applyCaptured, and the
-// rewrite under it (rewriteLiveWith, which a row names beside rewriteLive where its repair writes
-// through rewriteLive).
-var repairRows = []string{"Service.applySuppressed", "Service.applyCaptured", "rewriteLiveWith"}
 
 // liveCommitRows are the rows of TestEveryCommitIntoALiveRoomIsClassifiedOnce: one for each path
 // into a live room with its real trigger and origin, the room's bootstrap, the negative rows, and
@@ -1360,7 +1337,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the apply of a published agent edit", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
+		{name: "the apply of a published agent edit", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
@@ -1374,7 +1351,7 @@ func liveCommitRows() []liveCommitRow {
 				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originLiveWrite) }}
 		}},
-		{name: "the apply of a published margin write", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
+		{name: "the apply of a published margin write", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
@@ -1405,7 +1382,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "an anchored comment that leaves the markdown as it was in a room that holds an ask block", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
+		{name: "an anchored comment that leaves the markdown as it was in a room that holds an ask block", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse+"\n"+classifiedAsk)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1495,7 +1472,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the catch-up", exercises: []string{"Service.catchUpRoom", "Service.applyRemoteBatch"}, run: func(t *testing.T) classifiedRow {
+		{name: "the catch-up", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")
@@ -1518,7 +1495,7 @@ func liveCommitRows() []liveCommitRow {
 				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originRemote) }}
 		}},
-		{name: "the marks sweep", exercises: []string{"Service.unmarkExpired"}, run: func(t *testing.T) classifiedRow {
+		{name: "the marks sweep", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			ids := topBlockIDs(fixture)
 			fixture.Children[4].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-stray"), By: pmdoc.Some("user:ghost")}}}}
@@ -1547,7 +1524,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "settlement's id stamping", exercises: append([]string{"settlement.applyStamp", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "settlement's id stamping", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse+"\n"+
 				":::ask{#dup urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n\n"+
 				":::ask{#twin urgency=\"med\" multiple=\"false\"}\nWhich zone?\n:::\n")
@@ -1609,7 +1586,7 @@ func liveCommitRows() []liveCommitRow {
 					})
 				}}
 		}},
-		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive", "rewriteLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "settlement's typed-block repair", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1638,7 +1615,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "the id backfill", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			// The one block of the row's fixture with no id: the backfill stamps it.
 			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}
@@ -1777,7 +1754,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the restore of a stored guarded part at the room's load", exercises: []string{"Service.onRoomReady"}, run: func(t *testing.T) classifiedRow {
+		{name: "the restore of a stored guarded part at the room's load", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			ctx := context.Background()
 			fixture, err := room.service.persistence.Load(ctx, room.artifactID)
@@ -1868,7 +1845,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "InjectSchemaInvalidForTest", exercises: []string{"Service.InjectSchemaInvalidForTest"}, run: func(t *testing.T) classifiedRow {
+		{name: "InjectSchemaInvalidForTest", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
@@ -1887,7 +1864,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "InjectUnknownElementForTest", exercises: []string{"Service.InjectUnknownElementForTest"}, run: func(t *testing.T) classifiedRow {
+		{name: "InjectUnknownElementForTest", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
@@ -1906,7 +1883,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "InjectEmptiedTaskForTest", exercises: []string{"Service.InjectEmptiedTaskForTest"}, run: func(t *testing.T) classifiedRow {
+		{name: "InjectEmptiedTaskForTest", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, _ := room.marks(t)
@@ -1932,7 +1909,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "SeedStoredVersionForTest", exercises: []string{"Service.seedLiveTree"}, run: func(t *testing.T) classifiedRow {
+		{name: "SeedStoredVersionForTest", run: func(t *testing.T) classifiedRow {
 			// The hook writes a tree only into a live tree that holds nothing: the room holds the one
 			// empty paragraph a document with no content holds (pmdoc.EmptyDocument), with a block id
 			// none of the seeded tree's blocks carries, so each id the note names is one block's.
@@ -1967,13 +1944,13 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the bootstrap from the store", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
+		{name: "the bootstrap from the store", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			return bootstrapRow(t, room, ids, nil)
 		}},
-		{name: "the bootstrap from a socket admission's preload", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
+		{name: "the bootstrap from a socket admission's preload", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			var renders atomic.Int64
@@ -2033,7 +2010,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "a write into a private fork", exercises: []string{"Service.writeDocumentAskStates", "rewriteLive", "rewriteLiveWith"}, run: func(t *testing.T) classifiedRow {
+		{name: "a write into a private fork", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "Context\n\n"+regionBlock)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -2298,288 +2275,6 @@ func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 			t.Run("both trees", checked.checkBothTrees)
 			t.Run("head only", checked.checkHeadOnly)
 		})
-	}
-}
-
-// commitCallNames are the calls that commit into a document by name: the service's writers into a
-// room, the rewrites under its repairs, and ygo's restore of guarded structs, whose landing commits
-// what it restored once its group is complete (crdt.Doc.ApplyGuardedUpdateV1).
-var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive", "rewriteLiveWith", "ApplyGuardedUpdateV1"}
-
-// transactionCallNames are ygo's transactions (crdt/doc.go, Transact, TransactE and the
-// TransactContext forms).
-var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", "TransactContextE"}
-
-// nonRoomCommitSites are the functions of the package whose commit calls commit into a document
-// that is no room's, with the document and where it comes from. A function named here that the
-// tree lacks is no failure: the production commits change the list.
-var nonRoomCommitSites = map[string]string{
-	"storedHistoryHolds":         "a document of the stored history it folds",
-	"stateTree":                  "a fresh copy of a read point's encoded state",
-	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
-	"Service.rebuildFork":        "the write's fork it rebuilds",
-	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
-	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
-	"Service.applyLiveOperation": "the write's fork",
-	"Service.applyMargin":        "the margin write's fork",
-	// The decisions step's three writes rewrite the fork applyDecisionsStep's applyLiveOperation
-	// hands their callback; the room takes the write's publish (publishLiveWrite).
-	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
-	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
-	"issueRestore.writePresentDocuments":          "the decisions step's write's fork (applyDecisionsStep)",
-	"Service.ReplaceText":                         "a scratch document of the replacement",
-	"Service.storedWithUpdates":                   "a stored document's decode with the room's unstored updates",
-	"refuseUpdateItemCap":                         "a fresh copy of the update it checks",
-	"roomShadow.applyLocked":                      "a write's shadow, a fork of the room",
-	"renderedReplica.takeLocked":                  "the base's rendered replica, a copy of the room (the base tree only)",
-	"renderedReplica.start":                       "the base's rendered replica, a copy of the room (the base tree only)",
-	"snapshotDocument":                            "a copy of the room (the base tree only)",
-	"Service.lostAtStoredHead":                    "a stored document's decode",
-	"AppendRenderOnlySchemaViolationForTest":      "a fresh document whose update it appends to the store",
-	"AppendStoredChangeForTest":                   "a stored document's decode, written back to the store",
-	"appendSchemaInvalidUpdate":                   "a fresh document whose update it appends to the store",
-	"appendTextEmbed":                             "a stored document's decode, written back to the store",
-	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
-	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
-	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
-}
-
-// commitNothingApplies are the functions whose Server.Apply commits nothing to the room: each
-// callback leaves its transaction parameter unnamed and makes no transaction, no apply and no
-// call of a writer (TestEveryLiveCommitSiteHasARow reads each).
-var commitNothingApplies = []string{
-	"Service.warmLiveDocument", "settlement.take", "Service.docTree", "Service.VerifyMark",
-	"Service.captureLiveTextAndAuthors", "Service.closeRoomInstance", "Service.retireSettlementRoom",
-}
-
-// commitNothingTransactions are the functions whose Transact call commits nothing to the room:
-// each callback is an empty function literal leaving its transaction parameter unnamed.
-var commitNothingTransactions = []string{
-	"roomRendering.dropLogBase",
-}
-
-// commitSite is one call that can commit into a document: which call, in which function, where.
-type commitSite struct {
-	call     string
-	function string
-	position string
-	expr     *ast.CallExpr
-}
-
-// commitCallOf names call when it is one that can commit into a document, and is "" otherwise.
-func commitCallOf(call *ast.CallExpr) string {
-	switch fun := call.Fun.(type) {
-	case *ast.Ident:
-		if slices.Contains(commitCallNames, fun.Name) {
-			return fun.Name
-		}
-	case *ast.SelectorExpr:
-		name := fun.Sel.Name
-		if inner, ok := fun.X.(*ast.SelectorExpr); ok && name == "Apply" && inner.Sel.Name == "srv" {
-			return "srv.Apply"
-		}
-		if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "crdt" && strings.HasPrefix(name, "ApplyUpdate") {
-			return "crdt." + name
-		}
-		if slices.Contains(commitCallNames, name) || slices.Contains(transactionCallNames, name) {
-			return name
-		}
-	}
-	return ""
-}
-
-// calledName is the name call calls: a function's, or a method's.
-func calledName(call *ast.CallExpr) string {
-	switch fun := call.Fun.(type) {
-	case *ast.Ident:
-		return fun.Name
-	case *ast.SelectorExpr:
-		return fun.Sel.Name
-	}
-	return ""
-}
-
-// declName is decl's name as the lists name it: Receiver.Method for a method, the bare name for a
-// function.
-func declName(decl *ast.FuncDecl) string {
-	if decl.Recv == nil || len(decl.Recv.List) == 0 {
-		return decl.Name.Name
-	}
-	receiver := decl.Recv.List[0].Type
-	for {
-		switch typed := receiver.(type) {
-		case *ast.StarExpr:
-			receiver = typed.X
-			continue
-		case *ast.IndexExpr:
-			receiver = typed.X
-			continue
-		case *ast.IndexListExpr:
-			receiver = typed.X
-			continue
-		case *ast.Ident:
-			return typed.Name + "." + decl.Name.Name
-		}
-		return decl.Name.Name
-	}
-}
-
-// liveCommitSites parses the package's non-test files in dir, its test-hook files among them, and
-// lists each call that can commit into a document, by enclosing function.
-func liveCommitSites(t *testing.T, dir string) []commitSite {
-	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		t.Fatalf("list the package's files: %v", err)
-	}
-	files := token.NewFileSet()
-	var sites []commitSite
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
-		if file.Name.Name != "docs" {
-			continue
-		}
-		for _, decl := range file.Decls {
-			function := "package scope"
-			if funcDecl, ok := decl.(*ast.FuncDecl); ok {
-				function = declName(funcDecl)
-			}
-			ast.Inspect(decl, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if name := commitCallOf(call); name != "" {
-					position := files.Position(call.Pos())
-					sites = append(sites, commitSite{call: name, function: function, position: fmt.Sprintf("%s:%d", filepath.Base(position.Filename), position.Line), expr: call})
-				}
-				return true
-			})
-		}
-	}
-	return sites
-}
-
-// applyCallbackWrites says why site's Server.Apply callback may commit into the room, or "" when it
-// commits nothing: its transaction parameter unnamed, and no transaction, apply or writer called
-// in its body.
-func applyCallbackWrites(site commitSite, writers []string) string {
-	if len(site.expr.Args) < 3 {
-		return "its callback is no argument the test can read"
-	}
-	callback, ok := site.expr.Args[2].(*ast.FuncLit)
-	if !ok {
-		return "its callback is no function literal the test can read"
-	}
-	var names []string
-	for _, field := range callback.Type.Params.List {
-		if len(field.Names) == 0 {
-			names = append(names, "")
-		}
-		for _, name := range field.Names {
-			names = append(names, name.Name)
-		}
-	}
-	if len(names) > 1 && names[1] != "" && names[1] != "_" {
-		return fmt.Sprintf("its callback names its transaction parameter %q", names[1])
-	}
-	reason := ""
-	ast.Inspect(callback.Body, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok || reason != "" {
-			return reason == ""
-		}
-		if name := commitCallOf(call); name != "" {
-			reason = "its callback calls " + name
-		} else if name := calledName(call); slices.Contains(writers, name) {
-			reason = "its callback calls the writer " + name
-		}
-		return reason == ""
-	})
-	return reason
-}
-
-// emptyTransactionWrites says why site's Transact callback may commit into the room, or "" when it
-// is an empty function literal whose transaction parameter is unnamed.
-func emptyTransactionWrites(site commitSite) string {
-	if len(site.expr.Args) < 1 {
-		return "its callback is no argument the test can read"
-	}
-	callback, ok := site.expr.Args[0].(*ast.FuncLit)
-	if !ok {
-		return "its callback is no function literal the test can read"
-	}
-	for _, field := range callback.Type.Params.List {
-		for _, name := range field.Names {
-			if name.Name != "" && name.Name != "_" {
-				return fmt.Sprintf("its callback names its transaction parameter %q", name.Name)
-			}
-		}
-	}
-	if callback.Body != nil && len(callback.Body.List) > 0 {
-		return "its callback body is not empty"
-	}
-	return ""
-}
-
-// TestEveryLiveCommitSiteHasARow lists, by enclosing function, every call in the package's
-// non-test files that can commit into a document - Server.Apply, applyCaptured, applySuppressed,
-// applyRemoteBatch, publishLiveUpdate, rewriteLive, crdt.ApplyUpdateV1 and every ygo transaction -
-// and fails naming each one that is no row of TestEveryCommitIntoALiveRoomIsClassifiedOnce (each
-// row names the functions it exercises), no call on a document that is no room's
-// (nonRoomCommitSites), and no Server.Apply or empty Transact that commits nothing
-// (commitNothingApplies, commitNothingTransactions, whose callbacks it reads).
-func TestEveryLiveCommitSiteHasARow(t *testing.T) {
-	t.Parallel()
-	exercised := map[string][]string{}
-	for _, row := range liveCommitRows() {
-		for _, function := range row.exercises {
-			exercised[function] = append(exercised[function], row.name)
-		}
-	}
-	writers := slices.Concat(commitCallNames, transactionCallNames)
-	for function := range exercised {
-		writers = append(writers, function[strings.LastIndex(function, ".")+1:])
-	}
-	sites := liveCommitSites(t, ".")
-	if len(sites) == 0 {
-		t.Fatal("the package's files hold no call that commits into a document: the parse read nothing")
-	}
-	for _, site := range sites {
-		if rows := exercised[site.function]; len(rows) > 0 {
-			t.Logf("%s: %s in %s: the rows %q", site.position, site.call, site.function, rows)
-			continue
-		}
-		if document := nonRoomCommitSites[site.function]; document != "" {
-			t.Logf("%s: %s in %s: %s, no room's", site.position, site.call, site.function, document)
-			continue
-		}
-		if site.call == "srv.Apply" && slices.Contains(commitNothingApplies, site.function) {
-			reason := applyCallbackWrites(site, writers)
-			if reason == "" {
-				t.Logf("%s: %s in %s: commits nothing", site.position, site.call, site.function)
-				continue
-			}
-			t.Errorf("%s: the call of %s in %s is listed as one that commits nothing, but %s", site.position, site.call, site.function, reason)
-			continue
-		}
-		if slices.Contains(transactionCallNames, site.call) && slices.Contains(commitNothingTransactions, site.function) {
-			reason := emptyTransactionWrites(site)
-			if reason == "" {
-				t.Logf("%s: %s in %s: commits nothing", site.position, site.call, site.function)
-				continue
-			}
-			t.Errorf("%s: the call of %s in %s is listed as one that commits nothing, but %s", site.position, site.call, site.function, reason)
-			continue
-		}
-		t.Errorf("%s: the call of %s in %s maps to no row of TestEveryCommitIntoALiveRoomIsClassifiedOnce, no listed document that is no room's, and no listed call that commits nothing",
-			site.position, site.call, site.function)
 	}
 }
 

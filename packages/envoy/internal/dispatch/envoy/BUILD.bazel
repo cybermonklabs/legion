@@ -9,8 +9,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
@@ -34,8 +34,8 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":envoy"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",

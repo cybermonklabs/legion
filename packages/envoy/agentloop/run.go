@@ -21,7 +21,7 @@ import (
 	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 	"github.com/grafana/ai-sdk/schema"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // placeholderKey is the key the openai-chat client is built with, as the SDKs of the other

@@ -2,7 +2,7 @@ packages/envoy/cmd/spec-check	Other repositories check their specs through the p
 packages/envoy/cmd/architecture-check	Other repositories check their architecture notes through the published composite action.
 packages/envoy/internal/runnerlog	The spec and architecture checks share its output for the composite actions.
 packages/envoy/internal/weborigin	Dispatch and Cipher use the same web-origin rules.
-packages/envoy/internal/clock	Dispatch, Cipher, the listener and the bus read the time through it, and `dispatch-lib` names its note `clock`, so every module may import it.
+packages/envoy/clock	The daemon, Dispatch, Cipher, the listener and the bus read the time through it, and `dispatch-lib` names its note `clock`, so every module may import it.
 packages/envoy/internal/principal	Dispatch shares the principal type with the other Envoy services.
 packages/envoy/internal/pglisten	Dispatch and Cipher both listen for Postgres notifications through it.
 packages/envoy/internal/routing	The listener owns topic routing, which Dispatch also uses.

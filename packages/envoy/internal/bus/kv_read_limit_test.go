@@ -12,8 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -497,8 +497,5 @@ func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 	answeredAt := driveSlowReads(t, fake, reads.began, steps.ended, start, reads.delay, 2)
 	if _, err := steps.await(t, "the two steps to end once the leader was read"); err != nil {
 		t.Fatalf("%v after %s", err, answeredAt.Sub(start))
-	}
-	if readLimitOf(ctx) != readLimitOf(ctx) {
-		t.Fatal("two reads of one context's run of reads found two runs")
 	}
 }

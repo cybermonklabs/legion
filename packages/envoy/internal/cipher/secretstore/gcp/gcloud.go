@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // gcloudTokenLife is how long this command takes an access token `gcloud auth print-access-token`

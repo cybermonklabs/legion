@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,20 +16,6 @@ type slowWriteInput struct {
 	Method  string `json:"method" required:"true"`
 	Path    string `json:"path" required:"true"`
 	DelayMS int64  `json:"delay_ms"`
-}
-
-// slowWriteRecord records how many runs the hook delayed on one route and how long they waited.
-// Disarming the route releases waiting runs but leaves this record available for inspection.
-//
-// The count is of runs that entered the hook's delay branch, not of the time they waited there: a
-// hook that stored a zero delay instead of deleting the disarmed route would still enter the
-// branch, and a zero timer fires at once, so a record of time waited would read zero and let that
-// pass. A record of entries reads one and does not. The test
-// TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath compares the time waited with the armed delay
-// on the server's clock.
-type slowWriteRecord struct {
-	runs   atomic.Int64 // runs that entered the hook's delay branch
-	waited atomic.Int64 // what they waited there altogether, in nanoseconds
 }
 
 // slowWriteArm is what the slow-write hook holds for one armed route: the delay each keyed run of
@@ -72,8 +57,6 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	s.slowWritesArming.Lock()
 	held, armed := s.slowWrites.Load(route)
 	if input.DelayMS == 0 {
-		// The delay goes and its waits end. The route's slowWriteRecord outlives the disarm, so what
-		// the hook did while the route was armed is still there to be read.
 		if armed {
 			s.slowWrites.Delete(route)
 			close(held.(*slowWriteArm).released)
@@ -94,13 +77,12 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 // detaches from the client, so a client that gives up does not end it. A disarm ends the delay
 // early and the handler runs. A context that ends during the delay ends the run with the handler
 // never called, answered 503 as an interrupted run is, so the key is released and nothing is
-// written. Either way the run is recorded against its route (waitSlowWrite), which is how a test
-// tells a delay that ran from one that never did.
+// written.
 func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
 		if held, armed := s.slowWrites.Load(route); armed {
-			if !s.waitSlowWrite(r.Context(), route, held.(*slowWriteArm)) {
+			if !s.waitSlowWrite(r.Context(), held.(*slowWriteArm)) {
 				writeError(w, r, apicode.SlowWriteCutOff,
 					"the slow-write test hook's wait was cut off before the handler ran")
 				return
@@ -111,39 +93,17 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // waitSlowWrite waits arm's delay out on ctx - the handler's own context - or until the route is
-// disarmed, and counts this run against route, answering whether the run goes on to its handler.
-// False is a context that ended inside the delay, whose run never reaches its handler. The run is
-// counted either way, and the time it spent waiting is added either way too: a run cut off inside
-// the delay entered the branch just as one that waited it out did, and a test that drove the hook
-// into that branch should see it.
-func (s *server) waitSlowWrite(ctx context.Context, route string, arm *slowWriteArm) bool {
-	held, _ := s.slowWriteRuns.LoadOrStore(route, &slowWriteRecord{})
-	record := held.(*slowWriteRecord)
-	clock := s.clock()
-	entered := clock.Now()
-	timer := clock.NewTimer(arm.delay)
+// disarmed, answering whether the run goes on to its handler. False is a context that ended inside
+// the delay, whose run never reaches its handler.
+func (s *server) waitSlowWrite(ctx context.Context, arm *slowWriteArm) bool {
+	timer := s.clock().NewTimer(arm.delay)
 	defer timer.Stop()
-	goesOn := true
 	select {
 	case <-timer.C():
+		return true
 	case <-arm.released:
+		return true
 	case <-ctx.Done():
-		goesOn = false
+		return false
 	}
-	record.runs.Add(1)
-	record.waited.Add(int64(clock.Now().Sub(entered)))
-	return goesOn
-}
-
-// slowWriteRunsOn answers what the hook did on route: how many runs entered its delay branch and
-// what they waited there altogether. A route the hook never delayed answers no runs and no time,
-// so a caller reads the same thing whether the route was never armed or was armed and the hook
-// never reached.
-func (s *server) slowWriteRunsOn(route string) (runs int64, waited time.Duration) {
-	held, kept := s.slowWriteRuns.Load(route)
-	if !kept {
-		return 0, 0
-	}
-	record := held.(*slowWriteRecord)
-	return record.runs.Load(), time.Duration(record.waited.Load())
 }

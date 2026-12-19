@@ -38,7 +38,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // TB is the part of *testing.T this package uses. Taking the interface keeps

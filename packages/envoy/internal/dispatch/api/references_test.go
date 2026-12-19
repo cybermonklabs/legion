@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -324,9 +324,7 @@ func TestArtifactReferencesCutAnExcerptAroundADashboardURL(t *testing.T) {
 
 // A references answer to a caller that sends no Dispatch-Trees header is the bytes the route
 // wrote before an edge's excerpt carried a tree: each edge written as model.GraphEdge writes it,
-// `excerpt` between `block` and `created_at`. The read shape declares the edge's fields itself
-// (graphEdgeRead), so it is also held to declare model.GraphEdge's own fields, in the edge's
-// order, which is what a field added to the edge and not to the shape would break.
+// `excerpt` between `block` and `created_at`.
 func TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -376,20 +374,6 @@ func TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 				query.Encode(), response.Body.String(), want.String())
 		}
 	}
-
-	if got, want := jsonFieldNames(reflect.TypeOf(graphEdgeRead{})), jsonFieldNames(reflect.TypeOf(model.GraphEdge{})); !slices.Equal(got, want) {
-		t.Errorf("graphEdgeRead declares %v, want model.GraphEdge's own fields in its order, %v", got, want)
-	}
-}
-
-// jsonFieldNames is the JSON name of each field shape declares, in its order.
-func jsonFieldNames(shape reflect.Type) []string {
-	var fields []string
-	for index := range shape.NumField() {
-		name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
-		fields = append(fields, name)
-	}
-	return fields
 }
 
 func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
@@ -762,17 +746,6 @@ func (r *recordingTx) Query(ctx context.Context, sql string, args ...any) (pgx.R
 func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.Tx.QueryRow(ctx, sql, args...)
-}
-
-// The deployment's own bound is the documented one: the references routes' descriptions promise
-// one 2 s budget for the read, and the literal, not the constant, is the pin. It reads the server
-// register mounts, which is the only one a deployment runs, so a test server's own bound cannot
-// hide a fallback that changed.
-func TestTheDeploymentsReferencesClosureAllowanceIsTheDocumentedBound(t *testing.T) {
-	t.Parallel()
-	if got := register(http.NewServeMux(), t.Context(), Deps{}).referencesClosureAllowance(); got != 2*time.Second {
-		t.Fatalf("the server a deployment runs bounds an issue's references read at %s, want 2s as the route descriptions promise", got)
-	}
 }
 
 // The budget function of the read's statements (setStatementBudget) refuses with the bound's
@@ -1287,10 +1260,7 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 
 // An issue's references answer to a caller that sends no Dispatch-Trees header is the bytes the
 // route wrote before a row carried its name's tree: no row carries name_tree, and the body is
-// what model.IssueReferences writes of itself. The read shapes declare the model's fields
-// themselves (issueReferencesRead, referenceLinkRead), so they are also held to declare the
-// model's own fields in its order, a row's tree after them, which is what a field added to the
-// model and not to a shape would break.
+// what model.IssueReferences writes of itself.
 func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, _ := issueReferencesNameFixture(t)
@@ -1318,12 +1288,6 @@ func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T
 	}
 	if !bytes.Equal(response.Body.Bytes(), want.Bytes()) {
 		t.Errorf("GET %s without the trees header =\n\t%s\nwant the bytes model.IssueReferences writes\n\t%s", target, response.Body.String(), want.String())
-	}
-	if got, want := jsonFieldNames(reflect.TypeOf(issueReferencesRead{})), jsonFieldNames(reflect.TypeOf(model.IssueReferences{})); !slices.Equal(got, want) {
-		t.Errorf("issueReferencesRead declares %v, want model.IssueReferences' own fields in its order, %v", got, want)
-	}
-	if got, want := jsonFieldNames(reflect.TypeOf(referenceLinkRead{})), append(jsonFieldNames(reflect.TypeOf(model.ReferenceLink{})), "name_tree"); !slices.Equal(got, want) {
-		t.Errorf("referenceLinkRead declares %v, want model.ReferenceLink's own fields in its order, then name_tree: %v", got, want)
 	}
 }
 

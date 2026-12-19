@@ -304,7 +304,7 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 // a document edit takes, and a differing stored document vector, which the same transaction writes
 // over the one the trigger made (textversionstest.WriteDifferingSpecVector).
 //
-// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
+// It first waits until the spec owes no settlement (awaitOwingNothingOn). The create marks its
 // spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
 // after this function's first row would read that row as the latest version, at
 // doc_update_version 0, below every update the create stored, render the document as the create
@@ -319,7 +319,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
-	awaitDocumentSettled(t, w.database, w.specs[n])
+	awaitOwingNothingOn(t, w.database, w.specs[n])
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)

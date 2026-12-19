@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // echoesTheToken answers a command whose argv holds word as a git does that echoed its credentialed
