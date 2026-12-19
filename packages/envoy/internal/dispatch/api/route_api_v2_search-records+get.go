@@ -49,7 +49,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"in the answer's results plus its offset), and the hits a person opened from it, oldest first, each " +
 			"with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for " +
 			"the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), " +
-			"owner {project, issue_key} and title; any other, and one gone since the search, a post its author " +
+			"owner {project, issue_key} and title, and such a result also names lists {body_place, body_score, " +
+			"title_place, title_score, meaning_place, meaning_score}: its 1-based place in the body, title and " +
+			"meaning list its search of the present fused by reciprocal rank, each null where that list does not " +
+			"hold it, and that list's own score of it (its BM25 score in the body and title lists, its best " +
+			"window's cosine similarity with the query in the meaning list, as a real), each null where that " +
+			"list does not hold it or holds it with no score; every list is null for a search at a past time, the " +
+			"meaning list for a keyword-only search, and each for a record stored before Dispatch kept them. A " +
+			"caller who may see a record and its item so reads the searcher's exact cosine of the item, taken " +
+			"over the windows the searcher could see. Any other result or opened hit, one gone since the search, a post its author " +
 			"deleted among them, names its rank alone. A record is listed, and counted in total, only where the " +
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +

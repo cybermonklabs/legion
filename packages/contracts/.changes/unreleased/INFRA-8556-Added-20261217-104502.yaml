@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe where each result of a search record stood in each list its
+  search of the present fused: `SearchRecordResult` (`GET /api/v1/search-records` and its
+  `/api/v2` path) gains `lists`, optional, a `SearchRecordLists` of `body_place`, `body_score`,
+  `title_place`, `title_score`, `meaning_place` and `meaning_score`, each a number or null. A
+  result the reader may not see carries no `lists`.
+time: 2026-12-17T10:45:02Z
+custom:
+    Issue: INFRA-8556

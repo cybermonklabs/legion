@@ -474,6 +474,26 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
 		{"alpha\u2003beta", "alpha\u2003beta", ``, []string{}},
+		// A word that holds a colon is read as the parser reads it, as the item's own text is, and
+		// not ended at the colon: a URL with its scheme or a host with its port is a plain word, and
+		// beside an operator its tokens are its conditions and what the query ranks by.
+		{`https://github.com/example/orrery/pull/42`, `https://github.com/example/orrery/pull/42`, ``, []string{}},
+		{`db.example.com:5432 replica`, `db.example.com:5432 replica`, ``, []string{}},
+		{`https://github.com/example/orrery/pull/42 -review`, `github.com/example/orrery/pull/42 github.com /example/orrery/pull/42`,
+			`'github.com/example/orrery/pull/42' <-> 'github.com' <-> '/example/orrery/pull/42' & !'review'`, []string{"phrase", "exclude"}},
+		{`review -http://example.com`, `review`, `'review' & !'example.com'`, []string{"exclude"}},
+		{`"see https://example.com/a"`, `see example.com/a example.com /a`, `'see' <-> 'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		{`"review" https://example.com/a`, `review example.com/a example.com /a`, `'review' & 'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		{`(https://example.com/a)`, `example.com /a)`, `'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		// A ! inside a URL's lexeme is no exclusion.
+		{`https://example.com/x!y OR foo`, `example.com/x!y example.com foo`, `'example.com/x!y' <-> 'example.com' <-> '/x!y' | 'foo'`, []string{"phrase", "or"}},
+		// The words that hold a colon are quoted before an or is (searchColonWordsText, then
+		// searchWebsearchText), so an or-word the colon word runs into is inside its quotes: one
+		// plain word, its tokens a phrase as the parser reads the run in an item's text, and not
+		// the phrase x:y and the word or.example.com beside it, which the other order makes. (A
+		// bare or after the colon word reads alike in either order, since the english
+		// configuration drops it.)
+		{`x:y)or.example.com`, `x:y)or.example.com`, ``, []string{}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)

@@ -6,6 +6,9 @@
     "kind": {
       "type": "string"
     },
+    "lists": {
+      "$ref": "#/components/schemas/SearchRecordLists"
+    },
     "owner": {
       "$ref": "#/components/schemas/SearchRecordOwner"
     },

@@ -1768,9 +1768,11 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // statement at the cut, meaning-as-of for the meaning statement a search at a cut runs while the
 // embeddings project_key fill is not done, whatever project or filter it names, meaning-as-of-scoped
 // for the one a search of one project runs once the fill is recorded done, whatever filter it
-// names (meaningStatementAtACut), and none for a query of stop words alone. The line holds no
-// query text and no hash of it a reader could make without the key, the cut among the request's
-// members (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+// names (meaningStatementAtACut), and none for a query of stop words alone or of a URL's scheme
+// alone, which holds no word once searchWebsearchText reads it (runSearch's no-word check). The
+// line holds no query text and no hash of it a reader could make without the key, the cut among
+// the request's members (unkeyedHashes). Each search is answered at the cut (sendSearch reads
+// Dispatch-As-Of).
 //
 // Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
@@ -1822,6 +1824,9 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}, "author": {"alice"}}), true, "meaning-as-of-scoped"},
 		{"stop words alone at a cut", "/api/v1/search",
 			at(url.Values{"q": {"the of"}}), false, "none"},
+		// A URL's scheme alone holds no lexeme once a colon word is read whole, as at the present.
+		{"a URL scheme alone at a cut", "/api/v1/search",
+			at(url.Values{"q": {"https://"}}), false, "none"},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			recordEmbeddingProjectKeyFill(t, database, shape.filled)

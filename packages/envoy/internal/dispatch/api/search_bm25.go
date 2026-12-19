@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -272,6 +273,10 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // simple protocol (searchBM25ReadArguments): bound as a parameter, the same read took 515 ms on
 // each run.
 //
+// Each row also answers the candidate's score in its list, its first order key negated, which the
+// statement of the present does not bind and the search's record keeps for each result the list
+// placed (searchBM25Read, scoreLists).
+//
 // missing is the set of search indexes that are not built. A scan naming a missing bm25 index
 // fails, and a list without its index may scan the whole table (cmd/dispatch/README.md gives the
 // measured cost in its paragraph "The search indexes are built after the boot's migrations."). The
@@ -348,7 +353,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(lists) == 0 {
 		return "", false
 	}
-	return `select list, kind, id, written_at
+	return `select list, kind, id, written_at, -first as score
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
 }
@@ -788,12 +793,24 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 // BM25 weighs the longer issue text below its document. An issue that is a hit scores at least a
 // hair (searchIssueAboveItsDocument) above the best of its own documents that are hits; a hit of
 // any other kind keeps its score.
+//
+// Each hit also carries its place in each list, null in a list that does not hold it (body_place,
+// title_place, meaning_place), and the meaning list's own score of it, its best window's cosine
+// similarity (meaning_score), which the page of a search of the present selects after the shared
+// column shape (searchPageAndTailReading's lists) and the search's record keeps
+// (displaymodel.SearchLists). The body and title lists' r is the place the read gave a candidate,
+// not a score (searchBM25Top), so their BM25 scores come from the read itself
+// (searchBM25Read.scoreLists). Neither changes a score or the order.
 var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
               then %[1]g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))
-              else sum(1.0 / ($8 + place)) end as score
-    from (select kind, id, list, own,
+              else sum(1.0 / ($8 + place)) end as score,
+         min(place) filter (where list = %[3]s)::int as body_place,
+         min(place) filter (where list = %[4]s)::int as title_place,
+         min(place) filter (where list = 'meaning')::int as meaning_place,
+         max(r) filter (where list = 'meaning') as meaning_score
+    from (select kind, id, list, own, r,
                  row_number() over (partition by list order by r desc, updated_at desc, kind, id) as place
             from (select kind, id, list, bool_or(own) as own, max(r) as r, max(updated_at) as updated_at
                     from legs group by kind, id, list) per_list) placed
@@ -810,11 +827,12 @@ fused as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
-              else f.score end as score
+              else f.score end as score,
+         f.body_place, f.title_place, f.meaning_place, f.meaning_score
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
 ),
-`, searchOwnKeyLead, searchIssueAboveItsDocument)
+`, searchOwnKeyLead, searchIssueAboveItsDocument, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle))
 
 // searchIssueAboveItsDocument is how far an issue's score stands above the best of its own
 // matching documents: smaller than any difference two places in one list make (1/60 - 1/61 is
@@ -946,7 +964,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen, true)
 }
 
 // searchBM25LegsUnique is one row of legs for each hit, whatever lists hold it: the row that names
@@ -991,16 +1009,41 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen, true)
 }
 
-// searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word
-// outside the person's double quotes that is an or not written OR, in capitals, is put in double
-// quotes of its own, so it is a word. websearch_to_tsquery reads an or in any case as its OR
-// operator where it stands after a word, a closing quote or one of its operator marks ( ) ! & | <,
-// and before something that is not part of a word (a letter, a digit, a dash or an underscore), so
-// a sentence such as `a layer on top of it or something` or `in a day or two` asked for either half
-// of it rather than for its words. In quotes a lone or is a phrase of a stop word, which the english
+// searchColonWordsText is the query ($1) with each word outside the person's double quotes that
+// holds a colon put in double quotes of its own. websearch_to_tsquery ends a word outside quotes at
+// a colon, as to_tsquery's weight mark (`word:A`) ends one, though websearch reads no weight, so
+// given `https://github.com/example/orrery/pull/42` as typed it asks for 'https' and
+// '/github.com/example/orrery/pull/42', which no item's vector holds: the parser reads `https://`
+// as a protocol, which the english configuration maps to no dictionary, and the rest of the URL
+// whole. In double quotes websearch_to_tsquery reads the word as phraseto_tsquery does, which is
+// how the parser reads it in an item's text: 'github.com/example/orrery/pull/42' <->
+// 'github.com' <-> '/example/orrery/pull/42', a phrase the item holds. So a host with its port,
+// `db.example.com:5432`, which the parser reads as one host token, matches the items that write it
+// so, and not the items that write the host and the port apart, which the word read as typed
+// asks for.
+//
+// A word is a run between ASCII white space, as searchEngineReadingSQL splits words, that holds
+// no double quote; it stands outside the person's quotes where an even number of double quotes
+// stands before it, since websearch_to_tsquery opens and closes a phrase at each. What stays
+// outside the added quotes is what websearch_to_tsquery drops from the edges of a word written
+// without a colon: the dashes and the operator marks ( ! & | < before it, in any order, so
+// `-https://…` and `(-https://…)` exclude the URL, the marks ) ! & | < after it, and colons after
+// it, so `(https://…)`, `https://…!` and `https://…:` read as the URL alone, where the parser in
+// quotes would keep the mark in the URL's token. The colon must stand before the word's last
+// character for the word to be quoted, so `Note:` reads as before.
+const searchColonWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v])([-(!&|<]*)([^ \t\n\r\f\v"]*:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<:])([)!&|<:]*)(?=[ \t\n\r\f\v"]|$)', '\1\2"\3"\4', 'g')`
+
+// searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: its words that
+// hold a colon in quotes of their own (searchColonWordsText), and then each word outside the
+// person's double quotes that is an or not written OR, in capitals, put in double quotes of its
+// own, so it is a word. websearch_to_tsquery reads an or in any case as its OR operator where it
+// stands after a word, a closing quote or one of its operator marks ( ) ! & | <, and before
+// something that is not part of a word (a letter, a digit, a dash or an underscore), so a sentence
+// such as `a layer on top of it or something` or `in a day or two` asked for either half of it
+// rather than for its words. In quotes a lone or is a phrase of a stop word, which the english
 // configuration drops, so the query reads as it would without it; OR keeps its meaning, as in a web
 // search.
 //
@@ -1010,24 +1053,28 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 // one word. Quoting the or alone would make it `"or".example.com`, which asks for example.com. An or
 // stands outside the person's quotes where an even number of double quotes stands before it, since
 // websearch_to_tsquery opens and closes a phrase at each; the or inside `"x or y"` is the phrase's
-// own and stays. It is one regexp_replace, which is immutable as websearch_to_tsquery is, so a plan
-// made for the bound query still folds the tsquery to a constant.
-const searchWebsearchText = `regexp_replace($1, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
+// own and stays. The colon words are quoted first, so an or their quotes hold is inside a phrase
+// and stays too: `x:y)or` reads as the one word `"x:y)or"`, as it reads without the or rule. Each
+// is a regexp_replace, which is immutable as websearch_to_tsquery is, so a plan made for the bound
+// query still folds the tsquery to a constant.
+const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
 // its operators (searchReading reads none): websearch_to_tsquery's tsquery of the query as
 // searchWebsearchText gives it, and whether the query writes an operator. It does where the person
 // writes a double quote, websearch_to_tsquery's phrase mark, which it reads in $1, so the quotes
 // searchWebsearchText adds write none, and where its tsquery differs from the AND of each of its
-// words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word is
-// a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or
-// an em space is inside a word to it). A word alone that Postgres reads as a phrase of its parts - a
-// hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
-// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words, and
-// only the quote tells `"search_items"`, the phrase search items, from `search_items`. Its columns
-// are searchEngine's: the text BM25 ranks by, the conditions, the operator forms the tsquery holds,
-// and the tsquery's nodes (numnode), which runSearch reads for a query of no lexeme rather than
-// parse the query in a statement of its own.
+// words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word
+// is a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width
+// or an em space is inside a word to it). A word alone that Postgres reads as a phrase of its
+// parts - a hyphenated word, an issue key, a date, a snake_case or dotted name, a URL with its
+// scheme - is the same in both, so `search_items fill` and `NAVI-1042 bm25` are plain words,
+// which match any of their words, and only the quote tells `"search_items"`, the phrase search
+// items, from `search_items`. Its columns are searchEngine's:
+// the text BM25 ranks by, the conditions, the operator forms the tsquery holds, and the tsquery's
+// nodes (numnode), which runSearch reads for a query of no lexeme rather than parse the query in a
+// statement of its own. The exclusion form is a ! outside the tsquery's quoted lexemes, since a
+// URL's lexeme may hold one (`#!/topic`).
 //
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
 // parser splits them (ts_debug), each once, in the query's order, that its positive part holds:
@@ -1051,7 +1098,7 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        case when q.operators then q.full::text else '' end,
        q.operators and q.full::text ~ '<(-|[0-9]+)>',
        q.operators and position(' | ' in q.full::text) > 0,
-       q.operators and position('!' in q.full::text) > 0,
+       q.operators and position('!' in regexp_replace(q.full::text, '''(?:[^'']|'''')*''', '', 'g')) > 0,
        numnode(q.full)
   from (select w.full, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
@@ -1074,8 +1121,9 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 // websearch_to_tsquery joins the words and phrases written side by side with AND and those on
 // either side of an OR with OR, so `alpha "beta gamma"` asks for alpha and the phrase, `alpha beta
 // -gamma` for both words without gamma, and `alpha OR beta gamma` for alpha, or beta and gamma
-// together. This is Postgres's documented reading, not a rule of this package's, but for the one
-// rule searchWebsearchText adds: only OR in capitals is the operator, and an or is a word.
+// together. This is Postgres's documented reading, not a rule of this package's, but for the two
+// rules searchWebsearchText adds: a word with a colon is read whole (searchColonWordsText), and
+// only OR in capitals is the operator, so an or is a word.
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
@@ -1121,14 +1169,23 @@ func searchBM25AnyWord(text string) string {
 }
 
 // searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
-// read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, the
-// query's reading (readSearchEngine), whose ranked words and conditions the statement binds too,
-// and the path the read took. deadline is when the search's bound ends, the read's start and the
-// bound (readBM25), and matched is the capped count's answer (countBM25), which the statement binds
-// after the arrays; it is nil where no count statement ran.
+// read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, each
+// candidate's BM25 score in its list (scores), which no statement binds, the query's reading
+// (readSearchEngine), whose ranked words and conditions the statement binds too, and the path the
+// read took. deadline is when the search's bound ends, the read's start and the bound (readBM25),
+// and matched is the capped count's answer (countBM25), which the statement binds after the arrays;
+// it is nil where no count statement ran.
+//
+// A score is the read's first order key, negated: pg_textsearch answers a BM25 score negated, so
+// that ascending order is best first, and the score here is the BM25 score itself, higher for a
+// better match: in the body list the score the read orders it by (searchBM25ReadSQL and
+// searchBM25BodyScan say how each path scores it), and in the title list the name's. A candidate
+// of the body list of a query of conditions alone, which holds the newest items that meet them,
+// has none.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
+	scores            []*float64
 	engine            searchEngine
 	deadline          time.Time
 	matched           *int64
@@ -1136,6 +1193,41 @@ type searchBM25Read struct {
 	// names on its bm25_read step (searchStepClock.finishBM25), and "" where the read failed before
 	// it chose one.
 	path string
+}
+
+// searchBM25Listed is a candidate of a list as its score is found: its list, kind and id.
+type searchBM25Listed struct{ list, kind, id string }
+
+// scoreLists sets the body and title scores of each of results, a page a statement of the present
+// answered over read (scanSearchRows): the BM25 score the read gave the hit in that list, where the
+// fusion placed the hit in it. It keys the page's placed lists, at most two of each of its results,
+// and walks the read's candidates once against them. A hit the fusion placed in a list where the
+// read holds no score of it keeps no score there: a candidate of the body list of a query of
+// conditions alone, and an issue the query names by key, which the fusion places in the body list
+// alone, whatever lists the read found it in (searchBM25Legs), and which has a body score only
+// where the read found it in the body list.
+func (read searchBM25Read) scoreLists(results []displaymodel.SearchResult) {
+	if len(results) == 0 || len(read.scores) == 0 {
+		return
+	}
+	placed := make(map[searchBM25Listed]*displaymodel.SearchListPlace, 2*len(results))
+	for index := range results {
+		lists := &results[index].Lists
+		if lists.Body.Place != nil {
+			placed[searchBM25Listed{searchListKeyword, results[index].Kind, results[index].ID}] = &lists.Body
+		}
+		if lists.Title.Place != nil {
+			placed[searchBM25Listed{searchListTitle, results[index].Kind, results[index].ID}] = &lists.Title
+		}
+	}
+	if len(placed) == 0 {
+		return
+	}
+	for at, score := range read.scores {
+		if list, found := placed[searchBM25Listed{read.lists[at], read.kinds[at], read.ids[at]}]; found {
+			list.Score = score
+		}
+	}
 }
 
 // searchBM25CountArguments binds the capped count's arguments (searchBM25CountSQL), which the count
@@ -1300,19 +1392,21 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParamete
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,
-// kind, id and written time, in the read's order, beside engine, the query's reading. It closes
-// rows. readBM25 reads its read through it, and so does a test that runs another text of the read.
+// kind, id, written time and score, in the read's order, beside engine, the query's reading. It
+// closes rows. readBM25 reads its read through it, and so does a test that runs another text of
+// the read.
 func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
 	defer rows.Close()
 	read := searchBM25Read{engine: engine}
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time
-		if err := rows.Scan(&list, &kind, &id, &written); err != nil {
+		var score *float64
+		if err := rows.Scan(&list, &kind, &id, &written, &score); err != nil {
 			return searchBM25Read{}, err
 		}
 		read.lists, read.kinds, read.ids = append(read.lists, list), append(read.kinds, kind), append(read.ids, id)
-		read.written = append(read.written, written)
+		read.written, read.scores = append(read.written, written), append(read.scores, score)
 	}
 	if err := rows.Err(); err != nil {
 		return searchBM25Read{}, err
