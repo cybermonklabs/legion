@@ -104,12 +104,14 @@ func relatedOpener(matches, seen int) string {
 }
 
 // relatedMatchesQOpener is relatedKeywordMatchesQuery's q: the chosen lexemes as a tsquery
-// already built (relatedTerms.TSQuery) and the caller's viewer at $seen+1, following the acting
-// credential at $seen, which are all of q that relatedKeywordMatches reads.
+// already built (relatedTerms.TSQuery), the project at $2 and the caller's viewer at $seen+1,
+// following the acting credential at $seen. The project is named here with its type because the
+// label test only compares it with the empty string and with a column (searchProjectScope.of),
+// from which Postgres cannot tell its type (SQLSTATE 42P18).
 func relatedMatchesQOpener(seen int) string {
 	return fmt.Sprintf(`
-with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
-`, seen+1)
+with q as (select $1::tsquery as tsq, %s as project, $%d::jsonb as viewer),
+`, searchOneProject.parameter(), seen+1)
 }
 
 // relatedKeywordMatches is the keyword_matches CTE of relatedKeywordMatchesQuery: every row of
