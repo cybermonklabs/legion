@@ -4679,8 +4679,9 @@ A pass that has to wait for older transactions also logs `dispatch: the priority
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
 Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Stored membership requires a reader that may read every row of `priority_members`.
-The reads use the walking statements over visible issues and relations before the fill finishes, at a cut (`as_of`), or for any other reader.
+Each row of `priority_members` carries its member issue's project (`project_key`).
+Every process reads as the table's owner today, so each reader reads every stored row; once row security filters the table on `project_key`, a reader reads the rows of the projects it may read, and a member issue that inherits a priority through an issue of a project that reader may not read stays counted for it (`TestThePriorityMembersCarryTheirMemberIssuesProject`).
+The reads use the walking statements over visible issues and relations before the fill finishes and at a cut (`as_of`).
 For a reader of every stored membership, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
@@ -4796,7 +4797,8 @@ A page read from a cursor answers `offset` 0: its issues are the rows after the 
 `graphcensus.CensusPriorityMembers` compares the two values of each row with its issue's beside the seven.
 A rollback leaves the columns, the functions, the trigger and the index, which the triggers keep right whichever build writes.
 
-Migration `20261218171509_priority_members_owner_rights` gives every function that keeps `priority_members` its owner's rights, with `search_path` set to `pg_catalog, public`: `priority_members_recompute`, `priority_members_lock`, `priority_members_lock_shared`, `priority_members_trigger_lock`, `priority_members_mark_exclusive` and the functions of the triggers on `issues` and `priority_tuples`, the rank's of `20261206095642` among them, by `alter function … security definer set search_path = pg_catalog, public`, which leaves each body as it was, each naming every table with its schema already.
+Migration `20261218171509_priority_members_owner_rights` gives every function that keeps `priority_members` its owner's rights, with `search_path` set to `pg_catalog, public, pg_temp`: `priority_members_recompute`, `priority_members_lock`, `priority_members_lock_shared`, `priority_members_trigger_lock`, `priority_members_mark_exclusive` and the functions of the triggers on `issues` and `priority_tuples`, the rank's of `20261206095642` among them, by `alter function … security definer set search_path = pg_catalog, public, pg_temp`, which leaves each body as it was, each naming every table with its schema already.
+`pg_temp` comes last: a path that leaves it out has PostgreSQL search the caller's temporary schema first for table and type names, so a caller's `pg_temp.text` domain, whose check calls a function of the caller's, would run that function as the owner wherever a body declares a `text` variable.
 So a writer whose session's row security shows it some projects alone still reads every issue and tuple the membership is computed from and writes every row of it, and no setting of its session changes what a name in a body names.
 It revokes `PUBLIC`'s `EXECUTE` on each of them, which `create function` grants: a function that runs as its owner and that any role may call runs the owner's rights for that role.
 A trigger runs its function whatever the writing role's `EXECUTE`, and a function that runs as its owner calls the others with the owner's.
@@ -4804,7 +4806,6 @@ Four callers name one of them as the writing role: the fills call `priority_memb
 Each process connects as the owner, so each of those calls works as before; a role that is not the owner needs `EXECUTE` on those three functions.
 `TestThePriorityMembersKeepingFunctionsRunAsTheirOwner` in `internal/dispatch/api` holds each such function to its owner's rights, its `search_path` and no `EXECUTE` for `PUBLIC`, and holds that no statement of the priorities read names a function that runs as its owner.
 The migration leaves `events_session_title` and `issue_resolved_recompute`, which take the table's lock and keep other tables, as they are.
-Each row of `priority_members` carries its member issue's project (`project_key`); a member issue that inherits a priority through an issue of a project a reader may not read stays counted for that reader (`TestThePriorityMembersCarryTheirMemberIssuesProject`).
 The release before sends no statement that names these rights, and its writes fire the same triggers; a rollback leaves them.
 
 Migrations `20261218171512_priority_members_open`, `20261218171513_priority_members_closed`, `20261218171514_priority_members_newest`, `20261218171515_priority_members_unpaired` and `20261218171516_priority_members_origins` create five partial indexes of `priority_members`, one for each part of the read over the stored values (`priorityReadQuery`, `prioritySummaryQuery`), and each migration's header says which part its index serves:

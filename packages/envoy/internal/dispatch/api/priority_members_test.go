@@ -21,10 +21,10 @@ import (
 // priorityMembersKeepingFunctions are the functions that keep priority_members, each as its
 // regprocedure prints it: the function of each trigger on issues and on priority_tuples that
 // writes the table or marks the transaction to take its lock exclusive, and each function those
-// call, to every depth. Each runs as its owner with search_path pinned to pg_catalog, public, and
-// grants PUBLIC no EXECUTE (store migration 20261218171509): a writer's row security then hides no
-// issue from the projection, no setting of the writer's session changes what a name in a body
-// names, and no role but the owner calls one with the owner's rights.
+// call, to every depth. Each runs as its owner with search_path pinned to pg_catalog, public,
+// pg_temp, and grants PUBLIC no EXECUTE (store migration 20261218171509): a writer's row security
+// then hides no issue from the projection, no setting of the writer's session changes what a name
+// in a body names, and no role but the owner calls one with the owner's rights.
 var priorityMembersKeepingFunctions = []string{
 	"issues_priority_members_delete()",
 	"issues_priority_members_fields()",
@@ -40,8 +40,10 @@ var priorityMembersKeepingFunctions = []string{
 }
 
 // keepingFunctionSearchPath is the one setting each keeping function carries, as proconfig
-// stores it.
-const keepingFunctionSearchPath = "search_path=pg_catalog, public"
+// stores it. pg_temp is last because a path that leaves it out has PostgreSQL search the caller's
+// temporary schema first for type names, where a caller's own domain would run its check as the
+// owner.
+const keepingFunctionSearchPath = "search_path=pg_catalog, public, pg_temp"
 
 // plpgsqlNoise is what a function body holds that names nothing it runs: a line comment, a block
 // comment and a string literal, which keepingFunctionText blanks before it reads the body's
@@ -86,8 +88,9 @@ type schemaFunction struct {
 //
 // Negative controls: 20261218171509 without the revoke of one keeping function fails naming it
 // ("grants EXECUTE to PUBLIC"); one keeping function altered to security invoker there fails
-// naming it ("runs as its invoker"); one unqualified issues in a body fails naming the function
-// and issues.
+// naming it ("runs as its invoker"); one keeping function set to search_path = pg_catalog, public,
+// without pg_temp last, fails naming it and its setting; one unqualified issues in a body fails
+// naming the function and issues.
 func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -294,9 +297,10 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 //
 // Negative control: priority_members_recompute writing each row with the project of the nearest
 // issue that states the priority instead of the member issue's fails at parent-set, at chain (a),
-// whose top issue is of HUSH: `chain (a): OPEN-1's row of compiler carries project HUSH, its
-// issue's is OPEN`. The fixture passes it, since the status move of each of its issues writes that
-// issue's own project onto its rows (issues_priority_members_fields).
+// whose top issue is of HUSH: prioritytest.CheckStoredMembers names the row of OPEN-1 that stores
+// `project=HUSH`, and the census reads `fields_differing=1`. The fixture passes it, since the status
+// move of each of its issues writes that issue's own project onto its rows
+// (issues_priority_members_fields).
 func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -315,67 +319,6 @@ func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 	openRoot := seedPriorityIssue(t, handler, "OPEN", "Visible issue that states the priority above a hidden child", "todo", "", states)
 	hushLeaf := seedPriorityIssue(t, handler, "HUSH", "Hidden child of the visible issue", "todo", openRoot, nil)
 
-	// chains are the issues of each chain as the fixture writes them, top first, in the order
-	// requireOwnProjects reads their rows.
-	chains := []struct {
-		name string
-		keys []string
-	}{
-		{"(a)", []string{hushRoot, openLeaf}},
-		{"(b)", []string{openRoot, hushLeaf}},
-		{"(c)", []string{deepRoot, hushMiddle, deepLeaf}},
-	}
-	var keys []string
-	for _, chain := range chains {
-		keys = append(keys, chain.keys...)
-	}
-	requireOwnProjects := func(t *testing.T) {
-		t.Helper()
-		issueProjects := map[string]string{}
-		var key, project string
-		rows, err := database.Pool.Query(t.Context(), `select key, project_key from public.issues where key = any($1)`, keys)
-		if err != nil {
-			t.Fatalf("read the projects of the fixture's issues: %v", err)
-		}
-		if _, err := pgx.ForEachRow(rows, []any{&key, &project}, func() error {
-			issueProjects[key] = project
-			return nil
-		}); err != nil {
-			t.Fatalf("read the projects of the fixture's issues: %v", err)
-		}
-		stored := map[string]*string{}
-		var rowProject *string
-		rows, err = database.Pool.Query(t.Context(), `
-			select issue_key, project_key from public.priority_members where priority_id = $1`, priority)
-		if err != nil {
-			t.Fatalf("read the rows of %s: %v", priority, err)
-		}
-		if _, err := pgx.ForEachRow(rows, []any{&key, &rowProject}, func() error {
-			stored[key] = rowProject
-			return nil
-		}); err != nil {
-			t.Fatalf("read the rows of %s: %v", priority, err)
-		}
-		for _, chain := range chains {
-			for _, key := range chain.keys {
-				carried, found := stored[key]
-				if !found {
-					continue
-				}
-				delete(stored, key)
-				if carried == nil || *carried != issueProjects[key] {
-					text := "null"
-					if carried != nil {
-						text = *carried
-					}
-					t.Fatalf("chain %s: %s's row of %s carries project %s, its issue's is %s", chain.name, key, priority, text, issueProjects[key])
-				}
-			}
-		}
-		if len(stored) != 0 {
-			t.Fatalf("priority_members holds rows of %s for issues of no chain: %v", priority, slices.Sorted(maps.Keys(stored)))
-		}
-	}
 	requireOpenLeafCounted := func(t *testing.T, counted bool) {
 		t.Helper()
 		var rows int
@@ -393,7 +336,6 @@ func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 	}
 	check := func(t *testing.T, openLeafCounted bool) {
 		t.Helper()
-		requireOwnProjects(t)
 		requireOpenLeafCounted(t, openLeafCounted)
 		prioritytest.CheckStoredMembers(t, database.Pool)
 		report, err := graphcensus.CensusPriorityMembers(t.Context(), database)

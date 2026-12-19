@@ -289,7 +289,8 @@ func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 // planner sizes every plan from, the collation its keys are compared under, the spread of events
 // per issue, how many rows 20261125144002's fill wrote, the issues whose events do not rise in
 // created_at with seq or whose last_seq is not their newest seq, the stored membership beside the
-// walk, the rows whose stored fields are not their issue's, and the database's size.
+// walk, the rows whose stored fields are not their issue's, whether the fills of the membership and
+// of its fields have recorded themselves done, and the database's size.
 type readCorpusCensus struct {
 	issues, livePriorities, gonePriorities, advancing, stating, relations, deepest, parked int
 	walkRows, pairs, largestPriority, smallestPriority                                     int
