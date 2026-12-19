@@ -1317,8 +1317,10 @@ export class ConversationPage {
             return promise;
           };
           const find = (key: string) => turns().find((turn) => turn.key === key);
-          // When the read first found each drawn turn's pictures, which it gives `pictureMs` to load.
-          const picturesSince = new Map<string, number>();
+          // When the read first found each drawn turn's pictures in the element the window drew it
+          // as, which it gives `pictureMs` to load: a window that lets the turn go and draws it
+          // again draws a new element, whose pictures load again.
+          const picturesSince = new Map<string, { node: Element; since: number }>();
           const top = root.scrollTop;
           try {
             for (const key of order) {
@@ -1372,8 +1374,10 @@ export class ConversationPage {
                       node.querySelector(
                         '[data-slot="image-preview-loading"], [data-slot="image-generating"]'
                       ) !== null;
-                    const since = picturesSince.get(drawnKey) ?? performance.now();
-                    picturesSince.set(drawnKey, since);
+                    const seen = picturesSince.get(drawnKey);
+                    const since =
+                      seen !== undefined && seen.node === node ? seen.since : performance.now();
+                    picturesSince.set(drawnKey, { node, since });
                     if (settling && performance.now() - since < pictureMs) {
                       opened = true;
                       continue;
