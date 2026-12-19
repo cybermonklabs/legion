@@ -349,9 +349,9 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
-# Job test-arm64: forced-order.sh's refusal harness. Its summary and shard cases run the host go's
-# go test -race in modules of their own against the hooked nats-server, which forced-order.sh copies
-# out of the module cache (go mod download fetches what it lacks) and patches with
+# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
+# -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
+# the module cache (go mod download fetches what it lacks) and patches with
 # internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
 # forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
 # the checkout, as the sibling forced_order_*_test targets run it.
@@ -587,31 +587,34 @@ exports_files(
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
 # whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# packages' own files, whose odatrace files no default build compiles) and the hooks; none holds
+# :files, since forced-order.sh, its src, reads no other file of this directory.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
 # clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
-# envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
-# rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
-# protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
-# (internal/dispatch/legion) and the consumer remake's rows (internal/topology), under the
-# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
-# consumernames', run on one copy, an R1 cluster and R3.
-# R5 holds two guards of this target to twice the longest correct run each bounds: that package
-# timeout, and the 900-second deadline, which stops the whole command. So the target runs in two
-# shards (shard_count), and forced-order.sh deals the work over them forward and back (shard 1, 2,
-# 2, 1, 1, 2, ...): internal/bus's rows one by one (-spread), and the other six packages whole, in
-# the order of args. Shard 1 runs internal/bus's 1st, 4th, 5th, 8th, ... rows with hooktest,
-# cmd/listener and internal/dispatch/legion; shard 2 its 2nd, 3rd, 6th, 7th, ... rows with
-# internal/forcedorder, consumernames and internal/topology. Each shard runs four packages, which
-# go test starts together when the script's setup ends (its -p is GOMAXPROCS, four on four CPUs).
+# envoy's run on the linked server is two targets, each under the 10-minute GO_TEST_TIMEOUT it
+# sets (env). forced_order_linked_bus_test runs the session consumers' rows (internal/bus) alone.
+# forced_order_linked_test runs the hooks' own tests (hooktest), the forced-order rig's own rows
+# (internal/forcedorder), the naming protocol's rows (consumernames), the listener durable's
+# (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's rows
+# (internal/topology). Most of internal/bus's rows, and two of consumernames', run on one copy, an
+# R1 cluster and R3.
+# R5 holds two guards of each target to twice the longest correct run each bounds: that package
+# timeout, and the 900-second deadline, which stops the whole command. One target of all seven
+# packages took up to 475 s (.github/ci-notes/forced-order.md), more than half the deadline, so
+# internal/bus, its longest package, runs in a target of its own.
+# Each of the two reserves a leg's four CPUs (cpu:4): its setup compiles with all four, and its go
+# test runs up to four packages at once (-p is GOMAXPROCS, four on four CPUs), each with clusters
+# of hooked servers under the race detector. Bazel 8.9.0 counts a CPU request at 0.6 to admit it
+# (ResourceManager.java), so each starts beside at most one running one-CPU action and starts no
+# other until it ends: the two never run at once.
 # The setup is everything from the script's start to the first test: preparing and patching the
 # hooked server, fetching modules, compiling and listing. So each package's timeout ends at the
 # setup plus 10 minutes, inside the deadline while the setup takes under five.
-# In this target's own sharded run, in SHARDREADING, the setup took SHARDREADING s, internal/bus's
-# longer share SHARDREADING s, the longest other package SHARDREADING s, and a shard's whole run
-# SHARDREADING s.
+# In SPLITREADING, forced_order_linked_bus_test's setup took SPLITREADING s, internal/bus
+# SPLITREADING s and its whole run SPLITREADING s; forced_order_linked_test's setup took
+# SPLITREADING s, its longest package SPLITREADING s and its whole run SPLITREADING s.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -631,7 +634,6 @@ harness_test(
     ],
     checkout = True,
     data = [
-        ":files",
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
@@ -647,16 +649,40 @@ harness_test(
 
 # keep
 harness_test(
+    name = "forced_order_linked_bus_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "./internal/bus/",
+    ],
+    checkout = True,
+    data = [
+        ":forced_order_linked_bus_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    deadline = 900,
+    env = {"GO_TEST_TIMEOUT": "10m"},
+    tags = [
+        "cpu:4",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+harness_test(
     name = "forced_order_linked_test",
     timeout = "long",
     src = "forced-order.sh",
     args = [
         "-C",
         "packages/envoy",
-        "-spread",
-        "./internal/bus/",
         "./internal/testnats/hooktest/",
-        "./internal/bus/",
         "./internal/forcedorder/",
         "./consumernames/",
         "./cmd/listener/",
@@ -665,13 +691,10 @@ harness_test(
     ],
     checkout = True,
     data = [
-        ":files",
-        ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
-        "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -680,8 +703,8 @@ harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    shard_count = 2,
     tags = [
+        "cpu:4",
         "no-sandbox",
         "requires-network",
     ],
@@ -690,8 +713,8 @@ harness_test(
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
 # a read during that write can find the file empty or cut short. Every reader of the file in these
 # runs reads it again until it is whole (testnats.AwaitConsumerStored, forcedorder.StoredState and
-# hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
-# only makes such a reader read again.
+# hooktest's state), so this target reserves one CPU and may run beside the other forced-order
+# targets, and a busy machine only makes such a reader read again.
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
@@ -707,7 +730,6 @@ harness_test(
     ],
     checkout = True,
     data = [
-        ":files",
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
@@ -722,28 +744,38 @@ harness_test(
     ],
 )
 
-# The shared Go sources of the forced-order runs, with every package their tests import.
+# The Go sources of the daemon's run and the v2.10.29 run, with every package their tests import.
 # keep
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
-        "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )
 
-# The linked-server run also compiles the Legion and topology forced-order tests.
+# The Go sources of the linked-server run of internal/bus, with every package its tests import.
+# keep
+go_srcs(
+    name = "forced_order_linked_bus_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/bus:bus_test"],
+)
+
+# The Go sources of the linked-server run of the other six packages, with every package their
+# tests import.
 # keep
 go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/forcedorder:forcedorder_test",
+        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
 )
