@@ -4182,7 +4182,9 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 }
 
 // durableTestHandler is the durable's handler for a test that hands it messages itself: a message
-// without a subject is given its envelope's topic as one, the subject a publisher stores it on.
+// without a subject is given its envelope's topic as one, the subject a publisher stores it on,
+// and, with no headers on a lane the rule covers, the Nats-Msg-Id that lane's publisher puts on it
+// (laneMsgID), as the stored copy carries it.
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
 	handler := jetStreamDeliveryHandler(cfg)
 	return func(msg *natsgo.Msg) {
@@ -4194,6 +4196,10 @@ func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.
 				t.Errorf("read the topic of the message handed to the durable: %v", err)
 			}
 			msg.Subject = stored.Topic
+			var item contracts.Envelope
+			if msg.Header == nil && laneaccept.Covers(msg.Subject) && json.Unmarshal(msg.Data, &item) == nil {
+				msg.Header = natsgo.Header{natsgo.MsgIdHdr: []string{laneaccept.MsgID(item)}}
+			}
 		}
 		handler(msg)
 	}

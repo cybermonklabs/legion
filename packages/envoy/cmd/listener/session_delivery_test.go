@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // sessionConsumerRig is a listener's /v1 routes and durable handler over the in-process server,
@@ -1516,7 +1517,7 @@ func TestSessionConsumerPortlessSessionIsDeliveredByItsRelayAlone(t *testing.T) 
 
 	agent, agentSeq := rig.storeEvent(t, agentSubject)
 	followed, _ := rig.storeEvent(t, topic)
-	rig.harness.handler(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, followed)})
+	rig.harness.handler(&natsgo.Msg{Subject: topic, Header: natsgo.Header{natsgo.MsgIdHdr: []string{laneaccept.MsgID(followed)}}, Data: marshalListenerEnvelope(t, followed)})
 
 	requireFrames(t, standIn.receive(t, 2), agent, followed)
 	awaitSkipped(t, rig.harness, 2)

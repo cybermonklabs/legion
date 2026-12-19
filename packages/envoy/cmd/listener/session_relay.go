@@ -2610,7 +2610,7 @@ const laneCopyRefusedLine = "session relay refused a copy on a lane one publishe
 // it.
 func newNotificationDroppedCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter(notificationDroppedMetric,
-		"Messages on Dispatch's lane, GitHub's lane or a Legion daemon's state lane that a reader acknowledged without applying, as no publish of the lane's own publisher (a direct get's answer, or a copy under another message id), by reader (session_delivery) and reason (direct_get_header, not_an_envelope, msg_id, subject)")
+		"Messages on Dispatch's lane, GitHub's lane or a Legion daemon's state lane that a reader acknowledged without applying, as no publish of the lane's own publisher (a direct get's answer, or a copy under another message id), by reader (session_delivery, the session relay; listener_fanout, the durable's fan-out) and reason (direct_get_header, not_an_envelope, msg_id, subject)")
 }
 
 // refusesLaneCopy reports whether msg, delivered by sessionID's consumer on a lane one publisher
