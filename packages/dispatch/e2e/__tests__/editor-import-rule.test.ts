@@ -241,19 +241,29 @@ test("packages/dispatch/package.json declares no banned editor library", () => {
 });
 
 test("no file under packages/dispatch/web declares DocumentJSON and its consumers import @legion/proof-editor/document-json", () => {
+  const started = performance.now();
   const web = join(dispatch, "web");
   const declarations: string[] = [];
   const importers = new Set<string>();
   let read = 0;
+  let chars = 0;
+  const step = { glob: 0, read: 0, parse: 0, walk: 0 };
+  let mark = performance.now();
+  const lap = (name: keyof typeof step) => {
+    const now = performance.now();
+    step[name] += now - mark;
+    mark = now;
+  };
   for (const path of new Bun.Glob("**/*.{ts,tsx,mts,cts}").scanSync({ cwd: web })) {
+    lap("glob");
     if (path.split("/").some((part) => part === "node_modules" || part.startsWith("dist"))) {
       continue;
     }
-    const source = ts.createSourceFile(
-      path,
-      readFileSync(join(web, path), "utf8"),
-      ts.ScriptTarget.Latest
-    );
+    const text = readFileSync(join(web, path), "utf8");
+    lap("read");
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+    lap("parse");
+    chars += text.length;
     read += 1;
     for (const statement of source.statements) {
       if (
@@ -275,7 +285,84 @@ test("no file under packages/dispatch/web declares DocumentJSON and its consumer
         importers.add(path);
       }
     }
+    lap("walk");
   }
+  lap("glob");
+  const fmt = (ms: number) => ms.toFixed(0);
+  console.error(
+    `DOCJSON-STEP main files=${read} parsed=${read} chars=${chars} glob=${fmt(step.glob)} read=${fmt(step.read)} parse=${fmt(step.parse)} walk=${fmt(step.walk)} total=${fmt(performance.now() - started)}`
+  );
+  expect(read).toBeGreaterThan(0);
+  expect(declarations).toEqual([]);
+  for (const consumer of [
+    "src/features/refs/markdown-parse.worker.ts",
+    "src/__tests__/pmdoc-fixtures.ts",
+    "src/features/refs/markdown-serializer.ts",
+    "src/features/refs/parse-worker-fixture.ts",
+  ]) {
+    expect({ consumer, imports: importers.has(consumer) }).toEqual({ consumer, imports: true });
+  }
+});
+
+test("MEASURE prefilter: parse only the files whose text can name DocumentJSON", () => {
+  const started = performance.now();
+  const web = join(dispatch, "web");
+  const declarations: string[] = [];
+  const importers = new Set<string>();
+  let read = 0;
+  let parsed = 0;
+  let chars = 0;
+  const step = { glob: 0, read: 0, filter: 0, parse: 0, walk: 0 };
+  let mark = performance.now();
+  const lap = (name: keyof typeof step) => {
+    const now = performance.now();
+    step[name] += now - mark;
+    mark = now;
+  };
+  for (const path of new Bun.Glob("**/*.{ts,tsx,mts,cts}").scanSync({ cwd: web })) {
+    lap("glob");
+    if (path.split("/").some((part) => part === "node_modules" || part.startsWith("dist"))) {
+      continue;
+    }
+    const text = readFileSync(join(web, path), "utf8");
+    lap("read");
+    chars += text.length;
+    read += 1;
+    const candidate = text.includes("DocumentJSON") || text.includes("\\u");
+    lap("filter");
+    if (!candidate) {
+      continue;
+    }
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+    lap("parse");
+    parsed += 1;
+    for (const statement of source.statements) {
+      if (
+        (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) &&
+        statement.name.text === "DocumentJSON"
+      ) {
+        declarations.push(path);
+      }
+      if (
+        ts.isImportDeclaration(statement) &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        statement.moduleSpecifier.text === "@legion/proof-editor/document-json" &&
+        statement.importClause?.namedBindings !== undefined &&
+        ts.isNamedImports(statement.importClause.namedBindings) &&
+        statement.importClause.namedBindings.elements.some(
+          (element) => element.name.text === "DocumentJSON"
+        )
+      ) {
+        importers.add(path);
+      }
+    }
+    lap("walk");
+  }
+  lap("glob");
+  const fmt = (ms: number) => ms.toFixed(0);
+  console.error(
+    `DOCJSON-STEP prefilter files=${read} parsed=${parsed} chars=${chars} glob=${fmt(step.glob)} read=${fmt(step.read)} filter=${fmt(step.filter)} parse=${fmt(step.parse)} walk=${fmt(step.walk)} total=${fmt(performance.now() - started)}`
+  );
   expect(read).toBeGreaterThan(0);
   expect(declarations).toEqual([]);
   for (const consumer of [
