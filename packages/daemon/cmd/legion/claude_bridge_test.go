@@ -268,19 +268,17 @@ type claudeBridgeProcess struct {
 
 // startClaudeBridge starts the bridge on the stand-in script with stdout as its stdout and env
 // added to its environment, and returns once its inbox is open and Claude Code is ready. It takes
-// stdout from its caller: it closes this process's copy once the bridge holds its own, so a reader
-// of the other end reads to its end when the bridge exits, and at the test's end where setup fails
-// first.
+// stdout from its caller and closes this process's copy as it returns, once the bridge holds its
+// own, so a reader of the other end reads to its end when the bridge exits. A setup failure closes
+// it too: t.Fatal ends the goroutine with runtime.Goexit, which runs deferred calls.
 func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...string) *claudeBridgeProcess {
 	t.Helper()
-	t.Cleanup(func() { _ = stdout.Close() })
+	defer stdout.Close()
 	var budget time.Duration
 	if _, finite := t.Deadline(); finite {
 		budget = testwait.Remaining(t)
 	}
-	p := startClaudeBridgeWithBudget(t, script, stdout, budget, env...)
-	_ = stdout.Close()
-	return p
+	return startClaudeBridgeWithBudget(t, script, stdout, budget, env...)
 }
 
 // startClaudeBridgeWithBudget starts a child with budget left after programbound's margin is

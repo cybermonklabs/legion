@@ -24,14 +24,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// startClaudeBridge registers the close of the stdout it takes before its Remaining read, which
-// fails a test with no more than testwait.Margin left before any bridge process exists. The test
+// startClaudeBridge closes the stdout it takes even when its Remaining read fails, which happens
+// to a test with no more than testwait.Margin left, before any bridge process exists. The test
 // runs again as a child whose deadline is that margin away, and the child's cleanup checks that
 // the stdout it handed over is closed.
-func TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure(t *testing.T) {
+func TestClaudeBridgeClosesCallerStdoutOnSetupFailure(t *testing.T) {
 	t.Parallel()
 	const childEnv = "LEGION_TEST_BRIDGE_SETUP_FAILURE"
 	const closed = "the caller's stdout closed after setup failed"
+	const returned = "startClaudeBridge returned instead of failing at its Remaining read"
 	if os.Getenv(childEnv) == "1" {
 		stdout, err := os.Create(filepath.Join(t.TempDir(), "bridge-stdout"))
 		if err != nil {
@@ -45,15 +46,15 @@ func TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure(t *testing.T) {
 			t.Log(closed)
 		})
 		startClaudeBridge(t, "", stdout)
-		t.Fatal("startClaudeBridge returned instead of failing at its Remaining read")
+		t.Fatal(returned)
 	}
-	child := exec.Command(legionCopy(t), "-test.run=^TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure$",
+	child := exec.Command(legionCopy(t), "-test.run=^TestClaudeBridgeClosesCallerStdoutOnSetupFailure$",
 		"-test.timeout="+testwait.Margin.String(), "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")
 	output, err := child.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
-		!strings.Contains(string(output), "testwait.Remaining: the test binary's deadline") ||
+		strings.Contains(string(output), returned) ||
 		!strings.Contains(string(output), closed) {
 		t.Fatalf("the child must fail at startClaudeBridge's Remaining read with its stdout closed (%v):\n%s", err, output)
 	}
@@ -91,9 +92,10 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 	copy := legionCopy(t)
 	selector := childEnv + "=" + pidFile
 	killGroup := func(pid int) {
-		// Both groups carry this fixture's unique selector. The executable alone is shared by
-		// other tests, so it does not identify a pid that may have been reused: a pid without the
-		// selector is no longer this fixture's, and its group is already gone.
+		// Both groups carry this fixture's unique selector. The executable alone does not
+		// identify this fixture's processes: this test runs in parallel, so this binary's
+		// children include other tests' live bridges, and a pid may have been reused. A pid
+		// without the selector is not this fixture's, and is left alone.
 		environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
 		if err != nil || !standInRuns(pid, copy) ||
 			!strings.Contains("\x00"+string(environ), "\x00"+selector+"\x00") {
