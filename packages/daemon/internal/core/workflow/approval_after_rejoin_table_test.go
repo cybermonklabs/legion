@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -71,6 +72,26 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 	}
 	if d := s.Linked[0].Decision; !reflect.DeepEqual(d, ReviewDecision{}) {
 		t.Errorf("the linked pull request's decision after the rejoin = %+v, want none", d)
+	}
+}
+
+// Ruling (A) reads a reviewer's row alone: a tester's row with a completion and no Commit or Record is no kept
+// completion, so the settle does not rejoin its task. The copy's Witnesses/GateUnreadable.lean readable_close_reads
+// holds the same state (m, a merge task at its test, waiting at its merge's gate, its tester's row completed with a pass
+// and no report): the settle asks the read of m's head and leaves it waiting there. A Go whose unreported reads any
+// role's row joins m again.
+func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
+	t.Parallel()
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t"}
+	merge := LineStep{Phase: Merging, Role: Merger, Claim: "m"}
+	s := State{Attests: true, Generation: 3, RunningAgentsKnown: true,
+		Tasks: []Task{{ID: "m", Line: []LineStep{test, merge}, At: 1, State: TaskRunning, Wait: WaitAttestation}},
+		Rows:  []Row{{Task: "m", Place: 1, Role: Tester, Completed: 5, Verdict: VerdictPass}},
+		Runs:  []Run{{Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true, Phase: Testing}}}
+	out, effects := Step(s, NewSettle(300))
+	if m := out.Tasks[0]; m.Wait == WaitJoin || m.JoinAttempt != 0 || slices.Contains(kindsOf(effects), EffectJoin) {
+		t.Errorf("the settle of m left it wait %q, attempt %d (%v); want it not joined again: a tester's row is no kept completion",
+			m.Wait, m.JoinAttempt, kindsOf(effects))
 	}
 }
 

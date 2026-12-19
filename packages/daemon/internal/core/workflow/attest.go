@@ -1031,7 +1031,7 @@ func (st *stepping) settleAttestations() {
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-		// A row that holds only the completion a rejoin kept (rejoinedRow) holds no report on this join:
+		// A reviewer's row that holds only the completion a rejoin kept (rejoinedRow) holds no report on this join:
 		// the task is joined again, whatever a person decided, unless its reviewer's own approval decides
 		// it, and a person's approval it holds stays held for the report of the new join (LEGION's ruling
 		// (A), 2026-12-19 12:50:38Z, (2a)'s recovery widened).
