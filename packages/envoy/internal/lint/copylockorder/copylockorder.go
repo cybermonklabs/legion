@@ -195,7 +195,7 @@ func run(pass *analysis.Pass) (any, error) {
 		switch {
 		case pkg == nil:
 		case fn == nil:
-			program.Report(pass, program.Stale(fn, pkg), "%s.%s, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own, is gone: point the list at its replacement",
+			program.Report(pass, program.Stale(fn, pkg), "the rule finds no function %s.%s, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own: point the list at its replacement, or teach the rule to see it",
 				pkg.Name, entry.Name)
 		default:
 			own[fn] = true

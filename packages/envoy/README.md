@@ -164,8 +164,8 @@ The code rules under `internal/lint` run only through the vet tool `cmd/code-rul
 `go vet ./...` runs none of them, so the last line builds the tool and vets the module with
 it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
 files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
-file its build leaves out, which `gatenames`, `livecommits` and `storewriters` also read. CI
-runs the same vet with `GOOS=linux` as the Bazel test
+file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
+vet with `GOOS=linux` as the Bazel test
 `//packages/envoy:code_rules_vet`, once for each tag set that
 `.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
 that linux builds under some tags. It starts from an empty `GOCACHE` under its own

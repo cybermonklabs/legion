@@ -333,7 +333,7 @@ const apiPackage = routes.APIPackage
 
 // unreadFields are the fields of a route declaration the rule reads a keyed route's mounts and
 // handler from.
-var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979}
+var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey}
 
 func run(pass *analysis.Pass) (any, error) {
 	result := pass.ResultOf[program.Analyzer].(*program.Result)

@@ -21,6 +21,7 @@ packages/daemon/internal/cipher/client_test.go 2
 packages/daemon/internal/cipher/contract_test.go 1
 packages/daemon/internal/claudebridge/background_result_test.go 1
 packages/daemon/internal/claudebridge/bridge_test.go 2
+packages/daemon/internal/daemon/admission_liveness_test.go 1
 packages/daemon/internal/daemon/admission_load_live_test.go 12
 packages/daemon/internal/daemon/admission_load_rig_live_test.go 3
 packages/daemon/internal/daemon/approved_version_news_live_test.go 1
@@ -297,7 +298,6 @@ packages/envoy/internal/bus/rooms_test.go 1
 packages/envoy/internal/bus/send_core_reconnect_test.go 1
 packages/envoy/internal/bus/socks5_dialer_test.go 1
 packages/envoy/internal/bus/stream_cap_reconnect_test.go 2
-packages/envoy/internal/bus/stream_ensure_lost_test.go 1
 packages/envoy/internal/bus/stream_flap_second_reconnect_test.go 1
 packages/envoy/internal/bus/update_stream_loss_test.go 1
 packages/envoy/internal/cipher/approval/replaced_account_test.go 1

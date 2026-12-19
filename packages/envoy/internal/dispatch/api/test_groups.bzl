@@ -20,8 +20,7 @@ weighs the sum of its outermost parallel subtests' own times. The heaviest tests
 name (PLACED there), so no leg holds two of the long chains; the rest go heaviest first to the
 first two groups while each fits under its group's target, and every other test to the last.
 Each target is the modelled time that ends the three jobs together, at each leg's measured ratio
-of time to modelled time and its job's own time outside the tests. The tests that read the whole
-repository are in no group: they are REPOSITORY_WALKS of the package's BUILD.bazel.
+of time to modelled time and its job's own time outside the tests.
 
 Times: each test's mean over the race legs of CI runs 49304614230 and 49314776798. The targets are
 490 and 520 s, and the last group holds the rest, 543 s.
@@ -188,6 +187,7 @@ NO_DATABASE = [
     "TestEverySendHeldPastTheThresholdIsReportedOnce",
     "TestEverySendOnAHeldLaneIsCounted",
     "TestEveryStatusFallsInOneGroup",
+    "TestEveryTSGateNameIsDeclared",
     "TestEveryTestCallsParallelOrSaysWhyNot",
     "TestEveryV1RowNamesItsV2Route",
     "TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument",
@@ -591,6 +591,7 @@ GROUPS = [
         "TestPastTimeSearchUsesCurrentProjectAccess",
         "TestPrioritiesReadKeepsItsPlans",
         "TestPrioritiesReadSpeed",
+        "TestPrioritiesReadTimeOnTheClock",
         "TestPriorityNewestEventReadsOneEventOfEachMember",
         "TestProjectControllerGrantsP0ToProvenSession",
         "TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling",
@@ -604,6 +605,7 @@ GROUPS = [
         "TestRepositoryScopedLiveChecksUseTheirOwnDeploy",
         "TestResultRefusesABeforeMergePassWithNoNegativeControl",
         "TestRoutesTableAuthCellsMatchHandlers",
+        "TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled",
         "TestSearchBoundsPreservePerServerAndCutOverrides",
         "TestSearchFiltersNarrowEachLegRatherThanThePage",
         "TestSearchLatencyOnCorpus",
@@ -1679,6 +1681,7 @@ GROUPS = [
         "TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned",
         "TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing",
         "TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling",
+        "TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound",
         "TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow",
         "TestAProjectScopedTokenCommentsOnAnotherProjectsIssue",
         "TestAProjectScopedTokenCreatesAnIssueInAnotherProject",
@@ -4541,6 +4544,7 @@ GROUPS = [
         "TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage",
         "TestWriteAdviceLimitsOpenAsksToTwoOldest",
         "TestWriteAdviceListsOnlyCallersOpenAsksAndExcludesCreatedAsk",
+        "TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds",
         "TestWriteAdviceOnIdempotentExternalIssueCreate",
         "TestWriteAdviceReportsIssueStatusAtWriteTime",
         "TestWriteAdviceReportsTypedBlockOpeningsStoredAsText",

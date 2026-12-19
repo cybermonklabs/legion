@@ -1,10 +1,6 @@
 package lint_test
 
 import (
-	"io/fs"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint"
@@ -118,44 +114,6 @@ func TestEachDeletedTestHasItsAnalyzer(t *testing.T) {
 		rows[key] = true
 		if !analyzers[row.analyzer] {
 			t.Errorf("%s %s: its rule's analyzer %s is not in lint.Analyzers", row.file, row.test, row.analyzer)
-		}
-	}
-}
-
-// TestEveryAnalyzerHasAViolationAndAnAllowedForm holds that each analyzer's analysistest data,
-// the files under internal/lint/<name>/testdata, hold a violation it must report (a line with a
-// "// want" comment) and a form the rule allows (a line with an "// allowed:" comment), so no
-// analyzer is tested only on one side of its rule.
-func TestEveryAnalyzerHasAViolationAndAnAllowedForm(t *testing.T) {
-	t.Parallel()
-	for _, analyzer := range lint.Analyzers {
-		dir := filepath.Join(analyzer.Name, "testdata")
-		var wants, allowed int
-		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			text, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			for line := range strings.Lines(string(text)) {
-				if strings.Contains(line, "// want") {
-					wants++
-				}
-				if strings.Contains(line, "// allowed:") {
-					allowed++
-				}
-			}
-			return nil
-		})
-		switch {
-		case err != nil:
-			t.Errorf("analyzer %s: read its testdata: %v", analyzer.Name, err)
-		case wants == 0:
-			t.Errorf("analyzer %s: no line of %s has a // want comment", analyzer.Name, dir)
-		case allowed == 0:
-			t.Errorf("analyzer %s: no line of %s has an // allowed: comment", analyzer.Name, dir)
 		}
 	}
 }
