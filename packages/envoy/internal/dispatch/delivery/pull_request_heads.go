@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1287,11 +1288,7 @@ type MergeTime struct {
 // row's own repository: PullRepo where it is set, since a refresh of the merge time reads the row by
 // its key, and else Repo.
 func (head AttributedHead) MergeTime() MergeTime {
-	repo := head.Repo
-	if head.PullRepo != "" {
-		repo = head.PullRepo
-	}
-	return MergeTime{Repo: repo, Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
+	return MergeTime{Repo: cmp.Or(head.PullRepo, head.Repo), Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
 }
 
 // The results path reads pull_request_heads in five places, each through one statement and one
@@ -2735,6 +2732,29 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull string) string {
 	return base
 }
 
+// readThroughRowKey is the key ReadCommitPulls stores payload's pull request under and the read_via
+// it gives the row: a parent's pull request (parentRepositoryOf) of a repository the App is not
+// installed on is keyed under that repository and read through repoFull; every other answer, one
+// whose parent's name does not split included, is keyed under repoFull with none.
+func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string) (key, readVia string, err error) {
+	parent := parentRepositoryOf(payload, repoFull)
+	if parent == "" {
+		return repoFull, "", nil
+	}
+	parentOwner, parentName, splitErr := refs.SplitGitHubRepo(parent)
+	if splitErr != nil {
+		return repoFull, "", nil
+	}
+	installed, err := client.Installed(ctx, parentOwner, parentName)
+	if err != nil {
+		return "", "", fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
+	}
+	if installed {
+		return repoFull, "", nil
+	}
+	return parent, repoFull, nil
+}
+
 // mergeCommitOf is the commit GitHub made when a pull request merged, as its answer names it,
 // and "" where it names none. GitHub answers this field for an open pull request too, with the
 // test merge it keeps for the mergeability check, so only a merged pull request's value says
@@ -3154,17 +3174,9 @@ func (a *Attributor) ReadCommitPulls(
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
-		key, readVia := repoFull, ""
-		if parent := parentRepositoryOf(payload, repoFull); parent != "" {
-			if parentOwner, parentName, splitErr := refs.SplitGitHubRepo(parent); splitErr == nil {
-				installed, err := client.Installed(ctx, parentOwner, parentName)
-				if err != nil {
-					return pulls, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
-				}
-				if !installed {
-					key, readVia = parent, repoFull
-				}
-			}
+		key, readVia, err := readThroughRowKey(ctx, client, payload, repoFull)
+		if err != nil {
+			return pulls, err
 		}
 		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, token, repoFull, key, payload)
 		if err != nil {

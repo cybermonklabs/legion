@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -63,7 +62,6 @@ const ParentPullRequestReadEvery = time.Hour
 // ParentPullRequestBatch is the most parent pull requests one pass reads.
 const ParentPullRequestBatch = 50
 
-// parentPullRequestsCaller is the caller kind of the step's calls to GitHub (githubrate.WithCaller).
 const parentPullRequestsCaller = "parent_pull_requests"
 
 // ReadParentPullRequestsEvery replaces ParentPullRequestReadEvery for an end-to-end test
@@ -73,8 +71,6 @@ func (r *Reconcile) ReadParentPullRequestsEvery(every time.Duration) *Reconcile 
 	return r
 }
 
-// parentReadPeriod is the period of the step's reads: ParentPullRequestReadEvery, unless
-// ReadParentPullRequestsEvery replaced it.
 func (r *Reconcile) parentReadPeriod() time.Duration {
 	if r.parentReadEvery > 0 {
 		return r.parentReadEvery
@@ -149,7 +145,6 @@ type parentReadCounts struct {
 	read, changed, closed, unreadable, failed atomic.Int64
 }
 
-// logPass writes the step's INFO line where it moved or had rows due.
 func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 	if moved+due == 0 {
 		return
@@ -170,9 +165,6 @@ const dueParentPullRequestsQuery = `
 	order by checked_at nulls first, repo, number
 	limit $2`
 
-// listDueParentPullRequests is at most limit open rows with a read_via whose checked_at is null or
-// not after readBefore, the null and the oldest first, then by repository and number: each row's
-// key, head_sha and state.
 func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore time.Time, limit int) ([]PullRequestHead, error) {
 	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, readBefore, limit)
 	if err != nil {
@@ -201,19 +193,12 @@ const parentRowCandidatesQuery = `
 	  and lower(m.part[1] || '/' || m.part[2]) <> lower(h.repo)
 	order by h.repo, h.number`
 
-// parentRowCandidate is one row parentRowCandidatesQuery answers: its key and the repository its
-// url names.
 type parentRowCandidate struct {
 	repo    string
 	number  int
 	urlRepo string
 }
 
-// moveParentPullRequests moves each row the package comment's move names that its guard passes, and
-// answers how many moved. A row the guard leaves joins notParents, and is skipped before any lookup
-// after; a repository the App is installed on joins installedParents. A rate limit stops it and is
-// returned; an installation lookup or a guard read that failed otherwise is logged at WARN and noted
-// on the attempt, and leaves the row for the next pass.
 func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 	rows, err := r.pool.Query(ctx, parentRowCandidatesQuery, refs.PullRequestURLPattern)
 	if err != nil {
@@ -227,14 +212,14 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("list the rows that name a parent's pull request: %w", err)
 	}
 	if r.installedParents == nil {
-		r.installedParents, r.notParents = map[string]bool{}, map[string]bool{}
+		r.installedParents, r.notParents = map[string]bool{}, map[pullRequestKey]bool{}
 	}
 	// installedNow is this pass's answer for each repository it looked up, so each is asked once a
 	// pass; a lookup that failed holds no answer and skips the repository's rows this pass.
 	installedNow, failedNow := map[string]bool{}, map[string]bool{}
 	moved := 0
 	for _, row := range candidates {
-		rowKey := strings.ToLower(row.repo) + "#" + strconv.Itoa(row.number)
+		rowKey := pullRequestKey{repo: strings.ToLower(row.repo), number: row.number}
 		parentKey := strings.ToLower(row.urlRepo)
 		if r.notParents[rowKey] || r.installedParents[parentKey] || failedNow[parentKey] {
 			continue
@@ -288,7 +273,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 // 404 or a refused token among them, refuses the row (refuseParentRow). A rate limit is returned; a
 // read that failed otherwise is logged at WARN and noted on the attempt, and answers false without
 // refusing the row, so the next pass reads it again.
-func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, rowKey string) (bool, error) {
+func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, rowKey pullRequestKey) (bool, error) {
 	owner, name, err := refs.SplitGitHubRepo(row.repo)
 	if err != nil {
 		r.refuseParentRow(row, rowKey, "", err)
@@ -300,35 +285,34 @@ func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, 
 		return false, nil
 	}
 	token, err := r.github.RepositoryToken(ctx, owner, name)
+	var payload pullRequestPayload
 	if err == nil {
-		var payload pullRequestPayload
-		if payload, err = fetchPullRequestPayload(ctx, r.clock, r.github, token, urlOwner, urlName, row.number); err == nil {
-			if !strings.EqualFold(parentRepositoryOf(payload, row.repo), row.urlRepo) {
-				headRepo := ""
-				if payload.Head.Repo != nil {
-					headRepo = payload.Head.Repo.FullName
-				}
-				r.refuseParentRow(row, rowKey, headRepo, nil)
-				return false, nil
-			}
-			return true, nil
+		payload, err = fetchPullRequestPayload(ctx, r.clock, r.github, token, urlOwner, urlName, row.number)
+	}
+	if err != nil {
+		if _, limited := githubapp.AsRateLimit(err); limited {
+			return false, err
 		}
-	}
-	if _, limited := githubapp.AsRateLimit(err); limited {
-		return false, err
-	}
-	if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
-		r.refuseParentRow(row, rowKey, "", err)
+		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
+			r.refuseParentRow(row, rowKey, "", err)
+			return false, nil
+		}
+		r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.urlRepo, "number", row.number, "error", err)
+		githubreads.NoteFailuref(ctx, "read the parent's pull request %s#%d of the row %s#%d: %w", row.urlRepo, row.number, row.repo, row.number, err)
 		return false, nil
 	}
-	r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.urlRepo, "number", row.number, "error", err)
-	githubreads.NoteFailuref(ctx, "read the parent's pull request %s#%d of the row %s#%d: %w", row.urlRepo, row.number, row.repo, row.number, err)
-	return false, nil
+	if !strings.EqualFold(parentRepositoryOf(payload, row.repo), row.urlRepo) {
+		headRepo := ""
+		if payload.Head.Repo != nil {
+			headRepo = payload.Head.Repo.FullName
+		}
+		r.refuseParentRow(row, rowKey, headRepo, nil)
+		return false, nil
+	}
+	return true, nil
 }
 
-// refuseParentRow leaves row where it is for the process's life (notParents) and names it at WARN,
-// with the head repository GitHub answered, or the error that refused the read.
-func (r *Reconcile) refuseParentRow(row parentRowCandidate, rowKey, headRepo string, cause error) {
+func (r *Reconcile) refuseParentRow(row parentRowCandidate, rowKey pullRequestKey, headRepo string, cause error) {
 	r.notParents[rowKey] = true
 	attributes := []any{"repo", row.repo, "number", row.number, "url_repo", row.urlRepo}
 	if cause != nil {

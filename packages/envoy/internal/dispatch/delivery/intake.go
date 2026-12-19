@@ -920,8 +920,6 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	return in.keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
 }
 
-// settledPullRequestOwed is handleChecksEnvelope's mark of the issues that hold the settled pull
-// request $2 of repository $1, the envelope's (recordedPullRequestOwed).
 var settledPullRequestOwed = recordedPullRequestOwed("true")
 
 // markOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,

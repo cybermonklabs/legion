@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -416,9 +417,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		reads[index].cis = cis
 		if len(expiry.byPR) > 0 {
-			rowRepos := map[int]string{}
+			var rowRepos map[int]string
 			for _, pr := range subject.pullRequests {
 				if pr.rowRepo != "" && !strings.EqualFold(pr.rowRepo, subject.repo) {
+					if rowRepos == nil {
+						rowRepos = map[int]string{}
+					}
 					rowRepos[pr.number] = pr.rowRepo
 				}
 			}
@@ -628,10 +632,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			rowRepo := head.Repo
-			if head.PullRepo != "" {
-				rowRepo = head.PullRepo
-			}
+			rowRepo := cmp.Or(head.PullRepo, head.Repo)
 			add(head.Repo, head.HeadSHA, head.Number, false, rowRepo)
 			repos, numbers, rowRepos = append(repos, head.Repo), append(numbers, head.Number), append(rowRepos, rowRepo)
 		}
@@ -786,10 +787,7 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 		for number, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				rowRepo := subject.repo
-				if keyed := subject.rowRepos[number]; keyed != "" {
-					rowRepo = keyed
-				}
+				rowRepo := cmp.Or(subject.rowRepos[number], subject.repo)
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
 					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)

@@ -76,10 +76,11 @@ type Reconcile struct {
 	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
 	parentReadEvery time.Duration
 	// installedParents is each repository, lowercased, that the parent pull requests step found the
-	// App installed on, and notParents each row its guard left, keyed `<lowercased repo>#<number>`
+	// App installed on, and notParents each row its guard left, its repository lowercased
 	// (moveParentPullRequests), both for the process's life. Only runOnce touches them, and the loop
 	// runs it on one goroutine.
-	installedParents, notParents map[string]bool
+	installedParents map[string]bool
+	notParents       map[pullRequestKey]bool
 	// log is where the parent pull requests step writes its lines: slog.Default() where it is nil,
 	// as NewReconcile leaves it, and a test's own logger where it sets one (logger).
 	log *slog.Logger
