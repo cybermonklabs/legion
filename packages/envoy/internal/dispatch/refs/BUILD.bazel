@@ -132,6 +132,7 @@ go_test(
         "item_windows_owed_test.go",
         "kept_counts_cases_test.go",
         "kept_counts_test.go",
+        "kept_counts_worker_test.go",
         "moment_seams_test.go",
         "one_hop_fixture_test.go",
         "owner_lock_test.go",

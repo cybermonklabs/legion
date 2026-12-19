@@ -20,8 +20,8 @@ set local lock_timeout = '500ms';
 -- it, so a link to a part marks that ask from the link's own row (backlink_ask_of_part) and needs
 -- no read of ask_blocks, which a row committed at the same moment would escape. This constraint
 -- refuses a row written otherwise. NOT VALID reads no row already there; `add constraint` takes
--- ACCESS EXCLUSIVE on ask_blocks for as long as its catalog write takes, under the same 500 ms
--- lock_timeout, and backlink_mark_links still reads ask_blocks for a row written before it.
+-- ACCESS EXCLUSIVE on ask_blocks, under the same 500 ms lock_timeout, and holds it until the
+-- migration commits; backlink_mark_links still reads ask_blocks for a row written before it.
 alter table public.ask_blocks add constraint ask_blocks_node_names_its_ask
   check (node_id = 'ask/' || ask_id::text || '#' || block_id) not valid;
 

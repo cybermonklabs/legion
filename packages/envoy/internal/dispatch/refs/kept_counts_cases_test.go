@@ -426,12 +426,12 @@ func TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker(t *testing.T) {
 	w.requireControlDiffers(keptChecks{noStorageCheck: true}, "after marks deleted with the guard disabled")
 }
 
-// A TRUNCATE of the marks gives the table another file node, which a worker reads as the table
-// stands: a unit whose snapshot is older than a write and than the TRUNCATE stores its count under
-// the identity the TRUNCATE gave, and the write's mark is gone. The guard refuses the TRUNCATE
+// A TRUNCATE of the marks gives the table another file node. The guard refuses the TRUNCATE
 // (TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker); here a session that sets the worker's
-// setting runs it past the guard, and the read trusts a count that lacks the write.
-func TestATruncateOfTheMarksPastTheGuardLeavesACountTheReadTrusts(t *testing.T) {
+// setting runs it past the guard, after a write whose mark it removes and which a unit's older
+// snapshot does not see. That snapshot names the file node the marks had, so the unit's storage
+// identity is empty, it stores nothing, and every read stays live.
+func TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
 	tx, err := w.workers[0].begin(w.ctx)
@@ -444,13 +444,11 @@ func TestATruncateOfTheMarksPastTheGuardLeavesACountTheReadTrusts(t *testing.T) 
 	}
 	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-truncate', 'ask', $1, 'mentions')`, w.ids.ask)
 	w.asWorker(`truncate backlink_marks`)
-	if err := w.workers[0].count(w.ctx, tx, []string{w.ids.ask}); err != nil {
-		t.Fatal(err)
+	if err := w.workers[0].count(w.ctx, tx, []string{w.ids.ask}); !errors.Is(err, errUnstored) {
+		t.Fatalf("a count whose snapshot is older than a TRUNCATE of the marks answered %v, want %v", err, errUnstored)
 	}
-	if err := tx.Commit(w.ctx); err != nil {
-		t.Fatal(err)
-	}
-	w.requireControlDiffers(keptChecks{}, "after a TRUNCATE of the marks past the guard, beside an older snapshot")
+	_ = tx.Rollback(w.ctx)
+	w.requireAsLive("after a TRUNCATE of the marks past the guard, beside an older snapshot")
 }
 
 // A data-only restore of the count's own tables with --disable-triggers leaves their guards in
@@ -604,6 +602,35 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.requireControlDiffers(keptChecks{}, "after the older snapshot's parts were written apart from it")
+}
+
+// A rewrite that is not MVCC-safe and changes no catalog row the other parts of the storage
+// identity read (SET UNLOGGED here; SET LOGGED and SET ACCESS METHOD alike) commits between a
+// unit's first statement and its count. The unit's snapshot reads the rewritten table empty, and
+// names the file node the table had, so its identity is empty and it stores nothing; the next unit
+// counts the table as it stands.
+func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	ask := w.ids.ask
+	w.settle()
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-rewrite', 'ask', $1, 'mentions')`, ask)
+	tx, err := w.workers[0].begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(w.ctx) }()
+	if _, err := tx.Exec(w.ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	w.exec(`alter table refs set unlogged`)
+	if err := w.workers[0].count(w.ctx, tx, []string{ask}); !errors.Is(err, errUnstored) {
+		t.Fatalf("a count whose snapshot is older than the rewrite of refs answered %v, want %v", err, errUnstored)
+	}
+	_ = tx.Rollback(w.ctx)
+	w.settle()
+	w.requireAsLive("after the rewrite of refs")
+	w.requireStored(ask, "after the rewrite of refs")
 }
 
 // keptTextArray and keptBigintArray are SQL literals of an array.

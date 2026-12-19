@@ -25,7 +25,8 @@ import (
 // fails on the ask's row (40001), so it never replaces a newer count, and the marks it did not see
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
-// identity is empty or the triggers are not this build's, and says so once.
+// identity is empty or the triggers are not this build's, says so once, and then runs a unit only
+// at a wake or after keptCountRetry.
 type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
@@ -41,6 +42,8 @@ type KeptCounts struct {
 	fill      []string
 	fillAfter time.Time
 	warned    bool
+	// unstored is the last unit's: it stored nothing, since the storage was not trusted.
+	unstored bool
 }
 
 const (
@@ -53,7 +56,7 @@ const (
 	// count again every ask the other had just counted.
 	keptCountRoll = 10 * time.Minute
 	// keptCountRetry is the wait after a unit that failed for any reason but another
-	// transaction's commit.
+	// transaction's commit, and after one that stored nothing because the storage was not trusted.
 	keptCountRetry = 5 * time.Second
 )
 
@@ -82,7 +85,8 @@ func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (strin
 // Run runs the worker until ctx ends: a unit at once, then the next one when the last has waited
 // as long as it took; once no unit has work it waits for wake, which the marking triggers' channel
 // (KeptCountsChannel) signals at each writer's commit and after each LISTEN of the process's hub,
-// or for the next read of what is left to fill.
+// or for the next read of what is left to fill, or, after a unit that stored nothing because the
+// storage was not trusted, for keptCountRetry.
 func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	clk := w.clock()
 	for ctx.Err() == nil {
@@ -108,11 +112,18 @@ func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	}
 }
 
-// wait holds the worker until a wake, the next read of what is left to fill, or the end of ctx.
+// wait holds the worker until a wake, the end of ctx, or its timer: keptCountRetry after a unit
+// that stored nothing because the storage was not trusted, which reaches no read of what is left
+// to fill and so would otherwise find that read due at once and run unit after unit; else the
+// next read of what is left to fill.
 func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock, wake <-chan struct{}) {
+	after, timed := keptCountRetry, w.unstored
+	if !timed && !w.fillAfter.IsZero() {
+		after, timed = max(w.fillAfter.Sub(clk.Now()), 0), true
+	}
 	var timeout <-chan time.Time
-	if !w.fillAfter.IsZero() {
-		timer := clk.NewTimer(max(w.fillAfter.Sub(clk.Now()), 0))
+	if timed {
+		timer := clk.NewTimer(after)
 		defer timer.Stop()
 		timeout = timer.C()
 	}
@@ -127,6 +138,7 @@ func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock, wake <-chan stru
 // to fill. worked says it did one; a unit another transaction's commit refused worked too, since
 // a later one takes the same work.
 func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
+	w.unstored = false
 	for _, unit := range []func(context.Context) (bool, error){w.expand, w.recount, w.fillNext} {
 		worked, err := unit(ctx)
 		if err != nil {
@@ -139,6 +151,7 @@ func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
 					w.warned = true
 					slog.Warn("dispatch: the kept backlink counts' worker stores no count", "error", err)
 				}
+				w.unstored = true
 				return false, nil
 			}
 			return false, err

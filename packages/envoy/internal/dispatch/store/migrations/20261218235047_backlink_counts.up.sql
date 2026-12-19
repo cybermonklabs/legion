@@ -11,14 +11,13 @@
 --
 -- The tables:
 --
---   - backlink_counts, one row per counted node: its kind and id (an ask today; the issue's count
---     can key its rows here too), the definition it was counted under (a hash of the statement
---     and everything the build binds it with), the storage identity at the count's snapshot, the
---     count for a reader who sees no node reserved for its author (count), and for each reader key
---     whose own such nodes change the count, the difference (keys and deltas, in step, keys
---     sorted). A key is 'a' and an author as graphstore.AuthorKeySQL renders it, or 'c' and a
---     credential as graphstore.CredentialKeySQL renders it, for a kind whose predicate compares
---     the whole credential.
+--   - backlink_counts, one row per counted node: its kind and id (an ask), the definition it was
+--     counted under (a hash of the statement and everything the build binds it with), the
+--     storage identity at the count's snapshot, the count for a reader who sees no node reserved
+--     for its author (count), and for each reader key whose own such nodes change the count, the
+--     difference (keys and deltas, in step, keys sorted). A key is 'a' and an author as
+--     graphstore.AuthorKeySQL renders it, or 'c' and a credential as graphstore.CredentialKeySQL
+--     renders it, for a kind whose predicate compares the whole credential.
 --   - backlink_marks, one row for each ask a write statement changed what the count reads of:
 --     the changed rows name the ask themselves, as a link to it or to one of its parts. Only the
 --     triggers write one, an insert that waits on no other writer, and only the worker deletes
@@ -45,14 +44,15 @@
 -- tables, every column of the twelve, the oid and xmin of each marking trigger and guard in mode A
 -- with its function and of the functions the triggers call, the definition of the three functions
 -- the count calls, the check ask_blocks_node_names_its_ask, and the epoch; it is empty while a
--- trigger is missing or in another mode, or one of the twelve has a child table. The worker stores
--- nothing while the triggers' and the functions' definitions are not the build's own (refs'
--- keptCountManifest), so a trigger replaced by one that misses a write is never counted under. The
--- worker counts an ask under REPEATABLE READ and deletes the marks its snapshot holds; two workers
--- that count one ask from two snapshots both write its row, and a count whose snapshot is older
--- than the other's commit fails with 40001, so a count never replaces one counted later and the
--- marks it did not see stay. The worker never deletes a row of backlink_counts, whose row is what
--- two such counts meet on.
+-- trigger is missing or in another mode, while one of the twelve has a child table, or where the
+-- snapshot names a file node other than the one a table stands in, as after a TRUNCATE or a
+-- rewriting ALTER TABLE that committed after it. The worker stores nothing while the triggers'
+-- and the functions' definitions are not the build's own (refs' keptCountManifest), so a trigger
+-- replaced by one that misses a write is never counted under. The worker counts an ask under
+-- REPEATABLE READ and deletes the marks its snapshot holds; two workers that count one ask from two
+-- snapshots both write its row, and a count whose snapshot is older than the other's commit fails
+-- with 40001, so a count never replaces one counted later and the marks it did not see stay. The
+-- worker never deletes a row of backlink_counts, whose row is what two such counts meet on.
 --
 -- A count is exact only while every write since it left its mark, so these four tables change
 -- only through the worker: the guards below refuse a delete, an update or a TRUNCATE of a mark,
@@ -85,7 +85,8 @@
 -- each write of a link to an ask, until a release with the worker runs again.
 --
 -- A logical-replication apply into the twelve relations fires row triggers and no statement
--- trigger, so it leaves no mark: after one, insert ('everything', '') into backlink_pending.
+-- trigger, so it marks only through the row triggers of graph_nodes and graph_tuples and leaves
+-- no mark of the other ten: after one, insert ('everything', '') into backlink_pending.
 
 create table public.backlink_counts (
   target_kind text not null,

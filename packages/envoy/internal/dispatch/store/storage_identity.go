@@ -19,11 +19,14 @@ import (
 // enabled, and a function's when it is replaced; a restore with --clean makes each of them again.
 // So an empty identity matches nothing a reader keeps, and any of those changes gives another one.
 //
-// A table's file node is read from the relation as it stands (pg_relation_filenode), not from the
-// statement's snapshot of pg_class: a TRUNCATE is not MVCC-safe, so a reader whose snapshot is
-// older than it reads the table empty, and must not take it for the table it was. A function the
-// reader's own statement runs is hashed by its definition for the same reason, since a statement
-// runs a function as it stands, whatever its snapshot: Definitions names such functions.
+// A table answers its part only where the statement's snapshot of pg_class names the file node the
+// relation stands in (pg_relation_filenode): a TRUNCATE, or a rewrite by ALTER TABLE such as SET
+// LOGGED, SET UNLOGGED or SET ACCESS METHOD, is not MVCC-safe, so a reader or a worker whose
+// snapshot is older than it reads the table empty and must not take it for the table it was, nor
+// store what it read under the identity the table has since. Such a snapshot gets the empty
+// identity. A function the reader's own statement runs is hashed by its definition for a like
+// reason, since a statement runs a function as it stands, whatever its snapshot: Definitions names
+// such functions.
 //
 // Each object is looked up by its name as the statement runs (to_regclass, to_regprocedure),
 // through the search path that resolves the statement's own table names: a '...'::regclass
@@ -38,7 +41,8 @@ type StorageIdentity struct {
 	// (pg_get_functiondef), which a setting or a new body changes.
 	Definitions []string
 	// Parts are selects of one text column named part, each answering one row, hashed beside
-	// the catalog's rows: a value of the storage's own, such as an epoch a worker raises.
+	// the catalog's rows: a value of the storage's own, such as an epoch a worker raises. A part
+	// that answers no row empties the identity, as a missing object does.
 	Parts []string
 }
 
@@ -51,9 +55,9 @@ type StorageTrigger struct {
 func (s StorageIdentity) SQL() string {
 	arms := make([]string, 0, 4+len(s.Parts))
 	if len(s.Tables) > 0 {
-		arms = append(arms, `select concat_ws(' ', 'table', c.relname, c.oid, pg_relation_filenode(c.oid)) as part
+		arms = append(arms, `select concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) as part
 		from unnest(array[`+QuoteLiterals(s.Tables)+`]) as kept(name)
-		join pg_class c on c.oid = to_regclass(kept.name)`)
+		join pg_class c on c.oid = to_regclass(kept.name) and c.relfilenode = pg_relation_filenode(c.oid)`)
 	}
 	if len(s.Triggers) > 0 {
 		values := make([]string, len(s.Triggers))

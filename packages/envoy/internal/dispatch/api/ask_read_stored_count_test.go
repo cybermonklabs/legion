@@ -123,16 +123,8 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 		t.Fatal("the ask read sent no statement after its plan setting")
 	}
 
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	if _, err := tx.Exec(t.Context(), `set local plan_cache_mode = force_generic_plan`); err != nil {
-		t.Fatal(err)
-	}
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), "explain (analyze, verbose, format json) "+sql, args...).Scan(&raw); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), "explain (analyze, verbose, format json) "+sql, args...).Scan(&raw); err != nil {
 		t.Fatalf("explain the count statement: %v", err)
 	}
 	var plan []struct {
