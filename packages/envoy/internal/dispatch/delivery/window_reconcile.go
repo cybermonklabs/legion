@@ -1916,13 +1916,11 @@ func (r *WindowReconcile) markHeadApart(ctx context.Context, repo windowRepo, p 
 // of the row outside its transaction, and it leaves updated_at as it is: the write is no read of
 // the pull request.
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
-	return r.pool.RunHolding(ctx, pgx.TxOptions{}, windowPullHold(repo.full, number), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			update pull_request_window_facts set `+unreadSet("'{}'", "$3", "null")+`
-			where repo = $1 and number = $2 and ($4 = any(unread) or unread_causes ? $4)`,
-			repo.full, number, windowNames(mergewindow.UnreadState), mergewindow.UnreadState)
-		return err
-	})
+	_, err := r.pool.Exec(ctx, `
+		update pull_request_window_facts set `+unreadSet("'{}'", "$3", "null")+`
+		where repo = $1 and number = $2 and ($4 = any(unread) or unread_causes ? $4)`,
+		repo.full, number, windowNames(mergewindow.UnreadState), mergewindow.UnreadState)
+	return err
 }
 
 // windowLinkRead is one pending attribution. Its headRepo is the stored repository
