@@ -1070,7 +1070,7 @@
     },
     {
       "script": "outbox-unreadable-two-builds.sh",
-      "needs": "a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git with this repository's history for --base-commit, jj 0.38 or later, tar, awk, psql, python3 with libpq, a nats-server, and a build Job: it builds two daemon drivers"
+      "needs": "a loopback PostgreSQL (LEGION_TEST_PG_DSN) whose role may create databases, go, git with this repository's history for --base-commit, jj 0.38 or later, tar, awk, psql, python3 with libpq, and a build Job: it builds two daemon drivers, and the nats-server of packages/envoy's pin unless LEGION_E2E_NATS_BIN names one"
     },
     {
       "script": "dispatch-github-verified.sh",
