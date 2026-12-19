@@ -559,8 +559,8 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser. Its expiry rides on the credential to every
-	// answer the request gets (nameTokenExpiry). The scopes are the cache entry's, which no reader
-	// of a credential writes to.
+	// answer the request gets (nameTokenExpiry). The scopes and the list are the cache entry's,
+	// which no reader of a credential writes to.
 	owner := token.Owner
 	return model.Actor{
 		Kind:  "session",
