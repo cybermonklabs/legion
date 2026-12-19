@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,13 +50,14 @@ const deliveryRankRule = "An issue's own rank is its board rank in byte order, t
 // from: the projects that actor may see, by Dispatch's one rule of who may see a project
 // (access.Resolve, which reads access.VisibleProjectsSQL). It reads them in tx, the snapshot of
 // the rank read. An issue of a different project lends no rank and is not in an answer, as if it
-// did not exist.
-func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor) (deliveryrank.Readable, error) {
+// did not exist. named adds projects the caller's credential list covers beyond what its person
+// sees (access.CredentialCovers): the project-scoped route's own project.
+func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
 	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		return deliveryrank.Readable{}, err
 	}
-	return deliveryrank.ReadableBy(viewer.Sees), nil
+	return deliveryrank.ReadableBy(append(slices.Clone(viewer.Sees), named...)), nil
 }
 
 type deliveryRankDecision struct {
@@ -125,7 +127,15 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
-	readable, err := deliveryRankReadable(ctx, tx, actor)
+	// A project-scoped credential asks for its own project's line (checked above), which its list
+	// covers whatever its person sees (access.CredentialCovers, asked as of a private project, its
+	// strictest case), as the route's project check holds it: that line is read, as the project's
+	// writes are taken (R-33's open gap).
+	var named []string
+	if scoped && access.CredentialCovers(access.Credential{Listed: []string{caller}}, key, true) {
+		named = []string{key}
+	}
+	readable, err := deliveryRankReadable(ctx, tx, actor, named...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
