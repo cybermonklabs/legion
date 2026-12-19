@@ -1,38 +1,38 @@
-import Cores.Workflow.ProgressCloseCx
-import Cores.Workflow.ProgressFact
+import Cores.Workflow.ProgressStalls
 
 /-!
-# The route that once reached `FailedAtHead`, and where the copy's stale-evidence rerun now ends it
+# The route to an attester's failed own evidence, which #10082's close leaves (INFRA-6532)
 
-INFRA-6532, the close's finding `Close.FailedAtHead` (`ProgressClose.lean`): an open attesting task whose own evidence
-for an input it attests is a verdict other than a pass at that input's current passed head. Before the stale-evidence
-rerun (LEGION 2026-12-18 07:39Z) the copy reached it by the facts below, from a state that keeps the invariant and where
-every open task has a next move. Now fact 2's close rejoins the attester, which implements nothing and is not on main,
-and every open task has a next move (`route_ends`).
+INFRA-6532, the stall `Close.StaleOwnEvidence` (`ProgressClose.lean`; the classification's row "Stale-evidence rerun,
+its two guards, rules 16 and 20"; after-cutover PR: stale evidence, `infra-6532/stale-evidence`): an open attesting task
+that implements nothing and is not on main, whose own evidence for an input it attests is stale or a verdict other than
+a pass at that input's current passed head. On b66fed97 the settle's stale-evidence rerun (LEGION 2026-12-18 07:39Z)
+rejoined such an attester, and this route ended at fact 2 with every open task moving (`route_ends` there). #10082's
+copy has no such rerun: fact 2's close leaves the attester waiting at its gate, and the route reaches the stall from a
+state where every open task has a next move (`route_stalls`).
 
-The fixture `r0` is row8-check.md's case (b1) with the input not on main: task `a` implements, passed at `a1`, its own
-pull request open at `a1` (so `onMainByOwnPullRequest a = false`); task `c` implements nothing, needs `a`, reviews
-(attesting) then merges, its own row approved at `c1` (its own pull request #12's head), while the linked pull request
-#13 requests changes; `c`'s reviewer's report is owed.
+The fixture `r0` is row8-check.md's case (b1) with the input not on main: task `a` implements, passed at `a1`, the read
+of its own head standing, its own pull request open at `a1` (so `onMainByOwnPullRequest a = false`); task `c`
+implements nothing, needs `a`, reviews (attesting) then merges, its own row approved at `c1` (its own pull request
+#12's head), while the linked pull request #13 requests changes; `c`'s reviewer's report is owed.
 
-* Fact 1 (`acts1`, the reviewer's report): the round is rejected by #13 (`reviewRound`); `rejectedAttestation`
-  (`Review.lean:425-455`) takes its second branch (one input, decided, `c`'s joined head is the decision's head and
-  reads `a` at `a1`; `a` not on main, so `onMainFailure` is false) and writes a fail of `a` at `a1` by `c`, and returns;
-  `returnWork` (`Step.lean:385-404`) through `returnAttested` (`Step.lean:357-374`) makes `c` wait for attestation and
-  `returnInputs` returns `a` (revocable) to its implementation step, its start owed. The state it leaves, `r1`, keeps
-  `Inv`, and every open task has a next move: `a` its owed start (M1), `c` waits on its need `a` (M6).
+* Fact 1 (`acts1`, the reviewer's report): the round is rejected by #13 (`reviewRound`); `rejectedAttestation` writes a
+  fail of `a` at `a1` by `c` and returns; `returnWork` makes `c` wait for attestation and returns `a` (revocable) to its
+  implementation step, its start owed. The state it leaves, `r1`, keeps `Inv` and `Kept`, and every open task has a
+  next move: `a` its owed start (M1), `c` waits on its need `a` (M6).
 * Fact 2 (`acts2`): the engine's start of `a`'s implementer run (`EngineWrite.startRun`), the start's delivery, then
   `a`'s implementer's completion at the same commit `a1`. `report` moves `a` on (`letsImplementationMove` of the issue's
   open pull request) and `passAttested` passes it at `a1`. `c`'s evidence still holds the fail of `a` at `a1`, a verdict
-  other than a pass at `a`'s current passed head; `c` implements nothing and is not on main, so the settle's pass
-  rejoins it (`StaleEvidence.settle_rejoins_stale`): `c` waits for its join (M5), its pass and join attempt raised, and
-  `a` waits for its attester `c` (M6). The state it leaves, `r2`, keeps `Inv` and is neither `FailedAtHead` nor
-  `OwnAttestationStale` (`route_ends`).
+  other than a pass at `a`'s current passed head. #10082's settle rejoins `c` only where its row failed or its join is
+  stale (`Step.lean:495-498`), neither here, and moves it on through its review (approved at its pull request's head)
+  to its merge's gate, which waits for `a`. So `c` waits at its gate for `a`, and `a`'s finish waits for its attester
+  `c`, which does not cover it: neither has a next move, and the result is in `StaleOwnEvidence` (`route_stalls`).
 -/
 
 namespace Workflow.Progress.Close.Route
 
 open Workflow Workflow.Progress
+open Workflow.Progress.Stalls (Stalls no_move_all)
 
 /-! ## The fixture -/
 
@@ -45,11 +45,13 @@ def reviewStep : LineStep :=
 
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
 
-/-- `a`: implements, passed at `a1`, its own pull request open at `a1`: not on main. -/
+/-- `a`: implements, passed at `a1`, the read of its own head standing, its own pull request open at `a1`: not on
+main. -/
 def aTask : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "a1", joinedHead := "a1",
-    joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestOpen, pullHead := "a1" }
+    joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestOpen, pullHead := "a1",
+    readComparedKnown := true }
 
 /-- `c`: implements nothing, needs `a`, reviews (attesting) then merges; its join took `a1` into `c1`, its own pull
 request #12 open at `c1`. -/
@@ -145,6 +147,8 @@ theorem two_tasks {s : State} {P : Task → Prop} (hl : s.tasks = [s.tasks.getD 
 
 theorem r0_inv : Inv r0 := by inv_dec rank
 
+theorem r0_kept : Kept r0 := kept_empty rfl
+
 /-- `c`'s reviewer's report is owed (M3). -/
 theorem r0_report (reaches : Notice → Prop) : NextMove reaches r0 (r0.tasks.getD 1 default) :=
   .report (by decide +kernel) (by decide +kernel)
@@ -178,6 +182,9 @@ theorem fact1_route :
 
 theorem r1_inv : Inv r1 := by inv_dec rank
 
+/-- `r1`'s one attestation is a fail, so it keeps `Kept` (no pass without a read head). -/
+theorem r1_kept : Kept r1 := by decide +kernel
+
 /-- Every open task of `r1` has a next move: `a` its owed start (M1); `c` waits on its need `a` (M6). -/
 theorem r1_progressing (reaches : Notice → Prop) : Progressing reaches r1 := by
   intro _ t ⟨ht, _⟩
@@ -193,37 +200,34 @@ theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- **The route ends at fact 2.** Fact 2's close passes `a` at `a1` and rejoins `c`: `c`'s evidence still fails `a` at
-`a1`, its current passed head, and the settle's stale-evidence rerun rejoins an attester that implements nothing and is
-not on main. `c` waits for its join at its review, its pass raised; the result is neither `FailedAtHead` nor
-`OwnAttestationStale`. -/
-theorem fact2_rejoins :
+/-- **Fact 2's close leaves `c` at its gate.** `a` passed at `a1`; `c`'s evidence still fails `a` at `a1`, its current
+passed head; #10082's settle does not rejoin `c` (its row neither failed nor requested changes, its join current) and
+moves it on through its approved review to its merge's gate, which waits for `a`. -/
+theorem fact2_waits :
     (r2.tasks.getD 0 default).state = TaskPassed ∧ (r2.tasks.getD 0 default).passedHead = "a1" ∧
-      (r2.tasks.getD 1 default).state = TaskRunning ∧ (r2.tasks.getD 1 default).wait = WaitJoin ∧
-      (r2.tasks.getD 1 default).pass = 1 ∧ r2.evidence = r1.evidence ∧ ¬ FailedAtHead r2 ∧
-      ¬ OwnAttestationStale r2 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      (r2.tasks.getD 1 default).state = TaskRunning ∧ (r2.tasks.getD 1 default).wait = WaitAttestation ∧
+      r2.evidence = r1.evidence := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-theorem r2_inv : Inv r2 := by inv_dec rank
-
-/-- **Every open task of `r2` has a next move**: `c` waits for its join (M5); `a` passed and waits for its attester
-`c`, which has not covered it (M6). Fact 2, from `r1`, keeps progress where it once reached `FailedAtHead`. -/
-theorem route_ends (reaches : Notice → Prop) : Inv r2 ∧ Progressing reaches r2 := by
-  refine ⟨r2_inv, ?_⟩
-  intro _ t ⟨ht, _⟩
-  have hc : NextMove reaches r2 (r2.tasks.getD 1 default) := .join (by decide +kernel) (by decide +kernel)
-  refine two_tasks (P := NextMove reaches r2) (by decide +kernel) ?_ hc t ht
-  exact .waitsOn (u := r2.tasks.getD 1 default) (by decide +kernel)
-    (WaitsFor.attester (x := (r2.tasks.getD 0 default).id) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)) hc
+/-- **The route reaches the stall `StaleOwnEvidence`.** From `r1`, which keeps `Inv` and `Kept` and where every open
+task has a next move (`r1_progressing`; it is reached from `r0`, likewise, by fact 1), fact 2 meets the fact's
+contract, and its result keeps `Inv` and `Kept`, is in `StaleOwnEvidence`, and leaves `a` with no next move: `a` waits
+for its attester `c`, and `c`, at its gate, for `a`. -/
+theorem route_stalls :
+    Stalls r1 (acts2 r1) 300 [] (r2.tasks.getD 0 default) ∧ Inv r2 ∧ Kept r2 ∧ StaleOwnEvidence r2 := by
+  refine ⟨⟨r1_inv, r1_kept, acts2_ok, by decide +kernel, by decide +kernel, by decide +kernel,
+    fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)⟩, by inv_dec rank, by decide +kernel,
+    by decide +kernel⟩
 
 /-- info: 'Workflow.Progress.Close.Route.r0_progressing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms r0_progressing
 /-- info: 'Workflow.Progress.Close.Route.r1_progressing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms r1_progressing
-/-- info: 'Workflow.Progress.Close.Route.fact2_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fact2_rejoins
-/-- info: 'Workflow.Progress.Close.Route.route_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_ends
+/-- info: 'Workflow.Progress.Close.Route.acts1_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms acts1_ok
+/-- info: 'Workflow.Progress.Close.Route.fact2_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fact2_waits
+/-- info: 'Workflow.Progress.Close.Route.route_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_stalls
 
 end Workflow.Progress.Close.Route

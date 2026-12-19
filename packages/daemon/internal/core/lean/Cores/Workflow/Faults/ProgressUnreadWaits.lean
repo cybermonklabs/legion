@@ -5,26 +5,24 @@ import Cores.Workflow.ProgressStated
 
 INFRA-6532 R12, row 5 of the model-coverage report, its first plant (the draft's section 5): before LEGION's decision of
 2026-12-17 06:33Z the settle's last pass returned only a task whose own head's read lacks an input (`lackingPass`,
-`UnreadRules.lean:148-157`, used by `Faults/UnreadWaits.lean:42`). A passed task with no run at its place in the current
+`UnreadRules.lean:178-187`, used by `Faults/UnreadWaits.lean:42`). A passed task with no run at its place in the current
 generation, as a re-admission that carries the plan leaves it, is never read (`queueAttestationRead` names the read by
 that run's entry), so it was neither done nor returned: it waited forever.
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1032`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
-with its case `lackingCase`, `UnreadRules.lean:136-157`, since `UnreadRules` imports `Proofs`).
+called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
+with its case `lackingCase`, `UnreadRules.lean:166-187`, since `UnreadRules` imports `Proofs`).
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known): `a` done at
 `head-a`; `c` implements, needs `a`, passed at `head-c`, its pull request open, its run at place 1 standing and no read
 of `head-c`, so its read is due (M4, `before_read`). The fact's one act is the engine's re-admission into the next
-generation, which carries the plan and no run (`EngineWrite.readmit`, `Witnesses/UnreadReturn.lean`'s `noRun`); then its
-close.
+generation, which carries the plan and no run (`EngineWrite.readmit`, `Witnesses/UnreadReturn.lean`'s `noRun`) and on
+#10082 leaves no start to the fact; then its close.
 
-- `refutes : ¬ FactKeepsProgress stepWith`: the fact leaves `c` open with no next move (`stuck`): passed, no run, so no
-  read can be asked, nothing it waits for.
-- `refutes_excluded : ¬ FactKeepsProgressExcluded stepWith`: the registered guarantee, the close's exclusions carried
-  (`ProgressStated.lean`), fails on the same fact from `before`, which also keeps `Kept` (no evidence, `kept_empty`):
-  its result holds none of them (`planted_excluded`).
+- `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
+  the fact leaves `c` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
+  `Attest.lean:816-817`), nothing it waits for.
 - `control`: the copy's `step` on the same fact returns `c` to its implementation step, its start owed (M1).
 -/
 
@@ -34,13 +32,13 @@ open Workflow Workflow.Progress
 
 /-! ## The plant -/
 
-/-- The case of the pass before the decisions of 2026-12-17 (`UnreadRules.lean:136-138`): the task's own head's read
+/-- The case of the pass before the decisions of 2026-12-17 (`UnreadRules.lean:166-168`): the task's own head's read
 stands and lacks an input. -/
 def lackingCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
-/-- The settle's last pass before LEGION's decision of 2026-12-17 06:33Z (`UnreadRules.lean:148-157`): the returns of
+/-- The settle's last pass before LEGION's decision of 2026-12-17 06:33Z (`UnreadRules.lean:178-187`): the returns of
 `lackingCase`, and no rejoin. -/
 def lackingPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -50,16 +48,16 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if lackingCase s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1030-1033`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1041-1052`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -108,49 +106,12 @@ local macro "inv_decide" : tactic => `(tactic| (
 /-- A fact's close leaves an issue that wants agents with an open task that has no next move: `FactKeepsProgress`
 fails for the step. -/
 theorem refute_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act} {at_ : Core.Time}
-    {mid : List Act} (hI : Inv s) (hA : FactActs stepFn at_ mid s [] acts)
+    {mid : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid s [] acts)
     (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
     {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
     (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgress stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid hI hA (fun _ _ _ => trivial)).2 hout t ⟨hm, hf⟩)
-
-/-! ## The close's exclusions (`Close.Excluded`, `ProgressClose.lean`), read on a concrete state -/
-
-instance (s : State) (t : Task) : Decidable (Close.MergeAtClosedPull s t) := by
-  unfold Close.MergeAtClosedPull; infer_instance
-instance (s : State) : Decidable (Close.NoMergeAtClosedPull s) := by unfold Close.NoMergeAtClosedPull; infer_instance
-instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
-instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
-
-/-- The finding that quantifies over any task reads only a task of the state (`OpenAttesting` names one), so it is
-decided over the state's tasks. -/
-instance (s : State) : Decidable (Close.HeadsRecorded s) :=
-  decidable_of_iff (∀ t ∈ s.tasks, Close.OpenAttesting s t → ∀ u ∈ s.tasks,
-      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
-        (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
-    ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
-
-/-- `FinishedAttesterUncovered` reads a reach (`AttestReach`) that is not decided; it fails where no finished attester
-other than an open attesting task leaves its inputs uncovered, whatever it reaches. -/
-theorem not_finishedAttesterUncovered {s : State}
-    (h : ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, Close.OpenAttesting s t → u.id ≠ t.id →
-      u.line.any (fun step => step.attests) = true → attesterCovered s u = false → Finished u = false) :
-    ¬ Close.FinishedAttesterUncovered s := by
-  rintro ⟨t, u, x, ht, hu, hne, ha, -, -, hc, hf, -⟩
-  have := h t ht.1 u hu ht hne ha hc
-  rw [hf] at this
-  exact absurd this (by decide)
-
-/-- A fact's close leaves a result that holds none of the close's exclusions, in an issue that wants agents, with an
-open task that has no next move: the guarantee with the exclusions carried fails for the step. -/
-theorem refute_excluded_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act}
-    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid s [] acts)
-    (hX : Close.Excluded (factOf stepFn s acts at_ mid)) (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
-    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
-    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgressExcluded stepFn := by
-  intro h
-  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA (fun _ _ _ => trivial)).2.2 hout t ⟨hm, hf⟩)
 
 /-! ## The fact -/
 
@@ -203,14 +164,14 @@ theorem before_read (reaches : Notice → Prop) : NextMove reaches before (befor
   .read (by decide +kernel) (by decide +kernel)
 
 /-- The fact meets its contract for a step whose effects on these states carry ids above 0: the re-admission is a write
-of the engine that hands no start (no task runs at a step), and leaves the loader's contract, no hold and the running
-steps as they were. -/
+of the engine that leaves no start to the fact, and leaves the loader's contract, no hold and the running steps as they
+were. -/
 theorem acts_ok (stepFn : State → Event → State × List Effect)
     (h1 : IdsPositive (stepFn readmitted (NewSettle 100)).2)
     (h2 : IdsPositive (stepFn (stepFn readmitted (NewSettle 100)).1
       (NewAgentAvailable 100 (stepFn readmitted (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] before [] acts := by
-  refine ⟨trivial, handOffs readmitted, [], .readmit before readmitted (by inv_decide),
+  refine ⟨trivial, [], [], .readmit before readmitted (by inv_decide),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
 /-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
@@ -224,23 +185,12 @@ theorem stuck (reaches : Notice → Prop) :
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- Row 5's first rule refutes progress: one fact from a state that keeps the invariant leaves `c` with no next move. -/
+/-- Row 5's first rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that
+keeps the invariant and `Kept` leaves `c` with no next move. -/
 theorem refutes : ¬ FactKeepsProgress stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact refute_of before_inv (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
+  exact refute_of before_inv before_kept (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) hout hm hf hn
-
-/-- The planted result holds none of the close's exclusions (`Close.Excluded`): its stall is none of the configurations
-the guarantee leaves out. -/
-theorem planted_excluded : Close.Excluded planted := by
-  constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
-
-/-- Row 5's first rule refutes the registered guarantee, the close's exclusions carried (`FactKeepsProgressExcluded`,
-`ProgressStated.lean`): the same fact, whose result is not excluded. -/
-theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
-  obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact refute_excluded_of before_inv before_kept (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
-    (by unfold IdsPositive; decide +kernel)) planted_excluded hout hm hf hn
 
 /-- The control: the copy's step meets the same fact's contract, and returns `c` to its implementation step, running
 and waiting for nothing, its count of returns raised and its start owed (M1). -/
@@ -252,10 +202,6 @@ theorem control (reaches : Notice → Prop) :
 
 /-- info: 'Workflow.Faults.ProgressUnreadWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.ProgressUnreadWaits.refutes_excluded' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_excluded
 /-- info: 'Workflow.Faults.ProgressUnreadWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 
