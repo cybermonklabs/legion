@@ -380,6 +380,40 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a child a record of the ended process starts, read after its end, ends at once and stays ended",
+    {
+      steps: [{ processGone: 10 }, { at: 5, call: "A", child: "c1" }, { at: 6, running: "c1" }],
+      returned: [false, true, false],
+      calls: { A: "incomplete" },
+      states: { c1: { startedAt: 5, state: "incomplete" } },
+    },
+  ],
+  [
+    "a job a record of the ended process starts ends at once, and one of the next process runs",
+    {
+      steps: [
+        { processGone: 10 },
+        { at: 5, call: "J", job: "j1" },
+        { at: 12, call: "K", job: "j2" },
+      ],
+      returned: [false, true, true],
+      calls: { J: "incomplete", K: "in_progress" },
+      states: {
+        j1: { startedAt: 5, state: "incomplete" },
+        j2: { startedAt: 12, state: "running" },
+      },
+    },
+  ],
+  [
+    "a clear forgets the end of the process, so work it starts after runs",
+    {
+      steps: [{ processGone: 10 }, "clear", { at: 5, call: "A", child: "c1" }],
+      returned: [false, false, true],
+      calls: { A: "in_progress" },
+      states: { c1: { startedAt: 5, state: "running" } },
+    },
+  ],
+  [
     "work whose id the module no longer remembers holds its call in progress until the process ends",
     {
       limit: 1,

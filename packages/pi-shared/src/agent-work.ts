@@ -132,6 +132,8 @@ export class AgentWork<T> {
   readonly #callsMoved: AgentWorkOptions<T>["callsMoved"];
   #omitted = 0;
   #runningOmitted = 0;
+  /** When the newest dated end of the session's process was (`processGone`). */
+  #goneAt: number | undefined;
 
   constructor(options: AgentWorkOptions<T> = {}) {
     this.#limit = options.limit ?? AGENT_STREAM_TOOL_LIMITS.subagents;
@@ -142,7 +144,10 @@ export class AgentWork<T> {
   /**
    * The child `id`, which the call `toolCallId` started: the facts kept of it, else `make()`'s,
    * kept as the newest child. A new child runs, or waits as `pending` where `start` says so, from
-   * `start.at`. Undefined for a child the module forgot, now or before, and for the id of a job.
+   * `start.at`; one whose start is dated at or before the newest dated end of the process is a
+   * record of that process read after its end, so it ends at once as that end ended its work
+   * (`processGone`). Undefined for a child the module forgot, now or before, and for the id of a
+   * job.
    */
   child(
     id: string,
@@ -168,6 +173,7 @@ export class AgentWork<T> {
     const facts = make();
     this.#add(work);
     this.#kept.set(id, { facts, work });
+    this.#endIfGone(work, start.at);
     this.#forgetPastLimit();
     this.#report();
     return this.#kept.get(id)?.facts;
@@ -198,8 +204,9 @@ export class AgentWork<T> {
   /**
    * Background work `id` that is no child, which the call `toolCallId` started at `at`. An `owner`
    * is the child whose own call started it: that child's end ends it too. One whose owner has
-   * already ended, at or after its start, ends at once as the owner's end ends it. Whether it is
-   * new: false for an id the module knows already.
+   * already ended, at or after its start, ends at once as the owner's end ends it, and so does one
+   * started at or before the newest dated end of the process, as that end ended its work. Whether
+   * it is new: false for an id the module knows already.
    */
   jobStarted(
     id: string,
@@ -222,12 +229,14 @@ export class AgentWork<T> {
     };
     this.#add(work);
     this.#remember(work);
+    this.#endIfGone(work, at);
     if (owner !== undefined) {
       const jobs = this.#owned.get(owner) ?? new Set<string>();
       jobs.add(id);
       this.#owned.set(owner, jobs);
       const parent = this.#work(owner);
       if (
+        work.state === "running" &&
         parent?.child === true &&
         agentStreamSubagentEnded(parent.state) &&
         (at === undefined || parent.endedAt === undefined || at <= parent.endedAt)
@@ -276,8 +285,10 @@ export class AgentWork<T> {
 
   /** The session's process ended at `at`: every child and job with no end, kept or forgotten, its
    *  id remembered or not, ends `incomplete`, and no later record dated at or before `at`, nor an
-   *  undated one, runs it again (`running`); with no `at`, none does. Whether any had no end. */
+   *  undated one, runs it again (`running`); with no `at`, none does. Work a later record dated at
+   *  or before `at` starts ends at once (`child`, `jobStarted`). Whether any had no end. */
   processGone(at?: number): boolean {
+    if (at !== undefined) this.#goneAt = Math.max(this.#goneAt ?? at, at);
     const goneAt = at ?? Number.POSITIVE_INFINITY;
     let changed = false;
     for (const work of [
@@ -313,6 +324,7 @@ export class AgentWork<T> {
     this.#touched.clear();
     this.#omitted = 0;
     this.#runningOmitted = 0;
+    this.#goneAt = undefined;
     return held;
   }
 
@@ -432,6 +444,14 @@ export class AgentWork<T> {
     work.message = message;
     work.stateAt = at ?? work.stateAt;
     this.#become(work, end);
+  }
+
+  /** Ends `work`, which a record dated `at` started, where that record is of a process that has
+   *  ended: dated at or before the newest dated end of the process. */
+  #endIfGone(work: Work, at: number | undefined): void {
+    if (this.#goneAt === undefined || at === undefined || at > this.#goneAt) return;
+    this.#end(work, "incomplete", undefined, undefined);
+    work.goneAt = this.#goneAt;
   }
 
   /** Forgets the children past the limit, each as `agentStreamSubagentToEvict` picks it. */
