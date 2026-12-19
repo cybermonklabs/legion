@@ -334,12 +334,12 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 
 // withoutHiddenSubscribers is items, a write's audience, less each session it names only as a
 // subscriber that writer, who made the write, may not read of (hiddenSessions): a session that
-// holds a Legion role of a project writer does not see, or that the listener's Legion agent
-// registry names an agent of such a project (readLegionAgents), a stopped agent among them. The
-// answer names no more of that project's agents than GET .../subscribers does. Every other item -
-// a route, a mention, a person - the writer named itself, and stays. known is false where what
-// writer sees could not be read, and then every subscribed session is left out. A writer that sees
-// every project reads nothing more.
+// holds a Legion role of a project writer does not see, by the route roster's record of it, a live
+// controller among them, or that the listener's Legion agent registry names an agent of such a
+// project (readLegionAgents), a stopped agent among them. The answer names no more of that
+// project's agents than GET .../subscribers does. Every other item - a route, a mention, a person -
+// the writer named itself, and stays. known is false where what writer sees could not be read, and
+// then every subscribed session is left out. A writer that sees every project reads nothing more.
 func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Actor, items []model.WriteRecipient) ([]model.WriteRecipient, bool) {
 	subscribed := func(item model.WriteRecipient) bool { return item.Kind == "session" && item.State == "subscribed" }
 	if !slices.ContainsFunc(items, subscribed) {
@@ -351,11 +351,17 @@ func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Acto
 	}
 	var hidden map[string]bool
 	if err == nil {
+		roster := s.routeRosterOrUnknown(ctx)
 		var listed []envoy.Session
 		for _, item := range items {
-			if subscribed(item) {
-				listed = append(listed, envoy.Session{SessionID: item.ID})
+			if !subscribed(item) {
+				continue
 			}
+			session := envoy.Session{SessionID: item.ID}
+			if at, held := roster.entries[item.ID]; held {
+				session = roster.sessions[at]
+			}
+			listed = append(listed, session)
 		}
 		hidden, err = s.hiddenSessions(ctx, viewer, listed, s.readLegionAgents(ctx, listed))
 	}

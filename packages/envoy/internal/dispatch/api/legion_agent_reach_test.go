@@ -213,19 +213,24 @@ func TestARestrictedMembersSubscriberListLeavesOutAStoppedAgentOfAPrivateProject
 
 // A write's audience (write_recipients) names a subscriber its writer may not read of no more than
 // the subscriber list does: priv-old-session, which the Legion agent registry names PRIV-1's
-// reviewer, and other-stopped-session, which it names no entry of, both follow TEST-1. Bob's
-// comment on TEST-1, the control, names both as subscribed; carol's, restricted and listed on TEST
-// alone, names other-stopped-session alone.
+// reviewer; priv-controller-session, a live session whose record holds PRIV's controller role, which
+// the registry holds no entry of; and other-stopped-session, which it names no entry of, all follow
+// TEST-1. Bob's comment on TEST-1, the control, names all three as subscribed; carol's, restricted
+// and listed on TEST alone, names other-stopped-session alone.
 func TestARestrictedMembersWriteAudienceLeavesOutAStoppedAgentOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	topics := []string{"notifications.dispatch.issue.TEST-1.>"}
-	url, fake := newFakeListener(t, map[string][]string{"priv-old-session": topics, "other-stopped-session": topics}, []map[string]any{})
+	controller := fakeSession{title: "PRIV's controller", capabilities: []string{"aside", "btw", "steer"}, roles: []string{"legion-priv-controller"}}
+	url, fake := newFakeListener(t,
+		map[string][]string{"priv-old-session": topics, "other-stopped-session": topics, "priv-controller-session": topics},
+		[]map[string]any{liveRow("priv-controller-session", controller)})
 	fake.agents = map[string]string{"priv-old-session": "legion-priv-priv-1-reviewer"}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: url})
 	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
 	}
 	seedRestrictedCarol(t, handler, database, deps)
+	newFakeLegionDaemon(t, handler, privateTestProject).read(t, database, legionStateReporting(privateTestProject, "priv", ""))
 	audience := func(writer string) []string {
 		t.Helper()
 		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/TEST-1/comments", map[string]any{"body": "Who reads this?"}, writer)
@@ -247,7 +252,7 @@ func TestARestrictedMembersWriteAudienceLeavesOutAStoppedAgentOfAPrivateProject(
 		slices.Sort(subscribed)
 		return subscribed
 	}
-	if got, want := audience("bob"), []string{"other-stopped-session", "priv-old-session"}; !slices.Equal(got, want) {
+	if got, want := audience("bob"), []string{"other-stopped-session", "priv-controller-session", "priv-old-session"}; !slices.Equal(got, want) {
 		t.Fatalf("bob's comment names the subscribers %v, want %v", got, want)
 	}
 	if got := audience(restrictedCarol); !slices.Equal(got, []string{"other-stopped-session"}) {
