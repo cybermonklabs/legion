@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: github/codeql-action/init@0123456789abcdef0123456789abcdef01234567 # v4
+      - run: |
+          extract="$OTHER_TOOL_ROOT/tools/extract.sh"
+          "$extract" --version

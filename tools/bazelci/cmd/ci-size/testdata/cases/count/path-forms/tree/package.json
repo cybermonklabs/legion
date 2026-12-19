@@ -1,0 +1,1 @@
+{ "scripts": { "lint": "bash tools/lint.sh" } }

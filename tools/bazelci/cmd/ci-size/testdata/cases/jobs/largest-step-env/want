@@ -1,0 +1,8 @@
+exit 1
+lines	26
+files	2
+release-total	0	0
+shared	0
+jobs	pull_request	5
+jobs	merge_group	5
+REFUSED	.github/workflows/ci.yaml:targets step 1 sets CI_LARGEST_LEGS in its step env:; only ci.yaml's workflow-level env: declares it

@@ -1,0 +1,10 @@
+{
+  "name": "@acme/core",
+  "exports": {
+    "./util": {
+      "types": "./src/util.ts",
+      "bun": "./src/util.ts",
+      "default": "./dist/util.js"
+    }
+  }
+}

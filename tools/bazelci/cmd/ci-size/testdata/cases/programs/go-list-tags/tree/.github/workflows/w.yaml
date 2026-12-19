@@ -1,0 +1,8 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run x
+        working-directory: tools
+        run: go run ./cmd/x

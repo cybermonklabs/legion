@@ -1,0 +1,8 @@
+exit 0
+lines	9
+files	2
+release-total	0	0
+shared	0
+data	2	.github/scripts/names.txt	under .github/
+workflow	7	.github/workflows/w.yaml	under .github/
+not-counted	4	.github/scripts/lint-names.sh	test

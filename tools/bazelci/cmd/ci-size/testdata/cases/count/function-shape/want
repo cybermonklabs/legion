@@ -1,0 +1,10 @@
+exit 0
+lines	21
+files	5
+release-total	0	0
+shared	0
+outside	9	tools/checks.sh	runs <- .github/workflows/w.yaml
+outside	3	tools/audit.py	function: w.yaml → checks.sh
+outside	2	tools/inventory.sh	function: w.yaml → checks.sh
+outside	1	lib/shared_mod.py	import: w.yaml → checks.sh → audit.py
+workflow	6	.github/workflows/w.yaml	under .github/

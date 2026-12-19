@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run x
+        run: |
+          bash tools/cmd/x/run.sh
+          bazel run //tools/cmd/x

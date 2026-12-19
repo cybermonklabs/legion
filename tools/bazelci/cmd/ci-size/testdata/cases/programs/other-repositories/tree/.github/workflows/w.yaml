@@ -1,0 +1,15 @@
+on: pull_request
+jobs:
+  own:
+    uses: cybermonklabs/legion-ci/.github/workflows/check.yaml@0123456789abcdef0123456789abcdef01234567
+  other:
+    uses: example-owner/example-repo/.github/workflows/check.yaml@0123456789abcdef0123456789abcdef01234567
+  listed:
+    uses: actions/reusable-workflows/.github/workflows/check.yaml@0123456789abcdef0123456789abcdef01234567
+  steps:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: cybermonklabs/legion-ci/actions/check@0123456789abcdef0123456789abcdef01234567
+      - uses: example-owner/example-repo@0123456789abcdef0123456789abcdef01234567
+      - uses: actions/setup-go@0123456789abcdef0123456789abcdef01234567
+      - uses: actions/setup-go@v5

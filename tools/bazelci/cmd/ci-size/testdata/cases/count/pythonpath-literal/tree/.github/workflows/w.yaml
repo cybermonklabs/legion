@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: tools/check.sh
+        env:
+          PYTHONPATH: vendor
+      - run: tools/plain.sh

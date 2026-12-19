@@ -1,0 +1,7 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run x
+        run: bazel --bazelrc="$RUNNER_TEMP/ci.rc" run --config=ci //tools/cmd/x:x -- --check

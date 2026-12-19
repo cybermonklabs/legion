@@ -1,0 +1,12 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: .github/scripts/wrap.py lint bun run lint
+      - uses: ./.github/actions/a
+      - run: bash "$(cd tools && pwd)/cd.sh"
+      - run: |
+          script=tools/var.sh
+          bash "$script"
+      - run: bash tools/rows.sh

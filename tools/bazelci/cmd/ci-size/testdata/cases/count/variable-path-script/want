@@ -1,0 +1,6 @@
+exit 0
+lines	8
+files	2
+release-total	0	0
+shared	0
+not-followed	bash $fixture	an interpreter's script path holds a variable	run by tools/h.sh
