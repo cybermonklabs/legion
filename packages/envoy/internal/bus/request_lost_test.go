@@ -1428,8 +1428,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 //
 // The negative control is a request whose flush the loss ended answering that loss without
 // reading its inbox (requestConfirmedOn, requestCoreOn, startStoredForward), where each row fails,
-// as it does too when the watch reads the loss seconds after the cut, and when the flush is handed
-// a context the loss does not end.
+// as it does too when the flush is handed a context the loss does not end.
 func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T) {
 	t.Parallel()
 	for _, form := range confirmedRequestForms("ses_answer_in_inbox") {
