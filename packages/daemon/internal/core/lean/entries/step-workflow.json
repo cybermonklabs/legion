@@ -2344,6 +2344,16 @@
       "test": "TestLean_PullRequestRules_covers_missing"
     },
     {
+      "name": "Workflow.PullRequestRules.covers_merged_other_head",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_merged_other_head"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_closed_after_hold",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_closed_after_hold"
+    },
+    {
       "name": "Workflow.PullRequestRules.covers_untold",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_covers_untold"
@@ -5469,6 +5479,76 @@
       "test": "TestLean_HeldCompletion_Cases_merged_other_head_refused"
     },
     {
+      "name": "Workflow.HeldCompletion.hold_ends_rule",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_hold_ends_rule"
+    },
+    {
+      "name": "Workflow.HeldCompletion.enter_nextMove",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_enter_nextMove"
+    },
+    {
+      "name": "Workflow.HeldCompletion.refused_entry",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_refused_entry"
+    },
+    {
+      "name": "Workflow.HeldCompletion.refused_next_move",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_refused_next_move"
+    },
+    {
+      "name": "Workflow.HeldCompletion.ended_hold_next_move",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_ended_hold_next_move"
+    },
+    {
+      "name": "Workflow.HeldCompletion.Cases.merged_other_head_ends_hold",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_merged_other_head_ends_hold"
+    },
+    {
+      "name": "Workflow.HeldCompletion.Cases.closed_after_hold_ends_hold",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_closed_after_hold_ends_hold"
+    },
+    {
+      "name": "Workflow.HeldCompletion.Cases.merged_to_main_applies",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_merged_to_main_applies"
+    },
+    {
+      "name": "Workflow.HeldCompletion.Cases.closed_on_main_applies",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_closed_on_main_applies"
+    },
+    {
+      "name": "Workflow.HeldCompletion.onMainApplied_passedHead",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_onMainApplied_passedHead"
+    },
+    {
+      "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_unmergedHeads_lists_held"
+    },
+    {
+      "name": "Workflow.UnmergedHeads.passed_only_agrees",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_passed_only_agrees"
+    },
+    {
+      "name": "Workflow.UnmergedHeads.Witness.held_merged_carried",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_Witness_held_merged_carried"
+    },
+    {
+      "name": "Workflow.UnmergedHeads.Witness.controls",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_Witness_controls"
+    },
+    {
       "name": "Workflow.Faults.NoPullRefused.facts",
       "module": "Cores.Workflow.Faults.NoPullRefused",
       "test": "TestLean_Faults_NoPullRefused_facts"
@@ -5487,6 +5567,51 @@
       "name": "Workflow.Faults.MergedHeld.controls",
       "module": "Cores.Workflow.Faults.MergedHeld",
       "test": "TestLean_Faults_MergedHeld_controls"
+    },
+    {
+      "name": "Workflow.Faults.HeldForever.facts",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "test": "TestLean_Faults_HeldForever_facts"
+    },
+    {
+      "name": "Workflow.Faults.HeldForever.controls",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "name": "Workflow.Faults.OnMainHeldForever.facts",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "test": "TestLean_Faults_OnMainHeldForever_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainHeldForever.controls",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "test": "TestLean_Faults_OnMainHeldForever_controls"
+    },
+    {
+      "name": "Workflow.Faults.EndHoldOnMain.facts",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "test": "TestLean_Faults_EndHoldOnMain_facts"
+    },
+    {
+      "name": "Workflow.Faults.EndHoldOnMain.controls",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "test": "TestLean_Faults_EndHoldOnMain_controls"
+    },
+    {
+      "name": "Workflow.Faults.EndHoldOnMain.excepting_admits",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "test": "TestLean_Faults_EndHoldOnMain_excepting_admits"
+    },
+    {
+      "name": "Workflow.Faults.PassedHoldEnd.facts",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "test": "TestLean_Faults_PassedHoldEnd_facts"
+    },
+    {
+      "name": "Workflow.Faults.PassedHoldEnd.controls",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "test": "TestLean_Faults_PassedHoldEnd_controls"
     },
     {
       "name": "Workflow.Faults.MergedReturns.facts",
@@ -7698,6 +7823,126 @@
       "test": "TestLean_Faults_MergedHeld_refutes_attestation",
       "valid": "Workflow.Faults.MergedHeld.controls",
       "valid_test": "TestLean_Faults_MergedHeld_controls"
+    },
+    {
+      "id": "held-forever-merged-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "refutes": "Workflow.HeldCompletion.hold_ends_rule",
+      "witness": "Workflow.Faults.HeldForever.refutes_ends_merged",
+      "test": "TestLean_Faults_HeldForever_refutes_ends_merged",
+      "valid": "Workflow.Faults.HeldForever.controls",
+      "valid_test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "id": "held-forever-closed-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "refutes": "Workflow.HeldCompletion.hold_ends_rule",
+      "witness": "Workflow.Faults.HeldForever.refutes_ends_closed",
+      "test": "TestLean_Faults_HeldForever_refutes_ends_closed",
+      "valid": "Workflow.Faults.HeldForever.controls",
+      "valid_test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "id": "held-forever-merged-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.HeldForever.refutes_rule_merged",
+      "test": "TestLean_Faults_HeldForever_refutes_rule_merged",
+      "valid": "Workflow.Faults.HeldForever.controls",
+      "valid_test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "id": "held-forever-closed-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.HeldForever.refutes_rule_closed",
+      "test": "TestLean_Faults_HeldForever_refutes_rule_closed",
+      "valid": "Workflow.Faults.HeldForever.controls",
+      "valid_test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "id": "held-forever-merged-next-move",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "refutes": "Workflow.HeldCompletion.ended_hold_next_move",
+      "witness": "Workflow.Faults.HeldForever.refutes_next_move_merged",
+      "test": "TestLean_Faults_HeldForever_refutes_next_move_merged",
+      "valid": "Workflow.Faults.HeldForever.controls",
+      "valid_test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "id": "held-forever-closed-next-move",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldForever",
+      "refutes": "Workflow.HeldCompletion.ended_hold_next_move",
+      "witness": "Workflow.Faults.HeldForever.refutes_next_move_closed",
+      "test": "TestLean_Faults_HeldForever_refutes_next_move_closed",
+      "valid": "Workflow.Faults.HeldForever.controls",
+      "valid_test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "id": "on-main-held-forever-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "refutes": "Workflow.HeldCompletion.hold_ends_rule",
+      "witness": "Workflow.Faults.OnMainHeldForever.refutes_ends",
+      "test": "TestLean_Faults_OnMainHeldForever_refutes_ends",
+      "valid": "Workflow.Faults.OnMainHeldForever.controls",
+      "valid_test": "TestLean_Faults_OnMainHeldForever_controls"
+    },
+    {
+      "id": "on-main-held-forever-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.OnMainHeldForever.refutes_rule",
+      "test": "TestLean_Faults_OnMainHeldForever_refutes_rule",
+      "valid": "Workflow.Faults.OnMainHeldForever.controls",
+      "valid_test": "TestLean_Faults_OnMainHeldForever_controls"
+    },
+    {
+      "id": "end-hold-on-main-sent-back",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "refutes": "Workflow.step_merged_never_back",
+      "witness": "Workflow.Faults.EndHoldOnMain.refutes",
+      "test": "TestLean_Faults_EndHoldOnMain_refutes",
+      "valid": "Workflow.Faults.EndHoldOnMain.controls",
+      "valid_test": "TestLean_Faults_EndHoldOnMain_controls"
+    },
+    {
+      "id": "passed-hold-end-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "refutes": "Workflow.HeldCompletion.hold_ends_rule",
+      "witness": "Workflow.Faults.PassedHoldEnd.refutes_ends",
+      "test": "TestLean_Faults_PassedHoldEnd_refutes_ends",
+      "valid": "Workflow.Faults.PassedHoldEnd.controls",
+      "valid_test": "TestLean_Faults_PassedHoldEnd_controls"
+    },
+    {
+      "id": "passed-hold-end-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PassedHoldEnd",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.PassedHoldEnd.refutes_rule",
+      "test": "TestLean_Faults_PassedHoldEnd_refutes_rule",
+      "valid": "Workflow.Faults.PassedHoldEnd.controls",
+      "valid_test": "TestLean_Faults_PassedHoldEnd_controls"
+    },
+    {
+      "id": "unmerged-heads-passed-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "refutes": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
+      "witness": "Workflow.UnmergedHeads.refutes_passed_only",
+      "test": "TestLean_UnmergedHeads_refutes_passed_only",
+      "valid": "Workflow.UnmergedHeads.Witness.controls",
+      "valid_test": "TestLean_UnmergedHeads_Witness_controls"
     },
     {
       "id": "merged-input-rejection-returns",
