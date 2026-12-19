@@ -1471,6 +1471,29 @@ describe("a call whose turn ended with no result", () => {
     }).toEqual({ sent: ["incomplete"], replay: ["incomplete"] });
   });
 
+  test("the adapter's table is told a call's turn ended only for a call with no result at or before the boundary", () => {
+    const told = new Map<string, boolean>();
+    const publisher = new AgentStreamPublisher({
+      describeTools: {
+        call: (call, _message, _streaming, turnEnded) => {
+          told.set(call.id, turnEnded);
+          return { status: "in_progress" };
+        },
+        result: () => undefined,
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    publisher.record(SUBJECT, called(10, "c1"), false);
+    publisher.record(SUBJECT, called(11, "c2"), false);
+    publisher.record(SUBJECT, answered(12, "c2"), false);
+    publisher.turnEnded(SUBJECT, 20);
+    publisher.record(SUBJECT, called(30, "c3"), false);
+    publisher.replay("s1");
+    expect(["c1", "c2", "c3"].map((id) => told.get(id))).toEqual([true, false, false]);
+  });
+
   test("a host that places no rows names a boundary by the place the ring holds its row at", () => {
     const { publisher } = describing();
     publisher.noteViewer();

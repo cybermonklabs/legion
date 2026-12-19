@@ -619,7 +619,7 @@ export type FrameOf = (
  *  `describe` is the runtime adapter's table of kinds (`AgentStreamPublisherDeps.describeTools`)
  *  as the publisher checks it (`frameDescriber`). A call with no result whose message stands at or
  *  before the newest turn boundary (`settling`) reads `incomplete` where the table gave it no end
- *  of its own. */
+ *  of its own, and the table is told its turn ended (`AgentStreamToolDescriber.call`). */
 export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
   return (entry, cleared, replayFrameBytes, hasHistory = false, settling) => {
     const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
@@ -708,7 +708,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
       return fillEventParts(parts, texts, room) ? frame : undefined;
     }
     const content = message.host.content;
-    const turnEnded = settling?.through !== undefined && entry.at <= settling.through;
+    const reached = settling?.through !== undefined && entry.at <= settling.through;
     return {
       kind: "message",
       message: {
@@ -720,11 +720,9 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
           describe === undefined
             ? undefined
             : (call) => {
-                const fields = describe.call(call, message.host, entry.streaming);
-                const status = settledCallStatus(
-                  fields.status,
-                  turnEnded && settling?.answered(call.id) === false
-                );
+                const turnEnded = reached && settling?.answered(call.id) === false;
+                const fields = describe.call(call, message.host, entry.streaming, turnEnded);
+                const status = settledCallStatus(fields.status, turnEnded);
                 return status === undefined || status === fields.status
                   ? fields
                   : { ...fields, status };

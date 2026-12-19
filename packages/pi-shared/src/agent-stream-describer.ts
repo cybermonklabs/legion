@@ -54,11 +54,14 @@ export type AgentStreamToolResultFields = Partial<
  * the adapter gave it no end of its own (`turnEnded`).
  */
 export interface AgentStreamToolDescriber {
-  /** `streaming` says whether the call's message is still streaming its arguments. */
+  /** `streaming` says whether the call's message is still streaming its arguments, and
+   *  `turnEnded` whether the call's turn ended with no result to it, which the publisher then
+   *  sends `incomplete` where the fields give it an open status (`settledCallStatus`). */
   readonly call: (
     call: AgentStreamHostCall,
     message: unknown,
-    streaming: boolean
+    streaming: boolean,
+    turnEnded: boolean
   ) => AgentStreamToolCallFields | undefined;
   /** `content` is the result's content as the frame read it, as for `images`. */
   readonly result: (message: unknown, content: unknown) => AgentStreamToolResultFields | undefined;
@@ -84,7 +87,8 @@ export interface FrameDescriber {
   readonly call: (
     call: AgentStreamHostCall,
     message: unknown,
-    streaming: boolean
+    streaming: boolean,
+    turnEnded: boolean
   ) => AgentStreamToolCallFields;
   readonly result: (message: unknown, content: unknown) => CheckedResultFields;
   readonly images: (message: unknown, content: unknown) => ListedImages;
@@ -139,8 +143,8 @@ export function frameDescriber(
   cursorOf: (locator: string) => string | undefined
 ): FrameDescriber {
   return {
-    call: (call, message, streaming) => {
-      const fields = table.call(call, message, streaming);
+    call: (call, message, streaming, turnEnded) => {
+      const fields = table.call(call, message, streaming, turnEnded);
       const kind = readAgentStreamToolKind(fields?.kind);
       const status = readAgentStreamToolStatus(fields?.status);
       const view = readAgentStreamToolCallView(fields?.view);
