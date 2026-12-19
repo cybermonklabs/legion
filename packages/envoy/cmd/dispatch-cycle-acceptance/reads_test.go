@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -203,5 +206,54 @@ func TestTheDailyAgesAskDispatchsLoginWhatItMayVacuum(t *testing.T) {
 		if read[name] != in {
 			t.Errorf("the daily ages for the login %s hold %s: %t, want %t", login, name, read[name], in)
 		}
+	}
+}
+
+// sessionDependent is a call or a name in SQL whose answer depends on the session's login: a
+// privilege check, a role membership test, or the login itself.
+var sessionDependent = regexp.MustCompile(`(?i)\b(has_\w+_privilege|pg_has_role|current_user|current_role|session_user|user)\b`)
+
+// askedOfDispatch reports why the daily ages would ask part of population, a FreezePopulation, of
+// the read login: a session-dependent call or name that populationOf does not ask of $1, a count of
+// $1::name that differs from the count of such calls, or no such call at all, which leaves this
+// check with nothing to read.
+func askedOfDispatch(population string) error {
+	rewritten := populationOf(population)
+	found := sessionDependent.FindAllStringIndex(rewritten, -1)
+	if len(found) == 0 {
+		return errors.New("the population holds no session-dependent call, so this check reads nothing")
+	}
+	var left []string
+	for _, at := range found {
+		if !strings.HasPrefix(rewritten[at[1]:], "($1::name, ") {
+			left = append(left, rewritten[at[0]:at[1]])
+		}
+	}
+	if asked := strings.Count(rewritten, "$1::name"); len(left) > 0 || asked != len(found) {
+		return fmt.Errorf("populationOf writes $1::name %d times for the population's %d session-dependent calls, and leaves %q asked of the session's own login",
+			asked, len(found), left)
+	}
+	return nil
+}
+
+// TestPopulationOfAsksEverySessionDependentCallOfDispatchsLogin: the daily ages run through the
+// read login, so each call of hnswfreeze.FreezePopulation whose answer depends on the session's
+// login must be one that populationOf asks of Dispatch's login ($1). A call it left would be asked
+// of the read login and drop relations from the daily ages with no error, and the database tests,
+// whose session is a superuser, would not see it. The controls are copies of the population with
+// one more such check, a has_schema_privilege call or a comparison with current_user, which the
+// check must refuse.
+func TestPopulationOfAsksEverySessionDependentCallOfDispatchsLogin(t *testing.T) {
+	t.Parallel()
+	for name, extra := range map[string]string{
+		"a has_schema_privilege call":    ` and pg_catalog.has_schema_privilege(c.relnamespace, 'USAGE')`,
+		"a comparison with current_user": ` and pg_catalog.pg_get_userbyid(c.relowner) = current_user`,
+	} {
+		if err := askedOfDispatch(hnswfreeze.FreezePopulation + extra); err == nil {
+			t.Errorf("control: the population with %s passed the check", name)
+		}
+	}
+	if err := askedOfDispatch(hnswfreeze.FreezePopulation); err != nil {
+		t.Errorf("hnswfreeze.FreezePopulation: %v", err)
 	}
 }
