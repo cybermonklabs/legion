@@ -288,9 +288,9 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // file by its status: a modified file in Files; an added or a copied one in Files and Added; a
 // removed one in Removed; a renamed one's new path in Files and Added and its old path in Removed;
 // and a list shorter than GitHub's changed_files is Truncated, while a pull request whose head
-// moved is Truncated with no file and no read of its files. A merged pull request reads its head
-// and when it merged. A merge group's runs read each run's attempt, whether it completed, its
-// conclusion and when. A decode that drops a status or a field fails its case.
+// moved is Truncated with no file and no read of its files. A pull request reads its head and
+// base, and a merged one when it merged. A merge group's runs read each run's attempt, whether it
+// completed, its conclusion and when. A decode that drops a status or a field fails its case.
 func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	reads, g := newReads(t)
@@ -313,11 +313,11 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	}
 
 	pr, err := reads.PullRequest(ctx, repo, 7)
-	if wantPR := (mergebot.PullRequestState{Head: head, Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
+	if wantPR := (mergebot.PullRequestState{Head: head, Base: "main", Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
 		t.Errorf("#7 reads %+v, %v; want %+v", pr, err, wantPR)
 	}
-	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Closed: false}) {
-		t.Errorf("open #8 reads %+v, %v; want its current head and Closed false", open, err)
+	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Base: "main", Closed: false}) {
+		t.Errorf("open #8 reads %+v, %v; want its current head, its base and Closed false", open, err)
 	}
 
 	runs, err := reads.MergeGroupRuns(ctx, repo, group)

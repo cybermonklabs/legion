@@ -69,6 +69,8 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.", "Run: none (no staging run was selected)\nCancelled work:\n```\nstart\n```", 0},
 		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```", 402},
 		{"not ready", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Run: https://github.com/acme/widgets/actions/runs/403\nNot ready:\n```\ndesign_gate_not_open\n```", 403},
+		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404},
+		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#2", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#2\n```", 405},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			teller, database, left := newTellerCase(t, tc.mode)
@@ -105,32 +107,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 				t.Fatalf("comment events = %d: %v", n, err)
 			}
 		})
-	}
-}
-
-// The bot's removal of a queue entry its journal did not write is told on the pull request's issue
-// once, with why the bot removed it; a second tell of the same removal writes nothing.
-func TestMergeBotTellerExplainsARemovedForeignQueueEntry(t *testing.T) {
-	t.Parallel()
-	teller, database, _ := newTellerCase(t, mergebot.ModeLand)
-	d := mergebot.ForeignDequeue{Repo: "acme/widgets", Number: 9, Head: strings.Repeat("c", 40), IssueKey: "HIDDEN-1"}
-	if err := database.Pool.QueryRow(t.Context(), `insert into merge_bot_foreign_dequeues(repo,number,head,issue_key,confirmed_at) values($1,$2,$3,$4,now()) returning id`,
-		d.Repo, d.Number, d.Head, d.IssueKey).Scan(&d.ID); err != nil {
-		t.Fatal(err)
-	}
-	for i, want := range []bool{true, false} {
-		if told, err := teller.TellForeignDequeue(t.Context(), d); told != want || err != nil {
-			t.Fatalf("tell %d = %t %v, want %t", i+1, told, err, want)
-		}
-	}
-	var body string
-	if err := database.Pool.QueryRow(t.Context(), `select c.body from comments c join merge_bot_foreign_dequeues f on c.id::text=f.comment_id where f.id=$1`, d.ID).Scan(&body); err != nil {
-		t.Fatalf("the removal's comment: %v", err)
-	}
-	for _, text := range []string{"#9 at cccccccccccc was removed from GitHub's merge queue of acme/widgets by the merge bot.", "Reason: the merge bot is the only writer of this repository's merge queue"} {
-		if !strings.Contains(body, text) {
-			t.Errorf("missing %q in %q", text, body)
-		}
 	}
 }
 

@@ -85,64 +85,6 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	return true, nil
 }
 
-var _ mergebot.ForeignTeller = (*MergeBotTeller)(nil)
-
-// TellForeignDequeue writes on the issue of a pull request whose queue entry the bot removed why it
-// did, once for each removal; the claim and the comment commit together, so a failed comment leaves
-// the removal untold for the next step. An entry with no issue is claimed with no comment.
-func (t *MergeBotTeller) TellForeignDequeue(ctx context.Context, d mergebot.ForeignDequeue) (bool, error) {
-	s := t.s
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if d.IssueKey != "" {
-		if err := lockPatchOwners(ctx, tx, d.IssueKey); err != nil {
-			return false, err
-		}
-	}
-	claimed, err := mergebotstore.ClaimForeignDequeueTellTx(ctx, tx, d.ID)
-	if err != nil || !claimed {
-		return false, err
-	}
-	if d.IssueKey == "" {
-		err := tx.Commit(ctx)
-		return err == nil, err
-	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	created, stored, err := s.queueIssueComment(ctx, tx, ledger, d.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, mergeBotForeignTellBody(d))
-	if err != nil {
-		return false, err
-	}
-	var commentID string
-	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		payload, ok := created.Payload.(model.CommentEventPayload)
-		if !ok {
-			return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
-		}
-		commentID = payload.ID
-		b.Queue("", `update merge_bot_foreign_dequeues set comment_id=$2 where id=$1`, d.ID, commentID)
-		return nil
-	}); err != nil {
-		return false, err
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		return false, err
-	}
-	s.publish(ctx, appendedEvents(created)...)
-	s.storeBodyDisplayTrees(ctx, commentID, stored)
-	return true, nil
-}
-
-func mergeBotForeignTellBody(d mergebot.ForeignDequeue) string {
-	return fmt.Sprintf("#%d at %.12s was removed from GitHub's merge queue of %s by the merge bot.\n"+
-		"Reason: the merge bot is the only writer of this repository's merge queue, and its journal holds no entry of this pull request at this head.\n"+
-		"The merge bot enters this pull request itself once it is ready and a group that holds it passed; nothing is to be entered by hand.\n",
-		d.Number, d.Head, d.Repo)
-}
-
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	var reason string
 	switch left.Reason {
@@ -160,6 +102,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "this stacked pull request does not include its current lower layer"
 	case mergebot.LeftNotReady:
 		reason = "it was not ready when the merge bot read it again"
+	case mergebot.LeftFailedAlone:
+		reason = "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause"
+	case mergebot.LeftLayerBelow:
+		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -188,6 +134,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	case mergebot.LeftNotReady:
 		body += mergeBotTellRunLine(left) + "Not ready:\n"
+	case mergebot.LeftFailedAlone:
+		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
+	case mergebot.LeftLayerBelow:
+		body += mergeBotTellRunLine(left) + "Layer below:\n"
 	default:
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}

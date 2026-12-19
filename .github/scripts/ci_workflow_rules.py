@@ -258,8 +258,8 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     attempt, the merge bot's staging push's first attempt and the scheduled run), needing no job,
     and reading no secret, through the secrets
     context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
-    VERDICT_JOB does not need it: the check's own check run is the check, on every route. A ci.yaml
-    without ROUTER_JOB is held to none of this."""
+    VERDICT_JOB needs it, so on a merge group and on the merge bot's staging push the verdict posts
+    only once the check's job has ended. A ci.yaml without ROUTER_JOB is held to none of this."""
     jobs = document.get("jobs") or {}
     if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
         return
@@ -294,9 +294,9 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
                                             f"copy of this file, which could print it; the job runs the public "
                                             f"rules alone, and the deployment's list stays with "
                                             f"{MERGE_GROUP_CHECKS[check]}"))
-        if check in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {check}, whose own check run is the check "
-                                            f"{check}: the verdict waits for nothing of it"))
+        if check not in needed:
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: on a merge group and on the "
+                                            f"merge bot's staging push the verdict would post before {check} ends"))
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:

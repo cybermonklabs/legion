@@ -8,9 +8,9 @@ import (
 )
 
 func TestReadyHoldsAStackedLayerToTheRulesetsChecks(t *testing.T) {
-	bottom, top := readyPull(1, 1), readyPull(2, 1)
+	bottom := stackBottom(readyPull(1, 1))
+	top := stackedOn(readyPull(2, 1), bottom)
 	bottom.SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names"}
-	top.BaseRef = bottom.HeadRef
 	top.SuccessfulChecks = []string{"ci-ok", "pr-title"}
 	in := botInput([]mergewindow.PullRequest{bottom, top}, 4)
 	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "private-names"}

@@ -2,15 +2,6 @@
   "additionalProperties": false,
   "properties": {
     "action": {
-      "enum": [
-        "enqueue",
-        "dequeue",
-        "removed"
-      ],
-      "type": "string"
-    },
-    "at": {
-      "format": "date-time",
       "type": "string"
     },
     "confirmed_at": {
@@ -20,22 +11,41 @@
         "string"
       ]
     },
-    "head": {
+    "intended_at": {
+      "format": "date-time",
       "type": "string"
     },
-    "number": {
-      "type": "integer"
+    "layers": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotJournalLayerV2"
+      },
+      "type": "array"
     },
-    "reason": {
+    "main_before": {
+      "type": "string"
+    },
+    "posted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "refused_reason": {
+      "type": "string"
+    },
+    "staging": {
       "type": "string"
     }
   },
   "required": [
-    "number",
-    "head",
+    "staging",
     "action",
-    "reason",
-    "at",
+    "main_before",
+    "layers",
+    "refused_reason",
+    "intended_at",
+    "posted_at",
     "confirmed_at"
   ],
   "type": "object"

@@ -270,7 +270,7 @@ func newStagingRig(t *testing.T) *stagingRig {
 	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
-	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired}
+	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules()}
 	r.recordGroup(t)
 	return r
 }
@@ -309,6 +309,12 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
+	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
+	// start a staging only from a group of their own mode.
+	if mode := r.b.Modes.Of(stagingRepo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
+		r.group.Mode = mode
+		r.recordGroup(t)
+	}
 	r.readiness.Evaluation.Judgement = r.group.Judgement
 	r.readiness.Evaluation.PassAt = r.group.PassAt
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)

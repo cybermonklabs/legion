@@ -2,6 +2,7 @@ package mergebotgithub_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -15,19 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func landClient(t *testing.T, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
+func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
-	return landClientForApp(t, "merge-bot-tests", handle, options...)
+	return landClientForApp(t, "merge-bot-tests", handle)
 }
 
-func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
+func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app":
 			_, _ = fmt.Fprintf(w, `{"id":42,"slug":%q}`, slug)
 		case "/repos/acme/widgets/installation":
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","pull_requests":"write","metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","metadata":"read"}}`)
 		case "/repos/acme/widgets":
 			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/widgets"}`)
 		case "/app/installations/7/access_tokens":
@@ -40,15 +41,15 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 			}
 			token := "read-token"
 			if len(body.RepositoryIDs) > 0 {
-				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) {
+				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) || len(body.Permissions) != 1 {
 					t.Errorf("repository-scoped grant = %+v", body)
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
 				switch {
-				case len(body.Permissions) == 2 && body.Permissions["contents"] == "write" && body.Permissions["pull_requests"] == "write":
-					token = "queue-write-token"
-				case len(body.Permissions) == 1 && body.Permissions["checks"] == "write":
+				case body.Permissions["contents"] == "write":
+					token = "contents-write-token"
+				case body.Permissions["checks"] == "write":
 					token = "checks-write-token"
 				default:
 					t.Errorf("unexpected scoped permission grant: %+v", body.Permissions)
@@ -63,7 +64,7 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base, options...)
+	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,56 +131,77 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	}
 }
 
-func TestLandReadsTheTreeAndFiltersTheCheckExternalID(t *testing.T) {
+func TestLandReadsTheCommitsTreeAndParents(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/acme/widgets/git/commits/" + head:
-			_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q}}`, head, other)
-		case "/repos/acme/widgets/commits/" + head + "/check-runs":
-			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"head_sha":%q,"name":"merge-bot","external_id":"intent","status":"in_progress","app":{"id":42}},{"id":502,"head_sha":%q,"name":"merge-bot","external_id":"another","status":"completed","conclusion":"failure","app":{"id":42}}]}`, head, head)
-		default:
+		if r.URL.Path != "/repos/acme/widgets/git/commits/"+head {
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
+			return
 		}
+		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, head, other, other)
 	})
-	reads := mergebotgithub.New(client)
-	if tree, err := reads.CommitTree(t.Context(), repo, head); err != nil || tree != other {
-		t.Fatalf("tree=%s err=%v", tree, err)
-	}
-	if ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent"); err != nil || !reflect.DeepEqual(ids, []int64{501}) {
-		t.Fatalf("ids=%v err=%v", ids, err)
-	}
-	if runs, err := reads.TreeCheckRuns(t.Context(), repo, head, "merge-bot", "intent"); err != nil || len(runs) != 1 || runs[0].Status != "in_progress" {
-		t.Fatalf("matching runs=%+v err=%v", runs, err)
+	commit, err := mergebotgithub.New(client).Commit(t.Context(), repo, head)
+	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) {
+		t.Fatalf("commit=%+v err=%v", commit, err)
 	}
 }
 
-func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
-	for _, foreign := range []bool{false, true} {
-		t.Run(fmt.Sprintf("foreign_same_name_and_external_id_%t", foreign), func(t *testing.T) {
-			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/repos/acme/widgets/commits/"+head+"/check-runs" {
-					t.Errorf("unexpected %s", r.URL)
-					w.WriteHeader(404)
-					return
-				}
-				runs := []map[string]any{{"id": 501, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 42}}}
-				if foreign {
-					runs = append(runs, map[string]any{"id": 502, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 99}},
-						map[string]any{"id": 503, "name": "merge-bot", "head_sha": head, "external_id": "another", "app": map[string]any{"id": 42}},
-						map[string]any{"id": 504, "name": "merge-bot", "head_sha": head, "external_id": "intent"})
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
-			})
-			reads := mergebotgithub.New(client)
-			runs, err := reads.TreeCheckRuns(t.Context(), repo, head, "merge-bot", "intent")
-			if err != nil || len(runs) != 1 || runs[0].ID != 501 {
-				t.Fatalf("owned check runs=%+v error=%v; want only 501", runs, err)
+// The bot's merges squash and pin the tested head, under a Contents: write token, and the stack
+// merge sends no merge_action: GitHub refuses a GitHub App the merge_queue action. A 4xx answer
+// merged nothing; a 5xx leaves the merge's outcome unknown.
+func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
+	var bodies []map[string]any
+	status := http.StatusOK
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); r.Method == http.MethodPut && got != "Bearer contents-write-token" && got != "token contents-write-token" {
+			t.Errorf("%s %s under %q", r.Method, r.URL, got)
+		}
+		var body map[string]any
+		if r.Method == http.MethodPut {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
 			}
-			ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
-			if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
-				t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
-			}
-		})
+			bodies = append(bodies, body)
+		}
+		switch {
+		case status != http.StatusOK:
+			w.WriteHeader(status)
+			_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" was not set by the expected GitHub app."}`)
+		case r.Method == http.MethodPut && r.URL.Path == "/repos/acme/widgets/pulls/7/merge":
+			_, _ = fmt.Fprintf(w, `{"sha":%q,"merged":true}`, other)
+		case r.Method == http.MethodPut && r.URL.Path == "/repos/acme/widgets/pulls/8/merge-async":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprint(w, `{"status":"pending","uuid":"request-1"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/8/merge-async/request-1":
+			_, _ = fmt.Fprintf(w, `{"status":"merged","details":{"message":"Pull request was merged.","sha":%q}}`, other)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(404)
+		}
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil)
+	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head); err != nil || commit != other {
+		t.Fatalf("squash merge = %q, %v", commit, err)
+	}
+	request, err := writes.MergeStack(t.Context(), repo, 8, head)
+	if err != nil || request != "request-1" {
+		t.Fatalf("stack merge = %q, %v", request, err)
+	}
+	if state, err := writes.StackMerge(t.Context(), repo, 8, request); err != nil || state.Status != mergebot.StackMergeMerged || state.Commit != other {
+		t.Fatalf("stack merge result = %+v, %v", state, err)
+	}
+	for _, body := range bodies {
+		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != 2 {
+			t.Fatalf("merge request body %v, want squash pinned to %s and no merge_action", body, head)
+		}
+	}
+	status = http.StatusMethodNotAllowed
+	var refusal *mergebot.MergeRefusal
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head); !errors.As(err, &refusal) {
+		t.Fatalf("a 405 = %v, want a refusal", err)
+	}
+	status = http.StatusBadGateway
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head); err == nil || errors.As(err, &refusal) {
+		t.Fatalf("a 502 = %v, want an error of unknown outcome", err)
 	}
 }

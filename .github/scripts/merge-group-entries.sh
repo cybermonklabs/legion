@@ -9,7 +9,8 @@
 #
 # The range runs from the comparison base to the head. The queue builds each group on the head of
 # the group ahead, so a merge group's range includes every entry ahead that has not merged yet.
-# Staging uses the migration-base supplied by the caller. The base is what
+# A staging's range does too, since a staging is built on main or on the staged commit of the
+# group chained ahead of it. The base is what
 # .github/scripts/edited-migrations-base.sh prints. That script fetches nothing: it reads the
 # history of the repository this script runs in, which holds HEAD's whole history and main's at
 # refs/remotes/origin/main, and refuses a shallow one. In CI that repository is the job's checkout

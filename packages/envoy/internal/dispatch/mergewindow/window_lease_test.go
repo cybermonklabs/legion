@@ -28,10 +28,10 @@ func TestWindowAndBotShareOneLeaseReservation(t *testing.T) {
 	evaluator := &mergewindow.Evaluator{}
 	gate, ok := any(evaluator).(interface {
 		WindowPass(context.Context, duty.Leases, func(context.Context)) bool
-		QueuePass(context.Context, duty.Leases, func(context.Context) error) (bool, error)
+		LeasedPass(context.Context, duty.Leases, func(context.Context) error) (bool, error)
 	})
 	if !ok {
-		t.Fatal("window and queue passes cannot share the reservation")
+		t.Fatal("window and landing passes cannot share the reservation")
 	}
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
 	go func() {
@@ -43,10 +43,10 @@ func TestWindowAndBotShareOneLeaseReservation(t *testing.T) {
 		close(release)
 		t.Fatal("window lease barrier not reached")
 	}
-	queueRan, err := gate.QueuePass(t.Context(), leases, func(context.Context) error { t.Error("queue ran during window pass"); return nil })
-	if err != nil || queueRan || leases.calls.Load() != 1 {
+	landingRan, err := gate.LeasedPass(t.Context(), leases, func(context.Context) error { t.Error("landing ran during window pass"); return nil })
+	if err != nil || landingRan || leases.calls.Load() != 1 {
 		close(release)
-		t.Fatalf("concurrent queue pass acquired the shared reservation: ran=%t err=%v acquisitions=%d", queueRan, err, leases.calls.Load())
+		t.Fatalf("concurrent landing pass acquired the shared reservation: ran=%t err=%v acquisitions=%d", landingRan, err, leases.calls.Load())
 	}
 	close(release)
 	select {
@@ -57,14 +57,14 @@ func TestWindowAndBotShareOneLeaseReservation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("window lease was not released")
 	}
-	queueRan, err = gate.QueuePass(t.Context(), leases, func(ctx context.Context) error {
+	landingRan, err = gate.LeasedPass(t.Context(), leases, func(ctx context.Context) error {
 		deadline, ok := ctx.Deadline()
 		if !ok || time.Until(deadline) > time.Minute {
-			t.Error("queue pass has no one-minute bound")
+			t.Error("landing pass has no one-minute bound")
 		}
 		return nil
 	})
-	if err != nil || !queueRan || leases.calls.Load() != 2 {
-		t.Fatalf("queue did not acquire after window release: ran=%t err=%v acquisitions=%d", queueRan, err, leases.calls.Load())
+	if err != nil || !landingRan || leases.calls.Load() != 2 {
+		t.Fatalf("landing pass did not acquire after window release: ran=%t err=%v acquisitions=%d", landingRan, err, leases.calls.Load())
 	}
 }

@@ -95,16 +95,8 @@ create table merge_window_decision_inputs (
     decided_at timestamptz not null
 );
 
-create function merge_window_events_notify() returns trigger language plpgsql as $$
-begin
-    if exists (select from added) then
-        perform pg_notify('dispatch_merge_window', '');
-    end if;
-    return null;
-end $$;
-
 create trigger merge_window_events_notify after insert on merge_window_events
-    referencing new table as added for each statement execute function merge_window_events_notify();
+    referencing new table as changed for each statement execute function merge_window_notify();
 
 -- merge_window_issue_pulls(p_issue) is each open pull request of a repository the window reads
 -- (merge_window_repositories) that p_issue holds, at its head: one whose head row names the
@@ -136,7 +128,7 @@ create table merge_window_dispatch_changes (
 );
 
 create trigger merge_window_dispatch_changes_notify after insert on merge_window_dispatch_changes
-    referencing new table as added for each statement execute function merge_window_events_notify();
+    referencing new table as changed for each statement execute function merge_window_notify();
 
 -- merge_window_dispatch_rows records one Dispatch change of kind, of the issues p_issues, with
 -- p_source_id and Dispatch's time p_at, for the evaluator's next pass to journal, where the window

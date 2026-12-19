@@ -80,12 +80,16 @@ const (
 	carryTimeout = askTimeout / 2
 	// verdictRowLife is how long a posted verdict of a head the window no longer judges is kept.
 	verdictRowLife = 7 * 24 * time.Hour
-	// verdictRules names the rules a pass judges and posts by: Evaluate, Ready and its approval
-	// source by repository (review or check mode), CompareRank, BuildSnapshot, the queue cap and
-	// the check run's copy. Raise it on any change to them. A stamped build is a new identity at
-	// each release on its own (Evaluator.Build); an unstamped one, a test's or a build from a
-	// changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 9
+	// verdictRules names the rules a pass judges and posts by: Evaluate and its holds by effective
+	// rank alone, Ready, its approval source by repository (review or check mode) and the approval
+	// carry across merges of the base (carry), CompareRank and the delivery rank BuildSnapshot gives
+	// each pull request, the queue cap and the check run's copy, and what a pass stores beside its
+	// posts, the stack lending (window.stackLending). Raise it on any change to them: a completed
+	// input of other rules is judged again once, so each repository stores what this build computes.
+	// A stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
+	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion to
+	// tell it apart.
+	verdictRules = 17
 )
 
 // A settling read must start after the last moment a write is sent and GitHub's work on it ends,
@@ -223,8 +227,9 @@ func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass fun
 	return duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, pass)
 }
 
-// QueuePass uses the same reservation and bounds the bot's occupancy.
-func (e *Evaluator) QueuePass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
+// LeasedPass runs one step of the merge bot's landing under the same reservation, so no window
+// pass judges the repository while the bot merges, and bounds the bot's occupancy.
+func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if !e.leaseMu.TryLock() {
@@ -241,12 +246,11 @@ func (e *Evaluator) QueuePass(ctx context.Context, leases duty.Leases, pass func
 	return ran, err
 }
 
-// pass first stands down, judging nothing, while a project's delivery-rank setting is one this
-// build cannot read (settingsReadable). Otherwise it judges every repository once, posts the new
-// runs of each installation as its repositories are judged (publish), then posts every
-// repository's patches (patch), so every create of every repository posts before any patch, and
-// then ends each repository's pass (end). An installation's creates wait for its own repositories
-// and for the installations judged before it in the pass.
+// pass judges every repository once, posts the new runs of each installation as its repositories
+// are judged (publish), then posts every repository's patches (patch), so every create of every
+// repository posts before any patch, and then ends each repository's pass (end). An
+// installation's creates wait for its own repositories and for the installations judged before it
+// in the pass.
 //
 // A pass that judges any repository of the installation also judges each held one whose check token
 // is cached, so its failures go first. A held repository without a token, an unread repository,
@@ -256,9 +260,6 @@ func (e *Evaluator) QueuePass(ctx context.Context, leases duty.Leases, pass func
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	next := e.clock().Now().Add(PassInterval)
-	if !e.settingsReadable(ctx, lease) {
-		return next
-	}
 	// The changes Dispatch recorded since the last pass become journal rows before any repository
 	// reads its undecided rows, so this pass decides them.
 	if _, err := lease.Exec(ctx, `select merge_window_journal_dispatch_changes()`); err != nil {
@@ -328,40 +329,6 @@ func sooner(a, b time.Time) time.Time {
 		return b
 	}
 	return a
-}
-
-// settingsReadable reads every project's stored delivery-rank setting (deliveryrank.SettingColumn)
-// on the lease's connection, and answers whether this build reads each one
-// (deliveryrank.ParseSetting). A value it cannot read is one a later release stored, whose ranks
-// this build's rule (CompareRank) does not know, and the whole pass stands down on it, judging no
-// repository: a pass that went on with unread ranks would keep posting verdicts beside that
-// release's own. Standing down leaves the window's verdicts to that release: each process retries a
-// pass until one of its own runs (duty.WokenLoop.Retry), so a process of the release that stores
-// the value takes the lease for its own pass. duty.Exclusive frees the lease after this pass as
-// after any pass.
-func (e *Evaluator) settingsReadable(ctx context.Context, lease *pgxpool.Conn) bool {
-	type setting struct{ project, value string }
-	rows, err := lease.Query(ctx, `select p.key, `+deliveryrank.SettingColumn+` from projects p`+deliveryrank.SettingJoin+` order by p.key`)
-	var settings []setting
-	if err == nil {
-		settings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
-			var s setting
-			err := row.Scan(&s.project, &s.value)
-			return s, err
-		})
-	}
-	if err != nil {
-		e.log().Error("dispatch: merge window: the pass stands down: read the projects' delivery-rank settings", "error", err)
-		return false
-	}
-	for _, s := range settings {
-		if _, err := deliveryrank.ParseSetting(s.value); err != nil {
-			e.log().Warn("dispatch: merge window: the pass stands down: a project's delivery-rank setting is one this build cannot read",
-				"project", s.project, "value", s.value)
-			return false
-		}
-	}
-	return true
 }
 
 // passCost is what one repository's pass did, for its log line.
@@ -642,6 +609,7 @@ type publication struct {
 	left             int
 	stopped, all     bool
 	due              time.Time
+	lending          []deliveryrank.StackLending
 	// groupPositions is each group's smallest positive position in the snapshot's queue, read
 	// once by the first groupPosition: the snapshot is fixed for the publication.
 	groupPositions map[string]int
@@ -795,7 +763,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	// after the pass backoff.
 	settle := func(due time.Time) time.Time {
 		m.logPass()
-		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures)
+		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures, nil)
 	}
 	if m.mintErr != nil {
 		e.logMintFailure(log, m.repo, m.mintErr)
@@ -850,7 +818,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: carried && asked}
+	p := &publication{member: m, lease: lease, all: carried && asked, lending: w.stackLending()}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -876,7 +844,7 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, p.due, p.state.failures)
+	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, p.due, p.state.failures, p.lending)
 }
 
 // logMintFailure logs on log why repo's check token could not be minted: a missing Checks write
@@ -909,7 +877,9 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 // snapshot judge alike only at one build, so another release judges a completed input again. Of
 // the queue it hashes only what a verdict reads: under a cap, the numbers its entries name, so
 // their count, and whether it was read; with no cap, nothing. An entry's state, position, merge
-// group and held mark move no verdict, so a change of them alone runs no pass.
+// group and held mark move no verdict, so a change of them alone runs no pass. Of each pull
+// request's rank it hashes no Priority, which no rule reads (DeliveryRank), so a change of an
+// issue's priority alone runs no pass either.
 func fingerprintOf(build string, s Snapshot) string {
 	// read_at moves at every complete read, and hashing it would judge every repository again at
 	// each.
@@ -922,6 +892,10 @@ func fingerprintOf(build string, s Snapshot) string {
 			queue[k] = QueueEntry{Number: entry.Number}
 		}
 		s.Queue = queue
+	}
+	s.PullRequests = slices.Clone(s.PullRequests)
+	for k := range s.PullRequests {
+		s.PullRequests[k].Rank.Priority = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -989,7 +963,8 @@ func BaseHeads(s Snapshot) map[string]string {
 // carry obtains immutable Git proofs from the worker memo and clones the loader's approval slices
 // before applying derived Proof fields. It asks each pull request's pairs at the head of its own
 // base branch (BaseHeads), one call for each base, and asks nothing where the snapshot knows no
-// base head (proveBaseUnknown). A worker built before BaseMergesOnly was added still proves clean
+// base head (proveBaseUnknown). BaseMergesOnly carries an approval across merges of the base
+// whatever tree each records; a worker built before BaseMergesOnly was added still proves clean
 // carry through ForwardMergeOnly. With no base the worker is asked nothing and the pass is
 // complete, as before the first repository read.
 //
@@ -1097,7 +1072,8 @@ func (e *Evaluator) carry(workerCtx context.Context, end time.Time, repo, token 
 }
 
 // proveApprovals carries an approval at Head directly, or across a suffix consisting only of
-// base merges. ForwardMergeOnly preserves clean carry from a worker built before BaseMergesOnly.
+// base merges, whatever tree each records: a conflict's resolution or another edit carries too.
+// ForwardMergeOnly preserves clean carry from a worker built before BaseMergesOnly.
 func proveApprovals(p *PullRequest, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer) {
 	for i, a := range p.Approvals {
 		proof := Readiness{Ready: true}

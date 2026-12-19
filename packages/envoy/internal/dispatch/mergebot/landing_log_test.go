@@ -8,15 +8,15 @@ import (
 
 // A discarded tested group is otherwise visible only in database columns no route serves.
 func TestMergeBotLandingLogsEachFailureWithItsReason(t *testing.T) {
-	r, _, writes := newLandingRig(t)
-	writes.refuse = 2
+	r, g := newLandingRig(t)
+	g.refuse[2] = "GitHub refused the merge"
 	r.step(t)
 	staging := r.first(t).ID.String()
 	var lines []string
 	scanner := bufio.NewScanner(strings.NewReader(r.logs.String()))
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.Contains(line, "level=WARN") && strings.Contains(line, "staging="+staging) && strings.Contains(line, "GitHub refused entry") && strings.Contains(line, "repo="+stagingRepo) {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "staging="+staging) && strings.Contains(line, "GitHub refused the merge") && strings.Contains(line, "repo="+stagingRepo) {
 			lines = append(lines, line)
 		}
 	}
