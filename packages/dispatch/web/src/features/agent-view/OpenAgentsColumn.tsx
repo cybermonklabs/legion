@@ -524,15 +524,19 @@ export function OpenAgentsColumn({
     );
     body = compact ? (
       <>
+        {/* A modal sheet stands with its backdrop above every panel and float of the page
+            (`z-50`, the highest layer any takes), so none of them - the selection bar, the status
+            corner, the chord indicator - is drawn over the backdrop or can be pressed while the
+            sheet is open. */}
         <div
           aria-hidden="true"
-          className={`fixed inset-0 z-20 xl:hidden ${backdrop50}`}
+          className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}
           onClick={onSheetClose}
         />
         <aside
           aria-label="Open agents"
           aria-modal="true"
-          className={`fixed inset-y-0 right-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
           data-testid="open-agents-sheet"
           ref={dialog.containerRef}
           role="dialog"

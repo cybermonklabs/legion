@@ -32,6 +32,7 @@ import {
   putIssueState,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
@@ -1598,4 +1599,42 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
       `Phone help must omit ${label}`
     ).toHaveCount(0);
   }
+});
+
+// The Open agents sheet below `xl` is a modal dialog, so it stands with its backdrop over every
+// float of the page: with a change Dispatch refused pending, the status corner's Pending changes
+// is not the element drawn at its own centre while the sheet is open, at 1024 px and a phone's.
+// SLOW(>=2s): a change refused on the issues table, then the live view at two sizes.
+test("the Open agents sheet and its backdrop lie over the status corner below xl", async ({
+  page,
+}) => {
+  const refused = await seedRefusedMove();
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await routeFloats(page, refused.key);
+  await openWithFloats(page, refused.key, liveAddress(first));
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const problems: string[] = [];
+  for (const size of [
+    { width: 1024, height: 768 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(size);
+    await trigger.click();
+    await expect(sheet).toBeVisible();
+    const drawn = await page.evaluate(() => {
+      const corner = document.querySelector('[data-testid="pending-writes"]');
+      if (corner === null) return "no Pending changes drawn";
+      const box = corner.getBoundingClientRect();
+      const top = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+      return top !== null && corner.contains(top)
+        ? "Pending changes is drawn over the sheet"
+        : null;
+    });
+    if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+  }
+  expect(problems).toEqual([]);
 });
