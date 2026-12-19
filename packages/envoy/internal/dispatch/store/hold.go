@@ -1041,17 +1041,14 @@ const aloneTryBound = `select set_config('lock_timeout', '1ms', true)`
 // and the statement writes nothing: a writer that leaves a held row for its next pass, rather than
 // wait for it inside the statement.
 func (p *Pool) TryExec(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
-	conn, err := p.Acquire(ctx)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer conn.Release()
-	tx, err := BeginTry(ctx, conn, "", aloneTryBound)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	tag, err := conn.Exec(ctx, statement, args...)
-	return tag, EndTry(ctx, tx, true, err)
+	var tag pgconn.CommandTag
+	batch := &pgx.Batch{}
+	batch.Queue(aloneTryBound)
+	batch.Queue(statement, args...).Exec(func(got pgconn.CommandTag) error {
+		tag = got
+		return nil
+	})
+	return tag, p.SendBatch(ctx, batch).Close()
 }
 
 // TryQueryRow is TryExec of a statement that answers one row, which scan reads; no row is
