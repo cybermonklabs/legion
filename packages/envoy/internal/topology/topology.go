@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -77,16 +78,30 @@ func isAPIError(err error, code uint16) bool {
 // server/jetstream_cluster.go:11076-11122).
 const peerOfflineDescription = "no suitable peers for placement, peer offline"
 
-// IsPeerOffline reports whether err holds the answer ErrCodeNoSuitablePeers whose one reason is a
-// peer offline. The meta leader gives it while it holds no statistics of a server it may place on,
-// or while too few of those servers are online (selectPeerGroup,
+// IsPeerOffline reports whether err is the answer ErrCodeNoSuitablePeers whose one reason is a
+// peer offline, wrapped or not, and where err joins errors, as Apply joins its refusals, whether
+// each of them is. The meta leader gives that answer while it holds no statistics of a server it
+// may place on, or while too few of those servers are online (selectPeerGroup,
 // server/jetstream_cluster.go:11299-11303 and 11404-11414); it holds none from the registration of
 // the first route of a server's route pool until that server's next STATSZ (addRoute,
 // server/route.go:2397-2414), so a later create can find the answer changed. Every other reason,
-// such as insufficient storage, a tag no server holds or JetStream not enabled, is not momentary.
+// such as insufficient storage, a tag no server holds or JetStream not enabled, is not momentary,
+// and neither is any other error beside the answer.
 func IsPeerOffline(err error) bool {
-	var answer *APIError
-	return errors.As(err, &answer) && answer.ErrCode == ErrCodeNoSuitablePeers && answer.Description == peerOfflineDescription
+	for err != nil {
+		switch held := err.(type) {
+		case *APIError:
+			return held.ErrCode == ErrCodeNoSuitablePeers && held.Description == peerOfflineDescription
+		case interface{ Unwrap() []error }:
+			joined := held.Unwrap()
+			return len(joined) > 0 && !slices.ContainsFunc(joined, func(err error) bool { return !IsPeerOffline(err) })
+		case interface{ Unwrap() error }:
+			err = held.Unwrap()
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
