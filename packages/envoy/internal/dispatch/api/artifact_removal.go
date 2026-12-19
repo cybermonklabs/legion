@@ -573,10 +573,11 @@ type artifactClear struct {
 // review the day a gap in that test let one through, where the foreign key refuses the removal
 // instead.
 //
-// Four tables name an artifact that legion-envoy-v36.7.0's removal never met. artifact_deletions
+// Five tables name an artifact that legion-envoy-v36.7.0's removal never met. artifact_deletions
 // (migration 20261210055750) holds a key to artifacts(id) that cascades, and so do
-// doc_guarded_ranges and doc_refused_clients (migration 20261209061329), so the artifact row's own
-// delete takes their rows, though no route of this build writes an artifact_deletions row.
+// doc_guarded_ranges and doc_refused_clients (migration 20261209061329) and document_read_floors
+// (migration 20261219150100), so the artifact row's own delete takes their rows, though no route
+// of this build writes an artifact_deletions row.
 // comment_list_marks (migration 20261213074229) holds artifact_id with no key, and its guard
 // refuses every delete of its rows; its artifact_id names a project document whose comment list it
 // marks (comments_one_owner), and the removal never takes a project document

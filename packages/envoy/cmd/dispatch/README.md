@@ -4971,6 +4971,12 @@ The release before it neither reads nor writes the table:
 a document only that release appends to during the roll is compacted by the new release's queue on its next append or load.
 It refuses and rewrites no existing row.
 
+Migration `20261219150100_document_read_floors` creates `document_read_floors`, each document's read floor: `artifact_id`, keyed to `artifacts(id)` as `doc_updates` names a document, with `on delete cascade`, and `read_version`, an `integer` of at least 1, the lowest block schema version a page must read at to be served the document.
+A write that introduces a content shape into a document stores the floor before it commits: the page apply check on the rooms pool (`docs.PgVersioned.RaiseReadFloor`), and a server write in its own transaction (`RaiseReadFloorTx`).
+Its one statement is an upsert that keeps the greater version, so a floor never falls, also once the shape is deleted, and admission on every process reads it (`ReadFloor`).
+The foreign key takes `artifacts`' `SHARE ROW EXCLUSIVE` lock for the migration's transaction, within the [default migration lock timeout](https://cybermonklabs.github.io/legion/dispatch/reference/limits/); the table is new, so no row is read, refused or rewritten.
+The release before it neither reads nor writes the table, and rolling back past it is an image rollback alone.
+
 Migration `20261101143201_duty_holds` creates `duty_holds (name, holder, token, expires_at)`, one row per name a process holds by renewing it (`duty.Hold`):
 the events outbox's publisher holds `dispatch-outbox` there, and each delivery intake holds one name per durable (Running more than one process, above).
 `expires_at` is always the database's `now()` plus the hold's TTL, so a lapse is judged on the database's clock and never on two hosts' wall clocks.

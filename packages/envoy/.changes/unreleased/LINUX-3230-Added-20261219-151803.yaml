@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Migration `20261219150100_document_read_floors` creates `document_read_floors`, each document's
+  read floor: the lowest block schema version a page must read at to be served the document. The
+  document store reads it (`ReadFloor`, 0 for a document with none) and raises it on the rooms pool
+  (`RaiseReadFloor`) or in a write's own transaction (`RaiseReadFloorTx`), by an upsert that keeps
+  the greater version, so a floor never falls. The code rule `floorwriters` refuses a call in
+  `internal/dispatch/docs` of a method that stores to a document's history until its register
+  says whether the call stores the floor first or why it needs none. The test hook
+  `POST /api/v1/artifacts/{id}/_test/hold-persistence` takes `{"duration": "0s"}` as the release
+  of the hold, which lets every append it keeps go on at once.
+time: 2026-12-19T15:18:03Z
+custom:
+    Issue: LINUX-3230

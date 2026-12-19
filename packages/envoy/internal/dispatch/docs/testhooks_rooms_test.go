@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -263,5 +264,42 @@ func requireCaughtUpHeads(t *testing.T, service *Service, artifactID string, not
 	if counters.NotifiedHead != notified || counters.SweptHead != swept || counters.ListenStands != stands {
 		t.Fatalf("%s the room counters hold notified head %d, swept head %d and %d LISTENs, want %d, %d and %d",
 			when, counters.NotifiedHead, counters.SweptHead, counters.ListenStands, notified, swept, stands)
+	}
+}
+
+// A hold of a room's persistence ends at its release (ReleaseRoomPersistence) as well as at its
+// bound, so a test that holds an append past any run it makes lets it go by an event: alice's
+// keystroke, held under a ten-minute bound, is stored once the hold is released, within the room's
+// own wait for its appends, which gives up when appends stop landing far inside that bound.
+func TestAReleaseOfAPersistenceHoldWakesAHeldAppendAtOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service, server := newHeldAppendsService(t, database)
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	head := storedVersionHead(t, database, artifactID)
+
+	if err := service.HoldRoomPersistence(artifactID, 10*time.Minute); err != nil {
+		t.Fatalf("hold the room's appends: %v", err)
+	}
+	typeOver(t, alice, "before", "typed under the hold")
+	testwait.Until(t, "alice's keystroke to be handed to the room's persistence and held there", func() (int, bool) {
+		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
+	})
+	if stored := storedVersionHead(t, database, artifactID); stored != head {
+		t.Fatalf("the document moved from update %d to %d under the hold: the hold held nothing, so its release is not tested", head, stored)
+	}
+
+	if err := service.ReleaseRoomPersistence(artifactID); err != nil {
+		t.Fatalf("release the hold of the room's appends: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	if stored := storedVersionHead(t, database, artifactID); stored <= head {
+		t.Fatalf("the document stands at update %d after the release, want past %d: the held keystroke was not stored", stored, head)
+	}
+	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "typed under the hold") {
+		t.Fatalf("the store renders %q, without the keystroke the hold held", stored)
 	}
 }

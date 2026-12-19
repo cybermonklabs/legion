@@ -163,8 +163,8 @@ type testHooks struct {
 	// record is gone or a later load's stands, and the catch-up drops them (takeKeptForLoad): no
 	// catch-up they asked for carries the change to the next room.
 	forLoads map[string]keptForLoad
-	// holds is, per document, the time until which its rooms' appends of browser updates wait.
-	holds  map[string]time.Time
+	// holds is, per document, the hold its rooms' appends of browser updates wait on.
+	holds  map[string]*persistenceHold
 	pauses map[livePauseKey]*livePause
 	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
 	taskProgress *taskProgressWorker
@@ -182,6 +182,13 @@ type livePauseKey struct {
 	point      LiveWritePausePoint
 }
 
+// persistenceHold is one hold HoldRoomPersistence put on a document's appends: the time until which
+// they wait, and released, closed when ReleaseRoomPersistence ends the hold first.
+type persistenceHold struct {
+	until    time.Time
+	released chan struct{}
+}
+
 // livePause is one armed pause: the first write to reach its point parks there (parked closes)
 // until the test releases it (released closes).
 type livePause struct {
@@ -195,7 +202,7 @@ func newTestHooks() *testHooks {
 		counters:      make(map[string]*RoomCounters),
 		catchUpCauses: make(map[string]catchUpCause),
 		forLoads:      make(map[string]keptForLoad),
-		holds:         make(map[string]time.Time),
+		holds:         make(map[string]*persistenceHold),
 		pauses:        make(map[livePauseKey]*livePause),
 		taskProgress:  newTaskProgressWorker(),
 	}
@@ -282,8 +289,9 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 }
 
 // HoldRoomPersistence makes every append of a browser update from this process's rooms of
-// artifactID that starts within duration from now wait until duration has passed. The room
-// applies and broadcasts each such update meanwhile; only its store waits.
+// artifactID that starts within duration from now wait until duration has passed, or until
+// ReleaseRoomPersistence releases the hold. The room applies and broadcasts each such update
+// meanwhile; only its store waits.
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
 	h := s.hooks
 	if h == nil {
@@ -291,7 +299,29 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.holds[artifactID] = time.Now().Add(duration)
+	hold := h.holds[artifactID]
+	if hold == nil {
+		hold = &persistenceHold{released: make(chan struct{})}
+		h.holds[artifactID] = hold
+	}
+	hold.until = time.Now().Add(duration)
+	return nil
+}
+
+// ReleaseRoomPersistence ends the hold HoldRoomPersistence put on artifactID's appends now, so
+// every append it holds goes on at once, and an append that starts later waits for nothing. A
+// document with no hold is left as it is.
+func (s *Service) ReleaseRoomPersistence(artifactID string) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if hold := h.holds[artifactID]; hold != nil {
+		delete(h.holds, artifactID)
+		close(hold.released)
+	}
 	return nil
 }
 
@@ -565,14 +595,19 @@ func (h *testHooks) countersLocked(artifactID string) *RoomCounters {
 	return counters
 }
 
-// awaitPersistenceHold waits out a hold HoldRoomPersistence put on artifactID's appends, or
-// until ctx ends.
+// awaitPersistenceHold waits out a hold HoldRoomPersistence put on artifactID's appends, until its
+// time has passed, ReleaseRoomPersistence releases it or ctx ends.
 func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
-	until := h.holds[artifactID]
+	hold := h.holds[artifactID]
+	var until time.Time
+	var released <-chan struct{}
+	if hold != nil {
+		until, released = hold.until, hold.released
+	}
 	h.mu.Unlock()
 	wait := time.Until(until)
 	if wait <= 0 {
@@ -582,6 +617,7 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+	case <-released:
 	case <-ctx.Done():
 	}
 }

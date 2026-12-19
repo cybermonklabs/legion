@@ -92,6 +92,10 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/docs/block_index_writers_test.go", "TestTheIndexPassesAreStoreWritersAndNoRepairExists", "indexwriters"},
 	{"internal/dispatch/graphstore/lock_order_test.go", "TestEveryStoreWriteTakesOneLockOrder", "lockorderdoc"},
 
+	// The inventory of a document's durable writers: the test keeps its half that reads the
+	// store's method set, and the analyzer holds the walk of those writers' callers.
+	{"internal/dispatch/docs/read_floor_test.go", "TestEveryDurableWriterOfADocumentDecidesItsFloor", "floorwriters"},
+
 	// The import rule of specgraph, which go list -deps checked.
 	{"internal/dispatch/specgraph/imports_test.go", "TestSpecgraphReachesNoStore", "specgraphimports"},
 }

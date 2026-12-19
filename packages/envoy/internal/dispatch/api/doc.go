@@ -407,13 +407,15 @@
 // awareness_clients counts current awareness entries, including tombstones. It is zero without a
 // resident room. docs.maxAwarenessClientsPerRoom sets its limit.
 //
-// POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process.
+// POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process,
+// or releases the hold.
 //
 // The body is {"duration": "<Go duration>"}. Appends wait for that duration from the time of the
-// request.
+// request, or until a request whose duration is zero ("0s") releases the hold, which lets every
+// append the hold keeps go on at once.
 //
-// The route returns 204 after setting the hold or 400 DURATION_INPUT if the duration is invalid or
-// not positive.
+// The route returns 204 after setting or releasing the hold, or 400 DURATION_INPUT if the duration
+// is invalid or negative.
 //
 // PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point} arms a pause for the next live write
 // on this process.

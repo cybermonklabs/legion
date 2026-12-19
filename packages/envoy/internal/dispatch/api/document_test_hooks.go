@@ -25,6 +25,7 @@ type documentTestHooks interface {
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
+	ReleaseRoomPersistence(artifactID string) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
@@ -174,7 +175,9 @@ type holdPersistenceInput struct {
 }
 
 // holdRoomPersistence takes {"duration": "<Go duration>"} and holds, for that long from now, every
-// append of a browser update this process's rooms of the document make. 204 once the hold is set.
+// append of a browser update this process's rooms of the document make; a zero duration ("0s")
+// releases the hold instead, so every append it holds goes on at once. 204 once the hold is set or
+// released.
 func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -186,11 +189,16 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	duration, err := time.ParseDuration(input.Duration)
-	if err != nil || duration <= 0 {
-		writeError(w, r, apicode.DurationInput, `duration must be a positive Go duration, such as "300ms"`)
+	if err != nil || duration < 0 {
+		writeError(w, r, apicode.DurationInput, `duration must be a Go duration that is not negative, such as "300ms", or "0s" to release the hold`)
 		return
 	}
-	if err := hooks.HoldRoomPersistence(r.PathValue("id"), duration); err != nil {
+	if duration == 0 {
+		err = hooks.ReleaseRoomPersistence(r.PathValue("id"))
+	} else {
+		err = hooks.HoldRoomPersistence(r.PathValue("id"), duration)
+	}
+	if err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}

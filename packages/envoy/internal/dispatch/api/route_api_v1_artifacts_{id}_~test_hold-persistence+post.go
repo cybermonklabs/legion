@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/_test/hold-persistence",
 	Auth:        authAny,
-	Description: "Test hook: hold this process's appends of a document's browser updates for a duration.",
+	Description: "Test hook: hold this process's appends of a document's browser updates for a duration, or release the hold, and every append it keeps, with a zero duration.",
 	Handler:     (*server).holdRoomPersistence,
 	TestHook:    true,
 	WriteClass:  scopeProject,

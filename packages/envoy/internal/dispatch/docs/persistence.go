@@ -291,6 +291,49 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 	return stamps, nil
 }
 
+// raiseReadFloorStatement raises the read floor of the document $1 names to $2, and never lowers
+// it: the one write of document_read_floors (migration 20261219150100). A floor that fell when the
+// document's last content shape was deleted could fall after another process had added one again,
+// and a page below that shape would then be admitted there.
+const raiseReadFloorStatement = `
+	insert into document_read_floors (artifact_id, read_version) values ($1, $2)
+	on conflict (artifact_id) do update
+	set read_version = greatest(document_read_floors.read_version, excluded.read_version)`
+
+// ReadFloor is room's read floor, 0 where no write raised one, read in one statement on the
+// shared pool: admission reads it on its request's path, which holds no room's lock.
+func (p *PgVersioned) ReadFloor(ctx context.Context, room string) (int, error) {
+	var floor int
+	switch err := p.store.Pool.QueryRow(ctx, `select read_version from document_read_floors where artifact_id = $1`, room).Scan(&floor); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, nil
+	case err != nil:
+		return 0, fmt.Errorf("read the document's read floor: %w", err)
+	}
+	return floor, nil
+}
+
+// RaiseReadFloor raises room's read floor to version in one statement of its own, on the rooms
+// pool (store.Pool.Rooms says why the page apply check, which holds the room's lock while it
+// writes, may wait for a connection there and not on the shared pool).
+func (p *PgVersioned) RaiseReadFloor(ctx context.Context, room string, version int) error {
+	rooms, err := p.store.Pool.Rooms()
+	if err != nil {
+		return err
+	}
+	if _, err := rooms.Exec(ctx, raiseReadFloorStatement, room, version); err != nil {
+		return fmt.Errorf("raise the document's read floor: %w", err)
+	}
+	return nil
+}
+
+// RaiseReadFloorTx raises room's read floor to version in tx, through write, as every write of a
+// document operation goes: a joined transaction runs it in its write phase, after every fork and
+// load it makes, so it holds the floor's row only through its batch and its commit.
+func (p *PgVersioned) RaiseReadFloorTx(ctx context.Context, tx pgx.Tx, room string, version int) error {
+	return writeExec(ctx, tx, "raise the document's read floor", raiseReadFloorStatement, room, version)
+}
+
 // AppendUpdate validates and stores one incremental V1 update as content: a batch of one
 // (AppendUpdatesWithCredit), with no credit, gated on the room cursor ctx is marked with, if any.
 func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {

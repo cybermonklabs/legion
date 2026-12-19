@@ -118,10 +118,14 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // ConnectionsPerProcess with it.
 const sharedPoolSize = 64
 
-// RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
-// finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
-// concurrently. Measured on the real server, eight cold rooms loading at once are no faster at
-// eight connections than at one, so this is small on purpose.
+// RoomsPoolSize bounds the connections of the rooms pool (Rooms): document loads, the read-only
+// batch of document stamps (docs.PgVersioned.DocumentStamps) and the page apply check's write of a
+// document's read floor (docs.PgVersioned.RaiseReadFloor). A load and a stamp batch take no lock
+// and always finish, so one connection is enough for the pool to be deadlock-free; a few let cold
+// rooms load concurrently. Measured on the real server, eight cold rooms loading at once are no
+// faster at eight connections than at one, so this is small on purpose. A floor write is one
+// statement that waits only for its document's floor row, whose holders wait for no lock the write
+// holds (Rooms says which), and a write that waits past its own bound gives its connection back.
 const RoomsPoolSize = 4
 
 // roomsApplicationName is how a connection of the rooms pool (Pool.Rooms) names itself in
@@ -193,6 +197,24 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // second connection from the shared pool is exactly what deadlocks it (poolguard.ErrNestedAcquire), so
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
+//
+// Two more holders share it. DocumentStamps' read-only batch of several documents' stamps takes no
+// lock of a room and always finishes, as a load does. The page apply check writes a document's read
+// floor here (docs.PgVersioned.RaiseReadFloor) while it holds the room's write lock, so it may not
+// wait for the shared pool: a request that holds a connection there can wait for that lock (a
+// joined write's fork takes the room's read lock), and a settlement that lands guarded structs
+// already holds a shared-pool transaction, where a second connection is the nested acquire the
+// guard refuses. Its one statement waits only for its document's floor row and, through the row's
+// foreign key, for a removal of the document's artifacts row, which waits for no room's lock. Two
+// writers hold a floor row past their statement, each finishing without this pool's connection or
+// the room's lock. A transaction joined with docs.Service.Join raises the floor in its write phase,
+// after every fork and load it makes, holds the row only through its batch and its commit, and
+// publishes to the room after its commit. The decisions step's restore (docs.DecisionStep), whose
+// statements run at once, holds each row it wrote while it forks a later document of its issue,
+// and may wait for a load here then; it forks each document once, before that document's row is
+// written, under the issue's owner lock that every other writer of those documents waits behind,
+// and a check that waits for one of its rows gives up at docs' readFloorWriteTimeout, which gives
+// its connection back.
 func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 	return p.separate(&p.rooms, p.sizes.Rooms, "document rooms", roomsApplicationName, nil)
 }
