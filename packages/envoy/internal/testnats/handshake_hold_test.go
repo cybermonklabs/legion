@@ -35,7 +35,7 @@ func TestHoldWriteLockReturnsHoldingTheConnectionLock(t *testing.T) {
 		t.Run(form.name, func(t *testing.T) {
 			uri := URL(t)
 			hold := StartHandshakeHold(t, uri)
-			conn, disconnected, _ := proxiedClient(t, hold.Proxy)
+			conn, disconnected := proxiedClient(t, hold.Proxy)
 			direct := Connect(t, uri)
 			t.Cleanup(direct.Close)
 			received := make(chan *natsgo.Msg, 1)
@@ -206,7 +206,7 @@ func TestTakeWriteLockOnAHooksGoroutineChild(t *testing.T) {
 		t.Skip(holdChildEnv + " is not set: this test is the child of TestTakeWriteLockOnAHooksGoroutineFailsByNameAndReturns")
 	}
 	hold := StartHandshakeHold(t, uri)
-	conn, _, _ := proxiedClient(t, hold.Proxy)
+	conn, _ := proxiedClient(t, hold.Proxy)
 	lock := connLock(t, conn)
 	lock.Lock()
 	t.Cleanup(lock.Unlock)
