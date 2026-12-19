@@ -1,6 +1,6 @@
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/display";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { Ask, AskRead, AskWithTrees } from "../api/types";
@@ -91,6 +91,13 @@ function Route() {
   return <output aria-label="Current location">{useLocation().pathname}</output>;
 }
 
+/** A drawn `DocumentView`: the render's result, the margin it registered with, and a rerender
+ *  that keeps the props it was drawn with under `next`. */
+type DisplayView = Omit<RenderResult, "rerender"> & {
+  margin: { current?: { blockFilterId?: string; documentBridge?: unknown } };
+  rerender(next: Partial<DocumentViewProps>): void;
+};
+
 function renderDisplay(
   props: Partial<DocumentViewProps> = {},
   {
@@ -98,8 +105,8 @@ function renderDisplay(
     container,
     fake = fakeDocumentRuntime(),
   }: { client?: QueryClient; container?: HTMLElement; fake?: FakeDocumentRuntime } = {}
-) {
-  const margin: { current?: { blockFilterId?: string; documentBridge?: unknown } } = {};
+): DisplayView {
+  const margin: DisplayView["margin"] = {};
   function ObserveMargin() {
     margin.current = useMargin();
     return null;
