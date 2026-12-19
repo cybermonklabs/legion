@@ -790,11 +790,13 @@ theorem kj_of_list {a : Stepping} {S : State} {E : List Effect} {t : Core.Time} 
 /-- The state of an event's output keeps `a`'s task count, each task as `TaskJH` says, its runs as `RunsJH` says. -/
 def KeepsJHR (a : Stepping) (p : State × List Effect) : Prop := ListJH a p.1.tasks ∧ RunsJH a p.1.runs
 
-theorem kjR_ite {a : Stepping} {x y : Id (State × List Effect)} {c : Prop} [Decidable c] (hx : KeepsJHR a x)
-    (hy : KeepsJHR a y) : KeepsJHR a (if c then x else y) := by
+/-- A branch of an event's output, each side under its condition (the walk's closers may read it, as the pull-request
+event's merge branch reads the merge's standing). -/
+theorem kjR_ite {a : Stepping} {x y : Id (State × List Effect)} {c : Prop} [Decidable c] (hx : c → KeepsJHR a x)
+    (hy : ¬ c → KeepsJHR a y) : KeepsJHR a (if c then x else y) := by
   split
-  · exact hx
-  · exact hy
+  · exact hx ‹_›
+  · exact hy ‹_›
 
 theorem kjR_bind {a : Stepping} {m : Id Stepping} {k : Stepping → Id (State × List Effect)} (hm : KeepsJH a m)
     (hk : ∀ y, KeepsJH a y → KeepsJHR a (k y)) : KeepsJHR a (m >>= k : Id (State × List Effect)) := hk _ hm

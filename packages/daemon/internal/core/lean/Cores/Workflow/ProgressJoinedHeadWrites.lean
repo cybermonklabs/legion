@@ -1106,3 +1106,7 @@ theorem factOf_joinedHeadKept {s : State} {acts : List Act} {at_ : Core.Time} {m
 
 end JHWalk
 end Workflow
+
+#print axioms Workflow.JHWalk.write_joinedHeadKept
+
+#print axioms Workflow.JHWalk.factOf_joinedHeadKept

@@ -715,6 +715,41 @@ theorem waitAttestJoin_breaks :
   refine ⟨by decide, rfl, rfl, by decide, by decide +kernel, by decide +kernel, by decide +kernel, by decide, by decide +kernel,
     rfl, by decide +kernel, by decide +kernel⟩
 
+namespace Routes
+
+def vjImpl : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "LEG-9/impl", implements := true,
+                              type := TypeImplementation }
+
+def vjTest : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-9/tester", attests := true,
+                              type := TypeTesting }
+
+/-- `a`, carried unmerged from an ended change: passed, its work not merged. -/
+def vjA : Task :=
+  { (default : Task) with id := "a", line := [vjImpl], «at» := 1, state := TaskPassed, passedHead := "a1",
+                          endedUnmerged := true }
+
+/-- `x`, a tester of `a`: waiting for its attestation at its test step, with no joined head and no joined inputs. -/
+def vjX : Task :=
+  { (default : Task) with id := "x", line := [vjTest, acceptStep], «at» := 1, state := TaskRunning,
+                          wait := WaitAttestation, needs := ["a"] }
+
+end Routes
+
+open Routes in
+/-- **Route of `JGt`'s attested input (ProgressProof 2026-12-19, for the merged copy's `joinIds`).** A join reads no
+need carried unmerged (`joinIds`), so the join of `x`'s needs, `a` carried unmerged, is ready with no input and current
+on `x`, which holds no joined head and no joined inputs: a task waiting for its attestation with no joined head would
+read a current join. Such an `x` attests nothing at its place (`a` is no input an attesting step attests), so `JGt`'s
+attestation case, which carries an attested input, excludes it, and the handler's contract (`AttestsAnInput`) refuses
+the request for changes that would leave it there. -/
+theorem vacuousJoin_current :
+    joinIds [vjA, vjX] vjX = [] ∧ joinInputs [vjA, vjX] vjX = ([], true) ∧ joinedCurrent [vjA, vjX] vjX = true ∧
+      vjX.joinedHead = "" ∧ vjX.joinedInputs = [] ∧ vjX.needs ≠ [] ∧
+      attestedInputs { (default : State) with attests := true, tasks := [vjA, vjX] } vjX 1 = [] := by
+  decide +kernel
+
 end JoinedHead
 end Progress
 end Workflow
@@ -748,3 +783,5 @@ end Workflow
 
 /-- info: 'Workflow.Progress.JoinedHead.waitAttestJoin_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.waitAttestJoin_breaks
+
+#print axioms Workflow.Progress.JoinedHead.vacuousJoin_current

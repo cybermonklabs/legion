@@ -950,3 +950,5 @@ theorem moveWrite_tasks (s : State) (i : Nat) (t : Task) (merger : Bool) :
 
 end JHWalk
 end Workflow
+
+#print axioms Workflow.JHWalk.step_joinedHeadKept
