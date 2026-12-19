@@ -5187,11 +5187,14 @@ does on its loopback server. It takes its replies under `--inbox-prefix`, by def
 does. Its user's grant holds the publish of `$JS.API.INFO` (`create` reads the account's JetStream
 info before each create), `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it),
 and, for each named bucket `<B>`, `$JS.API.STREAM.INFO.KV_<B>` and `$JS.API.STREAM.CREATE.KV_<B>`,
-and the subscribe of its reply prefix; `create` sends no stream update and no stream delete. With
-`BROKER_NATS_STREAMS_OPERATOR_MADE` on, no grant a client gets holds a copied bucket's create, so
-no command of this build makes a missing copied bucket there; the change that turns
-`BROKER_NATS_STREAMS_OPERATOR_MADE` on must make the missing copied buckets itself, as part of
-that same change. Read a listener's seed from its secret, `<listener-seed-secret>`, for that run
+and the subscribe of its reply prefix; `create` sends no stream update and no stream delete.
+Since `create` refuses a platform token, it makes a missing copied bucket outside a hold only as a
+static user or a `--nats` URL user the hub admits, so it cannot run on a hub whose only static user
+is the auth service's own, as `hold set` requires, nor once the hub's `streamsOperatorMade` input
+and the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` are both on; there only `buckets restore`,
+inside its hold, makes such a bucket again, from a backup, and the change that turns
+`BROKER_NATS_STREAMS_OPERATOR_MADE` on must make the missing copied buckets itself, as part of that
+same change. Read a listener's seed from its secret, `<listener-seed-secret>`, for that run
 alone, through a pipe, and never write it to disk. Use that hub's address for `<hub>` below:
 
 ```sh

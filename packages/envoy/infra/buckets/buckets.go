@@ -32,9 +32,12 @@
 // refuses, before it connects, a platform token in the environment or a service user in the URL's
 // user info (createCommand): under a hold the auth service answers the operator's token with the
 // held grant, which holds the copied buckets' create, so such a run would make a bucket outside the
-// hold's journal and postcheck. Beside the auth service with streams made by the operator
-// (BROKER_NATS_STREAMS_OPERATOR_MADE), no grant a client gets holds a copied bucket's create, so
-// create is refused there under every grant.
+// hold's journal and postcheck. So outside a hold create makes a missing copied bucket only as a
+// static user or a --nats URL user the hub admits: it cannot run on a hub whose only static user
+// is the auth service's own, as `hold set` requires, nor once the hub's streamsOperatorMade input
+// and the broker's BROKER_NATS_STREAMS_OPERATOR_MADE are both on, which leave no static user and
+// no token a copied bucket's create. There, only `restore`, inside its hold, makes such a bucket
+// again, and only from a backup.
 //
 // `recreate`, `restore` and `backup` are the hold's commands. `recreate` and `restore` each run as
 // their workflow's final command (buckets-recreate, buckets-restore), and `backup` as the first
@@ -337,6 +340,14 @@ func (o options) usageProblem(given []string) string {
 	case "recreate":
 		if len(o.buckets) == 0 {
 			add("recreate needs each --bucket it deletes")
+		}
+		// namesHold let the run past recreateRefusal on --hold's spelling alone; an empty value
+		// (--hold= or --hold "") would set a new hold, which RunHeld then refuses to run the
+		// recreate in, leaving the hub held. A recreate deletes each bucket, so the hold's table
+		// admits it only after a done backup of its hold: it runs in the hold `buckets backup
+		// --workflow recreate` set.
+		if o.holdID == "" {
+			add("recreate needs --hold, the buckets-recreate hold whose `buckets backup --workflow recreate --to DIR` is done")
 		}
 	case "restore":
 		need("from", o.from)

@@ -26,7 +26,9 @@ import (
 //
 // The control is a recreate given --hold: no refusal stands in front of it, and it goes on to the
 // held path's parse, which refuses it as a usage error, 2, for the hold's flags it lacks, before
-// anything connects.
+// anything connects. An empty --hold (--hold= or --hold "") names the flag and no hold: given every
+// other flag the held path takes, it is refused as a usage error, 2, naming --hold, where a run
+// would set a new hold that no recreate runs in and leave the hub held.
 //
 // The server's count of accepted connections is cumulative (/varz total_connections), so a
 // connection the run opened and closed again still moves it; a count of the clients open once the
@@ -72,6 +74,9 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 	named := []string{"recreate", "--bucket", bus.SessionBucket, "--nats", uri}
 	with := func(args ...string) []string { return append(slices.Clone(named), args...) }
 	refused := []string{"outside the writer hold, envoy-infra hold", "envoy-infra buckets create"}
+	// Every flag a held recreate takes but --hold, each with a value: --nats is the named server's.
+	heldFlags := []string{"--reason", "r", "--broker-url", "https://broker.invalid", "--token-file", "/nonexistent/token",
+		"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "/nonexistent/probe"}
 	for _, c := range []struct {
 		name string
 		args []string
@@ -90,6 +95,11 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 		{"a malformed flag", with("--replicas", "three"), 1, refused},
 		{"--hold after --", with("--", "--hold", "h"), 1, refused},
 		{"control: --hold", with("--hold", "h"), 2, []string{"envoy-infra buckets recreate: --broker-url is required"}},
+		// An empty --hold names the flag, so no refusal stands in front of it, but it names no hold:
+		// with every other flag the held path takes, the parse refuses it for the hold alone, before
+		// a run that would set a new hold and leave the hub held.
+		{"--hold=", with(append([]string{"--hold="}, heldFlags...)...), 2, []string{"recreate needs --hold, the buckets-recreate hold"}},
+		{"--hold \"\"", with(append([]string{"--hold", ""}, heldFlags...)...), 2, []string{"recreate needs --hold, the buckets-recreate hold"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stream := streamOf(t, js, bus.SessionBucket)
