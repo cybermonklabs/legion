@@ -18,8 +18,9 @@
 -- Once every such file is re-keyed, it writes project_key again, as
 -- dispatch_project_of_suggestion_source answers it now, on each write suggestion whose source is
 -- one of those files (an ask on it; write_suggestions' source_artifact_id), in one statement that
--- reads those rows through write_suggestions_source_artifact (20261219002219), not the whole
--- table. A file or row the key fill has not reached yet it writes too, for the reason
+-- reads those rows through main's write_suggestions_source_artifact_id (20261125120103), not the
+-- whole table (store.TestThePlacementsSuggestionUpdateReadsTheSourceIndex). A file or row the key
+-- fill has not reached yet it writes too, for the reason
 -- dispatch_rekey_document_rows gives: a fill batch open across the placement would otherwise write
 -- the old key. Its argument names the column of the written row that holds the session's id.
 -- It fires after a session's row is inserted with a project and after an update that changes its

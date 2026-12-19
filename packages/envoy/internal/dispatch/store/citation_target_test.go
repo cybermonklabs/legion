@@ -491,9 +491,9 @@ func TestABlockIndexThatDropsAndAddsACitationBesideItsTargetsWriteCommits(t *tes
 
 // TestThePlacementsSuggestionUpdateReadsTheSourceIndex: the statement a session's placement runs to
 // write project_key again on the suggestions sourced on its files (dispatch_rekey_session_documents)
-// reads them through write_suggestions_source_artifact (20261219002219), over 5,000 suggestions of
-// PUB-1 and three sourced on an ask on PUB's document; once that index is dropped, the same
-// statement walks the table. These are the plan read before the index and after it.
+// reads them through main's write_suggestions_source_artifact_id (20261125120103), over 5,000
+// suggestions of PUB-1 and three sourced on an ask on PUB's document; once that index is dropped,
+// the same statement walks the table. These are the plan read with the index and without it.
 func TestThePlacementsSuggestionUpdateReadsTheSourceIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -534,11 +534,11 @@ func TestThePlacementsSuggestionUpdateReadsTheSourceIndex(t *testing.T) {
 		}
 		return strings.Join(lines, "\n")
 	}
-	if indexed := plan(); !strings.Contains(indexed, "write_suggestions_source_artifact") {
-		t.Errorf("with write_suggestions_source_artifact, the placement's suggestion update reads the plan\n%s\nwhich names no read of that index", indexed)
+	if indexed := plan(); !strings.Contains(indexed, "write_suggestions_source_artifact_id") {
+		t.Errorf("with write_suggestions_source_artifact_id, the placement's suggestion update reads the plan\n%s\nwhich names no read of that index", indexed)
 	}
-	keyExec(t, ctx, database.Pool, "drop write_suggestions_source_artifact", `drop index write_suggestions_source_artifact`)
+	keyExec(t, ctx, database.Pool, "drop write_suggestions_source_artifact_id", `drop index write_suggestions_source_artifact_id`)
 	if walked := plan(); !strings.Contains(walked, "Seq Scan on write_suggestions") {
-		t.Errorf("without write_suggestions_source_artifact, the placement's suggestion update reads the plan\n%s\nwhich does not walk the table, so the first plan's index read proves nothing", walked)
+		t.Errorf("without write_suggestions_source_artifact_id, the placement's suggestion update reads the plan\n%s\nwhich does not walk the table, so the first plan's index read proves nothing", walked)
 	}
 }
