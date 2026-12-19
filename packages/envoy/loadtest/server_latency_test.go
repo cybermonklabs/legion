@@ -168,7 +168,7 @@ func sentAll(n, status int) routeSummary {
 func fixtureRequestLine(t *testing.T, fixture, route string) string {
 	t.Helper()
 	for _, line := range strings.Split(readTestdata(t, fixture), "\n") {
-		if isRequestLine(line) && strings.Contains(line, " route="+route+" ") {
+		if read, err := readServerLine(line); err == nil && read.message == requestLineMessage && read.fields["route"] == route {
 			return line
 		}
 	}
@@ -330,8 +330,9 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		}
 		var jsonLine string
 		for line := range strings.Lines(log) {
-			if strings.HasPrefix(line, "{") && isRequestLine(strings.TrimSuffix(line, "\n")) {
-				jsonLine = strings.TrimSuffix(line, "\n")
+			line = strings.TrimSuffix(line, "\n")
+			if read, err := readServerLine(line); err == nil && strings.HasPrefix(line, "{") && read.message == requestLineMessage {
+				jsonLine = line
 			}
 		}
 		cut := strings.NewReplacer(`"elapsed_ms":0,`, "", `"db_ms":0,`, "").Replace(jsonLine)

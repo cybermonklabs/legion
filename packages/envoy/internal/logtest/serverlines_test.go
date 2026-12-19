@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// readFixture is one captured stderr of the server under testdata: text.stderr from a build whose
-// default handler is slog's text handler, json.stderr from one whose default is
-// logging.NewCloudHandler. Each holds a line of neither form, a JSON line in slog's own keys (level
-// and msg) that a writer with a handler of its own writes.
+// readFixture is one captured stderr of the server under testdata: text.stderr from an earlier
+// build, whose default handler is slog's text handler and whose native cost receipts' writer has a
+// JSON handler of its own, so it holds a line of neither form, a JSON line in slog's own keys
+// (level and msg); json.stderr from the head, every line of which logging.NewCloudHandler wrote.
 func readFixture(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", name))
@@ -61,20 +61,25 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		{"WARNING", "dispatch: meaning search unavailable", map[string]string{
 			"error": "embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config",
 		}},
+		{"INFO", "github_native_cost_receipt", map[string]string{
+			"program": "dispatch", "kind": "open", "sequence": "1", "revision": "89e20bed7009ba9b139d09096bce8d11ad9ab475",
+		}},
 		{"INFO", "dispatch: HNSW freeze inventory", map[string]string{
-			"threshold": "150000000", "tables": `[{"table":"public.embeddings","age":865}]`,
+			"threshold": "150000000", "tables": `[{"table":"public.embeddings","age":868}]`,
 		}},
 		{"INFO", "dispatch: listening", map[string]string{
-			"time": "2026-12-18T17:51:17.021222846Z", "addr": "127.0.0.1:17432", "since_start_ms": "15836",
+			"time": "2026-12-18T23:34:38.789902917Z", "addr": "127.0.0.1:17491", "since_start_ms": "10740",
 		}},
+		{"INFO", "dispatch embedqueue: coverage counts fill started", map[string]string{"timeout": "2m40s"}},
 		{"INFO", "dispatch: the keyword fill took its hold; this process fills the keyword table", map[string]string{
-			"holder": "7595b2ac-b2af-4060-9058-c6e1673ce2d5",
+			"holder": "c74d7443-3bb2-452c-b6bf-0d52b5bfee84",
 		}},
 		{"INFO", "dispatch: every live server process serves one build; announced it", map[string]string{
-			"commit": "cce63f5f161438d541dcc055745477313dd96551", "processes": "1",
+			"commit": "89e20bed7009ba9b139d09096bce8d11ad9ab475", "processes": "1",
 		}},
+		{"INFO", "dispatch embedqueue: coverage counts filled", map[string]string{"elapsed_ms": "22"}},
 		{"INFO", "dispatch: request", map[string]string{
-			"method": "GET", "path": "/api/v1/whoami", "caller": "", "host": "127.0.0.1:17432",
+			"method": "GET", "path": "/api/v1/whoami", "caller": "", "host": "127.0.0.1:17491",
 			"user_agent": "curl/8.14.1", "status": "200", "elapsed_ms": "0", "bytes": "123",
 		}},
 		{"WARNING", "dispatch: request authenticated with a previous shared agent token", map[string]string{
@@ -94,7 +99,7 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		output string
 		want   []wantLine
 	}{
-		{"the JSON entry reads each line of logging.NewCloudHandler and passes over the line in slog's own JSON keys", logtest.ServerLines, cloud, cloudLines},
+		{"the JSON entry reads each line of logging.NewCloudHandler", logtest.ServerLines, cloud, cloudLines},
 		{"the JSON entry passes over each line of slog's text handler and the line in slog's own JSON keys", logtest.ServerLines, text, nil},
 		{"the JSON entry skips a last line with no newline", logtest.ServerLines, cut(cloud), cloudLines[:len(cloudLines)-1]},
 		{"the either-form entry reads each line of slog's text handler and passes over the line in slog's own JSON keys", logtest.ServerLinesEitherForm, text, textLines},
@@ -124,9 +129,30 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 			}
 		})
 	}
-	listening := logtest.ServerLines(cloud)[2]
-	if number, isNumber := listening.Attrs["since_start_ms"].(json.Number); !isNumber || number != "15836" {
-		t.Errorf("since_start_ms of %q is %#v, want the json.Number 15836", listening.Raw, listening.Attrs["since_start_ms"])
+	listening := logtest.ServerLines(cloud)[3]
+	if number, isNumber := listening.Attrs["since_start_ms"].(json.Number); !isNumber || number != "10740" {
+		t.Errorf("since_start_ms of %q is %#v, want the json.Number 10740", listening.Raw, listening.Attrs["since_start_ms"])
+	}
+}
+
+// A line that names a member twice is no line either entry reads, so a reader never takes one of
+// the two values for the other: the captured listening line of the head with its message, then
+// its addr, written a second time, as an attribute of that name would write it.
+func TestServerLinesPassesOverALineThatNamesAMemberTwice(t *testing.T) {
+	t.Parallel()
+	listening := logtest.ServerLines(readFixture(t, "json.stderr"))[3].Raw
+	for name, twice := range map[string]string{
+		"message": strings.Replace(listening, `"addr":`, `"message":"127.0.0.1:17491","addr":`, 1),
+		"addr":    strings.Replace(listening, `"since_start_ms":`, `"addr":"127.0.0.2:17491","since_start_ms":`, 1),
+	} {
+		if twice == listening {
+			t.Fatalf("the captured listening line holds no member to write twice: %s", listening)
+		}
+		for _, read := range []func(string) []logtest.Line{logtest.ServerLines, logtest.ServerLinesEitherForm} {
+			if got := read(twice + "\n"); len(got) != 0 {
+				t.Errorf("the line that names %s twice reads as %+v: %s", name, got, twice)
+			}
+		}
 	}
 }
 

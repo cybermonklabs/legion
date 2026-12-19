@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -109,9 +110,9 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	if written := stdout.String(); written != "" {
 		t.Errorf("the process wrote on its stdout, which carries no log line:\n%s", written)
 	}
-	requireCloudForm(t, "the process's stderr", process.Output.String())
+	logtest.CloudLines(t, process.Output.String())
 	access := process.logLines(accessLine)[0]
-	members, err := cloudForm(access.Raw)
+	members, err := logtest.CloudLine(access.Raw)
 	if err != nil {
 		t.Fatalf("the access line is not in the Cloud form: %v\n%s", err, access.Raw)
 	}

@@ -807,7 +807,7 @@ type rhrAccess struct {
 	status                      int
 }
 
-// rhrAccessLine is what accessLog reads of a line of Dispatch's output: the JSON object of
+// rhrAccessLine is what rhrAccessLines reads of a line of Dispatch's output: the JSON object of
 // logging.NewCloudHandler, which the Dispatch this checkout builds writes (startHandoffDispatch).
 type rhrAccessLine struct {
 	Time    time.Time `json:"time"`
@@ -819,10 +819,15 @@ type rhrAccessLine struct {
 	Status  int       `json:"status"`
 }
 
-// accessLog is every request line Dispatch has logged since at.
+// accessLog is every request line Dispatch has logged since at (rhrAccessLines).
 func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
+	return rhrAccessLines(r.dispatch.output.String(), since)
+}
+
+// rhrAccessLines is every request line of output, Dispatch's log, logged since at.
+func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	var out []rhrAccess
-	for line := range strings.Lines(r.dispatch.output.String()) {
+	for line := range strings.Lines(output) {
 		var l rhrAccessLine
 		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &l) != nil ||
 			l.Message != "dispatch: request" || l.Time.Before(since) {
@@ -831,6 +836,28 @@ func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 		out = append(out, rhrAccess{at: l.Time, method: l.Method, route: l.Route, path: l.Path, caller: l.Caller, status: l.Status})
 	}
 	return out
+}
+
+// rhrAccessLines reads the request line as the Dispatch this checkout builds writes it, captured
+// from a start of the head's build (testdata/scratch-dispatch-lines/json.stderr): its time, method,
+// route, path, caller and status. The listening line beside it is no request line, and a read
+// since a moment after the line leaves it out.
+func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", "json.stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC)
+	want := rhrAccess{at: at, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK}
+	got := rhrAccessLines(string(raw), at.Add(-time.Second))
+	if len(got) != 1 || !got[0].at.Equal(want.at) || got[0].method != want.method || got[0].route != want.route ||
+		got[0].path != want.path || got[0].caller != want.caller || got[0].status != want.status {
+		t.Errorf("read %+v from the captured lines, want the one request line %+v:\n%s", got, want, raw)
+	}
+	if later := rhrAccessLines(string(raw), at.Add(time.Nanosecond)); len(later) != 0 {
+		t.Errorf("a read since just after the request line read %+v, want none", later)
+	}
 }
 
 // rhrRolePutIssue is the issue whose role sessions path publishes, and whether path is the route

@@ -64,7 +64,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -213,59 +212,17 @@ func clientOf(application, pid string) string {
 // caller: reading the first as the second would have a line with no database field read as naming
 // the database "".
 //
-// line is one line of logging.NewCloudHandler, the form a Dispatch process writes, whose attribute
-// key reads as logtest.Line.Field reads it (a number as its digits), or one line of slog's text
-// handler, the form an earlier build writes and the in-process tests of internal/dispatch/api log
-// through, whose key= field reads as below.
-//
-// The text read walks the line as the sequence of key=value fields it is, rather than searching
-// it for the text "key=", because a field's value is chosen by a client and so can hold that text: a
-// client whose application_name is "database=dispatch_test_ab backfill" would have a search read
-// that name as the line's database= field, and so have a hold in a foreign database read as one in
-// the test's own. The walk compares whole keys too, so a caller asking for "name" is not given
-// application_name's value.
-//
-// A value slog quoted is read whole and unquoted, and the walk resumes past the whole quoted
-// literal, so the warning's query= and an application_name the client set with a space in it
-// (pgAdmin sets "pgAdmin 4 - <connection>") both read as they were written; an unquoted value is
-// the token from the "=" to the next space or the line's end.
-//
-// The quoted read is keyed on an opening double quote, the one quote slog writes, and not on
-// strconv.QuotedPrefix's own scope, "a single-quoted, double-quoted, or backquoted Go string
-// literal". A backquote is in slog's safe set, so a value a third party chose - an
-// application_name, or the holder's query read out of pg_stat_activity - can open with one and is
-// written unquoted; read as the raw string literal it opens, such a value runs across spaces and
-// whole fields to the next backquote, which that same query can carry, and the field after it is
-// then read out of the query's text: a foreign hold read as the test's own. A value that opens
-// with a double quote and parses as no literal falls back to the unquoted read for the same
-// reason, so the walk takes exactly what slog writes and no shape more.
+// line is one line, with or without its newline, of logging.NewCloudHandler, the form a Dispatch
+// process writes, or of slog's text handler, the form an earlier build writes and the in-process
+// tests of internal/dispatch/api log through, read as logtest.ServerLinesEitherForm reads it: the
+// text form field by field, so a client's application_name that holds "database=…" is no
+// database field. A key is an attribute (Line.Field): the line's message and level are not.
 func Field(line, key string) (string, bool) {
-	if cloud := logtest.ServerLines(line + "\n"); len(cloud) == 1 {
-		return cloud[0].Field(key)
+	read := logtest.ServerLinesEitherForm(line + "\n")
+	if len(read) != 1 {
+		return "", false
 	}
-	for rest := line; rest != ""; {
-		name, after, found := strings.Cut(rest, "=")
-		if !found {
-			return "", false
-		}
-		// The unquoted read, which is also where a value no quoted read takes whole ends up:
-		// the token from the "=" to the next space or the line's end.
-		var value string
-		value, rest, _ = strings.Cut(after, " ")
-		if strings.HasPrefix(after, `"`) {
-			if literal, err := strconv.QuotedPrefix(after); err == nil {
-				// A literal QuotedPrefix has already parsed cannot fail to unquote, and a
-				// value that is no literal keeps the unquoted read above.
-				if unquoted, err := strconv.Unquote(literal); err == nil {
-					value, rest = unquoted, strings.TrimPrefix(after[len(literal):], " ")
-				}
-			}
-		}
-		if name == key {
-			return value, true
-		}
-	}
-	return "", false
+	return read[0].Field(key)
 }
 
 // Lines reads each line lines returns, oldest first, as a warning (FromLine): a Dispatch process's

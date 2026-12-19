@@ -50,11 +50,9 @@ func TestRedeliverWebhooksLogsToStderrAndReportsToStdout(t *testing.T) {
 		if summary := strings.Fields(report[2]); len(summary) == 0 || summary[0] != "redeliver-webhooks:" || !slices.Contains(summary, "deliveries=1") || !slices.Contains(summary, "redelivered=1") {
 			t.Errorf("the summary is %q, want one delivery, redelivered", report[2])
 		}
-		requireCloudForm(t, "redeliver-webhooks' stderr", run.stderr)
 		redelivered := 0
-		for raw := range strings.Lines(run.stderr) {
-			members, err := cloudForm(strings.TrimSuffix(raw, "\n"))
-			if err == nil && memberText(members["message"]) == "webhook redelivered" && memberText(members["guid"]) == redeliveredGUID {
+		for _, members := range logtest.CloudLines(t, run.stderr) {
+			if logtest.MemberText(members["message"]) == "webhook redelivered" && logtest.MemberText(members["guid"]) == redeliveredGUID {
 				redelivered++
 			}
 		}

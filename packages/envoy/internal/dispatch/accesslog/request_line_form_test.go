@@ -1,12 +1,9 @@
 package accesslog
 
 import (
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logging"
@@ -28,13 +25,11 @@ func TestTheRequestLineIsTheFormTheSinkReads(t *testing.T) {
 	})).ServeHTTP(httptest.NewRecorder(), request)
 
 	written := logged.String()
-	if strings.Count(written, "\n") != 1 {
+	lines := logtest.CloudLines(t, written)
+	if len(lines) != 1 {
 		t.Fatalf("want one line, the request's, got:\n%s", written)
 	}
-	var entry map[string]jsontext.Value
-	if err := jsonv2.Unmarshal([]byte(written), &entry); err != nil {
-		t.Fatalf("the request line is not one JSON object that names each member once: %v\n%s", err, written)
-	}
+	entry := lines[0]
 	for key, want := range map[string]string{
 		"severity":   "INFO",
 		"message":    Message,
@@ -43,8 +38,7 @@ func TestTheRequestLineIsTheFormTheSinkReads(t *testing.T) {
 		"path":       "/api/v1/issues/T-1",
 		"user_agent": "dispatch-cli/1.0",
 	} {
-		var got string
-		if value := entry[key]; value.Kind() != '"' || jsonv2.Unmarshal(value, &got) != nil || got != want {
+		if value := entry[key]; value.Kind() != '"' || logtest.MemberText(value) != want {
 			t.Errorf("%s = %s, want the string %q: %s", key, value, want, written)
 		}
 	}

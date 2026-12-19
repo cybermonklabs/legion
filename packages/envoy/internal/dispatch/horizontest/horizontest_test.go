@@ -61,3 +61,34 @@ func TestFromLineReadsAStallWarningOfEitherForm(t *testing.T) {
 		})
 	}
 }
+
+// A client chooses its application_name, so a name that holds the text "database=<the test's own
+// database>" reads as that name, through either handler, and the warning names the database its
+// database field holds: a hold in another database is no own hold.
+func TestFromLineReadsTheDatabaseFieldAndNotAClientsName(t *testing.T) {
+	t.Parallel()
+	const ownDatabase = "dispatch_test_ab"
+	at := time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC)
+	warning := slog.NewRecord(at, slog.LevelWarn, events.StallWarning, 0)
+	warning.Add(
+		"pending_for", 6*time.Second, "holder", "client backend", "pid", int32(4242), "xact_start", at.Add(-7*time.Second),
+		"application_name", "database="+ownDatabase+" backfill", "database", "postgres", "query", "select 1",
+	)
+	for _, row := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"a JSON warning", logging.NewCloudHandler},
+		{"a text warning", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+	} {
+		var written strings.Builder
+		if err := row.handler(&written).Handle(context.Background(), warning.Clone()); err != nil {
+			t.Fatal(err)
+		}
+		line := strings.TrimSuffix(written.String(), "\n")
+		if got := FromLine(line); got.Database != "postgres" || !got.Named || got.ownHold(ownDatabase) {
+			t.Errorf("%s: FromLine(%q) names the database %q (named %t, own hold %t); want postgres, no own hold of %s",
+				row.name, line, got.Database, got.Named, got.ownHold(ownDatabase), ownDatabase)
+		}
+	}
+}

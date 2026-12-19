@@ -4,6 +4,7 @@ go_library(
     name = "logtest",
     srcs = [
         "buffer.go",
+        "cloudline.go",
         "logtest.go",
         "serverlines.go",
     ],
@@ -15,6 +16,7 @@ go_library(
 go_test(
     name = "logtest_test",
     srcs = [
+        "cloudline_test.go",
         "recorder_test.go",
         "serverlines_test.go",
     ],
@@ -23,4 +25,13 @@ go_test(
         ":logtest",
         "//packages/envoy/internal/testwait",
     ],
+)
+
+# cmd/dispatch's readers of the server's lines read these captures rather than a copy of their own.
+exports_files(
+    [
+        "testdata/json.stderr",
+        "testdata/text.stderr",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

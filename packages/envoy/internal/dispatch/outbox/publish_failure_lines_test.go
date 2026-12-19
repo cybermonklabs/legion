@@ -3,10 +3,8 @@ package outbox
 import (
 	"context"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -46,25 +44,15 @@ func TestThePublishFailureLinesAreTheFormTheAlertReads(t *testing.T) {
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker})
 
 	holding(t, deps).scan(context.Background(), unfenced{})
-	text := func(value jsontext.Value) string {
-		var decoded string
-		if value.Kind() != '"' || jsonv2.Unmarshal(value, &decoded) != nil {
-			return ""
-		}
-		return decoded
-	}
+	lines := logtest.CloudLines(t, logged.String())
 	for _, message := range []string{
 		"dispatch outbox: publish event",
 		"dispatch outbox: destination refused",
 		"dispatch outbox: the stand-in was refused too",
 	} {
 		var found []map[string]jsontext.Value
-		for line := range strings.Lines(logged.String()) {
-			var entry map[string]jsontext.Value
-			if err := jsonv2.Unmarshal([]byte(line), &entry); err != nil {
-				t.Fatalf("a line of the log is not one JSON object that names each member once: %v\n%s", err, line)
-			}
-			if text(entry["message"]) == message {
+		for _, entry := range lines {
+			if logtest.MemberText(entry["message"]) == message {
 				found = append(found, entry)
 			}
 		}
@@ -73,14 +61,14 @@ func TestThePublishFailureLinesAreTheFormTheAlertReads(t *testing.T) {
 			continue
 		}
 		entry := found[0]
-		if got := text(entry["severity"]); got != "ERROR" {
+		if got := logtest.MemberText(entry["severity"]); got != "ERROR" {
 			t.Errorf("%q: severity = %q, want ERROR: %v", message, got, entry)
 		}
 		if got := entry["event_id"]; got.Kind() != '0' || got.String() != strconv.FormatInt(event.ID, 10) {
 			t.Errorf("%q: event_id = %s, want the event's id %d as a JSON number: %v", message, got, event.ID, entry)
 		}
-		if got := text(entry["error"]); got == "" {
-			t.Errorf("%q: error = %s, want a string naming the failure: %v", message, entry["error"], entry)
+		if got := entry["error"]; got.Kind() != '"' || logtest.MemberText(got) == "" {
+			t.Errorf("%q: error = %s, want a string naming the failure: %v", message, got, entry)
 		}
 	}
 }

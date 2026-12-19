@@ -2,11 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os/exec"
 	"slices"
@@ -14,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -47,7 +42,7 @@ const cloudFormClientID = "Iv1.cloudform"
 // CI bucket, an App key, a loopback GitHub and the reconcile hooks, and the head's commit statuses
 // past the record's bound, so the CI record writer warns. A row finds its writer's line by message
 // in whichever form the line is in, so that a line in another form fails as that line, and
-// requires the line in the Cloud form (cloudForm) with the row's severity and attributes.
+// requires the line in the Cloud form (logtest.CloudLine) with the row's severity and attributes.
 func TestTheServerProcessWritesEachWritersLineInTheCloudForm(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -128,16 +123,16 @@ func TestTheServerProcessWritesEachWritersLineInTheCloudForm(t *testing.T) {
 			t.Errorf("%s: no line %q:\n%s", row.writer, row.message, output)
 			continue
 		}
-		members, err := cloudForm(raw)
+		members, err := logtest.CloudLine(raw)
 		if err != nil {
 			t.Errorf("%s: its line is not in the Cloud form: %v\n%s", row.writer, err, raw)
 			continue
 		}
-		if got := memberText(members["severity"]); got != row.severity {
+		if got := logtest.MemberText(members["severity"]); got != row.severity {
 			t.Errorf("%s: severity %s, want %s: %s", row.writer, got, row.severity, raw)
 		}
 		for name, want := range row.attrs {
-			if got := memberText(members[name]); got != want {
+			if got := logtest.MemberText(members[name]); got != want {
 				t.Errorf("%s: %s is %q, want %q: %s", row.writer, name, got, want, raw)
 			}
 		}
@@ -231,79 +226,6 @@ func writtenLine(output, text string, matches func(message string) bool) (string
 		}
 	}
 	return "", false
-}
-
-// cloudSeverities are the severities logging.NewCloudHandler writes, Cloud Logging's names of
-// slog's four levels.
-var cloudSeverities = []string{"DEBUG", "INFO", "WARNING", "ERROR"}
-
-// cloudForm reads raw, one physical line of a process's stderr, as logging.NewCloudHandler writes a
-// line, and answers its members, or what it is not: exactly one JSON object that names no member
-// twice (jsontext refuses a second member of one name, which a JSON reader would otherwise take in
-// the first one's place), whose time is a string in RFC 3339 in UTC, whose severity is one of
-// cloudSeverities, whose message is a string, and which has no msg and no level.
-func cloudForm(raw string) (map[string]jsontext.Value, error) {
-	decoder := jsontext.NewDecoder(strings.NewReader(raw))
-	object, err := decoder.ReadValue()
-	if err != nil {
-		return nil, fmt.Errorf("not one JSON value: %w", err)
-	}
-	if object.Kind() != '{' {
-		return nil, fmt.Errorf("a JSON %v, not an object", object.Kind())
-	}
-	var members map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(object.Clone(), &members); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("text after its object")
-	}
-	for _, name := range []string{"time", "severity", "message"} {
-		if members[name].Kind() != '"' {
-			return nil, fmt.Errorf("no string %s", name)
-		}
-	}
-	stamp := memberText(members["time"])
-	if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil || !strings.HasSuffix(stamp, "Z") {
-		return nil, fmt.Errorf("time %q is not RFC 3339 in UTC", stamp)
-	}
-	if severity := memberText(members["severity"]); !slices.Contains(cloudSeverities, severity) {
-		return nil, fmt.Errorf("severity %q is none of %q", severity, cloudSeverities)
-	}
-	for _, name := range []string{"msg", "level"} {
-		if _, found := members[name]; found {
-			return nil, fmt.Errorf("it has %s beside severity and message", name)
-		}
-	}
-	return members, nil
-}
-
-// requireCloudForm fails t for each physical line of output, the whole stderr of a process that
-// has exited, that is not one JSON object in the Cloud form (cloudForm), and for a last line that
-// does not end.
-func requireCloudForm(t *testing.T, what, output string) {
-	t.Helper()
-	if output == "" {
-		return
-	}
-	if !strings.HasSuffix(output, "\n") {
-		t.Errorf("%s does not end its last line:\n%s", what, output)
-	}
-	for i, raw := range strings.Split(strings.TrimSuffix(output, "\n"), "\n") {
-		if _, err := cloudForm(raw); err != nil {
-			t.Errorf("line %d of %s is not one JSON object in the Cloud form: %v\n%s", i+1, what, err, raw)
-		}
-	}
-}
-
-// memberText is a member's value as text: a string as it is, any other value as its JSON, and
-// nothing for a member that is not there.
-func memberText(value jsontext.Value) string {
-	var text string
-	if value.Kind() == '"' && jsonv2.Unmarshal(value, &text) == nil {
-		return text
-	}
-	return string(value)
 }
 
 // awaitCIVerifyWatch waits until the stream of the CI bucket on natsURL holds the consumer of the

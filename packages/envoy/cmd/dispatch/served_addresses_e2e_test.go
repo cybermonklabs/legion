@@ -740,7 +740,7 @@ func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ fixture, host string }{
 		{"text.stderr", "127.0.0.1:17431"},
-		{"json.stderr", "127.0.0.1:17432"},
+		{"json.stderr", "127.0.0.1:17491"},
 	} {
 		t.Run(row.fixture, func(t *testing.T) {
 			t.Parallel()

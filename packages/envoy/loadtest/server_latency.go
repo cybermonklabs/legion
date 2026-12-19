@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -52,14 +51,6 @@ const (
 	slowRequestMs     = 1000
 )
 
-// requestLineMessage is the request line's message, whole, so that a message that starts with the
-// same words (the previous-shared-token warning, "dispatch: request closed by its client") is no
-// request line.
-const requestLineMessage = "dispatch: request"
-
-// requestLineMarker is the request line's msg field in slog's text form, quotes and all.
-const requestLineMarker = `msg="` + requestLineMessage + `"`
-
 // routeKey is a request line's method and route pattern, which the reduction groups by.
 type routeKey struct{ method, route string }
 
@@ -74,112 +65,21 @@ type requestLine struct {
 	dbMs      int64
 }
 
-// isRequestLine reports whether line is a request line: a JSON object whose message is the
-// request line's, or a text line that carries the request line's msg field whole.
-func isRequestLine(line string) bool {
-	if strings.HasPrefix(line, "{") {
-		var head struct {
-			Message string `json:"message"`
-		}
-		return json.Unmarshal([]byte(line), &head) == nil && head.Message == requestLineMessage
-	}
-	for rest := line; ; {
-		i := strings.Index(rest, requestLineMarker)
-		if i < 0 {
-			return false
-		}
-		end := i + len(requestLineMarker)
-		if (i == 0 || rest[i-1] == ' ') && (end == len(rest) || rest[end] == ' ') {
-			return true
-		}
-		rest = rest[end:]
-	}
-}
-
-// eachField calls fn with each field of a request line: each member of a JSON object, its value a
-// string's text or, for any other value, its JSON text, passed unquoted; or each key=value field
-// of a line slog's text handler wrote, a value bare up to the next space, or quoted as
-// strconv.Quote quotes it and then passed still quoted.
-func eachField(line string, fn func(key, value string, quoted bool) error) error {
-	if strings.HasPrefix(line, "{") {
-		return eachJSONField(line, fn)
-	}
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
-			return fmt.Errorf("%q is no key=value field", clipField(rest))
-		}
-		key, value := rest[:eq], rest[eq+1:]
-		var raw string
-		quoted := strings.HasPrefix(value, `"`)
-		if quoted {
-			q, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				return fmt.Errorf("field %s has an unterminated quoted value", key)
-			}
-			raw = q
-		} else {
-			raw, _, _ = strings.Cut(value, " ")
-		}
-		rest = value[len(raw):]
-		if rest != "" && rest[0] != ' ' {
-			return fmt.Errorf("field %s runs into the next one", key)
-		}
-		if err := fn(key, raw, quoted); err != nil {
-			return err
-		}
-		rest = strings.TrimLeft(rest, " ")
-	}
-	return nil
-}
-
-func eachJSONField(line string, fn func(key, value string, quoted bool) error) error {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(line), &members); err != nil {
-		return fmt.Errorf("not one JSON object: %w", err)
-	}
-	for _, key := range slices.Sorted(maps.Keys(members)) {
-		value := string(members[key])
-		if strings.HasPrefix(value, `"`) {
-			if err := json.Unmarshal(members[key], &value); err != nil {
-				return fmt.Errorf("field %s: %w", key, err)
-			}
-		}
-		if err := fn(key, value, false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func clipField(s string) string {
-	if len(s) > 40 {
-		return s[:40] + "..."
-	}
-	return s
-}
-
-// requestLineFields are the fields parseRequestLine reads, each one's bit in its mask its index.
+// requestLineFields are the fields parseRequestLine reads, in the order it reads them.
 var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
-// parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms. It
-// returns the time it read even when the line fails, so that a broken line outside the window is
-// not counted as one in it; at is zero when the time itself did not parse.
-func parseRequestLine(line string) (requestLine, error) {
+// parseRequestLine reads the time, method, route, status, elapsed_ms and db_ms of read, a request
+// line as readServerLine read it, and readErr, the error that read answered. It returns the time
+// it read even when the line fails, so that a broken line outside the window is not counted as one
+// in it; at is zero when the time itself did not parse.
+func parseRequestLine(read serverLine, readErr error) (requestLine, error) {
 	var r requestLine
-	var have uint8
-	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.Index(requestLineFields[:], key)
-		if field < 0 {
-			return nil
-		}
-		if quoted {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				return fmt.Errorf("field %s: %w", key, err)
-			}
-			value = unquoted
+	var missing []string
+	for _, key := range requestLineFields {
+		value, found := read.fields[key]
+		if !found {
+			missing = append(missing, key)
+			continue
 		}
 		var err error
 		switch key {
@@ -200,19 +100,11 @@ func parseRequestLine(line string) (requestLine, error) {
 			if key == "time" {
 				r.at = time.Time{}
 			}
-			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
+			return r, fmt.Errorf("%s=%q does not parse", key, clipField(value))
 		}
-		have |= 1 << field
-		return nil
-	})
-	if err != nil {
-		return r, err
 	}
-	var missing []string
-	for field, key := range requestLineFields {
-		if have&(1<<field) == 0 {
-			missing = append(missing, key)
-		}
+	if readErr != nil {
+		return r, readErr
 	}
 	if len(missing) > 0 {
 		return r, fmt.Errorf("no %s", strings.Join(missing, ", no "))
@@ -274,18 +166,24 @@ type latencyLog struct {
 }
 
 // readLatencyLog reduces the request lines of r whose time is in [from, to]; a zero to reads to the
-// log's end. Each route's elapsed_ms come back sorted.
+// log's end. Each route's elapsed_ms come back sorted. A request line is a line readServerLine reads
+// with requestLineMessage as its message, whole; only a line that holds that text is read.
 func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 	out := latencyLog{routes: map[routeKey]*routeLatency{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<22)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
-		if !isRequestLine(line) {
+		if !strings.Contains(line, requestLineMessage) {
 			out.other++
 			continue
 		}
-		req, err := parseRequestLine(line)
+		read, readErr := readServerLine(line)
+		if read.message != requestLineMessage {
+			out.other++
+			continue
+		}
+		req, err := parseRequestLine(read, readErr)
 		if !req.at.IsZero() && (req.at.Before(from) || (!to.IsZero() && req.at.After(to))) {
 			out.outside++
 			continue

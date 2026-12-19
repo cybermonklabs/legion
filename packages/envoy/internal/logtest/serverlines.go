@@ -2,6 +2,7 @@ package logtest
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"strconv"
 	"strings"
 )
@@ -43,8 +44,10 @@ func (l Line) Field(name string) (string, bool) {
 }
 
 // ServerLines is each line of output that logging.NewCloudHandler wrote, in order: a JSON object
-// with a string severity and a string message. It passes over every other line, and over a last
-// line with no newline, which the process may still be writing.
+// that names each member once, with a string severity and a string message. It passes over every
+// other line, and over a last line with no newline, which the process may still be writing. A line
+// that names a member twice is passed over rather than read with one of the two values: under
+// logging.NewCloudHandler an attribute named message, severity or time is such a second member.
 func ServerLines(output string) []Line {
 	return serverLines(output, false)
 }
@@ -73,7 +76,7 @@ func serverLines(output string, text bool) []Line {
 }
 
 func jsonLine(raw string) (Line, bool) {
-	if !strings.HasPrefix(raw, "{") {
+	if !strings.HasPrefix(raw, "{") || !jsontext.Value(raw).IsValid() {
 		return Line{}, false
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
@@ -92,8 +95,18 @@ func jsonLine(raw string) (Line, bool) {
 	return Line{Level: severity, Message: message, Attrs: members, Raw: raw}, true
 }
 
-// textLine reads one line of slog.TextHandler: space-separated key=value pairs, each value bare
-// or a Go-quoted string, beginning time=, level= and msg=.
+// textLine reads one line of slog.TextHandler: space-separated key=value pairs from time=, level=
+// and msg= on, each value bare up to the next space or a double-quoted Go string literal, read
+// whole and unquoted.
+//
+// It walks the line as the sequence of fields it is, rather than searching it for "key=", because
+// a value is chosen by whoever logged it and can hold that text: a client whose application_name
+// is "database=dispatch_test_ab backfill" would otherwise be read as the line's database field.
+// A quoted value is keyed on a double quote, the one quote slog writes: a backquote is in slog's
+// safe set, so a value that opens with one is written bare, and read as the raw string literal it
+// opens it would run across whole fields to the next backquote. A value that opens with a double
+// quote and is no literal, or a literal that runs into the next field, is no line slog writes, and
+// the line is refused.
 func textLine(raw string) (Line, bool) {
 	attrs := map[string]any{}
 	var keys []string

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -106,6 +107,7 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 
 	var failures []string
 	first := startDispatchProcessWith(t, databaseURL, options)
+	awaitServing(t, first, "the first start")
 	fill := readCountsStart(t, first, "the first start", "fill", coverageFillStartedLine, coverageFilledLine, coverageFillFailedLine)
 	fillLengthLine("first start (done_at unset): listened at since_start_ms=%d", fill.sinceStart)
 	fillLengthLine("first start: the fill took elapsed_ms=%d", fill.elapsed.Milliseconds())
@@ -125,6 +127,7 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 	}
 
 	second := startDispatchProcessWith(t, databaseURL, options)
+	awaitServing(t, second, "the second start")
 	recount := readCountsStart(t, second, "the second start", "recount", coverageRecountStartedLine, coverageRecountedLine, coverageRecountFailedLine)
 	loggedFill := second.logged(coverageFillStartedLine) || second.logged(coverageFilledLine) || second.logged(coverageFillFailedLine)
 	fillLengthLine("second start (done_at set): listened at since_start_ms=%d", recount.sinceStart)
@@ -159,17 +162,49 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 	}
 }
 
-// readCountsStart reads start, the label of p's start, from p's own lines: it waits for p to
-// listen, reads the listening line's time and since_start_ms, waits for the counts loop's first
-// run, run, to log its start (started) and reads the timeout that line names, then waits for the
-// run's end (ended) and reads its elapsed_ms and time. A run that logs failed, whether it then
-// reached its timeout or not, fails the test, as does any line that is missing or that names no
-// value it should.
-func readCountsStart(t *testing.T, p *dispatchProcess, start, run string, started, ended, failed lineWant) countsStart {
+// The fill-length check's reader takes its numbers from the lines a start of the head's binary
+// wrote, captured (serverLinesFixture's json.stderr): the listening line, the counts fill's start
+// line and its end line, each in the form logging.NewCloudHandler writes, the one form the head's
+// binary, which the check starts, writes.
+func TestTheFillLengthReaderReadsTheLinesTheHeadWrote(t *testing.T) {
+	t.Parallel()
+	logged := &cmdtest.LockedBuffer{}
+	_, _ = logged.Write([]byte(serverLinesFixture(t, "json.stderr")))
+	// The captured start served on 127.0.0.1:17491 and has ended, so its output is whole.
+	exited := make(chan struct{})
+	close(exited)
+	process := &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: exited}, port: 17491}
+
+	got := readCountsStart(t, process, "the captured start", "fill", coverageFillStartedLine, coverageFilledLine, coverageFillFailedLine)
+	listened := time.Date(2026, 12, 18, 23, 34, 38, 789902917, time.UTC)
+	ended := time.Date(2026, 12, 18, 23, 34, 38, 813904418, time.UTC)
+	if !got.listened.Equal(listened) || got.sinceStart != 10740 || got.timeout != 2*time.Minute+40*time.Second ||
+		got.elapsed != 22*time.Millisecond || !got.ended.Equal(ended) {
+		t.Errorf("read %+v from the captured start; want it listened at %s with since_start_ms=10740, its fill under a 2m40s timeout, took 22 ms and ended at %s",
+			got, listened.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano))
+	}
+	if after := got.endedAfterListening(); after != ended.Sub(listened) || after <= 0 {
+		t.Errorf("the captured fill ended %v after the start listened, want %v", after, ended.Sub(listened))
+	}
+}
+
+// awaitServing waits for p, the process of the start labelled start, to serve on its own port
+// (healthyOrGiveUp), and fails the check when it never does.
+func awaitServing(t *testing.T, p *dispatchProcess, start string) {
 	t.Helper()
 	if err := p.healthyOrGiveUp(); err != nil {
 		failFillLength(t, nil, "%s never listened: %v", start, err)
 	}
+}
+
+// readCountsStart reads start, the label of p's start, from p's own lines, once p serves
+// (awaitServing): it reads the listening line's time and since_start_ms, waits for the counts
+// loop's first run, run, to log its start (started) and reads the timeout that line names, then
+// waits for the run's end (ended) and reads its elapsed_ms and time. A run that logs failed,
+// whether it then reached its timeout or not, fails the test, as does any line that is missing or
+// that names no value it should.
+func readCountsStart(t *testing.T, p *dispatchProcess, start, run string, started, ended, failed lineWant) countsStart {
+	t.Helper()
 	var read countsStart
 	listening := requireLogLine(t, p, start, p.listeningLine())
 	read.listened = fillLineTime(t, p, start, listening)

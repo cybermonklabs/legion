@@ -3,9 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// cloudLineOf is the one line of logged whose message is message, decoded as one JSON object that
-// names each member once, failing t when there is no such line, more than one, or a line that
-// names a member twice: logging.NewCloudHandler writes the line's message as message, so an
-// attribute of that name is a second member of it.
+// cloudLineOf is the one line of logged whose message is message, read as logging.NewCloudHandler
+// writes a line (logtest.CloudLine), failing t when there is no such line, more than one, or a line
+// that holds the message and is not in that form, such as one that names a member twice: the
+// handler writes the line's message as message, so an attribute of that name is a second member of
+// it.
 func cloudLineOf(t *testing.T, logged *logtest.Buffer, message string) map[string]jsontext.Value {
 	t.Helper()
 	var found []map[string]jsontext.Value
@@ -24,11 +25,13 @@ func cloudLineOf(t *testing.T, logged *logtest.Buffer, message string) map[strin
 		if !strings.Contains(line, `"`+message+`"`) {
 			continue
 		}
-		var entry map[string]jsontext.Value
-		if err := jsonv2.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("the line of %q is not one JSON object that names each member once: %v\n%s", message, err, line)
+		entry, err := logtest.CloudLine(strings.TrimSuffix(line, "\n"))
+		if err != nil {
+			t.Fatalf("the line of %q is not in the form logging.NewCloudHandler writes: %v\n%s", message, err, line)
 		}
-		found = append(found, entry)
+		if logtest.MemberText(entry["message"]) == message {
+			found = append(found, entry)
+		}
 	}
 	if len(found) != 1 {
 		t.Fatalf("logged %d lines of %q, want one:\n%s", len(found), message, logged.String())
@@ -40,8 +43,7 @@ func cloudLineOf(t *testing.T, logged *logtest.Buffer, message string) map[strin
 func requireStringMembers(t *testing.T, entry map[string]jsontext.Value, want map[string]string) {
 	t.Helper()
 	for key, value := range want {
-		var got string
-		if raw := entry[key]; raw.Kind() != '"' || jsonv2.Unmarshal(raw, &got) != nil || got != value {
+		if raw := entry[key]; raw.Kind() != '"' || logtest.MemberText(raw) != value {
 			t.Errorf("%s = %s, want the string %q: %v", key, raw, value, entry)
 		}
 	}
@@ -118,6 +120,30 @@ func TestTheBroadcastDeliveryLinesNameTheMessageApart(t *testing.T) {
 	entry := cloudLineOf(t, &logged, "dispatch: broadcast delivery")
 	requireStringMembers(t, entry, map[string]string{
 		"severity": "ERROR", "message": "dispatch: broadcast delivery", "message_id": id, "target": read,
+	})
+	if raw := entry["error"]; raw.Kind() != '"' || len(raw) <= 2 {
+		t.Errorf("error = %s, want a string naming the failure: %v", raw, entry)
+	}
+}
+
+// The wait for the answer to a rewrite's side question names the question's message under
+// message_id when its read fails, so the line's message stays the event's. The id handed to it is
+// one the store cannot read as a uuid, so the read fails at once while the wait's context still
+// runs, which the wait logs and answers no answer.
+func TestTheSideAnswerReadLineNamesTheMessageApart(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	var logged logtest.Buffer
+	logtest.SetDefault(t, logging.NewCloudHandler(&logged))
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	const id = "a message id that is no uuid"
+
+	if answer := served.awaitSideAnswer(context.Background(), id, "s1", time.Now().Add(time.Minute)); answer != "" {
+		t.Fatalf("the wait whose read failed answered %q, want no answer", answer)
+	}
+
+	entry := cloudLineOf(t, &logged, "dispatch: read the answer to a side question")
+	requireStringMembers(t, entry, map[string]string{
+		"severity": "WARNING", "message": "dispatch: read the answer to a side question", "message_id": id,
 	})
 	if raw := entry["error"]; raw.Kind() != '"' || len(raw) <= 2 {
 		t.Errorf("error = %s, want a string naming the failure: %v", raw, entry)

@@ -1651,13 +1651,14 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 	}
 }
 
-// serverLinesFixture is one captured stderr of the server under testdata/server-lines: text.stderr
-// from a build whose default handler is slog's text handler, json.stderr from one whose default is
-// logging.NewCloudHandler. Each holds a JSON line in slog's own keys (level and msg) that a writer
-// with a handler of its own writes.
+// serverLinesFixture is one captured stderr of the server, the captures internal/logtest's own
+// tests read (internal/logtest/testdata): text.stderr from an earlier build, whose default handler
+// is slog's text handler and which holds a JSON line in slog's own keys (level and msg) that a
+// writer with a handler of its own writes; json.stderr from the head, every line of which
+// logging.NewCloudHandler wrote.
 func serverLinesFixture(t *testing.T, name string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "server-lines", name))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "logtest", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1686,7 +1687,7 @@ func TestTheReadinessReadTakesBothListeningLines(t *testing.T) {
 	cloud := listeningOf(serverLinesFixture(t, "json.stderr"), `"message":"dispatch: listening"`)
 	for _, row := range []struct{ fixture, address string }{
 		{"text.stderr", "127.0.0.1:17431"},
-		{"json.stderr", "127.0.0.1:17432"},
+		{"json.stderr", "127.0.0.1:17491"},
 	} {
 		t.Run(row.fixture, func(t *testing.T) {
 			t.Parallel()
