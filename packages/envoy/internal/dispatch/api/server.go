@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -478,13 +477,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 // independent work does not converge on this declaration.
 type server struct {
 	deps Deps
-	// searchItemsFilled holds that the search items fill has finished, once a search has read it
-	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
-	searchItemsFilled atomic.Bool
-	// searchIndexesBuilt holds that every index a search of the present reads on search_items is
-	// built, once a search has read it so (searchIndexesMissing): nothing drops one at run time,
-	// so no later search reads the catalog again.
-	searchIndexesBuilt atomic.Bool
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for
@@ -495,30 +487,6 @@ type server struct {
 	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
 	// directly has none unless the test sets it (directServer sets context.Background()).
 	lifetime context.Context
-	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under,
-	// on the server's clock (Deps.Clock); zero, which every server the deployment builds leaves it,
-	// means broadcastResolveTimeout. Only a test sets it, for a budget already over when the
-	// resolution first looks at it, as
-	// TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree needs:
-	// no clock a test moves can give that, since a fake fires a positive budget only once the test
-	// moves it, and the resolution looks before any move can.
-	broadcastResolveBudget time.Duration
-	// rosters is how this process reads and refreshes the stored listener answer every process's
-	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
-	// register gives it non-zero TTLs.
-	rosters rosterCache
-	// listAnswers keeps what the comment list and the activity feed last answered, under the ETag
-	// each answers with, so a warm read of either writes bytes instead of making them again
-	// (list_answers.go). Every server register mounts has one; a server a test builds directly
-	// (directServer) has none, and every method of the cache takes a nil one, which keeps
-	// nothing.
-	listAnswers *listAnswerCache
-	// githubSnippets keeps the files the snippet route (github_snippet.go) reads of GitHub, by
-	// repository, commit and path, and shares its reads in flight, for the life of the process.
-	githubSnippets gitHubSnippetFiles
-	// commentLists keeps each comment list a read built, so the next build reads only the comments
-	// written since (comment_list_rows.go).
-	commentLists *commentListCache
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -531,6 +499,9 @@ type server struct {
 	serverResultsState
 	serverQuestionsState
 	serverIssueMapsState
+	serverBroadcastState
+	serverIssuesState
+	serverGitHubState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of

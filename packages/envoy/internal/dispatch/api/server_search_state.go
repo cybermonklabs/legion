@@ -149,4 +149,11 @@ type serverSearchState struct {
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
+	// searchItemsFilled holds that the search items fill has finished, once a search has read it
+	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
+	searchItemsFilled atomic.Bool
+	// searchIndexesBuilt holds that every index a search of the present reads on search_items is
+	// built, once a search has read it so (searchIndexesMissing): nothing drops one at run time,
+	// so no later search reads the catalog again.
+	searchIndexesBuilt atomic.Bool
 }
