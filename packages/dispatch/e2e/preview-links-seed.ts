@@ -1005,15 +1005,15 @@ export async function ensureProjects(preview: Preview, projects: readonly string
   }
 }
 
-/** How long the seeder waits out the secrets broker's limit on token trades, at most, across
- *  one read of production. */
+/** How long the seeder waits out the secrets broker, at most, across one read of production. */
 const RATE_LIMIT_WAIT_MS = 300_000;
 
 /** The answer of `send`, sent again while the secrets broker refuses this pod's token trade for
- *  its rate (`RATE_LIMITED`), after the wait the refusal names (`trading again in <n> s`, else
- *  10 s), until `RATE_LIMIT_WAIT_MS` have been waited: each `dispatch api` trades a token, every
- *  role of the pod trades with the same machine token, and the seeder reads production once for
- *  each source document. Any other refusal is answered at once. */
+ *  its rate (`RATE_LIMITED`) or cannot be reached (`BROKER_UNAVAILABLE`), after the wait the
+ *  refusal names (`trading again in <n> s`, or `try again in a minute`, else 10 s), until
+ *  `RATE_LIMIT_WAIT_MS` have been waited: each `dispatch api` trades a token, every role of the
+ *  pod trades with the same machine token, and the seeder reads production once for each source
+ *  document. Any other refusal is answered at once. */
 export async function throughRateLimit(
   send: () => Promise<{ body: unknown } | { refusal: string }>,
   sleep: (ms: number) => Promise<void> = Bun.sleep
@@ -1021,10 +1021,17 @@ export async function throughRateLimit(
   let waited = 0;
   for (;;) {
     const answer = await send();
-    if (!("refusal" in answer) || !answer.refusal.includes("RATE_LIMITED")) return answer;
+    if (!("refusal" in answer)) return answer;
+    const { refusal } = answer;
+    if (!refusal.includes("RATE_LIMITED") && !refusal.includes("BROKER_UNAVAILABLE")) return answer;
     if (waited >= RATE_LIMIT_WAIT_MS) return answer;
-    const seconds = /trading again in (\d+) s/.exec(answer.refusal)?.[1];
-    const wait = seconds === undefined ? 10_000 : Number(seconds) * 1000;
+    const seconds = /trading again in (\d+) s/.exec(refusal)?.[1];
+    const wait =
+      seconds !== undefined
+        ? Number(seconds) * 1000
+        : refusal.includes("try again in a minute")
+          ? 60_000
+          : 10_000;
     await sleep(wait);
     waited += wait;
   }

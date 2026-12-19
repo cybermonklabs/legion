@@ -1384,6 +1384,24 @@ describe("the seeder's reads of production", () => {
     expect(waits).toEqual([10_000, 4_000]);
   });
 
+  test("a read the broker could not be reached for is sent again after a minute, and its answer is read", async () => {
+    const answers: ({ body: unknown } | { refusal: string })[] = [
+      {
+        refusal: "BROKER_UNAVAILABLE: the secrets broker cannot be reached; try again in a minute",
+      },
+      { body: [1] },
+    ];
+    const waits: number[] = [];
+    const answer = await throughRateLimit(
+      async () => answers.shift() ?? { refusal: "no answer left" },
+      async (ms) => {
+        waits.push(ms);
+      }
+    );
+    expect(answer).toEqual({ body: [1] });
+    expect(waits).toEqual([60_000]);
+  });
+
   test("any other refusal is answered at once, and a rate limit that never lifts is answered as the refusal", async () => {
     const waits: number[] = [];
     const sleep = async (ms: number) => {
