@@ -519,6 +519,12 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		if repeated != "" || len(fixed) != 0 {
 			t.Fatalf("the fresh mode sent %q to create twice and created the fixed names %v", repeated, fixed)
 		}
+		spy.mu.Lock()
+		creates := len(spy.creates)
+		spy.mu.Unlock()
+		if creates < 6 {
+			t.Fatalf("the spy saw %d creates, want at least 6: it heard too little to judge", creates)
+		}
 	})
 }
 
