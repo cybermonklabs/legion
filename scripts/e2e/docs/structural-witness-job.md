@@ -50,9 +50,13 @@
     A step of its own restores each object before the fetch it saves: `cache-checkout`, `cache-bun` and `cache-browsers`, and on the base side `cache-base-checkout` and, where the merge base's bun.lock differs, `cache-base-bun`.
     Where none was restored, the step of the same name with `-save` writes it after that fetch, only if it is still absent (`ifGenerationMatch=0`), so that Jobs that race write it once.
     The installers still run after a restore, and fetch only what it lacks.
-    An object over 2 GiB, or whose tar stream is over 6 GiB, is rejected before it is unpacked; the largest objects today hold 415 MB, and 1.6 GB unpacked.
+    An object over 2 GiB, one that holds no member, one whose members hold over 6 GiB in all, or one of more members than its kind's bound is rejected before it is unpacked; the largest objects today hold 415 MB, and 1.6 GB unpacked.
+    The size is the sum of the sizes `tar --zstd -tv` lists, which counts a sparse member whole.
+    tar reads through each member's data to reach the next header, so a member whose header claims a large size makes the listing last as long as decompressing that size, whatever the object's own size; the 300-second bound on each command below is what ends it ([`lib/structural-witness-cache.md`](lib/structural-witness-cache.md)).
+    The member bounds are 10,000 for a checkout object's `repo/.git/objects`, the only members it unpacks, 250,000 for a bun cache and 10,000 for Chromium, where the real objects hold 6, 75,945 and 616: unpacking each member costs a file and its time whatever its size, so an object of millions of empty files would hold its step for hours under the byte bound alone.
     A read or write that fails, or an object rejected, costs the Job only the time: the step still passes, the object stays as it is, and the Job fetches from the network as it does with no cache.
-    Each transfer ends where it stalls, below 1 MB/s for 60 seconds or past 1800 seconds, so none reaches the step's budget.
+    Each transfer ends where it stalls, below 1 MB/s for 60 seconds or past 1800 seconds.
+    Every other command a cache step runs on an object, its files or `bun.lock` (`sha256sum`, tar's listing, unpacking and packing, the move into place and each command of a checkout object's check) ends after 300 seconds, where a restore of the 415 MB bun object took 18 to 30 s in all in real Jobs, and the object is then rejected.
     The prefix should be one whose objects expire, since each commit adds a checkout object; a Job writes an expired object again.
     Each Job records in `cache-objects`, and its `verdict.json` under `cache`, every object it used, wrote or rejected: its path, generation and sha256, whether it was pinned, content-checked, unpinned, written or rejected, and why it was rejected; `summary.json` lists them all under `cache`, beside the cache's URL, its pins, and whether the run allowed unpinned objects (`unpinned_objects_allowed`).
     Without `--cache` no cache step runs, and the Jobs fetch everything from the network.
@@ -60,12 +64,13 @@
   - What a Job may use from the cache.
     Every build account can replace a cache object, so a Job uses a checkout object, in any run, only once its content is checked: the object holds the commit, `git fsck --full --strict` finds every object it holds sound and the commit's tree whole, and the Job makes the checkout from those objects alone, hard-linked into a fresh repository so that no byte of them is written again, with no fetch from GitHub.
     The object's index, files, config and hooks are never unpacked, so no edit of them reaches the checkout.
-    The tar stream bounds neither the files a checkout object makes nor the work of reading them: a hard link names a file again, and a sparse member makes a file of any size, each in a few hundred bytes of it, and git inflates an object to a thousand times its stored size or more.
+    The members' sizes bound what tar writes, but not what a checkout object costs after: a hard link names a file again in a member of no size, and git inflates an object to a thousand times its stored size or more.
     So before git reads them the Job rejects an object that holds anything but files and directories, since a real object store holds nothing else: a symbolic link could lead the check into another checkout's objects, and a FIFO named like a loose object would hold `git fsck` at its open.
     It rejects one that holds a file of more than one link, which a copy would write out once for each link.
+    `stat` reads each entry's type and link count, so these checks do not rest on the type a directory listing reports.
     It rejects one whose files' apparent size is over 6 GiB in all, which counts a sparse file whole, and one whose objects inflate to over 6 GiB in all, by the sizes `git cat-file --batch-all-objects` reads from their headers.
-    `git cat-file` and `git fsck` each end after 300 seconds, where a real object's `git fsck` takes 3 to 6, and the object is then rejected.
-    So a checkout object puts at most 6 GiB of files and a checkout of at most 6 GiB on the Job's volume, and holds its step at git no longer than those bounds.
+    Each command of the check ends after 300 seconds, where a real object's `git fsck` takes 3 to 6, and the object is then rejected.
+    So a checkout object puts at most 6 GiB of files and a checkout of at most 6 GiB on the Job's volume.
     A check run uses a bun-cache or playwright-chromium object only where `--cache-pin <object>=<generation>:<sha256>` names it: the Job reads that generation alone and checks the sha256 of the bytes it read; it reads no unpinned one, fetches that dependency from npm or Playwright instead, and may still write the object where it is absent.
     A pinned object whose generation is gone, or whose bytes have another sha256, is rejected, and the Job fetches from upstream.
     The bun and Chromium objects are checked no other way: a pin holds a Job to the bytes its sha256 names, and an unpinned object's sha256 in the record only names the bytes a Job used.
@@ -77,11 +82,11 @@
     The driver refuses to run, a dry run too, when its checkout's HEAD is not `--commit`, when the file that runs is not committed there, or when its `git hash-object` differs from its blob there.
     So the driver's bytes are the commit's that the Jobs build: a run of the commit merged with main checks out that merge commit first.
     `summary.json` records the repository (the checkout's origin, as `<owner>/<name>`), the path, the commit, the blob and the hash of the file that ran, so `c-production` names the merged driver it ran.
-    It refuses `compare-controls.ts`, which it runs from the same checkout, and `scripts/e2e/lib/dispatch-driver.sh` on the same terms.
-    A Job holds no checkout of the driver: the script each Job runs is that library's text followed by the heredoc `IN_JOB_SCRIPT` in the driver, which writes both into the Job's command, since the isolation must hold before the Job's first step and so before its checkout holds the library; the Job clones the commit from the same repository.
+    It refuses `compare-controls.ts`, which it runs from the same checkout, and the two libraries each Job's script begins with, [`scripts/e2e/lib/dispatch-driver.sh`](lib/dispatch-driver.md) and [`scripts/e2e/lib/structural-witness-cache.sh`](lib/structural-witness-cache.md), on the same terms.
+    A Job holds no checkout of the driver: the script each Job runs is the text of those libraries followed by the heredoc `IN_JOB_SCRIPT` in the driver, which writes all three into the Job's command, since the isolation must hold before the Job's first step and the cache's restores run before its checkout, so before its checkout could hold either library; the Job clones the commit from the same repository.
     The driver records the sha256 of the text it wrote, each Job records the sha256 of the text it ran and the commits it cloned and built, and a Job whose record differs fails the run.
     A Job whose `script-hashes` names a hash of one of its files other than that file's blob at `--commit` fails the run.
-    `summary.json` lists under `scripts` each file the run runs besides the driver, with its repository, path, commit, blob and the hash of the file that ran: the driver's hash for `compare-controls.ts` and the library, and each Job's hash, by part, for the files it ran; each Job's `verdict.json` holds its own under `scripts`.
+    `summary.json` lists under `scripts` each file the run runs besides the driver, with its repository, path, commit, blob and the hash of the file that ran: the driver's hash for `compare-controls.ts` and the libraries, and each Job's hash, by part, for the files it ran; each Job's `verdict.json` holds its own under `scripts`.
 
   - The verdict.
     The driver reads each Job's conditions through `--kubeconfig` alone until the Job is Complete or Failed, past its deadline and 900 seconds more, or past `--queue-wait` without starting, then downloads every results object into `--out` with `gcloud storage`.

@@ -1,0 +1,412 @@
+import { expect } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+
+const programs = ["bash", "git", "tar", "zstd", "timeout", "mkfifo", "sha256sum"];
+const { test } = hostGate({ programs });
+const lib = join(import.meta.dir, "structural-witness-cache.sh");
+const scratch = temporaryDirectories("structural-witness-cache-test");
+// Read before a stand-in of the same name goes first on a child's PATH.
+const realGit = hostTool("git");
+
+/**
+ * The text each run starts with: the library, the settings the in-Job script gives it (each may be
+ * set lower by a run's environment, so a fixture of a few files crosses a bound), and the three
+ * transfers, stubbed by copies to and from `$W/bucket`, which name every object generation 1.
+ */
+const prelude = `set -uo pipefail
+. "$SWC_LIB"
+W=$SWC_W CACHE=$SWC_W/cache OUT=$SWC_W/out SRC=$SWC_W/src
+BUN_INSTALL_CACHE_DIR=$SWC_W/bun-cache PLAYWRIGHT_BROWSERS_PATH=$SWC_W/ms-playwright
+CACHE_MAX_OBJECT=$((2 * 1024 * 1024 * 1024))
+CACHE_MAX_UNPACKED=\${CACHE_MAX_UNPACKED:-$((6 * 1024 * 1024 * 1024))}
+CACHE_COMMAND_SECONDS=\${CACHE_COMMAND_SECONDS:-60}
+CACHE_MAX_MEMBERS_CHECKOUT=10000 CACHE_MAX_MEMBERS_BUN=\${CACHE_MAX_MEMBERS_BUN:-250000} CACHE_MAX_MEMBERS_BROWSERS=10000
+CACHE_UNPINNED_USED=$CACHE/unpinned-used
+SWJ_CACHE_BUCKET=bucket SWJ_CACHE_PREFIX=prefix
+SWJ_CACHE_PINS=\${SWJ_CACHE_PINS:-} SWJ_CACHE_READ_UNPINNED=\${SWJ_CACHE_READ_UNPINNED:-0}
+mkdir -p "$CACHE" "$OUT" "$BUN_INSTALL_CACHE_DIR" "$W/bucket"
+structural_witness_cache_get() {
+  [ -f "$W/bucket/$1" ] || return 1
+  [ -z "\${3:-}" ] || [ "$3" = 1 ] || return 1
+  cp "$W/bucket/$1" "$2" && echo 1 > "$2.generation"
+}
+structural_witness_cache_put() {
+  [ ! -f "$W/bucket/$1" ] || return 1
+  cp "$2" "$W/bucket/$1" && echo 2 > "$2.generation" && echo "$1" >> "$W/puts"
+}
+structural_witness_cache_exists() { [ -f "$W/bucket/$1" ]; }
+`;
+
+interface Run {
+  code: number;
+  out: string;
+  records: string[];
+  seconds: number;
+}
+
+/** The library's functions as `body` calls them, in a shell of the Job's options over `work`. */
+function run(work: string, body: string, env: Record<string, string> = {}): Run {
+  const started = performance.now();
+  const result = Bun.spawnSync(["bash", "-c", prelude + body], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      ...versionControlEnvironment(join(work, "home")),
+      SWC_LIB: lib,
+      SWC_W: work,
+      ...env,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const recordFile = join(work, "out", "cache-objects");
+  return {
+    code: result.exitCode,
+    out: result.stdout.toString() + result.stderr.toString(),
+    records: existsSync(recordFile) ? readFileSync(recordFile, "utf8").trim().split("\n") : [],
+    seconds: (performance.now() - started) / 1000,
+  };
+}
+
+/** A host program run for a fixture, which throws on failure and answers its stdout. */
+function sh(work: string, args: string[], input?: string | Uint8Array): string {
+  const result = Bun.spawnSync(args, {
+    env: {
+      PATH: process.env.PATH ?? "",
+      ...versionControlEnvironment(join(work, "home")),
+      GIT_AUTHOR_NAME: "Legion Test",
+      GIT_AUTHOR_EMAIL: "legion-test@example.invalid",
+      GIT_COMMITTER_NAME: "Legion Test",
+      GIT_COMMITTER_EMAIL: "legion-test@example.invalid",
+    },
+    stdin:
+      input === undefined
+        ? "ignore"
+        : typeof input === "string"
+          ? new TextEncoder().encode(input)
+          : input,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`${args.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
+  }
+  return result.stdout.toString().trim();
+}
+
+/**
+ * A checkout object's repository at `<work>/object/repo`: one commit of a.txt, made with git's
+ * plumbing (no `git commit`, which an issue pod's git wrapper hands to Legion), its objects loose
+ * and also packed. Answers the commit.
+ */
+function checkoutRepository(work: string): string {
+  const repo = join(work, "object", "repo");
+  sh(work, ["git", "init", "--quiet", repo]);
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  const blob = sh(work, ["git", "-C", repo, "hash-object", "-w", "a.txt"]);
+  const tree = sh(work, ["git", "-C", repo, "mktree"], `100644 blob ${blob}\ta.txt\n`);
+  const commit = sh(work, ["git", "-C", repo, "commit-tree", "-m", "one", tree]);
+  sh(
+    work,
+    ["git", "-C", repo, "pack-objects", "--quiet", "--revs", join(repo, ".git/objects/pack/pack")],
+    `${commit}\n`
+  );
+  return commit;
+}
+
+/** `<work>/object`'s members (or the tar `tarFile`) as the bucket's object `name`. */
+function stage(work: string, name: string, members: string, tarFile?: string) {
+  const tar = tarFile ?? join(work, "object.tar");
+  if (tarFile === undefined) sh(work, ["tar", "-C", join(work, "object"), "-cf", tar, members]);
+  mkdirSync(join(work, "bucket"), { recursive: true });
+  sh(work, ["zstd", "-q", "-f", tar, "-o", join(work, "bucket", name)]);
+}
+
+/** A bun cache of `files` packages at `<work>/object/bun-cache`, and a bun.lock that names it. */
+function bunObject(work: string, files: number): { lock: string; name: string } {
+  for (let i = 0; i < files; i++) {
+    mkdirSync(join(work, "object", "bun-cache", `pkg-${i}@1`), { recursive: true });
+    writeFileSync(join(work, "object", "bun-cache", `pkg-${i}@1`, "index.js"), `${i}\n`);
+  }
+  const lock = join(work, "lock");
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, "bun.lock"), `lock of ${files}\n`);
+  const sum = sh(work, ["sha256sum", join(lock, "bun.lock")]).slice(0, 16);
+  const name = `bun-cache-${sum}.tar.zst`;
+  stage(work, name, "bun-cache");
+  return { lock, name };
+}
+
+/** A tar of one GNU sparse 1.0 member (the PAX form `tar --format=pax --sparse` writes) named
+ *  `name`, of `size` bytes whose one data region is its last byte: a few KB that tar extracts by
+ *  seeking, and lists at its whole size. */
+function sparseTar(file: string, name: string, size: number) {
+  const block = (n: number) => Buffer.alloc(Math.ceil(n / 512) * 512);
+  const header = (path: string, length: number, type: string) => {
+    const h = Buffer.alloc(512);
+    const put = (at: number, text: string) => h.write(text, at, "latin1");
+    put(0, path);
+    put(100, "0000644\0");
+    put(108, "0000000\0");
+    put(116, "0000000\0");
+    put(124, `${length.toString(8).padStart(11, "0")}\0`);
+    put(136, "00000000000\0");
+    put(148, "        ");
+    put(156, type);
+    put(257, "ustar\0");
+    put(263, "00");
+    let sum = 0;
+    for (const byte of h) sum += byte;
+    put(148, `${sum.toString(8).padStart(6, "0")}\0 `);
+    return h;
+  };
+  const record = (key: string, value: string) => {
+    const body = ` ${key}=${value}\n`;
+    let length = body.length + 1;
+    while (`${length}${body}`.length !== length) length = `${length}${body}`.length;
+    return `${length}${body}`;
+  };
+  const pax = [
+    "GNU.sparse.major",
+    "1",
+    "GNU.sparse.minor",
+    "0",
+    "GNU.sparse.name",
+    name,
+    "GNU.sparse.realsize",
+    String(size),
+  ];
+  let records = "";
+  for (let i = 0; i < pax.length; i += 2) records += record(pax[i] as string, pax[i + 1] as string);
+  const paxBody = block(records.length);
+  paxBody.write(records, 0, "latin1");
+  const map = block(512);
+  map.write(`1\n${size - 1}\n1\n`, 0, "latin1");
+  const data = Buffer.concat([map, Buffer.from("x")]);
+  const dataBody = block(data.length);
+  data.copy(dataBody);
+  writeFileSync(
+    file,
+    Buffer.concat([
+      header("PaxHeaders/sparse", records.length, "x"),
+      paxBody,
+      header("GNUSparseFile.0/sparse", data.length, "0"),
+      dataBody,
+      Buffer.alloc(1024),
+    ])
+  );
+}
+
+/** A restore of the checkout object of `commit` into `<work>/dest`. */
+const restoreCheckout = (commit: string) =>
+  `structural_witness_cache_checkout "$CACHE/m.absent" "$W/dest" ${commit}; echo "marker: $([ -f "$CACHE/m.absent" ] && echo yes || echo no)"`;
+
+/** What a rejected checkout object leaves: no checkout, the marker, and the rejection on record. */
+function expectRejected(work: string, result: Run, commit: string, why: string) {
+  expect(result.code).toBe(0);
+  expect(result.out).toContain(why);
+  expect(result.out).toContain("marker: yes");
+  expect(readdirSync(join(work, "dest"))).toEqual([]);
+  expect(result.records).toHaveLength(1);
+  expect(result.records[0]).toStartWith(`rejected prefix/legion-${commit}.tar.zst 1 `);
+  expect(existsSync(join(work, "cache", "unpack"))).toBe(false);
+}
+
+test("a valid checkout object is content-checked, and the checkout is its commit's", () => {
+  const work = scratch("valid");
+  const commit = checkoutRepository(work);
+  stage(work, `legion-${commit}.tar.zst`, "repo");
+  const result = run(work, restoreCheckout(commit));
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("marker: no");
+  expect(readFileSync(join(work, "dest", "a.txt"), "utf8")).toBe("one\n");
+  expect(sh(work, ["git", "-C", join(work, "dest"), "rev-parse", "HEAD"])).toBe(commit);
+  expect(result.records).toHaveLength(1);
+  expect(result.records[0]).toMatch(
+    new RegExp(`^content-checked prefix/legion-${commit}\\.tar\\.zst 1 [0-9a-f]{64}$`)
+  );
+});
+
+test("a symbolic link in a checkout object is refused before git reads it", () => {
+  const work = scratch("link");
+  const commit = checkoutRepository(work);
+  mkdirSync(join(work, "victim"));
+  symlinkSync(join(work, "victim"), join(work, "object", "repo", ".git", "objects", "ab"));
+  stage(work, `legion-${commit}.tar.zst`, "repo");
+  const result = run(work, restoreCheckout(commit));
+  expectRejected(
+    work,
+    result,
+    commit,
+    "an entry that is neither a regular file nor a directory (symbolic link)"
+  );
+  expect(result.out).not.toContain("git fsck");
+});
+
+test("a file of more than one link in a checkout object is refused, so no copy writes it twice", () => {
+  const work = scratch("hardlink");
+  const commit = checkoutRepository(work);
+  const pack = join(work, "object", "repo", ".git", "objects", "pack");
+  for (const file of readdirSync(pack))
+    linkSync(join(pack, file), join(pack, file.replace(/^pack-/, "pack-0")));
+  stage(work, `legion-${commit}.tar.zst`, "repo");
+  const result = run(work, restoreCheckout(commit));
+  expectRejected(work, result, commit, "a file of more than one link");
+});
+
+test("a FIFO named like a loose object is refused by the type stat reads, before git fsck opens it", () => {
+  const work = scratch("fifo");
+  const commit = checkoutRepository(work);
+  const dir = join(work, "object", "repo", ".git", "objects", "12");
+  mkdirSync(dir, { recursive: true });
+  sh(work, ["mkfifo", join(dir, "f".repeat(38))]);
+  stage(work, `legion-${commit}.tar.zst`, "repo");
+  const result = run(work, restoreCheckout(commit));
+  expectRejected(
+    work,
+    result,
+    commit,
+    "an entry that is neither a regular file nor a directory (fifo)"
+  );
+  expect(result.out).not.toContain("git fsck");
+});
+
+test("a sparse member is counted at its whole size and refused before anything is unpacked", () => {
+  const work = scratch("sparse");
+  const commit = "c".repeat(40);
+  const tar = join(work, "sparse.tar");
+  sparseTar(tar, "repo/.git/objects/pack/pack-sparse.pack", 64 * 1024 * 1024);
+  mkdirSync(join(work, "dest"));
+  stage(work, `legion-${commit}.tar.zst`, "", tar);
+  const result = run(work, restoreCheckout(commit), {
+    CACHE_MAX_UNPACKED: String(16 * 1024 * 1024),
+  });
+  expectRejected(work, result, commit, `it unpacks to over ${16 * 1024 * 1024} bytes`);
+  expect(result.out).not.toContain("unpacked legion-");
+});
+
+test("objects that inflate past the bound are refused before git fsck inflates them", () => {
+  const work = scratch("inflation");
+  const commit = checkoutRepository(work);
+  const repo = join(work, "object", "repo");
+  sh(work, ["git", "-C", repo, "hash-object", "-w", "--stdin"], new Uint8Array(8 * 1024 * 1024));
+  stage(work, `legion-${commit}.tar.zst`, "repo");
+  const result = run(work, restoreCheckout(commit), { CACHE_MAX_UNPACKED: String(1024 * 1024) });
+  expectRejected(work, result, commit, "the object's objects inflate to");
+  expect(result.out).not.toContain("git fsck");
+});
+
+test("an object of more members than its kind's bound is refused before any is unpacked", () => {
+  const work = scratch("members");
+  const { lock, name } = bunObject(work, 30);
+  const result = run(work, `structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, {
+    SWJ_CACHE_READ_UNPINNED: "1",
+    CACHE_MAX_MEMBERS_BUN: "20",
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("it holds 61 members, over 20");
+  expect(readdirSync(join(work, "bun-cache"))).toEqual([]);
+  expect(result.records).toEqual([
+    expect.stringMatching(
+      new RegExp(`^rejected prefix/${name} 1 [0-9a-f]{64} it holds 61 members, over 20$`)
+    ),
+  ]);
+});
+
+test("a compressor that never ends is stopped at the command bound, and the object refused", () => {
+  const work = scratch("stuck");
+  const { lock, name } = bunObject(work, 2);
+  const stub = join(work, "stub");
+  mkdirSync(stub);
+  writeFileSync(join(stub, "zstd"), "#!/bin/sh\nexec sleep 600\n");
+  chmodSync(join(stub, "zstd"), 0o755);
+  const result = run(work, `structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, {
+    PATH: `${stub}:${process.env.PATH ?? ""}`,
+    SWJ_CACHE_READ_UNPINNED: "1",
+    CACHE_COMMAND_SECONDS: "2",
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("tar did not end within 2 s, so it was stopped");
+  expect(result.seconds).toBeLessThan(30);
+  expect(readdirSync(join(work, "bun-cache"))).toEqual([]);
+  expect(result.records).toEqual([
+    expect.stringMatching(
+      new RegExp(`^rejected prefix/${name} 1 [0-9a-f]{64} listing its members failed`)
+    ),
+  ]);
+});
+
+test("a git cat-file stopped at the command bound refuses the object, never reaching git fsck", () => {
+  if (realGit === null) throw new Error("no git on this host");
+  const work = scratch("catfile");
+  const commit = checkoutRepository(work);
+  stage(work, `legion-${commit}.tar.zst`, "repo");
+  const stub = join(work, "stub");
+  mkdirSync(stub);
+  writeFileSync(
+    join(stub, "git"),
+    `#!/bin/sh\nfor word in "$@"; do [ "$word" != cat-file ] || exec sleep 600; done\nexec ${realGit} "$@"\n`
+  );
+  chmodSync(join(stub, "git"), 0o755);
+  const result = run(work, restoreCheckout(commit), {
+    PATH: `${stub}:${process.env.PATH ?? ""}`,
+    CACHE_COMMAND_SECONDS: "2",
+  });
+  expectRejected(work, result, commit, "listing the object's objects failed");
+  expect(result.out).toContain("git did not end within 2 s, so it was stopped");
+  expect(result.out).not.toContain("git fsck");
+});
+
+test("an unpinned object used where a run allows it keeps the Job from writing any object after", () => {
+  const work = scratch("unpinned");
+  const { lock, name } = bunObject(work, 2);
+  const other = join(work, "other-lock");
+  mkdirSync(other);
+  writeFileSync(join(other, "bun.lock"), "another lock\n");
+  const result = run(
+    work,
+    `structural_witness_cache_bun "$CACHE/b.absent" ${lock}; structural_witness_cache_save_bun ${other}`,
+    { SWJ_CACHE_READ_UNPINNED: "1" }
+  );
+  expect(result.code).toBe(0);
+  expect(readdirSync(join(work, "bun-cache")).sort()).toEqual(["pkg-0@1", "pkg-1@1"]);
+  expect(result.records).toEqual([
+    expect.stringMatching(new RegExp(`^unpinned prefix/${name} 1 [0-9a-f]{64}$`)),
+  ]);
+  expect(result.out).toContain("is not written: this Job used an unpinned cache object");
+  expect(existsSync(join(work, "puts"))).toBe(false);
+});
+
+test("an object read at its pin leaves the Job free to write one it lacks", () => {
+  const work = scratch("pinned");
+  const { lock, name } = bunObject(work, 2);
+  const sha = sh(work, ["sha256sum", join(work, "bucket", name)]).slice(0, 64);
+  const other = join(work, "other-lock");
+  mkdirSync(other);
+  writeFileSync(join(other, "bun.lock"), "another lock\n");
+  const result = run(
+    work,
+    `structural_witness_cache_bun "$CACHE/b.absent" ${lock}; structural_witness_cache_save_bun ${other}`,
+    { SWJ_CACHE_PINS: `${name}=1:${sha}` }
+  );
+  expect(result.code).toBe(0);
+  expect(result.records[0]).toBe(`pinned prefix/${name} 1 ${sha}`);
+  expect(result.records[1]).toMatch(
+    /^written prefix\/bun-cache-[0-9a-f]{16}\.tar\.zst 2 [0-9a-f]{64}$/
+  );
+  expect(readFileSync(join(work, "puts"), "utf8").trim()).toMatch(
+    /^bun-cache-[0-9a-f]{16}\.tar\.zst$/
+  );
+});

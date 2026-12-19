@@ -355,6 +355,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
 
+## [lib/structural-witness-cache.sh](docs/lib/structural-witness-cache.md)
+
 ## [lib/witness-closure.ts](docs/lib/witness-closure.md)
 
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)

@@ -2295,6 +2295,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "structural_witness_cache_bounded (lib/structural-witness-cache.sh:19-27) runs its arguments under timeout. Each of its callers, all in that library, names awk, du, find, git, grep, mv, rm, sha256sum, sort or tar with paths, object names and fixed programs, or bash -c with the fixed single-quoted program that moves an unpacked object's entries into place (:153-155), whose arguments are two paths. The Job's storage token reaches curl alone, through structural_witness_storage_curl, never these commands; no secret-named setting is among their words.",
+        refused: [
+          'scripts/e2e/lib/structural-witness-cache.sh:21: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "dispatch-github-verified.sh's step (:387-419) runs each step as bash -c 'unexported \"$@\"' _ \"$@\" under timeout (:396); unexported (:540-547) stops exporting the driver's dgv_ variables and functions, then runs its remaining arguments (:546). Every caller of step, directly or through need (:472-478) and spec (:916-919), names a function of the driver (fetch_commits, add_tree, toolchain, dashboard, verified_binaries, listener_build, static_binaries, read_connections, postgres_start, file_store_start, chromium_launch, go_tests, pw_list, pw_run), bun with literal words, or env RUNNER_TEMP=<the run's store directory> sh <a script of the checkout> (:945-946); the driver uses no credential, and no secret-named setting is among those words. The reader does not bind the command that step forwards through $@.",
         refused: [
           ...[396, 546].map(

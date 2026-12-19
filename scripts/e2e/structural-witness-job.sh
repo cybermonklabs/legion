@@ -60,20 +60,21 @@
 # that runs is not committed there, or when its `git hash-object` differs from its blob there, and
 # summary.json records the repository (the checkout's origin, as <owner>/<name>), the path, the
 # commit, the blob and the hash of the file that ran. It refuses compare-controls.ts, which it runs
-# from the same checkout, on the same terms, and scripts/e2e/lib/dispatch-driver.sh too. A Job holds
-# no checkout of this file: the script each Job runs is that library's text, whose
-# dispatch_driver_isolate_work puts every home, cache and temporary file of the Job on its own
-# volume before its first step, followed by the heredoc IN_JOB_SCRIPT below; this driver writes both
-# into the Job's command, and the Job clones the commit from that same repository on GitHub. The
-# driver records the sha256 of the text it wrote, each Job records the sha256 of the text it ran and
-# the commits it cloned and built, and a Job whose record differs fails the run. After its builds and
-# before its first `playwright test`, each Job also records the `git hash-object` of each file of its
-# checkout that it runs, a step of its own in its statuses (script-hashes): the Playwright config,
-# e2e/run-server.sh, which starts each Dispatch process, its witness file and, on the base side,
-# build-dispatch-build.sh. A Job whose hash of one of them differs from that file's blob at --commit
-# fails the run. summary.json lists, under scripts, each of these files with its repository, path,
-# commit, blob and the hash of the file that ran: this driver's for compare-controls.ts and the
-# library, and each Job's for the files it ran.
+# from the same checkout, on the same terms, and scripts/e2e/lib/dispatch-driver.sh and
+# scripts/e2e/lib/structural-witness-cache.sh too. A Job holds no checkout of this file: the script
+# each Job runs is the text of those two libraries, the first of whose dispatch_driver_isolate_work
+# puts every home, cache and temporary file of the Job on its own volume before its first step and
+# the second of which holds the cache's functions, followed by the heredoc IN_JOB_SCRIPT below; this
+# driver writes all three into the Job's command, and the Job clones the commit from that same
+# repository on GitHub. The driver records the sha256 of the text it wrote, each Job records the
+# sha256 of the text it ran and the commits it cloned and built, and a Job whose record differs
+# fails the run. After its builds and before its first `playwright test`, each Job also records the
+# `git hash-object` of each file of its checkout that it runs, a step of its own in its statuses
+# (script-hashes): the Playwright config, e2e/run-server.sh, which starts each Dispatch process, its
+# witness file and, on the base side, build-dispatch-build.sh. A Job whose hash of one of them
+# differs from that file's blob at --commit fails the run. summary.json lists, under scripts, each
+# of these files with its repository, path, commit, blob and the hash of the file that ran: this
+# driver's for compare-controls.ts and the libraries, and each Job's for the files it ran.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, bucket, kubeconfig, compute class, labels,
@@ -173,10 +174,11 @@
 # that used one writes no object from then on. So a pin's sha256 comes only from a Job's or a
 # session's own build from upstream, by its own install or download, never from reading an object
 # already in the cache; the driver cannot tell where a pin came from, so summary.json records every
-# pin. An object over 2 GiB, or whose tar stream is over 6 GiB, is rejected; so is a checkout
-# object whose files hold over 6 GiB, a sparse one counted whole, or whose objects inflate to over
-# 6 GiB, and each git command that reads its objects before git fsck has checked them ends after
-# 300 seconds. The installers still run after a restore, fetching only what it lacks. A cache step
+# pin. An object over 2 GiB, one that holds no member, or one whose members hold over 6 GiB as tar
+# lists them, which counts a sparse member whole, is rejected before it is unpacked; so is a
+# checkout object whose files hold over 6 GiB or whose objects inflate to over 6 GiB. Each command
+# a cache step runs on an object, its files or bun.lock ends after 300 seconds, and the object is
+# then rejected. The installers still run after a restore, fetching only what it lacks. A cache step
 # that fails to read, write or unpack an object, or rejects one, still passes, and the Job fetches
 # from the network. The prefix should be one whose objects expire, since each commit adds a
 # checkout object; a Job writes an expired object again. Each Job's verdict.json, and summary.json
@@ -498,16 +500,21 @@ command -v jq > /dev/null 2>&1 || structural_witness_refuse "no jq on PATH: the 
 
 # Each pin names a bun-cache or playwright-chromium object of the cache with the one generation and
 # sha256 a Job may read of it, as {generation, sha256}. A checkout object takes none: each Job
-# checks its content instead.
-cache_pin_shape='^((bun-cache-[0-9a-f]{16}|playwright-chromium-[0-9A-Za-z.+-]+)\.tar\.zst)=([1-9][0-9]*):([0-9a-f]{64})$'
+# checks its content instead. A pin of that shape splits at its one = and its one :, so its parts
+# are cut from it rather than read from BASH_REMATCH, whose words the settings scan of
+# scripts/e2e/lib/start-settings.test.ts cannot follow.
+cache_pin_shape='^(bun-cache-[0-9a-f]{16}|playwright-chromium-[0-9A-Za-z.+-]+)\.tar\.zst=[1-9][0-9]*:[0-9a-f]{64}$'
 cache_pins_json='{}'
-for pin in "${cache_pins[@]}"; do
-  [ -n "$cache" ] || structural_witness_refuse "--cache-pin $pin without --cache, which names the cache it pins an object of"
-  [[ $pin =~ $cache_pin_shape ]] ||
-    structural_witness_refuse "--cache-pin $pin is not <object>=<generation>:<sha256> of a bun-cache-<16 hex>.tar.zst or playwright-chromium-<version>.tar.zst object; a checkout object is checked by its content and takes no pin"
-  [ "$(jq -r --arg k "${BASH_REMATCH[1]}" 'has($k)' <<< "$cache_pins_json")" = false ] ||
-    structural_witness_refuse "--cache-pin names ${BASH_REMATCH[1]} twice"
-  cache_pins_json=$(jq -c --arg k "${BASH_REMATCH[1]}" --arg g "${BASH_REMATCH[3]}" --arg s "${BASH_REMATCH[4]}" \
+for cache_pin in "${cache_pins[@]}"; do
+  [ -n "$cache" ] || structural_witness_refuse "--cache-pin $cache_pin without --cache, which names the cache it pins an object of"
+  [[ $cache_pin =~ $cache_pin_shape ]] ||
+    structural_witness_refuse "--cache-pin $cache_pin is not <object>=<generation>:<sha256> of a bun-cache-<16 hex>.tar.zst or playwright-chromium-<version>.tar.zst object; a checkout object is checked by its content and takes no pin"
+  cache_pin_object=${cache_pin%%=*}
+  cache_pin_generation=${cache_pin#*=}
+  cache_pin_generation=${cache_pin_generation%%:*}
+  [ "$(jq -r --arg k "$cache_pin_object" 'has($k)' <<< "$cache_pins_json")" = false ] ||
+    structural_witness_refuse "--cache-pin names $cache_pin_object twice"
+  cache_pins_json=$(jq -c --arg k "$cache_pin_object" --arg g "$cache_pin_generation" --arg s "${cache_pin##*:}" \
     '. + {($k): {generation: $g, sha256: $s}}' <<< "$cache_pins_json")
 done
 # The pins as SWJ_CACHE_PINS gives them each Job: <object>=<generation>:<sha256>, space-separated.
@@ -605,15 +612,21 @@ compare_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$compare_script")
 [ "$compare_hash" = "$compare_blob" ] ||
   structural_witness_refuse "$repo_root/$compare_script hashes to $compare_hash, not to its blob $compare_blob at $commit: run it unchanged from the commit"
 
-# The library each Job's script begins with, for the drivers' one isolation of homes, caches and
-# inherited settings (dispatch_driver_isolate_work), which must hold before the Job's first step and
-# so before its checkout holds the library: it is held to its blob at the commit on the same terms.
-job_library=scripts/e2e/lib/dispatch-driver.sh
-job_library_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$job_library") ||
-  structural_witness_refuse "$job_library is not committed at $commit, so no commit holds the library each Job's script begins with"
-job_library_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$job_library")
-[ "$job_library_hash" = "$job_library_blob" ] ||
-  structural_witness_refuse "$repo_root/$job_library hashes to $job_library_hash, not to its blob $job_library_blob at $commit: run it unchanged from the commit"
+# The libraries each Job's script begins with, in this order, before its checkout could hold them:
+# the drivers' one isolation of homes, caches and inherited settings (dispatch_driver_isolate_work),
+# which must hold from the Job's first step, and the cache's functions, whose restores run before
+# the Job's checkout. Each is held to its blob at the commit on the same terms.
+job_libraries=(scripts/e2e/lib/dispatch-driver.sh scripts/e2e/lib/structural-witness-cache.sh)
+job_libraries_json='[]'
+for path in "${job_libraries[@]}"; do
+  library_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$path") ||
+    structural_witness_refuse "$path is not committed at $commit, so no commit holds a library each Job's script begins with"
+  library_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$path")
+  [ "$library_hash" = "$library_blob" ] ||
+    structural_witness_refuse "$repo_root/$path hashes to $library_hash, not to its blob $library_blob at $commit: run it unchanged from the commit"
+  job_libraries_json=$(jq -c --arg path "$path" --arg blob "$library_blob" --arg hash "$library_hash" \
+    '. + [{path: $path, blob: $blob, hash: $hash}]' <<< "$job_libraries_json")
+done
 
 # The files of its checkout each Job runs, which IN_JOB_SCRIPT's script-hashes step hashes: each is
 # held to its blob at the commit.
@@ -681,18 +694,18 @@ fi
 
 # ---------------------------------------------------------------------------------------------
 # The in-Job script. Each Job's command writes this text to /work/job.sh and runs it, after the text
-# of the library that holds the drivers' shared isolation (job_library below); the text is this
-# file's own bytes, so the blob above pins it too.
+# of the libraries that hold the drivers' shared isolation and the cache's functions (job_libraries
+# above); the text is this file's own bytes, so the blob above pins it too.
 # ---------------------------------------------------------------------------------------------
 IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # shellcheck shell=bash disable=SC2317 # the EXIT trap runs structural_witness_finish, and structural_witness_step runs the functions it names
 # The script each Job of scripts/e2e/structural-witness-job.sh runs, written into the Job's command
 # by that driver, whose header says what the run proves, after the text of
-# scripts/e2e/lib/dispatch-driver.sh. It clones the commit, builds it and, on the base side, the
-# merge base's server and dashboard, lists the rows of its witness file, records the hash of each
-# file of its checkout that it runs, runs the observer and store-gate controls, then its shard of
-# the rows, and uploads its statuses, logs, Playwright reports and witness records to the results
-# object the driver names, after every step.
+# scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh. It clones the
+# commit, builds it and, on the base side, the merge base's server and dashboard, lists the rows of
+# its witness file, records the hash of each file of its checkout that it runs, runs the observer
+# and store-gate controls, then its shard of the rows, and uploads its statuses, logs, Playwright
+# reports and witness records to the results object the driver names, after every step.
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}" "${SWJ_DEADLINE:?}"
@@ -972,297 +985,41 @@ structural_witness_postgres() {
   rm -rf -- "$pg_probe"
 }
 
-# The cache the header's "The cache" sets out. Each object is written only where absent
-# (ifGenerationMatch=0), so Jobs that race write it once and the others' 412 is no failure. A read
-# or write that fails, or an object rejected, leaves the Job to fetch from the network as it does
-# with no cache; and the installers still run after a restore, so they fetch only what a restore
-# left out, and the root package's postinstall still writes the files it generates. The transfers
-# end where they stall, so none reaches the step's budget. cache-objects names each object the Job
-# used, wrote or rejected, by generation and by the sha256 of the bytes it read or wrote, since a
-# result depends on them and every build account can replace them.
+# The cache the header's "The cache" sets out: the settings that the functions of
+# scripts/e2e/lib/structural-witness-cache.sh read, whose text comes ahead of this script. Each
+# object is written only where absent (ifGenerationMatch=0), so Jobs that race write it once and
+# the others' 412 is no failure. A read or write that fails, or an object rejected, leaves the Job
+# to fetch from the network as it does with no cache; and the installers still run after a restore,
+# so they fetch only what a restore left out, and the root package's postinstall still writes the
+# files it generates. The transfers end where they stall, so none reaches the step's budget.
+# cache-objects names each object the Job used, wrote or rejected, by generation and by the sha256
+# of the bytes it read or wrote, since a result depends on them and every build account can
+# replace them.
 CACHE=$W/cache
 # The largest objects of these checks hold 415 MB compressed and 1.6 GB unpacked. An object over
-# CACHE_MAX_OBJECT bytes, or whose tar stream is over CACHE_MAX_UNPACKED bytes, is rejected before
-# it is unpacked. The stream does not bound what a checkout object costs once it is unpacked: a
-# hard link names a file again, and a sparse member makes a file of any size, each in a few hundred
-# bytes of it, and git inflates an object to a thousand times its stored size or more; so
-# structural_witness_verify_checkout bounds those as well.
+# CACHE_MAX_OBJECT bytes, or whose members hold over CACHE_MAX_UNPACKED bytes in all as tar lists
+# them, which counts a sparse member whole, is rejected before it is unpacked. The members' sizes
+# bound what tar writes, but not what a checkout object costs after: a hard link names a file again
+# in a member of no size, and git inflates an object to a thousand times its stored size or more;
+# so structural_witness_verify_checkout bounds those as well.
 CACHE_MAX_OBJECT=$((2 * 1024 * 1024 * 1024))
 CACHE_MAX_UNPACKED=$((6 * 1024 * 1024 * 1024))
-# git fsck of a checkout object takes 3 to 6 s in a Job; each git command that reads a checkout
-# object's objects before they are checked ends at this bound, so an object crafted to be slow to
-# read holds its step no longer.
-CACHE_CHECK_SECONDS=300
+# A restore of the 415 MB bun object took 18 to 30 s in all in real Jobs, and git fsck of a checkout object
+# 3 to 6 s. Each command a cache step runs on an object, its files or bun.lock ends at this bound,
+# and the object is then rejected, so whatever holds the command, a crafted object or a pipe that
+# never drains, holds the step no longer.
+CACHE_COMMAND_SECONDS=300
+# The most members tar may list in an object of each kind, before anything of it is unpacked: the
+# real objects hold 6 under repo/.git/objects (a checkout's packs), 75,945 (the bun cache of
+# bun.lock at 18bc9ffb) and 616 (Chromium for Playwright 1.64.1). Unpacking each member costs a file
+# and its time whatever its size, so an object of millions of empty files would hold the step for
+# hours under the byte bound alone.
+CACHE_MAX_MEMBERS_CHECKOUT=10000
+CACHE_MAX_MEMBERS_BUN=250000
+CACHE_MAX_MEMBERS_BROWSERS=10000
 # What a Job builds after it used an unpinned object may hold that object's bytes, so from then on
 # the Job writes no object.
 CACHE_UNPINNED_USED=$CACHE/unpinned-used
-structural_witness_cache_curl() { # structural_witness_cache_curl <curl argument...>: structural_witness_storage_curl with the cache's limits, printing the HTTP status
-  structural_witness_storage_curl -sS --max-time 1800 --speed-limit 1000000 --speed-time 60 -w '%{http_code}' "$@"
-}
-structural_witness_cache_exists() { # structural_witness_cache_exists <name>: 0 where the object exists, 1 where it does not, 2 where the read failed
-  local code
-  code=$(structural_witness_cache_curl -o /dev/null \
-    "https://storage.googleapis.com/storage/v1/b/$SWJ_CACHE_BUCKET/o/$(structural_witness_storage_name "$SWJ_CACHE_PREFIX/$1")") || return 2
-  case "$code" in
-    200) return 0 ;;
-    404) return 1 ;;
-    *) return 2 ;;
-  esac
-}
-structural_witness_cache_get() { # structural_witness_cache_get <name> <file> [<generation>]: 0 with the object, at that generation where one is given, in <file> and its generation in <file>.generation, 1 where it is absent, 2 where the read failed, 3 where it is over CACHE_MAX_OBJECT bytes
-  local code rc=0
-  code=$(structural_witness_cache_curl --max-filesize "$CACHE_MAX_OBJECT" -D "$2.headers" -o "$2" \
-    "https://storage.googleapis.com/storage/v1/b/$SWJ_CACHE_BUCKET/o/$(structural_witness_storage_name "$SWJ_CACHE_PREFIX/$1")?alt=media${3:+&generation=$3}") || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    rm -f -- "$2"
-    # 63 is curl's exit for a body over --max-filesize.
-    [ "$rc" -ne 63 ] || return 3
-    return 2
-  fi
-  case "$code" in
-    200) tr -d '\r' < "$2.headers" | awk -F ': ' 'tolower($1) == "x-goog-generation" { print $2 }' > "$2.generation" &&
-      [ -s "$2.generation" ] || return 2 ;;
-    404) rm -f -- "$2"; return 1 ;;
-    *) echo "reading $1 answered $code" >&2; rm -f -- "$2"; return 2 ;;
-  esac
-}
-structural_witness_cache_put() { # structural_witness_cache_put <name> <file>: 0 with its generation in <file>.generation where this Job wrote it, 1 where it was there already, 2 where the write failed
-  local code
-  code=$(structural_witness_cache_curl -o "$2.put" -X POST -H 'Content-Type: application/octet-stream' -T "$2" \
-    "https://storage.googleapis.com/upload/storage/v1/b/$SWJ_CACHE_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(structural_witness_storage_name "$SWJ_CACHE_PREFIX/$1")") || return 2
-  case "$code" in
-    200) jq -er .generation "$2.put" > "$2.generation" || return 2 ;;
-    412) return 1 ;;
-    *) echo "writing $1 answered $code: $(head -c 300 "$2.put")" >&2; return 2 ;;
-  esac
-}
-structural_witness_cache_record() { # structural_witness_cache_record <use> <name> <file> [<reason>]: its line in cache-objects, with - for a generation or sha256 the Job did not get
-  local generation=- sha256=-
-  [ ! -s "$3.generation" ] || generation=$(cat "$3.generation")
-  [ ! -f "$3" ] || sha256=$(sha256sum "$3" | cut -d ' ' -f 1)
-  printf '%s %s %s %s%s\n' "$1" "$SWJ_CACHE_PREFIX/$2" "$generation" "$sha256" "${4:+ $4}" >> "$OUT/cache-objects"
-}
-structural_witness_cache_pin_of() { # structural_witness_cache_pin_of <name>: the <generation>:<sha256> --cache-pin gives the object, or status 1 where it gives none
-  local pin pins
-  read -r -a pins <<< "$SWJ_CACHE_PINS"
-  for pin in "${pins[@]}"; do
-    [ "${pin%%=*}" != "$1" ] || { printf '%s\n' "${pin#*=}"; return 0; }
-  done
-  return 1
-}
-# structural_witness_cache_restore <name> <directory> <absent marker> <commit> [tar argument...]:
-# the object unpacked into a directory of its own, then moved into <directory>, whose entries stay
-# where both hold one. A checkout object, whose <commit> is given, is used once
-# structural_witness_verify_checkout has made the commit's checkout from it, and is recorded as
-# content-checked. A dependency, whose <commit> is empty, is read at its pin's generation alone and
-# must have its sha256 where --cache-pin names it, and is recorded as pinned; an unpinned one is
-# read only where SWJ_CACHE_READ_UNPINNED is 1, and is recorded as unpinned. An object over
-# CACHE_MAX_OBJECT bytes, or whose tar stream is over CACHE_MAX_UNPACKED bytes, is rejected, as is
-# any object read and not restored. Wherever no object is restored the marker is made, so the step
-# after the fetch writes the object if it is absent.
-structural_witness_cache_restore() {
-  local name=$1 dir=$2 marker=$3 commit=$4 archive=$CACHE/$1 unpack=$CACHE/unpack rc=0 start=$SECONDS
-  local use=unpinned pin="" generation="" sha256="" reason="" unpacked step entry
-  shift 4
-  if [ -n "$commit" ]; then
-    use=content-checked
-  elif pin=$(structural_witness_cache_pin_of "$name"); then
-    use=pinned generation=${pin%%:*} sha256=${pin#*:}
-    echo "$name is pinned at generation $generation, sha256 $sha256"
-  elif [ "$SWJ_CACHE_READ_UNPINNED" != 1 ]; then
-    echo "$name is not read: a check run reads it only where --cache-pin pins it, so the Job fetches from the network"
-    : > "$marker"
-    return 0
-  fi
-  structural_witness_cache_get "$name" "$archive" "$generation" || rc=$?
-  case "$rc" in
-    0)
-      echo "read $name, generation $(cat "$archive.generation"), $(du -m "$archive" | cut -f 1) MiB, in $((SECONDS - start)) s"
-      rm -rf -- "$unpack" "$unpack".*
-      step=$SECONDS
-      if [ -n "$generation" ] && [ "$(cat "$archive.generation")" != "$generation" ]; then
-        reason="its generation $(cat "$archive.generation") is not the pinned $generation"
-      elif [ -n "$sha256" ] && [ "$(sha256sum "$archive" | cut -d ' ' -f 1)" != "$sha256" ]; then
-        reason="its sha256 is not the pinned $sha256"
-      else
-        unpacked=$(zstd -dc -- "$archive" 2> /dev/null | head -c "$((CACHE_MAX_UNPACKED + 1))" | wc -c || true)
-        if [ "$unpacked" -gt "$CACHE_MAX_UNPACKED" ]; then
-          reason="it unpacks to over $CACHE_MAX_UNPACKED bytes"
-        elif ! { mkdir -p "$unpack" "$dir" && tar -C "$unpack" --zstd -xf "$archive" "$@"; }; then
-          reason="it does not unpack"
-        else
-          echo "unpacked $name, $unpacked bytes, in $((SECONDS - step)) s"
-          [ -z "$commit" ] || structural_witness_verify_checkout "$unpack" "$commit" || reason="it fails its check"
-        fi
-      fi
-      if [ -z "$reason" ]; then
-        while IFS= read -r -d '' entry; do
-          [ -e "$dir/${entry##*/}" ] || mv -- "$entry" "$dir/"
-        done < <(find "$unpack" -mindepth 1 -maxdepth 1 -print0)
-        structural_witness_cache_record "$use" "$name" "$archive"
-        [ "$use" != unpinned ] || : > "$CACHE_UNPINNED_USED"
-        echo "restored $name into $dir in $((SECONDS - start)) s"
-      else
-        structural_witness_cache_record rejected "$name" "$archive" "$reason"
-        echo "$name is rejected, since $reason: fetching from the network, and the object stays as it is"
-        : > "$marker"
-      fi
-      rm -rf -- "$unpack" "$unpack".*
-      ;;
-    1)
-      if [ -n "$generation" ]; then
-        structural_witness_cache_record rejected "$name" "$archive" "the pinned generation $generation is absent"
-        echo "$name has no generation $generation: fetching from the network"
-      else
-        echo "$name is absent: fetching from the network, and a step after the fetch writes it"
-      fi
-      : > "$marker"
-      ;;
-    3)
-      structural_witness_cache_record rejected "$name" "$archive" "it is over $CACHE_MAX_OBJECT bytes"
-      echo "$name is rejected, since it is over $CACHE_MAX_OBJECT bytes: fetching from the network, and the object stays as it is"
-      : > "$marker"
-      ;;
-    *)
-      [ -z "$generation" ] || structural_witness_cache_record rejected "$name" "$archive" "reading the pinned generation $generation failed"
-      echo "reading $name failed after $((SECONDS - start)) s: fetching from the network"
-      ;;
-  esac
-  rm -f -- "$archive" "$archive".*
-  return 0
-}
-# structural_witness_cache_save <name> <directory> <top>: the directory packed under <top>/, its
-# bare contents where <top> is ., and written as the object where it is still absent and this Job
-# has used no unpinned object.
-structural_witness_cache_save() {
-  local name=$1 dir=$2 top=$3 archive=$CACHE/$1 rc=0 start=$SECONDS
-  if [ -f "$CACHE_UNPINNED_USED" ]; then
-    echo "$name is not written: this Job used an unpinned cache object, and what it built since may hold that object's bytes"
-    return 0
-  fi
-  if structural_witness_cache_exists "$name"; then
-    echo "$name is there already, so this Job does not write it"
-    return 0
-  fi
-  # Only member names change: a symbolic link keeps the target it names.
-  if ! tar -C "$dir" --transform "flags=rh;s,^\\.,$top," --zstd -cf "$archive" .; then
-    echo "packing $name failed, so it is not written"
-    rm -f -- "$archive"
-    return 0
-  fi
-  echo "packed $name, $(du -m "$archive" | cut -f 1) MiB, in $((SECONDS - start)) s"
-  start=$SECONDS
-  structural_witness_cache_put "$name" "$archive" || rc=$?
-  case "$rc" in
-    0)
-      structural_witness_cache_record written "$name" "$archive"
-      echo "wrote $name, generation $(cat "$archive.generation"), in $((SECONDS - start)) s"
-      ;;
-    1) echo "another Job wrote $name first" ;;
-    *) echo "writing $name failed after $((SECONDS - start)) s" ;;
-  esac
-  rm -f -- "$archive" "$archive".*
-  return 0
-}
-# structural_witness_verify_checkout <dir> <commit>: 0 where <dir>, which holds the .git/objects of
-# a checkout object, then holds <commit>'s checkout made from them alone. A real object store holds
-# files and directories alone, each file of one link, so anything else is a rejected object: a
-# symbolic link could lead the check into the objects of another checkout of this Job, a FIFO named
-# like a loose object holds git fsck at its open, and a file of many links is one file a copy writes
-# out once for each. The files' apparent size, which counts a sparse file whole, and the size their
-# objects inflate to are each held to CACHE_MAX_UNPACKED, and each git command that reads those
-# objects before git fsck has checked them ends at CACHE_CHECK_SECONDS. A fresh repository takes
-# hard links to the packs and loose objects and nothing else, so no byte of them is written again,
-# names the commit as HEAD and as its one shallow commit, and checks out the commit's tree once git
-# fsck has checked every object against its hash and found that tree whole; git fsck failing is a
-# rejected object. The object's index, files, config, hooks and refs are never unpacked: any of them
-# could carry other bytes than the commit's past a check of HEAD, or run a command.
-structural_witness_verify_checkout() {
-  local dir=$1 commit=$2 fresh=$1.verified step=$SECONDS entry size rc=0
-  entry=$(find "$dir" ! -type f ! -type d -print -quit) || { echo "the object's files cannot all be read"; return 1; }
-  [ -z "$entry" ] || { echo "the object holds an entry that is neither a file nor a directory: $entry"; return 1; }
-  entry=$(find "$dir" -type f -links +1 -print -quit) || { echo "the object's files cannot all be read"; return 1; }
-  [ -z "$entry" ] || { echo "the object holds a file of more than one link: $entry"; return 1; }
-  size=$(du -s --apparent-size --block-size=1 -- "$dir" | cut -f 1) || { echo "the object's files cannot all be read"; return 1; }
-  [ "$size" -le "$CACHE_MAX_UNPACKED" ] || { echo "the object's files hold $size bytes, over $CACHE_MAX_UNPACKED"; return 1; }
-  git init -q "$fresh" &&
-    { [ ! -d "$dir/.git/objects/pack" ] ||
-      find "$dir/.git/objects/pack" -maxdepth 1 -type f \( -name '*.pack' -o -name '*.idx' \) -exec cp -l -t "$fresh/.git/objects/pack/" -- {} +; } &&
-    find "$dir/.git/objects" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' -exec cp -R -l -t "$fresh/.git/objects/" -- {} + ||
-    { echo "the object's objects could not be linked into a fresh repository"; return 1; }
-  # --foreground keeps git in the step's process group, which the step's time budget stops.
-  size=$(timeout --foreground "$CACHE_CHECK_SECONDS" git -C "$fresh" cat-file --batch-all-objects --batch-check='%(objectsize)' |
-    awk '{ size += $1 } END { printf "%.0f\n", size }') || { echo "listing the object's objects failed, or did not end within $CACHE_CHECK_SECONDS s"; return 1; }
-  [ "$size" -le "$CACHE_MAX_UNPACKED" ] || { echo "the object's objects inflate to $size bytes, over $CACHE_MAX_UNPACKED"; return 1; }
-  printf '%s\n' "$commit" > "$fresh/.git/shallow" &&
-    git -C "$fresh" update-ref --no-deref HEAD "$commit" || { echo "the object holds no commit $commit"; return 1; }
-  timeout --foreground "$CACHE_CHECK_SECONDS" git -C "$fresh" fsck --full --strict --no-dangling --no-progress > "$fresh.fsck" 2>&1 || rc=$?
-  if [ "$rc" -eq 124 ]; then
-    echo "git fsck --full --strict did not end within $CACHE_CHECK_SECONDS s"
-    return 1
-  elif [ "$rc" -ne 0 ]; then
-    head -n 20 "$fresh.fsck"
-    echo "git fsck --full --strict failed after $((SECONDS - step)) s"
-    return 1
-  fi
-  echo "git fsck --full --strict passed in $((SECONDS - step)) s"
-  step=$SECONDS
-  git -C "$fresh" read-tree --reset -u HEAD || { echo "checking out the tree of $commit failed"; return 1; }
-  echo "checked out the tree of $commit from the checked objects in $((SECONDS - step)) s"
-  rm -rf -- "$dir" && mv -- "$fresh" "$dir"
-}
-structural_witness_cache_checkout() { # structural_witness_cache_checkout <marker> <dir> <commit>
-  structural_witness_cache_restore "legion-$3.tar.zst" "$2" "$1" "$3" --strip-components=1 repo/.git/objects
-}
-structural_witness_cache_save_checkout() { structural_witness_cache_save "legion-$2.tar.zst" "$1" repo; }
-structural_witness_bun_cache_name() { # structural_witness_bun_cache_name <dir>: the bun cache object for the bun.lock in <dir>
-  local sum
-  sum=$(sha256sum "$1/bun.lock") || return 1
-  printf 'bun-cache-%s.tar.zst' "${sum:0:16}"
-}
-structural_witness_cache_bun() { # structural_witness_cache_bun <marker> <dir>: the bun cache for the bun.lock in <dir>, into BUN_INSTALL_CACHE_DIR
-  local name
-  name=$(structural_witness_bun_cache_name "$2") || { echo "$2/bun.lock cannot be read, so no bun cache is restored"; return 0; }
-  structural_witness_cache_restore "$name" "$BUN_INSTALL_CACHE_DIR" "$1" "" --strip-components=1
-}
-structural_witness_cache_save_bun() {
-  local name
-  name=$(structural_witness_bun_cache_name "$1") || return 0
-  structural_witness_cache_save "$name" "$BUN_INSTALL_CACHE_DIR" bun-cache
-}
-# structural_witness_browsers_name: the browsers' object, named by the one playwright-core version
-# bun.lock pins, which fixes the browser builds `playwright install` fetches.
-structural_witness_browsers_name() {
-  local pins
-  pins=$(grep -o '"playwright-core@[^"]*"' "$SRC/bun.lock" | sort -u) || return 1
-  [ "$(printf '%s\n' "$pins" | wc -l)" = 1 ] || return 1
-  pins=${pins#\"playwright-core@}
-  printf 'playwright-chromium-%s.tar.zst' "${pins%\"}"
-}
-structural_witness_cache_browsers() { # structural_witness_cache_browsers <marker>
-  local name
-  name=$(structural_witness_browsers_name) || { echo "bun.lock pins no one playwright-core version, so the browsers are not restored"; return 0; }
-  structural_witness_cache_restore "$name" "$PLAYWRIGHT_BROWSERS_PATH" "$1" ""
-}
-structural_witness_cache_save_browsers() {
-  local name
-  name=$(structural_witness_browsers_name) || return 0
-  structural_witness_cache_save "$name" "$PLAYWRIGHT_BROWSERS_PATH" .
-}
-# structural_witness_cache_step <label> <restore command...>: with --cache, the step cache-<label>,
-# which gives the restore its marker, $CACHE/<label>.absent, as its first argument.
-structural_witness_cache_step() {
-  local label=$1
-  shift
-  [ -z "$SWJ_CACHE_BUCKET" ] || structural_witness_step "cache-$label" "$1" "$CACHE/$label.absent" "${@:2}"
-}
-# structural_witness_cache_save_step <label> <save command...>: the step cache-<label>-save, where
-# cache-<label> made its marker.
-structural_witness_cache_save_step() {
-  local label=$1
-  shift
-  [ ! -f "$CACHE/$label.absent" ] || structural_witness_step "cache-$label-save" "$@"
-}
 
 [ -z "$SWJ_CACHE_BUCKET" ] || mkdir -p "$CACHE"
 structural_witness_step postgres structural_witness_postgres || exit 2
@@ -1376,7 +1133,7 @@ launcher='set -eu
 mkdir -p /work
 printf "%s" "$1" > /work/job.sh
 exec /bin/bash /work/job.sh'
-job_script=$(cat -- "$repo_root/$job_library")$'\n'$job_script
+job_script=$(cd "$repo_root" && cat -- "${job_libraries[@]}")$'\n'$job_script
 printf '%s' "$job_script" > "$work/job.sh"
 bash -n "$work/job.sh" || structural_witness_refuse "the in-Job script IN_JOB_SCRIPT is not valid bash"
 job_script_sha256=$(sha256sum "$work/job.sh" | cut -d ' ' -f 1)
@@ -1423,7 +1180,9 @@ done
 
 # structural_witness_render_manifest <part> <file>: the Job of one shard, as JSON. Every field is
 # one of the rules of docs/kubernetes.md, "Running a workload in the cluster from a role", or one
-# the namespace's admission requires.
+# the namespace's admission requires. jq reads the in-Job script from the file it was written to,
+# not from an argument, so that the settings scan of scripts/e2e/lib/start-settings.test.ts can
+# read every argument of this jq.
 structural_witness_render_manifest() {
   local part=$1 side processes shard
   IFS=- read -r side processes shard <<< "$part"
@@ -1435,7 +1194,7 @@ structural_witness_render_manifest() {
     --arg runtime_class "$runtime_class" --argjson node_selector "$selector_json" --arg image "$image" \
     --arg cpu "$cpu" --arg cpu_limit "$cpu_limit" --arg memory "$memory" \
     --arg storage "$ephemeral_storage" --arg volume "$work_volume" \
-    --arg launcher "$launcher" --arg script "$job_script" \
+    --arg launcher "$launcher" --rawfile script "$work/job.sh" \
     --arg repository_url "$repository_url" --arg commit "$commit" --arg base "$base" \
     --arg side "$side" --arg processes "$processes" --arg shard "$shard" --arg shards "${part_shards[$part]}" \
     --arg grep "$job_grep" --arg bucket "$bucket" --arg object "$results_prefix/$run_id/$part/results.tgz" \
@@ -1527,8 +1286,8 @@ cache_read_unpinned=0
 
 echo "== structural-witness-job"
 echo "driver:        $repository $driver_path at $driver_commit (blob $driver_blob, the file that runs hashes to $driver_hash)"
-echo "in-Job script: sha256 $job_script_sha256 ($job_library, then the heredoc IN_JOB_SCRIPT of the driver)"
-echo "library:       $job_library (blob $job_library_blob, the file that runs hashes to $job_library_hash)"
+echo "in-Job script: sha256 $job_script_sha256 (${job_libraries[*]}, then the heredoc IN_JOB_SCRIPT of the driver)"
+jq -r '.[] | "library:       \(.path) (blob \(.blob), the file that runs hashes to \(.hash))"' <<< "$job_libraries_json"
 echo "comparison:    $compare_script (blob $compare_blob, the file that runs hashes to $compare_hash)"
 echo "Job files:     $(jq -r 'map("\(.path) \(.blob)") | join(", ")' <<< "$job_files_json")"
 echo "commit:        $commit"
@@ -1795,14 +1554,16 @@ structural_witness_judge_unstarted() {
 any_fail=0
 any_cannot=0
 any_late=0
-declare -A collected_part=() listed_part=() ran_part=() late_part=() shared_part=()
+declare -A collected_part=() listed_part=() ran_part=() late_part=() shared_part=() controls_part=()
 
-# structural_witness_judge_part <part>: verdict.json of one Job, from its own results.
+# structural_witness_judge_part <part>: verdict.json of one Job, from its own results, and in
+# controls_part the verdict of its controls for summary.json: pass, fail, not started, or empty
+# where they did not finish or left no report.
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
   local controls_report collect_report rows ran verdict path hashed ran_hash scripts='[]' skip_faults='[]' listing
-  local budget_step budget_reason listed_status shared unstarted
+  local budget_step budget_reason listed_status shared unstarted controls_verdict=""
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
@@ -1888,12 +1649,15 @@ structural_witness_judge_part() {
       cannot=1
       reasons+=("the controls wrote no Playwright report (controls=$controls)")
     elif unstarted=$(structural_witness_unstarted_of "$controls_report") && [ -n "$unstarted" ]; then
+      controls_verdict="not started"
       structural_witness_judge_unstarted controls "$controls_report" "$unstarted"
     elif [ "$controls" != 0 ] || [ "$(structural_witness_clean_of "$controls_report")" != 1 ] ||
       [ "$(jq -r '.skipped' <<< "$controls_report")" != 0 ]; then
       fail=1
+      controls_verdict=fail
       reasons+=("a control failed or skipped (controls=$controls), so the Job collected no witness")
-    elif [ "$controls_records" = timeout ]; then
+    # Every branch from here on is a Job whose controls passed.
+    elif controls_verdict=pass && [ "$controls_records" = timeout ]; then
       late=1
       reasons+=("$budget_reason")
     elif [ "$controls_records" != 0 ]; then
@@ -1974,6 +1738,7 @@ structural_witness_judge_part() {
     fi
   fi
   [ "$rows" = null ] || listed_part[$part]=$rows
+  controls_part[$part]=$controls_verdict
   if [ "$fail" -eq 1 ]; then verdict=fail
   elif [ "$cannot" -eq 1 ]; then verdict="could not run"
   elif [ "$late" -eq 1 ]; then verdict="no verdict"; late_part[$part]=1
@@ -2077,27 +1842,27 @@ for side in head base; do
     # shards short of a listing or of collected records reached no verdict, the rows are unproved
     # for want of time, not for a fault.
     exhaustive=false
-    reason=""
+    coverage_reason=""
     if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
       [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
       exhaustive=true
     elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
       { [ "$listed" = null ] || [ "$listed" -gt 0 ]; }; then
       any_late=1
-      reason="a shard reached no verdict"
+      coverage_reason="a shard reached no verdict"
     else
       any_cannot=1
-      if [ "$other_short" -eq 1 ]; then reason="a shard left no listing or no collected records"
-      elif [ "$agree" -eq 0 ]; then reason="the shards listed different numbers of rows"
-      elif [ -n "$off_share" ]; then reason=$off_share
-      elif [ "$listed" = 0 ]; then reason="the file lists no row"
-      else reason="the shards ran $ran_sum rows, and the file lists $listed"
+      if [ "$other_short" -eq 1 ]; then coverage_reason="a shard left no listing or no collected records"
+      elif [ "$agree" -eq 0 ]; then coverage_reason="the shards listed different numbers of rows"
+      elif [ -n "$off_share" ]; then coverage_reason=$off_share
+      elif [ "$listed" = 0 ]; then coverage_reason="the file lists no row"
+      else coverage_reason="the shards ran $ran_sum rows, and the file lists $listed"
       fi
     fi
-    echo "  $side, $processes process(es): listed $listed (${listed_values[*]:-unread}), ran $ran_sum in ${#group[@]} shards, exhaustive $exhaustive${reason:+, since $reason}"
+    echo "  $side, $processes process(es): listed $listed (${listed_values[*]:-unread}), ran $ran_sum in ${#group[@]} shards, exhaustive $exhaustive${coverage_reason:+, since $coverage_reason}"
     coverage+=("$(jq -cn --arg side "$side" --argjson processes "$processes" --argjson listed "$listed" \
       --argjson ran "$ran_sum" --argjson shards "${#group[@]}" --argjson exhaustive "$exhaustive" \
-      --argjson each "$(printf '%s\n' "${listed_values[@]}" | jq -sc 'map(select(. != null))')" --arg reason "$reason" \
+      --argjson each "$(printf '%s\n' "${listed_values[@]}" | jq -sc 'map(select(. != null))')" --arg reason "$coverage_reason" \
       '{side: $side, processes: $processes, rows_listed: $listed, rows_listed_by_each_shard: $each,
         rows_ran: $ran, shards: $shards, exhaustive: $exhaustive} + (if $reason == "" then {} else {reason: $reason} end)')")
   done
@@ -2125,17 +1890,17 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
         fi
       done
     done
-    reason=""
+    comparison_reason=""
     if [ "$missing_other" -eq 1 ]; then
       any_cannot=1
-      reason="a shard of either side left no collected records"
+      comparison_reason="a shard of either side left no collected records"
     elif [ "$missing_late" -eq 1 ]; then
       any_late=1
-      reason="a shard of either side reached no verdict"
+      comparison_reason="a shard of either side reached no verdict"
     fi
-    if [ -n "$reason" ]; then
-      echo "  $processes process(es): not run, since $reason"
-      comparisons+=("$(jq -cn --argjson processes "$processes" --arg reason "$reason" \
+    if [ -n "$comparison_reason" ]; then
+      echo "  $processes process(es): not run, since $comparison_reason"
+      comparisons+=("$(jq -cn --argjson processes "$processes" --arg reason "$comparison_reason" \
         '{processes: $processes, exit: null, output: null, reason: $reason}')")
       continue
     fi
@@ -2157,12 +1922,14 @@ elif [ "$any_late" -eq 1 ]; then run_verdict="no verdict"; run_exit=3
 else run_verdict=pass; run_exit=0
 fi
 ended_at=$(date -u +%FT%TZ)
+controls_json=$(for p in "${parts[@]}"; do printf '%s\t%s\n' "$p" "${controls_part[$p]}"; done |
+  jq -Rnc '[inputs | split("\t") | {(.[0]): (if .[1] == "" then null else .[1] end)}] | add')
 
 jq -n \
   --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
   --arg compare_script "$compare_script" --arg compare_blob "$compare_blob" --arg compare_hash "$compare_hash" \
-  --arg job_library "$job_library" --arg job_library_blob "$job_library_blob" --arg job_library_hash "$job_library_hash" \
+  --argjson job_libraries "$job_libraries_json" \
   --argjson job_files "$job_files_json" \
   --arg commit "$commit" --arg base "$base" --arg base_from "$base_from" --arg image "$image" \
   --arg postgres "each Job's postgres step copies the image's PostgreSQL 18 (/usr/lib/postgresql/18 and /usr/share/postgresql/18) to /work/pg, appends shared_preload_libraries = 'pg_textsearch' to the copy's postgresql.conf.sample where the image's lacked it, and runs the harness's Postgres from the copy's bin; each Job's postgres_preload in its verdict says appended or present, or is null where the step wrote neither" \
@@ -2177,17 +1944,18 @@ jq -n \
   --argjson comparisons "$(if [ "${#comparisons[@]}" -gt 0 ]; then printf '%s\n' "${comparisons[@]}" | jq -sc '.'; else echo '[]'; fi)" \
   --arg verdict "$run_verdict" --argjson exit "$run_exit" \
   --arg cache "$cache" --argjson cache_pins "$cache_pins_json" --argjson cache_read_unpinned "$cache_read_unpinned" \
-  "$unstarted_def"'{check_run: $check_run, not_a_check_run_because: $not_check_run,
+  --argjson controls_of "$controls_json" \
+  '{check_run: $check_run, not_a_check_run_because: $not_check_run,
     verdict: $verdict, exit: $exit,
     commit: $commit, base: $base, base_from: $base_from,
     driver: {repository: $repository, path: $driver_path, commit: $driver_commit, blob: $driver_blob,
              hash_of_the_file_that_ran: $driver_hash},
     in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
-                    within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_library)", sha256_written: $script_sha},
+                    within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_libraries | map(.path) | join(" and "))", sha256_written: $script_sha},
     scripts: ([{repository: $repository, path: $compare_script, commit: $commit, blob: $compare_blob,
-                ran_in: "the checkout this driver runs from", hash_of_the_file_that_ran: $compare_hash},
-               {repository: $repository, path: $job_library, commit: $commit, blob: $job_library_blob,
-                ran_in: "the script each Job runs, which begins with its text", hash_of_the_file_that_ran: $job_library_hash}]
+                ran_in: "the checkout this driver runs from", hash_of_the_file_that_ran: $compare_hash}]
+              + [$job_libraries[] | {repository: $repository, path, commit: $commit, blob,
+                  ran_in: "the script each Job runs, which begins with the text of the libraries", hash_of_the_file_that_ran: .hash}]
               + [$job_files[] as $file | {repository: $repository, path: $file.path, commit: $commit, blob: $file.blob,
                   ran_in: "the checkout of each Job that runs it",
                   hash_of_the_file_that_ran: ([$jobs[] | .part as $part | (.scripts // [])[] | select(.path == $file.path)
@@ -2199,10 +1967,7 @@ jq -n \
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,
-    controls: [$jobs[] | {part, job, controls: (if .controls == null or .statuses.controls == "timeout" then null
-      elif (.controls | unstarted) != "" then "not started"
-      elif .statuses.controls == "0" and .controls.unexpected == 0 and .controls.flaky == 0 and .controls.skipped == 0 and (.controls.errors | length) == 0 then "pass"
-      else "fail" end)}],
+    controls: [$jobs[] | {part, job, controls: $controls_of[.part]}],
     rows: $coverage, comparisons: $comparisons}
   + (if $cache == "" then {} else {cache: {url: $cache,
       pins: ($cache_pins | to_entries | map({object: .key} + .value)),
