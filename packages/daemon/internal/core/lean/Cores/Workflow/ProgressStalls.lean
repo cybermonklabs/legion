@@ -149,7 +149,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
-  | startReady hu => exact fun hm => (h _ hm).1 hu.idle
+  | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
@@ -182,7 +182,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | pullRequestClosed _ hp => exact hM hp
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
-  | startReady hu => exact h0 hu.2.2
+  | startReady _ hu => exact h0 hu.2.2
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
 pull request is neither open, merged nor closed: M7's merge notices read its own pull request merged
@@ -219,7 +219,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | pullRequestClosed _ _ hc => exact hCl hc
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
-  | startReady hu => exact h0 hu.2.2
+  | startReady _ hu => exact h0 hu.2.2
 
 /-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, and that waits for no
 other task (the decidable `WaitsForCases` false of every task), has no next move (`not_nextMove`, `Progress.lean`),

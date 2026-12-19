@@ -237,10 +237,16 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | notice {t : Task} (n : Notice) : NoticeOwed s t n → reaches n → NextMove reaches s t
   /-- M8 -/
   | mergeQueued {t : Task} : MergeQueued s t → NextMove reaches s t
-  /-- M9 (R7): a task that has not started, whose every need is done: the engine starts it (`startReady`,
-  `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`, `corerun/workflowcore/carry.go:
-  703-724`), at the gate's opening and at a new plan version. -/
-  | startReady {t : Task} : Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+  /-- M9 (R7): a task that has not started, whose every need is done, in a tree that does not linger: the engine starts
+  it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
+  `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. While the tree lingers the
+  engine starts nothing (the line skips a lingering member, `record/project.go:2101`; a new plan version returns at
+  `workflow/plan_given.go:647-649`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
+  which the p-core-holds split takes (a linger is `NoHolds`' first hold). `gateOpened`'s own early return on a lingering
+  tree (`workflow/engine_phase_start.go:438-440`) never fires: its one caller, admission's first-phase promotion, admits
+  only an admitted, live, unlingering member with its gate open (`firstPhaseStartsNow`, `record/project.go:1981-1983,
+  2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
+  | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
@@ -545,7 +551,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
-  | startReady hu _ => exact hI hu.idle
+  | startReady _ hu _ => exact hI hu.idle
 
 end Progress
 end Workflow

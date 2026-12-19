@@ -392,11 +392,11 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true) : ¬ 
   cases h <;> simp_all
 
 /-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
-once every need is done the task's case is M9 (`startReady`). -/
+once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
 theorem needsWait_releases {s : State} {t u : Task} (hu : NeedDone s u) :
-    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), Unstarted t →
+    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), s.lingers = false → Unstarted t →
       (∀ n ∈ t.needs, ∃ v ∈ s.tasks, v.id = n ∧ NeedDone s v) → NextMove reaches s t :=
-  ⟨fun h => h hu, fun _ ht hn => NextMove.startReady ht hn⟩
+  ⟨fun h => h hu, fun _ hl ht hn => NextMove.startReady hl ht hn⟩
 
 /-! ## M7 -/
 

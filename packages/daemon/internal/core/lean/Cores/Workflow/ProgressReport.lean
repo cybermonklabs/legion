@@ -234,10 +234,9 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
   rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
   · rw [report_noRun hc] at hp ⊢
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with he | ⟨code, w, he⟩
-    · rw [he]; exact h
-    · rw [he] at hp ⊢; exact invAt_refuse h0 hp
+    obtain ⟨code, w, he⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [he] at hp ⊢; exact invAt_refuse h0 hp
   · obtain ⟨w, hw⟩ := report_stale (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hc

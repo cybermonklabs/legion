@@ -844,6 +844,7 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.held_cx",
 	"Workflow.Progress.Holds.agent_free_control",
 	"Workflow.Progress.Holds.agent_held_moves",
+	"Workflow.Progress.Holds.readmit_ends_waits",
 	"Workflow.Progress.Holds.stale_free_control",
 	"Workflow.Progress.Holds.stale_children_excluded",
 	"Workflow.Progress.Holds.holds_stalls",
@@ -895,6 +896,10 @@ func TestLean_Progress_Holds_agent_free_control(t *testing.T) {
 
 func TestLean_Progress_Holds_agent_held_moves(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.agent_held_moves")
+}
+
+func TestLean_Progress_Holds_readmit_ends_waits(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.readmit_ends_waits")
 }
 
 func TestLean_Progress_Holds_stale_free_control(t *testing.T) {

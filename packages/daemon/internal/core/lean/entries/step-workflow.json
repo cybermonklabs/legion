@@ -7028,6 +7028,11 @@
       "test": "TestLean_Progress_Holds_agent_held_moves"
     },
     {
+      "name": "Workflow.Progress.Holds.readmit_ends_waits",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_readmit_ends_waits"
+    },
+    {
       "name": "Workflow.Progress.Holds.stale_free_control",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_stale_free_control"

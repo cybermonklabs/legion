@@ -111,7 +111,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   | notice _ hn _ => cases hn <;> exact hr ‹Idle t›.1
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
-  | startReady hu _ => exact hr hu.1
+  | startReady _ hu _ => exact hr hu.1
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
 to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
@@ -147,7 +147,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | pullRequestClosed _ hp _ => exact hM hp
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
-  | startReady hu _ => exact h0 hu.2.2
+  | startReady _ hu _ => exact h0 hu.2.2
 
 /-- M2 with nothing holding the agent: the held start at index 0 of a state with no running steps. -/
 theorem held_unoccupied {reaches : Notice → Prop} {s : State} {t : Task} (hs : t.state = TaskRunning)
