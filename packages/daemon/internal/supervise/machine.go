@@ -2735,7 +2735,7 @@ type Machine struct {
 	// storeFaultTold is when the issue and the controller were last told the session store could
 	// not answer, so a start that retries every minute reports once an hour (startWaitsForStore).
 	startMu        sync.Mutex
-	cancelStart    context.CancelFunc
+	cancelStart    context.CancelCauseFunc
 	startStopped   bool
 	storeFaultTold time.Time
 	// podRoundWaiting is whether the retry relaunchLater has armed is one of a start the runtime
@@ -3285,6 +3285,23 @@ func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
 	}
 }
 
+// askedByHolder is whether ev is a request the operator or the controller asked
+// (SuspendSource.Holds): a stop, a suspension, a resume or a retry of theirs, each answered to a
+// caller waiting on it.
+func askedByHolder(ev Event) bool {
+	switch r := ev.(type) {
+	case RequestStop:
+		return r.By.Holds()
+	case RequestSuspend:
+		return r.By.Holds()
+	case RequestResume:
+		return r.By.Holds()
+	case RequestAskedRetry:
+		return r.By.Holds()
+	}
+	return false
+}
+
 // handle is Handle, and calls read, when it is given, at the end of the decision with the lock
 // still held, whatever the decision returned. launched is the channel a HandleStart caller waits
 // on for the launch written, nil for every other caller; answered is the early answer of a
@@ -3312,11 +3329,48 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
-		if m.stopStart("a suspension of the claim is waiting for its start") {
+		if m.stopStart("a suspension of the claim is waiting for its start", nil) {
 			startCancelled(ctx)
 		}
 	}
-	m.mu.Lock()
+	// An asked stop of a claim whose start is in flight cancels that start before it takes the lock,
+	// as a suspension does: the start can wait minutes on a pod, or the whole of a launch try's bound
+	// on a pod whose fill never ends, and the stop would wait behind it with its caller long gone. It
+	// cancels only where the stop itself can act once it holds the lock: an operator's or the
+	// controller's (askedBy), a stop no suspension of the operator's refuses (Claim.HeldAgainst), of
+	// a claim that is no tree's root, which only its tree's close ends (stop), and not the
+	// controller's own claim, whose release the runtime can refuse (the sandbox runtime's
+	// guardControllerVolumeReap) and which would then be left launching with no start in flight.
+	// The start then ends as one its own context cut short, with the claim launching and no process
+	// recorded, and the stop retires the claim. The cancel's cause is ErrStartStopped, which the cut
+	// start's error wraps, so whoever asked for that start does not ask for it again over the
+	// retired claim.
+	if request, stopping := ev.(RequestStop); stopping && request.Asked && request.By.Holds() {
+		if view := m.View(); !view.Claim.treeRoot() && view.Claim.Role != claim.RoleController && view.HeldAgainst(request.By) == nil {
+			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
+				return err
+			}
+			if m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
+				startCancelled(ctx)
+			}
+		}
+	}
+	// A request of the operator's or the controller's that finds the machine deciding another event
+	// waits for that decision, which can be a start that runs for minutes; the line says so, naming
+	// both, so a caller that gives up first can read what its request waited behind and that it acts
+	// once that decision ends. The agents' own requests and the daemon's events, which wait so in
+	// the ordinary run of a claim, log nothing.
+	if !m.mu.TryLock() {
+		if name, asked := requestName(ev); asked && askedByHolder(ev) {
+			deciding := "an event"
+			if d := m.Deciding(); d != nil {
+				deciding = fmt.Sprintf("%T", d)
+			}
+			m.log.Info("supervise: this request waits for the decision the claim's machine is making; it acts once that decision ends",
+				"claim", claimOf(ev), "request", name, "deciding", deciding)
+		}
+		m.mu.Lock()
+	}
 	defer m.unlock()
 	if read != nil {
 		defer read()
@@ -5268,10 +5322,18 @@ type podGrant struct {
 //
 // Every try runs on a context of the machine's own (startable), which a suspension cancels; the
 // decision a grant starts makes its own, so a suspension cuts short the start a grant began as it
-// cuts short any other.
-func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) error {
+// cuts short any other. A stop's cancel cuts it short too, with the cause ErrStartStopped, which
+// the launch's error then carries wherever the cut lands: in a try's start, in the backoff between
+// tries, or in a write on that context. So the caller that asked for this start does not ask for it
+// again over the claim the stop retires.
+func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
+	defer func() {
+		if err != nil && !errors.Is(err, ErrStartStopped) && errors.Is(context.Cause(starting), ErrStartStopped) {
+			err = errors.Join(err, ErrStartStopped)
+		}
+	}()
 	stopAsked := false
 	for {
 		var token string
@@ -5651,12 +5713,12 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	return errors.Join(err, m.fail(ctx, cause, detail))
 }
 
-// startable is the context the tries of one launch run on: the caller's, which a suspension can
-// cancel through the machine (stopStart). The returned function clears it and cancels what it
-// left, so nothing outlives the launch; a new launch also forgets that an older one was stopped,
+// startable is the context the tries of one launch run on: the caller's, which a suspension or a
+// stop can cancel through the machine (stopStart). The returned function clears it and cancels what
+// it left, so nothing outlives the launch; a new launch also forgets that an older one was stopped,
 // which only the suspension that stopped it reads (startStopped).
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
-	starting, cancel := context.WithCancel(ctx)
+	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
 	m.cancelStart, m.startStopped = cancel, false
 	m.startMu.Unlock()
@@ -5664,23 +5726,30 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 		m.startMu.Lock()
 		m.cancelStart = nil
 		m.startMu.Unlock()
-		cancel()
+		cancel(nil)
 	}
 }
 
-// stopStart ends the start in flight, if one is running, and reports whether it cancelled one. It
-// takes startMu alone, never mu, because the decision that is launching holds mu throughout: that
-// is the whole point — a suspension that waited for mu would wait out the very launch it is
-// cancelling (Handle). That it stopped one is remembered for the suspension's own row, which runs
-// once the cancelled launch has let the lock go (stoppedAStart).
-func (m *Machine) stopStart(why string) bool {
+// ErrStartStopped is the cause of a start a stop of its claim cut short (stopStart): the launch's
+// error wraps it, so the caller that asked for the start reads it as one that ends with no launch
+// owed, the claim the stop retired staying retired — the outbox's start row finishes rather than
+// retrying (internal/daemon's outbox).
+var ErrStartStopped = errors.New("a stop of the claim cut its start short")
+
+// stopStart ends the start in flight, if one is running, with cause (nil for a suspension's,
+// ErrStartStopped for a stop's), and reports whether it cancelled one. It takes startMu alone,
+// never mu, because the decision that is launching holds mu throughout: that is the whole point —
+// a request that waited for mu would wait out the very launch it is cancelling (Handle). That it
+// stopped one is remembered for a suspension's own row, which runs once the cancelled launch has
+// let the lock go (stoppedAStart).
+func (m *Machine) stopStart(why string, cause error) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if m.cancelStart == nil {
 		return false
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
-	m.cancelStart()
+	m.cancelStart(cause)
 	m.startStopped = true
 	return true
 }

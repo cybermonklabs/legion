@@ -3,7 +3,7 @@
 Each file here but `logging-forms-ws-doc.json` was captured on 2026-12-02 from the system it stands for, then scrubbed.
 The tests of `opendocs_*_test.go` read them.
 The Dispatch lines the captured files hold are in the slog text form Dispatch wrote then, `textPayload` in Cloud Logging, so the commands below name `textPayload`, as they ran.
-A build of today writes each line as one JSON object, `jsonPayload` in Cloud Logging (`packages/envoy/cmd/dispatch/README.md`, "Log lines"), and the open-documents readers take both forms, with the filter term `(textPayload:"route=/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`.
+A build of today writes each line as one JSON object, `jsonPayload` in Cloud Logging (`docs/site/src/content/docs/dispatch/server/access-log.md`, "Log lines"), and the open-documents readers take both forms, with the filter term `(textPayload:"route=/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`.
 
 ## How each file was captured
 
