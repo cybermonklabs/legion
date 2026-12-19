@@ -536,6 +536,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
@@ -928,6 +929,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.PassedHoldEnd": [
+        "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",

@@ -176,9 +176,10 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
       if StandsOnMain T then (recorded s p, [])
       else if Judged T row then
         -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold; 20:12Z:
-        -- as work on main where T's work is on main
+        -- as work on main where T's work is on main. A task whose steps passed holds no completion to end, so its
+        -- settled pull request changes nothing more (G1On10082's witness, 2026-12-19).
         if SettledAt p.pullRequest row.commit then
-          if s.lingers = false then
+          if s.lingers = false ∧ stepsPassed T = false then
             if WorkOnMain T p then onMainApplied s t p ti T row else refused s t p ti T row
           else (recorded s p, [])
         else if row.commit = p.pullRequest.head then
@@ -374,8 +375,9 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
             · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
               rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
               simp only [hS', ↓reduceIte]
-              by_cases hl : s.lingers = false
-              · have hl' : (!s.lingers) = true := by rw [hl]; rfl
+              by_cases hl : s.lingers = false ∧ stepsPassed T = false
+              · have hl' : (!s.lingers && !stepsPassed T) = true := by
+                  rw [hl.1, hl.2]; rfl
                 rw [ite_eq_left_of_eq_true _ _ (eq_true hl)]
                 simp only [hl', ↓reduceIte]
                 by_cases hW : WorkOnMain T p
@@ -408,9 +410,11 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                       default)).2 with result := ResultPassed } from by
                   rw [endingOf_implementing]; rfl, endHold_result, endingOf_implementing]
                 rfl
-              · have hl' : (!s.lingers) = false := by
-                  cases h : s.lingers
-                  · exact absurd h hl
+              · have hl' : (!s.lingers && !stepsPassed T) = false := by
+                  cases h1 : s.lingers
+                  · cases h2 : stepsPassed T
+                    · exact absurd ⟨h1, h2⟩ hl
+                    · rfl
                   · rfl
                 rw [ite_eq_right_of_eq_false _ _ (eq_false hl)]
                 simp only [hl', Bool.false_eq_true, ↓reduceIte]

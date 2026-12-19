@@ -49,6 +49,7 @@ theorem facts :
       PullRequestRules.SettledAt event.pullRequest.pullRequest
         (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)).commit ∧
       PullRequestRules.WorkOnMain (onMainHeld.tasks.getD 0 default) event.pullRequest ∧
+      stepsPassed (onMainHeld.tasks.getD 0 default) = false ∧
       guardedOut ≠ PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
         (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
   decide +kernel
@@ -56,20 +57,23 @@ theorem facts :
 /-- The guarded plant does not end the hold. -/
 theorem refutes_ends : ¬ HoldEndsRule guarded := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hne⟩ := facts
+  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne⟩ := facts
+  have hnp : ¬ (stepsPassed (onMainHeld.tasks.getD 0 default) = true) := by rw [hp]; decide
   have h1 := h onMainHeld 300 event.pullRequest 0 ho hn hM hJ hl hm
   rw [show NewPullRequest 300 event.pullRequest = event from rfl, guarded_at, RoundRules.ite_t hS,
-    RoundRules.ite_t hW] at h1
+    RoundRules.ite_f hnp, RoundRules.ite_t hW] at h1
   exact hne h1
 
 /-- The guarded plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule guarded := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hne⟩ := facts
+  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne⟩ := facts
+  have hnp : ¬ (stepsPassed (onMainHeld.tasks.getD 0 default) = true) := by rw [hp]; decide
   have hs : step onMainHeld (NewPullRequest 300 event.pullRequest) =
       PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
         (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
-    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_t hW]
+    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS,
+      RoundRules.ite_f hnp, RoundRules.ite_t hW]
   have h1 := h onMainHeld event rfl
   rw [← pull_request_event_rule onMainHeld event rfl, guarded_at] at h1
   exact hne (h1.trans hs)

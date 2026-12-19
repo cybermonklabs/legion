@@ -566,9 +566,12 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   let pr := p.pullRequest
   -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
   -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
-  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main.
+  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main. A task whose steps
+  -- passed holds no completion to end (`standing` reads a passed task at its implementation step as implementing), so
+  -- its settled pull request changes nothing more: ending its hold would owe its implementer's start again and leave
+  -- it passed (Guarantee 1's Occupants and Carried, G1On10082's witness).
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers then
+    if !s.lingers && !stepsPassed t then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
