@@ -1952,18 +1952,18 @@ func daemonPlan() dispatch.PlanWrite {
 // with a reason.
 // IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
 // reads a stored project.updated; both rank-cue fixtures were made by the privileged setup.
-// AskThread reads, with its thread, the ask the role's plugin opened on P's issue (refs.ask).
-// ReplyOnAsk answers on that ask's thread as refs.replier, P's daemon's own session, the one
-// session the daemon's broker token proves.
-// Thread reads the thread of the person's comment on the daemon's issue that mentions
-// rigDaemonRole (refs.comment, roleMention in K4's setup).
-// ReplyInThread answers in that comment's thread as refs.replier.
+// ReplyOnAsk answers on the thread of the ask the role's plugin opened on P's issue (refs.ask) as
+// refs.replier, P's daemon's own session, the one session the daemon's broker token proves; then
+// AskThread reads that ask with its thread and holds the reply just written (holdsReply).
+// ReplyInThread answers in the thread of the person's comment on the daemon's issue that mentions
+// rigDaemonRole (refs.comment, roleMention in K4's setup) as refs.replier.
 // ReplyToMessage answers as refs.replier the delivery attempt of the person's message to
 // rigDaemonRole on the daemon's issue (refs.message and refs.messageAttempt, roleMessage in K4's
 // setup), which Dispatch recorded for that session.
 // ReplyToComment answers as refs.replier the delivery attempt of that comment's mention of
 // rigDaemonRole (refs.mention and refs.mentionAttempt), which Dispatch recorded for that session
-// too.
+// too. Then Thread reads the comment's thread and holds both replies, the ReplyInThread one and
+// the ReplyToComment one, since a mention's reply joins the comment's thread.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -2057,11 +2057,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
 	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
-	call("AskThread", true, func() error { _, err := client.AskThread(ctx, refs.ask); return err })
 	call("ReplyOnAsk", false, func() error {
 		return client.ReplyOnAsk(ctx, r.pIssue, refs.ask, refs.replier, "The "+run+" run's daemon answers on the ask's thread.")
 	})
-	call("Thread", true, func() error { _, err := client.Thread(ctx, refs.comment); return err })
+	call("AskThread", true, func() error {
+		ask, err := client.AskThread(ctx, refs.ask)
+		if err != nil {
+			return err
+		}
+		if ask.ID != refs.ask || ask.IssueKey == nil || *ask.IssueKey != r.pIssue {
+			return fmt.Errorf("AskThread(%s) answered ask %q of issue %v, want that ask of %s", refs.ask, ask.ID, ask.IssueKey, r.pIssue)
+		}
+		return holdsReply(ask.Replies, refs.replier, "run's daemon answers on the ask's thread.")
+	})
 	call("ReplyInThread", false, func() error {
 		return client.ReplyInThread(ctx, issueKey, refs.comment, refs.replier, "The "+run+" run's daemon answers in the comment's thread.")
 	})
@@ -2070,6 +2078,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("ReplyToComment", false, func() error {
 		return client.ReplyToComment(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers the mention's delivery.")
+	})
+	call("Thread", true, func() error {
+		thread, err := client.Thread(ctx, refs.comment)
+		if err != nil {
+			return err
+		}
+		if thread.Root.ID != refs.comment {
+			return fmt.Errorf("Thread(%s) answered the root %q, want that comment", refs.comment, thread.Root.ID)
+		}
+		if err := holdsReply(thread.Replies, refs.replier, "run's daemon answers in the comment's thread."); err != nil {
+			return err
+		}
+		return holdsReply(thread.Replies, refs.replier, "run's daemon answers the mention's delivery.")
 	})
 	call("Reviews", true, func() error { _, err := client.Reviews(ctx, refs.document); return err })
 	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
@@ -2136,6 +2157,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	return writes
+}
+
+// holdsReply is nil when replies hold one written as session whose body holds text: the read the
+// answer loop's holdsAnswer makes of a thread before it posts there again
+// (internal/answerloop/question.go), so a reply the broker's credential cannot read back is posted
+// twice. Otherwise it is an error naming what the thread holds.
+func holdsReply(replies []dispatch.Comment, session, text string) error {
+	for _, reply := range replies {
+		if reply.Author.Kind == "session" && reply.Author.ID == session && strings.Contains(reply.Body, text) {
+			return nil
+		}
+	}
+	return fmt.Errorf("the thread holds no reply of session %s with %q: %+v", session, text, replies)
 }
 
 // TestARoleWritesEveryKindWithItsOwnToken is K4: with a role's broker token for P, one write of
