@@ -64,30 +64,46 @@ const ON_PAGE = {
 const LOOK_LINE_MAX = 150;
 
 /** Fits a box to what it holds, up to `maximumHeight`, returning its natural minimum height.
- *  `scrollHeight` is never less than the box's own height, so a reading taken where the box stands
- *  is exact only when the text needs at least that height: at the box's natural minimum, or after
- *  text was only added (`grown`), which can take more lines but never fewer. There a reading at or
- *  under the box's height means the text still fits, and the box is written nothing. Any other
- *  change resets the box to `auto` before reading, which lays the page out once more. */
+ *  `scrollHeight` is never less than the box's inner height, so a reading taken where the box
+ *  stands is exact only when the text needs at least that height: at the box's natural minimum, or
+ *  after text was only added (`grown`), which can take more lines but never fewer. There a reading
+ *  at or under the inner height means the text still fits, and the box is written nothing. Any
+ *  other change resets the box to `auto` before reading, which lays the page out once more. */
 function fitToText(
   node: HTMLTextAreaElement,
   minimumHeight = 0,
   maximumHeight = LOOK_LINE_MAX,
   grown = false
 ): number {
-  const height = Number.parseFloat(node.style.height);
-  if (minimumHeight > 0 && height > 0 && (grown || height <= minimumHeight)) {
-    const needed = node.scrollHeight;
-    if (needed <= Math.max(height, minimumHeight)) return minimumHeight;
-    if (grown) {
-      node.style.height = `${Math.min(maximumHeight, needed)}px`;
-      return minimumHeight;
+  if (minimumHeight > 0 && Number.parseFloat(node.style.height) > 0) {
+    const inner = node.clientHeight;
+    if (grown || inner <= minimumHeight) {
+      const needed = node.scrollHeight;
+      if (needed <= Math.max(inner, minimumHeight)) return minimumHeight;
+      if (grown) {
+        holdInnerHeight(node, needed, maximumHeight);
+        return minimumHeight;
+      }
     }
   }
   node.style.height = "auto";
   const minimum = node.clientHeight;
-  node.style.height = `${Math.min(maximumHeight, node.scrollHeight)}px`;
+  holdInnerHeight(node, node.scrollHeight, maximumHeight);
   return minimum;
+}
+
+/** Sets the height that gives `node` an inner height of `inner`, the padding box that
+ *  `scrollHeight` and `clientHeight` measure, up to `maximumHeight` in all. A border-box box's
+ *  height holds its borders too, so a height of `inner` alone would leave the text that much
+ *  taller than the box, and the box would scroll. */
+function holdInnerHeight(node: HTMLTextAreaElement, inner: number, maximumHeight: number): void {
+  const style = getComputedStyle(node);
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  const frame =
+    style.boxSizing === "border-box"
+      ? px(style.borderTopWidth) + px(style.borderBottomWidth)
+      : -(px(style.paddingTop) + px(style.paddingBottom));
+  node.style.height = `${Math.min(maximumHeight, inner + frame)}px`;
 }
 
 /** Whether `after` is `before` with text added at one place and nothing taken away, as typing or

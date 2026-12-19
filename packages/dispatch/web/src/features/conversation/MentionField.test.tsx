@@ -597,10 +597,78 @@ test("an inline field is fitted to a draft it mounts with, and grows and shrinks
   }
 });
 
-/** A look line's geometry: 26px lines, one character per 10px, and `scrollHeight` floored by the
- *  current box height, as in a browser. Each scroll-height read records the height it saw, so a
- *  row can distinguish a fit at the held height from one after a destructive reset to `auto`. */
-function renderLookLine(body = "") {
+/** Gives every textarea a 1px top and bottom border in a border-box, as the app's stylesheet
+ *  does, until the returned function takes it away. */
+function borderTextareas(): () => void {
+  const sheet = document.createElement("style");
+  sheet.textContent =
+    "textarea { box-sizing: border-box; border-top: 1px solid black; border-bottom: 1px solid black; }";
+  document.head.append(sheet);
+  return () => sheet.remove();
+}
+
+// `scrollHeight` and `clientHeight` measure the box's padding box, and a border-box box's height
+// holds its borders too. So a fitted box is given its text's height and its borders: its inner
+// height is then its text's, and it never scrolls, whether the text was typed, pasted or restored.
+test("a fitted inline field holds its borders, so it never scrolls, as restored, typed, pasted and deleted", async () => {
+  const user = userEvent.setup();
+  const unborder = borderTextareas();
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  // 26px lines of 30 characters inside a 1px top and bottom border; `scrollHeight` floored by the
+  // inner height, as in a browser.
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, (Number.parseFloat(this.style.height) || 0) - 2);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26 * Math.max(1, Math.ceil(this.value.length / 30)), this.clientHeight);
+      },
+    },
+  });
+  const host = renderField(
+    dispatchWritingBox("margin-thread-reply", "comment"),
+    true,
+    undefined,
+    "x".repeat(45)
+  );
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const fits = () => [field.style.height, field.scrollHeight - field.clientHeight];
+    expect(fits()).toEqual(["54px", 0]);
+    await user.click(field);
+    field.setSelectionRange(field.value.length, field.value.length);
+    await user.keyboard("y".repeat(30));
+    expect(fits()).toEqual(["80px", 0]);
+    await user.paste("z".repeat(30));
+    expect(fits()).toEqual(["106px", 0]);
+    await user.keyboard("{Backspace}".repeat(80));
+    expect(field.value).toBe("x".repeat(25));
+    expect(fits()).toEqual(["28px", 0]);
+  } finally {
+    host.restore();
+    unborder();
+    for (const name of ["clientHeight", "scrollHeight"] as const) {
+      const descriptor = before[name];
+      if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+      else Object.defineProperty(prototype, name, descriptor);
+    }
+  }
+});
+
+/** A look line's geometry: 26px lines, one character per 10px, `border` px of border above and
+ *  below inside its height, and `scrollHeight` floored by the inner height, as in a browser. Each
+ *  scroll-height read records the height it saw, so a row can distinguish a fit at the held height
+ *  from one after a destructive reset to `auto`. */
+function renderLookLine(body = "", border = 0) {
   let width = 300;
   const readAtHeights: string[] = [];
   const size = (handle: MentionFieldHandle | null) => {
@@ -609,7 +677,7 @@ function renderLookLine(body = "") {
     Object.defineProperties(node, {
       clientHeight: {
         configurable: true,
-        get: () => Math.max(26, Number.parseFloat(node.style.height) || 0),
+        get: () => Math.max(26, (Number.parseFloat(node.style.height) || 0) - 2 * border),
       },
       clientWidth: { configurable: true, get: () => width },
       scrollHeight: {
@@ -661,6 +729,24 @@ test("a look line that still fits its minimum height is not reset while typing",
     expect(line.readAtHeights).toEqual(["26px", "26px", "26px"]);
   } finally {
     line.unmount();
+  }
+});
+
+// As the inline box: a look line given its text's height and its borders never scrolls, up to its
+// cap.
+test("a fitted look line holds its borders, so it never scrolls under its cap", () => {
+  const unborder = borderTextareas();
+  const line = renderLookLine("x".repeat(45), 1);
+  try {
+    const fits = () => [line.field.style.height, line.field.scrollHeight - line.field.clientHeight];
+    expect(fits()).toEqual(["54px", 0]);
+    line.rerender("x".repeat(61));
+    expect(fits()).toEqual(["80px", 0]);
+    line.rerender("x".repeat(20));
+    expect(fits()).toEqual(["28px", 0]);
+  } finally {
+    line.unmount();
+    unborder();
   }
 });
 
