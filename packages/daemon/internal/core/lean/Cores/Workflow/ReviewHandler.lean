@@ -8,7 +8,7 @@ left at the end: model the review handler as an engine write now, on the #10082 
 core's settle rule is a rule change (`Step.lean`, `WorkUnstoodRules.lean`); this module says what the engine does.
 
 A GitHub review of a pull request reaches the engine, not the core: `Engine.review` (`workflow/engine.go:430`,
-`workflow/review.go:1049-1196` at daemon-cutover **1f57adef**; every `file:line` below is that commit, under
+`workflow/review.go:1049-1196` at daemon-cutover **0d2156a2**; every `file:line` below is that commit, under
 `packages/daemon/internal/`). `reviewHandler` follows it step by step:
 
 1. The reviewer's row and run where the task stands (`review.go:1062-1070`), the round as it stood (`before`, `:1088`,
@@ -27,17 +27,46 @@ A GitHub review of a pull request reaches the engine, not the core: `Engine.revi
    moved there first where it is the reviewer's own review of the entry that stands (`recordReview`,
    `workflow/review_round.go:367-386`, `record/phase_rows.go` `RecordReview`; `:1181-1187`). The round is settled
    (`:1194`).
-5. The settle (`settleReview`, `:1737-1809`): a rejection fails the attested input of a task that implements nothing on
-   an attesting plan (`rejectedAttestation`, `workflow/attestation.go:420-466`) and returns the work (`transition`,
-   `workflow/engine_transition.go:56-353`); an approval attests (`approveAttestation`, `attestation.go:165-211`) and
+5. The settle (`settleReview`, `:1737-1809`): a rejection is applied where `rejectedAttestation` says so
+   (`workflow/attestation.go:498-558`, `:1757-1762`), and returns the work (`transition`,
+   `workflow/engine_transition.go:56-353`); an approval attests (`approveAttestation`, `attestation.go:174-220`) and
    moves on; a round stuck on the merge state writes its told marks and tells (`tellStuckMergeState`, `:1830-1861`,
    `markStuckTold` `:1867-1877`); a round stuck undecided clears a deferral of another head (`clearDeferredReview`,
    `workflow/deferred_review.go:80-88`, `:1784-1793`), and tells unless it is stuck as before (`:1800-1806`,
    `tellStuckReview` `deferred_review.go:117-133`).
 
+What moved between 1f57adef, where this module was first written, and 0d2156a2 (`git diff` of the two over
+`workflow/`: `review.go` and `attestation.go` alone; `scope.go`, `review_round.go`, `deferred_review.go` and
+`engine_transition.go` are unchanged, so every reading cited from them stands at its old line):
+
+- `review.go:1757-1758`: the rejection's `rejectedAttestation` now runs for **every** task on an attesting plan, not
+  only one that implements nothing, and takes the linked pull request the review rejected (`r.other`).
+- `attestation.go:484-493` `failureOnMain` and `:565-592` `rejectionReturnsWork` are new (main's #9982 at 22fa0ba1
+  ported into the review path, LEGION 2026-12-18 17:14Z (2), row 8, a regression this closes): a rejection whose
+  failed tasks are all merged as their own work is **not applied**, and the reviewer is told once. Before it, the
+  rejection was applied and left an attester that implements nothing waiting at no head, on main (ProgressProof's
+  `cx_reviewOnMain`). `returnable` (`:464-477`) reads each failed task's own merged pull request.
+- `attestation.go:498-509`: a task that **implements** is now failed by its own review through the same check (a
+  rejection of a linked pull request is of other work and is applied); at 1f57adef such a task never reached here.
+- `attestation.go:108-115` `passedHeadCurrent` reads `record.StoredPlan.ReadStands(task, evidence)` in place of
+  `ownHeadCovered(task, pr)`: the merged pull request no longer covers the head, and the read must have compared the
+  inputs the task needs now.
+- `attestation.go:449-461` `inputsDone` is now the engine's own, each need `inputDone` (`:437-447`: record-done, or its
+  steps passed with its own pull request merged); `finishAttested` (`:117-172`) and `queueAttestationRead`
+  (`:606-627`) read it in place of the plain record-done `inputsDone` (`:75-83`, now read by nothing on this path).
+- `attestation.go:381-425` `mergeAttested`: a task whose own pull request merged passes its gate once the other tasks
+  hold it no more, and asks no read of its head (the 15:49Z on-main gate, now in the engine); the other tasks are
+  judged by `inputDone`, not record-done.
+- `attestation.go:606-632` `queueAttestationRead` asks the read on `ReadStands` and no longer errs where the place has
+  no run of the task's own (`ownRun`, `:629-632`).
+- Lines that only moved: `attesterCovered` `:30`, `taskAttested` `:47`, `joinedCurrent` `:85`, `ownHeadCovered` `:100`,
+  `finishAttested` `:117`, `approveAttestation` `:174`, `failedInputs` `:222`, `returnAttested` `:233-346` (unchanged
+  in body), `waitAttestation` `:348-362`, `inputDone` `:437`, `containsAttestationHeads` `:594`,
+  `clarifyAttestationFailure` `:778-796`.
+
 Where a decided rule changes the review path's Go, the handler follows the rule, and says which: LEGION's decision of
 2026-12-17 22:45Z removing the seven obsolete holds deletes the linger guards (`review.go:1754-1756`, `:1803-1805`,
-`:1836-1838`, `attestation.go:174-176`, `engine_transition.go:89-91`) and the transition's children's and retro's holds
+`:1836-1838`, `attestation.go:183-185`, `engine_transition.go:89-91`) and the transition's children's and retro's holds
 (`no-obsolete-hold-for-go.md`); LEGION's decision of 2026-12-18 15:01Z deletes the stop of a task with no step to return
 to (that note's §8, `engine_transition.go:111`). A decided rule whose Go note changes only the core (the on-main gate of
 15:49Z, `main-gate-for-go.md`; #9982's cover and the on-main needs, `attest-coverage-for-go.md`; the revocable returns,
@@ -52,19 +81,18 @@ its write marks the issue moved (`putPullRequest`, `workflow/pullrequest.go:139`
 each move of a task does (`arrive`, `engine_transition.go:459`): both set `movedAt`. A decision or refusal written on a
 linked pull request is no news (`classify/run.go:37-42` reads no decision) and marks nothing.
 
-Joins: at 1f57adef plan validation refuses every join (`plan/validate_steps.go:138-142`), so the join cases of
+Joins: at 0d2156a2 plan validation refuses every join (`plan/validate_steps.go:138-142`), so the join cases of
 `reviewRoundStands` (`joinsReview`, `scope.go:123-125`), of `reviewerRunsAt` (`scope.go:93-100`) and of the settle
 (`review.go:1743-1751`, `:1763-1765`, `:1772-1774`) are unreachable and the copy's lines hold none.
 
-The transition's moves follow Go's `transition` at 1f57adef (ProgressProof's FactNext §5): no run, owed start, agent's
-wait or occupant is written and no core effect minted, since the start is handed off (`keepCore`, `engineEnter`); the
-merge's gate is the engine's (`engineMergeAttested`: every other task record-done, no pass on main); only passed inputs
-return (`engineReturnAttested`); a task with no step to return to runs its step again (the 15:01Z rule); the finish is
-the engine's (`engineFinishAttested`: needs record-done, a merged pull request at the joined head covers it). A read Go
-cannot ask, and a return with no failed input or no implementation step, err, and the fact rolls back (`none`). The
-engine's tells are returned as effects with no id. Not modelled here, and left to the fact's closing `Settle`: the start
-of tasks the move readies (`startReady`, `engine_transition.go:350-352`) and the issue's leave at done (`:347-349`); and
-a step of a role the deployment no longer defines (`stopLostRole`, `:127-129`), which the copy's state cannot hold.
+The transition's moves follow Go's `transition` (ProgressProof's FactNext §5): no run, owed start, agent's wait or
+occupant is written and no core effect minted, since the start is handed off (`keepCore`, `engineEnter`); the merge's
+gate is the engine's (`engineMergeAttested`); only passed inputs return (`engineReturnAttested`); a task with no step to
+return to runs its step again (the 15:01Z rule); the finish is the engine's (`engineFinishAttested`). A return with no
+failed input or no implementation step errs, and the fact rolls back (`none`). The engine's tells are returned as
+effects with no id. Not modelled here, and left to the fact's closing `Settle`: the start of tasks the move readies
+(`startReady`, `engine_transition.go:350-352`) and the issue's leave at done (`:347-349`); and a step of a role the
+deployment no longer defines (`stopLostRole`, `:127-129`), which the copy's state cannot hold.
 
 `handler_leaves_unstood` is the route `WorkNotStanding` names: the reviewer's own request for changes, before it
 completes, leaves the task that implements nothing waiting for its attestation at a row that is not completed and holds
@@ -144,7 +172,7 @@ def engineReviewerRunsAt (t : Task) (p : Phase) : Bool :=
   ok && step.role == Reviewer && step.phase == p && (t.state == TaskRunning || t.state == TaskHeld) &&
     t.wait != WaitAgent
 
-/-- `TaskScope.reviewRoundStands` (`scope.go:158-161`), no join at 1f57adef. -/
+/-- `TaskScope.reviewRoundStands` (`scope.go:158-161`), no join at 0d2156a2. -/
 def reviewRoundStands (t : Task) : Bool :=
   engineStandsAt t == Reviewing || engineReviewerRunsAt t (engineStandsAt t)
 
@@ -177,39 +205,9 @@ def engineReviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : 
     i := i + 1
   return r
 
-/-- The engine's `rejectedAttestation` (`attestation.go:420-466`): no attested input, ready; the inputs this entry and
-join attempt failed, ready where each failed at the decision's head and the input's passed head; else, one input and a
-decision, a fail of it written where the decision's head is constructed from its passed head. No main check, unlike the
-core's copy (`Review.lean`). A clarification it sends (`clarifyAttestationFailure`, `:649-667`) is a prompt and a
-processed mark of a kind the core does not load (`corerun/workflowcore/load.go:390-393`). -/
-def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
-  let inputs := attestedInputs st.s t t.«at»
-  if inputs.length == 0 then
-    return (true, st)
-  let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
-  let decided := decisionHeld row.decision
-  let failed := failedInputs st.s t t.«at» entry.entry
-  if failed.length > 0 && decided then
-    for id in failed do
-      let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
-      let (input, _) := taskOf st.s.tasks id
-      if a.readHead != row.decision.head || a.sourceHead != input.passedHead then
-        return (false, st)
-    return (true, st)
-  if inputs.length != 1 || !decided then
-    return (false, st)
-  let (input, _) := taskOf st.s.tasks (inputs.headD "")
-  let head := row.decision.head
-  if input.passedHead == "" ||
-      !(head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs input.id == input.passedHead) then
-    return (false, st)
-  let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
-                                  attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
-                                  verdict := VerdictFail, report := row.record }
-  return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
-
-/-- The engine's tell to the architect or to the reviewer (a notice, an enqueued role message): a write to the engine's
-outbox, so it mints no effect of the core's (FactNext §5 item 1): it is listed with no id, and `lastEffect` stays. -/
+/-- The engine's tell to the architect or to the reviewer (a notice, an enqueued role message or prompt): a write to the
+engine's outbox, so it mints no effect of the core's (FactNext §5 item 1): it is listed with no id, and `lastEffect`
+stays. -/
 def engineTell (st : Stepping) (e : Effect) : Stepping := { st with effects := st.effects ++ [e] }
 
 /-- `after`, a write of a copy's function, with what Go's transition writes none of put back as in `before`: `runs`,
@@ -226,38 +224,43 @@ waits (`corerun/workflowcore/line.go:213-217`). A task that left (`record.TaskLe
 which the copy's state cannot tell apart. -/
 def recordDone (t : Task) : Bool := t.state == TaskDone || t.state == TaskVerifying
 
-/-- The engine's `inputsDone` (`workflow/attestation.go:75-83`): each need is record-done (FactNext §5 item 5); not the
-copy's `inputDone`, which also counts a need standing on main. LEGION's on-main reading (2026-12-16 22:42Z) and #9982's
-change it in the core (`attest-coverage-for-go.md`: `core/workflow/attest.go`), not on the review path. -/
+/-- The engine's `inputDone` (`attestation.go:437-447`): `need` is record-done, or its steps passed and its own pull
+request merged as the issue's work (`ownPullRequestMerged` `:410-418`, `record.IssueMerged`). It reads no
+`passedHeadOnMain`, which the copy's `onMain` also counts. -/
+def engineInputDone (need : Task) : Bool :=
+  recordDone need || stepsPassed need && onMainByOwnPullRequest need
+
+/-- The engine's `inputsDone` (`attestation.go:449-461`, new at 0d2156a2): each need `engineInputDone`. At 1f57adef it
+was the plain `inputsDone` (`:75-83`), each need record-done. -/
 def engineInputsDone (tasks : List Task) (t : Task) : Bool :=
-  t.needs.all fun id => (taskOf tasks id).2 && recordDone (taskOf tasks id).1
+  t.needs.all fun id => (taskOf tasks id).2 && engineInputDone (taskOf tasks id).1
 
-/-- The engine's `ownHeadCovered` (`attestation.go:98-103`): a read of the joined head stands, or the task's own pull
-request merged at that head (FactNext §5 item 5). #9982's "model first" (`attest-coverage-for-go.md`, row 1) drops the
-merge in the core's `attest.go`, not on the review path. -/
-def engineOwnHeadCovered (t : Task) : Bool :=
-  t.joinedHead != "" && (headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead ||
-    t.pullState == PullRequestMerged && t.pullHead == t.joinedHead)
+/-- The read of `t`'s own head that stands. The engine reads `record.StoredPlan.ReadStands(task, evidence)`
+(`attestation.go:109`, `:607`, new at 0d2156a2 from main's #9982 at 22fa0ba1), which asks that a read of the joined head
+stands **and** that it compared the inputs the task needs now (`ReadCompared`). On `infra-6532/progress-b` the state
+holds the digest (`Task.readCompared`, `readComparedKnown`, `Main9982Rules.lean`), so the model reads Go's whole
+condition: the copy's `readStands`. At 1f57adef a merged pull request at the joined head also covered it
+(`ownHeadCovered(task, pr)`, `:100-103`, read by nothing on this path). -/
+def engineOwnHeadCovered (s : State) (t : Task) : Bool := readStands s t
 
-/-- The engine's `passedHeadCurrent` (`attestation.go:106-113`), its pull request the task's own
-(`scopePullRequestRow`). -/
-def enginePassedHeadCurrent (t : Task) : Bool :=
-  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && engineOwnHeadCovered t
+/-- The engine's `passedHeadCurrent` (`attestation.go:108-115`): the read stands (`engineOwnHeadCovered`) and the task's
+own pull request, where it has one, is at its joined head. At 1f57adef it also asked `ownHeadCovered` with that pull
+request; now the read alone covers the head. -/
+def enginePassedHeadCurrent (s : State) (t : Task) : Bool :=
+  engineOwnHeadCovered s t && (t.pullState == "" || t.pullHead == t.joinedHead)
 
-/-- The engine's `queueAttestationRead` (`attestation.go`, at 1f57adef): the read of `t`'s head is due where its needs
-are record-done and no cover of its own head stands with its join current and its attestation heads held. Where it is
-due and no run of `t` at its place is stored, the read errs ("its current run is not stored") and the fact's transaction
-rolls back. [INFERENCE: `LatestRun` reads the place's latest run of any generation; the copy's `runs` hold the current
-generation's.] The read itself is an outbox write. -/
+/-- The engine's `queueAttestationRead` (`attestation.go:606-627`): the read of `t`'s head is asked where no read of it
+stands and its needs are done (`engineInputsDone`). At 1f57adef a due read with no run of `t`'s own at its place erred
+and rolled the fact back; at 0d2156a2 `ownRun` (`:629-632`) answers "not its own" and the read is simply not asked. The
+read itself is an outbox write. -/
 def engineReadDue (s : State) (t : Task) : Bool :=
-  engineInputsDone s.tasks t &&
-    !(t.joinedHead != "" && joinedCurrent s.tasks t && containsAttestationHeads s t && engineOwnHeadCovered t)
+  !engineOwnHeadCovered s t && engineInputsDone s.tasks t
 
-/-- One round of the engine's `finishAttested` (`attestation.go:115-160`, FactNext §5 item 5): each passed task's
-attested heads told (`tellAttestedHeads`, the told marks the core loads), its read asked, and each passed task whose
-needs are record-done, whose join is current, attested and covered, and whose passed head is current by the engine's
-cover, made done. `none` where a read errs. -/
-def engineFinishPass (st : Stepping) : Option Stepping := do
+/-- One round of the engine's `finishAttested` (`attestation.go:117-172`): each passed task's attested heads told
+(`tellAttestedHeads`, the told marks the core loads), its read asked, and each passed task whose join is current,
+attested and covered, whose needs are done (`engineInputsDone`) and whose passed head is current, made done. At
+1f57adef the needs were read as record-done and no read erred here. -/
+def engineFinishPass (st : Stepping) : Stepping := Id.run do
   let round := st.s
   let mut st := st
   for t in round.tasks do
@@ -271,10 +274,8 @@ def engineFinishPass (st : Stepping) : Option Stepping := do
     if t.state != TaskPassed then
       i := i + 1
       continue
-    if engineReadDue round t && !(latestRunAt round.runs t.id t.«at»).2 then
-      failure
-    if !engineInputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
-        !attesterCovered round t || !containsAttestationHeads round t || !enginePassedHeadCurrent t then
+    if !joinedCurrent round.tasks t || !taskAttested round t.id || !attesterCovered round t ||
+        !containsAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -282,33 +283,120 @@ def engineFinishPass (st : Stepping) : Option Stepping := do
     i := i + 1
   return st
 
-def engineFinishRounds : Nat → Stepping → Option Stepping
-  | 0, st => some st
-  | fuel + 1, st => do
-    let next ← engineFinishPass st
-    if doneTasks next.s.tasks == doneTasks st.s.tasks then some next else engineFinishRounds fuel next
+def engineFinishRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := engineFinishPass st
+    if doneTasks next.s.tasks == doneTasks st.s.tasks then next else engineFinishRounds fuel next
 
 /-- The engine's `finishAttested`: rounds until one makes no task done. -/
-def engineFinishAttested (st : Stepping) : Option Stepping :=
+def engineFinishAttested (st : Stepping) : Stepping :=
   engineFinishRounds (st.s.tasks.length + 1) st
 
-/-- The engine's `mergeAttested` (`attestation.go:367-397`, FactNext §5 item 2): finish, then every other task
-record-done, with no pass for a task on main; then the task's own cover by the engine's readings. LEGION's decision of
-2026-12-18 15:49Z (a task on main passes its gate whatever the other tasks) is changed by `main-gate-for-go.md` in the
-core's `mergeAttested` (`core/workflow/attest.go:762-776`), which is not the review path's gate, so it is not read
-here. -/
-def engineMergeAttested (st : Stepping) (ti : Nat) : Option (Bool × Stepping) := do
+/-- The engine's `mergeAttested` (`attestation.go:381-425`, rewritten at 0d2156a2): finish; a task whose own pull
+request merged as the issue's work asks no read of its head and passes once every other task holds it no more
+(`engineInputDone`), LEGION's decision of 2026-12-18 15:49Z now in the engine; any other task asks its read, waits on
+the same other tasks, and passes on its own cover. At 1f57adef every other task had to be record-done, with no pass on
+main, and the read of the merged task's head was asked too. -/
+def engineMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if !st.s.attests then
     return (true, st)
-  let st ← engineFinishAttested st
+  let st := engineFinishAttested st
   let t := st.s.tasks.getD ti default
   for u in st.s.tasks do
-    if u.id != t.id && !recordDone u then
+    if u.id != t.id && !engineInputDone u then
       return (false, st)
-  if engineReadDue st.s t && !(latestRunAt st.s.runs t.id t.«at»).2 then
-    failure
-  return (enginePassedHeadCurrent t && engineInputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t, st)
+  if onMainByOwnPullRequest t then
+    return (true, st)
+  return (enginePassedHeadCurrent st.s t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
+    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+
+/-- The engine's `failureOnMain` (`attestation.go:484-493`, new at 0d2156a2; main's #9982 at 22fa0ba1 ported into the
+review path, LEGION 2026-12-18 17:14Z (2)): the failure names tasks and none of them can go back, each one's own pull
+request having merged as the issue's work (`returnable` `:464-477`, `ownPullRequestMerged`). It reads no
+`passedHeadOnMain`, which the core's `onMainFailure` also counts. -/
+def engineFailureOnMain (s : State) (failed : List String) : Bool :=
+  !failed.isEmpty && failed.all fun id => onMainByOwnPullRequest (taskOf s.tasks id).1
+
+/-- The words the engine's `rejectionReturnsWork` sends the reviewer (`attestation.go:588-590`): the core's
+`failureOnMainWords` (`Attest.lean`) says "every task", and reads main by `onMain`; the engine's says "every
+implementation task", and reads it by the merged own pull request. -/
+def engineFailureOnMainWords (pull head task : String) (failed : List String) : String :=
+  s!"A review of {pull} at head {head} requested changes in task {task}'s step, and every implementation task that step fails, {String.intercalate ", " failed}, is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. " ++
+    "Approve the pull request, then pass this step, and tell the architect what fails on main."
+
+/-- The engine's `rejectionReturnsWork` (`attestation.go:565-592`, new at 0d2156a2): a rejection whose failure is not
+main's is applied; one whose failure is main's is not, and the reviewer is told once, under the processed mark
+`attestation-failure-on-main` keyed on the issue, its generation, the task, the reviewer's entry, the join attempt and
+the head (`:582`), a mark the core loads (`corerun/workflowcore/load.go:390-393`). `other` is the linked pull request
+the review rejected (0 for the task's own), which names the pull request and head the words carry (`:575-581`). The
+engine enqueues a `record.CapPrompt`; the copy's effects have no kind for a prompt, so the role message stands for it,
+with no id. [INFERENCE: `entryWorker` (`:571`) errs where the reviewer's run names no claim; the model reads
+`reviewerClaim`.] -/
+def engineRejectionReturnsWork (st : Stepping) (t : Task) (row : Row) (failed : List String) (other : Nat) :
+    Bool × Stepping := Id.run do
+  if !engineFailureOnMain st.s failed then
+    return (true, st)
+  let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
+  let mut pull := s!"task {t.id}'s pull request"
+  let mut head := row.decision.head
+  if other > 0 then
+    let pr := st.s.linked.getD (other - 1) default
+    pull := prName pr.repo pr.number
+    head := pr.head
+  let told : Told := { kind := ToldFailureOnMain,
+                       key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{entry.entry}:{t.joinAttempt}:{head}" }
+  if st.s.told.contains told then
+    return (false, st)
+  let mut st := { st with s.told := putTold st.s.told told }
+  let reviewer := reviewerClaim st.s t
+  st := engineTell st { (default : Effect) with
+    kind := EffectRoleMessage
+    message := { «to» := reviewer, role := Reviewer,
+                 body := engineFailureOnMainWords pull head t.id failed.mergeSort } }
+  return (false, st)
+
+/-- The engine's `rejectedAttestation` (`attestation.go:498-558`, rewritten at 0d2156a2). A task that implements is
+failed by its own review: a rejection of a linked pull request is of other work and is applied, its own is applied
+unless its own work is on main (`engineRejectionReturnsWork` of itself). A task that implements nothing fails its
+inputs: no attested input, applied; the inputs this entry and join attempt failed, applied where each failed at the
+decision's head and the input's passed head, and where the failure is not main's; else one input and a decision, a fail
+written where the decision's head is constructed from its passed head, and only where the failure is not main's. At
+1f57adef there was no main check (`:420-466`) and the settle called this for an attester alone. A clarification it
+sends (`clarifyAttestationFailure`, `:778-796`) is a prompt and a processed mark of a kind the core does not load. -/
+def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
+  if implements t then
+    if other > 0 then
+      return (true, st)
+    return engineRejectionReturnsWork st t row [t.id] 0
+  let inputs := attestedInputs st.s t t.«at»
+  if inputs.length == 0 then
+    return (true, st)
+  let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
+  let decided := decisionHeld row.decision
+  let failed := failedInputs st.s t t.«at» entry.entry
+  if failed.length > 0 && decided then
+    for id in failed do
+      let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
+      let (input, _) := taskOf st.s.tasks id
+      if a.readHead != row.decision.head || a.sourceHead != input.passedHead then
+        return (false, st)
+    return engineRejectionReturnsWork st t row failed other
+  if inputs.length != 1 || !decided then
+    return (false, st)
+  let (input, _) := taskOf st.s.tasks (inputs.headD "")
+  let head := row.decision.head
+  if input.passedHead == "" ||
+      !(head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs input.id == input.passedHead) then
+    return (false, st)
+  let (returns, st) := engineRejectionReturnsWork st t row [input.id] other
+  if !returns then
+    return (false, st)
+  let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
+                                  attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
+                                  verdict := VerdictFail, report := row.record }
+  return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
+
 
 /-- The engine's `waitAttestation` (`attestation.go:339-353`): the task's step waits for its attestation; nothing
 else of the core's is written (no owed start withdrawn, no occupant forgotten: FactNext §5 item 1). -/
@@ -494,20 +582,21 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
       topic } }
   return st
 
-/-- `settleReview` (`review.go:1737-1809`), no join at 1f57adef. Its moves follow Go's `transition` (FactNext §5):
-a rejection fails the input of an attester on an attesting plan (`engineRejectedAttestation`, `:1757-1762`) and returns
-the work (`engineReturnWork`, `:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger
-guard the holds' note deletes, `attestation.go:174-176`) and moves on (`engineMoveOn`, `:1775`). The rejection's linger
-guard (`:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
-transaction rolls back. -/
+/-- `settleReview` (`review.go:1737-1809`), no join at 0d2156a2. Its moves follow Go's `transition` (FactNext §5):
+a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which at 0d2156a2 runs for every task on an
+attesting plan, the rejected linked pull request with it (`r.other`), and returns the work (`engineReturnWork`,
+`:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
+deletes, `attestation.go:183-185`) and moves on (`engineMoveOn`, `:1775`). The rejection's linger guard (`:1754-1756`)
+is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's transaction rolls
+back. -/
 def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (said : String) (answered : Bool) :
     Option Stepping := do
   let t := st.s.tasks.getD ti default
   let r := engineReviewRound st.s t row st.«at»
   if r.outcome == .roundRejected then
     let mut st := st
-    if st.s.attests && !implements t then
-      let (ready, failedAt) := engineRejectedAttestation st t row
+    if st.s.attests then
+      let (ready, failedAt) := engineRejectedAttestation st t row r.other
       if !ready then
         return failedAt
       st := failedAt
@@ -726,6 +815,14 @@ def refusedRow : Row :=
 /-- `a` done (not passed) when `m`'s reviewer requests changes. -/
 def doneInputReviewing : State := { reviewing with tasks := [{ inputA with state := TaskDone }, reviewer] }
 
+/-- `a`'s own pull request merged as the issue's work when `m`'s reviewer requests changes: the one input the review
+fails cannot go back, so the failure is main's (ProgressProof's `cx_reviewOnMain`). -/
+def mainFailureReviewing : State :=
+  { reviewing with tasks := [{ inputA with pullState := PullRequestMerged }, reviewer] }
+
+/-- The told record `rejectionReturnsWork` writes for it. -/
+def mainFailureTold : Told := { kind := ToldFailureOnMain, key := "LEG-9:2:m:1:1:m1" }
+
 /-- The handler alone on the route. -/
 def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequested
 
@@ -739,9 +836,13 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
 3. a person's review writes the decision but records no reviewed commit (`:1181`);
 4. a review older than the newest consumed, or of a round that is over, changes nothing (`:1097-1110`); a refusal that
    lasts is kept on the reviewer's row and nothing moves (`:1112-1156`);
-5. on a plan that does not attest, the rejection writes no fail (`:1757`); on one that does, it fails the input of an
-   attester whose own pull request merged to main too: the engine's `rejectedAttestation` reads no main
-   (`attestation.go:420-466`), unlike the core's copy;
+5. on a plan that does not attest, the rejection writes no fail (`:1757`); on one that does, it fails an input whose own
+   pull request is open even where the attester's own merged (`engineFailureOnMain` reads the failed tasks, not the
+   attester);
+5b. a rejection whose one failed input's own pull request merged as the issue's work is not applied
+   (`rejectionReturnsWork`, `attestation.go:565-592`): no fail is written, nothing moves or waits, and the reviewer is
+   told once under the mark `attestation-failure-on-main` (`:582-591`). Before 0d2156a2 the rejection was applied and
+   left the attester waiting at no head (ProgressProof's `cx_reviewOnMain`);
 6. a comment on a round stuck undecided clears the deferral of another head (`:1784-1793`), the round stuck as before
    telling nothing (`:1800-1802`);
 7. on a passed task, which stands in done (`record/plan.go:767-769`), no round stands or is open: the reviewer's request
@@ -770,6 +871,13 @@ theorem handler_cases :
     ((reviewHandler reviewing 200 refusedReview).1.tasks.getD 1 default) = reviewer ∧
     (reviewHandler { reviewing with attests := false } 200 changesRequested).1.evidence = [] ∧
     (evidenceOf (reviewHandler mergedReviewing 200 changesRequested).1.evidence "a" "m" 1).1.verdict = VerdictFail ∧
+    (reviewHandler mainFailureReviewing 200 changesRequested).1.evidence = [] ∧
+    ((reviewHandler mainFailureReviewing 200 changesRequested).1.tasks.getD 1 default) = reviewer ∧
+    ((reviewHandler mainFailureReviewing 200 changesRequested).1.tasks.getD 0 default) =
+      { inputA with pullState := PullRequestMerged } ∧
+    (reviewHandler mainFailureReviewing 200 changesRequested).1.told = [mainFailureTold] ∧
+    (reviewHandler mainFailureReviewing 200 changesRequested).2.map (·.kind) = [EffectRoleMessage] ∧
+    (reviewHandler mainFailureReviewing 200 changesRequested).2.map (·.message.to) = ["LEG-9/reviewer"] ∧
     (rowAt (reviewHandler deferredReviewing 200 comment).1.rows "m" 1 Reviewer).decision = default ∧
     reviewHandler passedReviewing 200 changesRequested = ({ passedReviewing with movedAt := 200 }, []) ∧
     reviewHandler passedReviewing 200 refusedReview = ({ passedReviewing with rows := [refusedRow] }, []) ∧

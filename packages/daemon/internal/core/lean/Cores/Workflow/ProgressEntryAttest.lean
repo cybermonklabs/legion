@@ -10,8 +10,8 @@ INFRA-6532. The `Attest.lean` functions a move runs (`queueAttestationRead`, `te
 - The read and the tells only emit effects and write the tells told: they keep every field the invariant reads (`Fr`).
 - `finishAttested` makes passed tasks done with no wait: a done task carries all it must, and a passed task has no
   occupant (`Occupants` names only a task that runs).
-- `mergeAttested`'s stepping is `finishAttested`, then the read, whatever the gate answers (a task on main passes it
-  first, LEGION 2026-12-18 15:49Z; `SettleAttest.mergeAttested_reads`).
+- `mergeAttested`'s stepping is `finishAttested`, then, for a task not on main, the read, whatever the gate answers (a
+  task on main passes it first and is asked no read, LEGION 2026-12-18 15:49Z; `SettleAttest.mergeAttested_reads`).
 - `waitAttestation` withdraws the starts owed at the task's place and role, forgets its occupant and makes it wait for
   its attestation: where it runs at a step, the plan attests and it merges if it implements, it is carried.
 - `passAttested` leaves its task waiting for its attestation (held: carried), or waiting for nothing at its place (not
@@ -167,16 +167,21 @@ theorem finishAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : K
 
 /-! ## `mergeAttested` -/
 
-/-- `mergeAttested`'s stepping is `finishAttested`'s, then the read of the task's head, whatever the gate answers (a
-task on main passes it first, LEGION 2026-12-18 15:49Z): `SettleAttest.mergeAttested_reads`. -/
+/-- `mergeAttested`'s stepping is `finishAttested`'s, then, for a task not on main, the read of the task's head,
+whatever the gate answers. A task on main passes the gate first and is asked no read (LEGION 2026-12-18 15:49Z; main's
+`mergeAttested` at cybermonklabs/legion#9982's 22fa0ba1): `SettleAttest.mergeAttested_reads`. -/
 theorem mergeAttested_snd (st : Stepping) (ti : Nat) :
-    (mergeAttested st ti).2 = queueAttestationRead (finishAttested st) (finishAttested st).s
-      ((finishAttested st).s.tasks.getD ti default) :=
+    (mergeAttested st ti).2 =
+      if onMain ((finishAttested st).s.tasks.getD ti default) then finishAttested st
+      else queueAttestationRead (finishAttested st) (finishAttested st).s
+        ((finishAttested st).s.tasks.getD ti default) :=
   SettleAttest.mergeAttested_reads st ti
 
 theorem attestKR_mergeAttested (st : Stepping) (ti : Nat) : AttestKR st (mergeAttested st ti).2 := by
   rw [mergeAttested_snd]
-  exact (attestKR_finishAttested st).trans (fr_queueAttestationRead _ _ _).attestKR
+  split
+  · exact attestKR_finishAttested st
+  · exact (attestKR_finishAttested st).trans (fr_queueAttestationRead _ _ _).attestKR
 
 theorem grows_mergeAttested (st : Stepping) (ti : Nat) : Grows st (mergeAttested st ti).2 :=
   (attestKR_mergeAttested st ti).1
