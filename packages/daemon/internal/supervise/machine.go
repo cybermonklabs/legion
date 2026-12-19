@@ -5322,10 +5322,18 @@ type podGrant struct {
 //
 // Every try runs on a context of the machine's own (startable), which a suspension cancels; the
 // decision a grant starts makes its own, so a suspension cuts short the start a grant began as it
-// cuts short any other.
-func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) error {
+// cuts short any other. A stop's cancel cuts it short too, with the cause ErrStartStopped, which
+// the launch's error then carries wherever the cut lands: in a try's start, in the backoff between
+// tries, or in a write on that context. So the caller that asked for this start does not ask for it
+// again over the claim the stop retires.
+func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
+	defer func() {
+		if err != nil && !errors.Is(err, ErrStartStopped) && errors.Is(context.Cause(starting), ErrStartStopped) {
+			err = errors.Join(err, ErrStartStopped)
+		}
+	}()
 	stopAsked := false
 	for {
 		var token string
@@ -5422,11 +5430,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				m.stopUnconfirmed = true
 			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
-			// A stop's cancel says so in the error, so the caller that asked for this start does not
-			// ask for it again over the claim the stop retires (ErrStartStopped).
-			if cause := context.Cause(starting); errors.Is(cause, ErrStartStopped) {
-				return errors.Join(err, cause)
-			}
 			return err
 		}
 		if errors.Is(err, errForgetUnwritten) {
