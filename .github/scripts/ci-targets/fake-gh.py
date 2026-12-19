@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""A stand-in gh for the pull-request gate's scripts (pr-state.sh, cancel-runs.sh, gate.sh and
-start-approved-tests.sh), shared by gate.test.sh and ci-route.test.sh, which copy it to bin/gh.
+"""A stand-in gh for the pull-request gate's scripts (pr-state.sh, cancel-runs.sh and gate.sh),
+shared by gate.test.sh and ci-route.test.sh, which copy it to bin/gh.
 
 It logs each call to FAKE_CALLS and answers from the files under FAKE_DIR: state.json (the GraphQL
 answer), runs.json (the list of ci.yaml runs), checks.json (the head's ci-ok check runs),
-artifacts/<run>/<artifact name>/ (what `gh run download --name` copies), status-<run> (the statuses a
-run reads as, one each read, the last kept), post-<run>-<verb>.txt (a write that fails, with that
-error) and fail-<name> (a read of <name> that fails). Any other call fails, naming it.
+artifacts/<run>/<artifact name>/ (what `gh run download --name` copies), post-<run>-<verb>.txt (a
+write that fails, with that error) and fail-<name> (a read of <name> that fails). Any other call
+fails, naming it.
 """
 import json
 import os
@@ -41,13 +41,6 @@ elif args[0] == "api" and "/actions/workflows/ci.yaml/runs?" in args[1]:
     answer("runs.json", jq)
 elif args[0] == "api" and "/check-runs?check_name=ci-ok" in args[1]:
     answer("checks.json", jq)
-elif args[0] == "api" and args[1].rsplit("/", 1)[-1].isdigit() and "/actions/runs/" in args[1]:
-    run = args[1].rsplit("/", 1)[-1]
-    path = os.path.join(base, f"status-{run}")
-    statuses = open(path).read().split() if os.path.exists(path) else ["completed"]
-    if len(statuses) > 1:
-        open(path, "w").write(" ".join(statuses[1:]))
-    print(json.dumps({"status": statuses[0]}) if not jq else statuses[0])
 elif args[:2] == ["run", "download"]:
     source = os.path.join(base, "artifacts", args[2], args[args.index("--name") + 1])
     if not os.path.isdir(source):

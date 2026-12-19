@@ -150,21 +150,21 @@
 #             NATS) are in neither: a test that reads one is external, so it
 #             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
-#             browser container), the two identities of `runtime-inputs browser <lane>` in their
-#             place instead: the bytes those targets run that no target declares (the contracts
-#             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
-#             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
-#             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
-#             each shard, the lane pull-request on the pull_request route and full on every other,
-#             built and run from the checkout's root, which it reads, so they enter the shards'
-#             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
+#             browser container), the two identities of `runtime-inputs browser` in their place
+#             instead: the bytes those targets run that no target declares (the contracts bundle
+#             prepare built, the generated API types and OpenAPI document, the leg's tools, the
+#             container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, and
+#             its PostgreSQL server), as main's dispatch-browser workflow declared them before each
+#             shard, built and run from the checkout's root, which it reads, so they enter the
+#             shards' keys; a failed run, or an output other than the two assignments, fails the
+#             leg by name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
-#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
-#             test steps' environment alone, and no --test_env name may be set twice. Then it makes
-#             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
+#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, the reduced counts a developer
+#             may set by hand, since CI runs every test at its full count, and no --test_env name
+#             may be set twice. Then it makes the file read-only and records its SHA-256 in
+#             leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
@@ -679,13 +679,10 @@ export_prepared() {
   done
 }
 
-# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
-# <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
-# every other. The program reads the checkout from its working directory, which `bazel run` would
-# set to its runfiles, so the step builds it and runs it from the checkout's root.
+# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser`
+# (the header's service step). The program reads the checkout from its working directory, which
+# `bazel run` would set to its runfiles, so the step builds it and runs it from the checkout's root.
 browser_identities() {
-  local lane=full
-  [ "$(field route)" != pull_request ] || lane=pull-request
   local root files program lines
   bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
     fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
@@ -693,13 +690,13 @@ browser_identities() {
   files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
     fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
   program=$root/$files
-  lines=$("$program" browser "$lane") ||
-    fail "runtime-inputs browser $lane failed (its error is above), so the browser shards' runtime inputs are unknown"
+  lines=$("$program" browser) ||
+    fail "runtime-inputs browser failed (its error is above), so the browser shards' runtime inputs are unknown"
   local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
   [[ $lines =~ $want ]] ||
-    fail "runtime-inputs browser $lane printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
+    fail "runtime-inputs browser printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
   sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
-  echo "ci-leg: $job leg $leg: the browser runtime inputs of the $lane lane are this leg's service identities"
+  echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
 }
 
 cmd_service() {
@@ -724,7 +721,7 @@ cmd_service() {
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
   # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
+  # Playwright browser leg's by `runtime-inputs browser`, its container's image and
   # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
   # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
   # bytes, and only the targets that read it inherit it), and target data, declared tools,

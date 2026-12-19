@@ -8,7 +8,7 @@ The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` a
 So without the tests below, a broken control shows only when its driver next runs.
 
 Each control patch has a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
-A pull request that changes the patch, its driver, or the code the patch applies to runs that test, so the break fails the pull request and names the control.
+A merge group whose change touches the patch, its driver, or the code the patch applies to runs that test, so the break fails the group and names the control.
 The test runs in the test legs of `ci.yaml`, which select it from the graph like any other test.
 
 ## The tests

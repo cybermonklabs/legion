@@ -371,7 +371,7 @@ func fakeMomentFile(name string) rigWorldFile {
 	case "accept-unmet":
 		file.Moment = "accepting"
 		file.MergeHolds = true
-	case "lane-queue":
+	case "merge-move-back":
 		file.Moment = "implementing"
 		file.MoveBack = &rigMoveBack{From: phase.Merging, Reason: "The merge queue found a failing check."}
 	case "word-test-broken":
@@ -417,7 +417,7 @@ func testRigMoments(t *testing.T) {
 		at    phase.Phase
 	}{
 		{"accept-unmet", phase.Accepting},
-		{"lane-queue", phase.Implementing},
+		{"merge-move-back", phase.Implementing},
 		{"word-test-broken", phase.Implementing},
 		{"planned-implementing", phase.Implementing},
 		{"word-test-new", phase.Reviewing},

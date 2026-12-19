@@ -111,8 +111,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
-    # //bazel/go:defs.bzl's go_vet_darwin runs for each set.
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
@@ -275,27 +275,23 @@ def ci_run_targets():
         ],
     )
 
-    # The targets job's selection: each route's population, the classes, the slow,
-    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
-    # release population, the bootstrap's dealt partition and the times table's packed one, each
-    # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
-    # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # The targets job's selection: each route's population, the classes, the graph-audit and
+    # ci-shared-image exclusions, the release population, the refusal of a pull request's route,
+    # the bootstrap's dealt partition and the times table's packed one, each leg's flags and time
+    # limit, and the manifest and the browser rows it writes, over a fixture graph a fake `bazel
+    # query` answers.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
         data = [
-            "ci-targets/impacted.sh",
             "ci-targets/targets.py",
-            "//:.bazelrc",
-            "//.github/actions/setup-bazel:home_rc",
         ],
     )
 
-    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
-    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
-    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
-    # and label runs crossed with a change of head among them.
+    # The pull request's gate (gate.py): each row of its decision table, each with a planted fault
+    # its row catches; and gate.sh, pr-state.sh and cancel-runs.sh over a stand-in gh that counts
+    # their calls, two heads in either order and label runs crossed with a change of head among
+    # them.
     harness_test(
         name = "ci_gate_test",
         src = "ci-targets/gate.test.sh",
@@ -305,7 +301,6 @@ def ci_run_targets():
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
-            "ci-targets/start-approved-tests.sh",
             "gh-read.sh",
         ],
     )

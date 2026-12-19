@@ -115,8 +115,8 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 
 type stagingRequestTestTokens struct{}
 
-func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "contents-write", nil
+func (stagingRequestTestTokens) StagingAccess(context.Context, string, bool) (StagingAccess, error) {
+	return StagingAccess{Token: "contents-write"}, nil
 }
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
@@ -133,7 +133,7 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 		{"missing_lower_head", []Member{{Number: 1}, {Number: 2, Head: "two", Lower: 1}}, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := Bot{Tokens: stagingRequestTestTokens{}}
+			b := Bot{Tokens: stagingRequestTestTokens{}, StagingGitHub: memberChanges{}}
 			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
 			if ok != tc.ok {
 				t.Fatalf("staging request accepted=%t, want %t: %+v", ok, tc.ok, request)
@@ -189,7 +189,7 @@ func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 		"Run ./.github/actions/install-model-tools",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
 		"Run docker/setup-buildx-action",
-		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
+		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
 	} {
 		if !StagingSetupStep(name) {
 			t.Errorf("setup identity %q not recognized", name)

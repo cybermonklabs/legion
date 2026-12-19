@@ -677,6 +677,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"action": "'destroyed'", "decided_at": "'2026-01-03 00:00:00+00'", "outcome": "'seed outcome'"},
 		},
 	},
+	"merge_window_stack_lending": {
+		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
+			"where the seed gives every integer column of a row the row's own number",
+		rows: []map[string]string{
+			{"lender_pr": "101"},
+			{"lender_pr": "102"},
+		},
+	},
 	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
 	"message_blocks": {
 		meets: "message_blocks_check, a block at a position and a block removed",

@@ -11,14 +11,13 @@
 # scan's result.
 #
 # On a pull request the gate's decision comes first (gate.py, dispatch://INFRA-7964/spec#b-r-ci-gate).
-# A run that tested nothing never passes a plain ci-ok. It posts one only to fail it, where the gate
-# names the check ci-ok: for an older head, and for a hold over a head whose ci-ok passed, so that
-# pass does not admit the head to the queue while held; the failure's title and line give why.
-# Every other run that tested nothing posts its verdict under the gate's name of its own for it
-# (CHECK, such as `ci-ok (not tested: needs an approving review at this head)`), which passes and
-# says why: the head then has no failed ci-ok for a test that never ran, and no ci-ok at all until a
-# run tests it, which the ruleset and the queue read as no pass. A run that tests, and a label run
-# that re-posts the head's standing pass, judge their jobs.
+# A pull request's run starts no test job, so its plain ci-ok judges gate, targets and pr-title:
+# the gate's `check` decision. A run of any other decision posts a plain ci-ok only to fail it,
+# where the gate names the check ci-ok: for an older head, and for a hold over a head whose ci-ok
+# passed or could still pass, so that pass does not admit the head to the queue while held; the
+# failure's title and line give why. Every other such run posts its verdict under the gate's name
+# of its own for it (CHECK, such as `ci-ok (not tested: a draft)`), which passes and says why: the
+# head then has no failed ci-ok for a check that never ran.
 #
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
@@ -30,8 +29,7 @@ summary() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '**%s**: %s\n' "$1" "${WHY:-}" >> "$GITHUB_STEP_SUMMARY"; fi
 }
 case ${DECISION:-} in
-  '' | test) ;;
-  tested-before) echo "::notice::ci-ok judges this run's jobs: ${WHY:-}" ;;
+  '' | check) ;;
   *)
     if [ "${CHECK:-ci-ok}" = ci-ok ]; then
       case $DECISION in

@@ -401,12 +401,13 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: |
-          tool=$(go env GOTOOLDIR)/vet
+          tool=$(go env GOTOOLDIR)/vet status=0
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+            echo "Vetting for darwin/arm64 with $flag"
+            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./... || status=1
           done <<< "$flags"
+          exit "$status"
         working-directory: packages/envoy
 
       - name: Delete the darwin build cache's entries the vet did not use
@@ -906,9 +907,8 @@ jobs:
         run: echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
   # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # over the class population of each test job on that platform, and the module graph
-  # bazel-diff reads, then kept to what this fill used and saved under this commit
-  # (bazel/cache-fill.sh says how).
+  # over the class population of each test job on that platform, then kept to what this fill used
+  # and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-platforms

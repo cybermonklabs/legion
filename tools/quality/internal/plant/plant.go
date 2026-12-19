@@ -1,8 +1,9 @@
 // Package plant writes the files of a planted pull request: one finding for each tool of the
 // quality report, one ShellCheck error, one path with no class and one SQL file sqruff cannot
-// parse. One scratch pull request then shows every row of the report and each stop of the lint
-// job. The files live under testdata, at the paths they are planted at, so this repository's own
-// census classes them as test data and no gate or tool reads them where they are kept.
+// parse. One scratch pull request then shows every row of the report; its stops are test targets,
+// which only a merge group or a train runs, and a planted pull request enters neither. The files
+// live under testdata, at the paths they are planted at, so this repository's own census classes
+// them as test data and no gate or tool reads them where they are kept.
 package plant
 
 import (

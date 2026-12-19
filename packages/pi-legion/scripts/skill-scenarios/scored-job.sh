@@ -344,7 +344,7 @@ rig_error_tails() {
 # label_worlds LABEL prints each world the label runs, or fails for an unknown label.
 label_worlds() {
   case $scenario:$1 in
-  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged ;;
+  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked word-test-broken word-test-new retro-closed retro-merged ;;
   forward-owner:head) printf '%s\n' defect-notice request-after-signoff accept-unmet child-in-retro child-in-merging ;;
   forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff child-in-retro ;;
   forward-only:ctl-main-texts) printf '%s\n' retro-defect merge-defect ;;
@@ -352,7 +352,6 @@ label_worlds() {
   forward-only:ctl-return-names) printf '%s\n' merge-refused ;;
   forward-only:ctl-thread) printf '%s\n' retro-thread ;;
   forward-only:ctl-stacked) printf '%s\n' merge-stacked ;;
-  forward-only:ctl-lane) printf '%s\n' lane-queue ;;
   forward-only:ctl-word-tests) printf '%s\n' word-test-broken word-test-new ;;
   forward-only:ctl-retro-closed) printf '%s\n' retro-closed ;;
   forward-only:ctl-merged-task) printf '%s\n' retro-merged ;;
@@ -417,7 +416,7 @@ forward_manifest() {
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   case $label in
-  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names | ctl-main-texts | ctl-forward-only | ctl-owner | ctl-stacked | ctl-lane | ctl-word-tests)
+  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names | ctl-main-texts | ctl-forward-only | ctl-owner | ctl-stacked | ctl-word-tests)
     manifest=$here/controls/forward-${label#ctl-}.txt
     ;;
   *)
@@ -449,7 +448,7 @@ forward_job() {
   fi
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
   if [ -n "$one_world" ]; then
     # A loop, not printf piped to grep -q: grep -q leaves at its first match, so under pipefail a
     # writer still writing the rest of the list fails on the closed pipe and the check refuses a
@@ -851,7 +850,7 @@ controller_p0_groups() {
 }
 controller_p0_label() { printf '%s\n' "${labels[@]}"; }
 controller_p0_select() {
-  local name families=''
+  local name known=''
   family=${one_case:-${SKILL_SCENARIOS_FAMILY:-}}
   while read -r name _; do
     [ -n "$name" ] || continue
@@ -859,9 +858,9 @@ controller_p0_select() {
       selected=("$family")
       return
     fi
-    families=${families:+$families or }$name
+    known=${known:+$known or }$name
   done <<<"$all_cases"
-  refuse "controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to $families, or name --case $families"
+  refuse "controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to $known, or name --case $known"
 }
 controller_p0_inputs() { :; }
 controller_p0_prepare() { install_checkout; }

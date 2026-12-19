@@ -190,8 +190,7 @@ test("reading a document gives its headings ids without versioning it or crediti
   }
 });
 
-// @pr: The two-context race at the heart of the editor: two people edit one spec, see each other's text and cursor, and settle one version.
-test("two users edit the same spec, see each other's text and cursor, and settle one version attributed to both @pr", async ({
+test("two users edit the same spec, see each other's text and cursor, and settle one version attributed to both", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

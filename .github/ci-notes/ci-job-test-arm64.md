@@ -43,7 +43,7 @@ Target data, tools, arguments and execution configuration remain Bazel inputs.
 Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.
 
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
-`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
+`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS`, the reduced counts a developer may set by hand, may not appear in this rc: CI runs every test at its full count.
 The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
 Both ordinary and fresh execution use this same frozen configuration.
 
@@ -114,12 +114,12 @@ The step uploads it alone as `bazel-failed-<check run id>`.
 A file that cannot show every failed target and the files it reads says so (`complete: false`, with the reason), and no reader admits the leg on it.
 A failed target whose files did not all read (its query missing, a path the checkout does not hold, the tools' query unreadable) is left out of the file: the bot removes a member that a failed target names alone, and what did not read could hold a second member's change.
 So is a target the verdict does not show failing: a test that never ran (`bazel test` stops a leg's other tests at a build failure) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
-The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), or gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
+The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`), or marks its result as one its inputs do not decide (`external`, which `service_test_tags` keeps on a service owner whose sandbox exits it takes away, since its tests still read the checkout and the host's tools). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
 The file is compact JSON within the bot's 32 MiB (`FailedTargetsLimit`); past it the writer keeps the failed targets whose entries are smallest that fit and marks the file not complete, so the bot still reads it, and lands no group on it, instead of retrying a read error. A target it keeps still names a member whose change reaches it alone.
 
 ci-ok reads these files to tell a failure the group did not cause from one it did ([a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause)); the merge bot reads the same artifact. Only a merge group lands on that pass: the bot still splits a staging group whose run concluded failure.
 The leg stays failed either way: the step changes no verdict.
-A pull request's run, a train, a dispatch other than the merge bot's staging run, and a leg whose verdict passed skip the step.
+A train, a dispatch other than the merge bot's staging run, and a leg whose verdict passed skip the step; a pull request's run starts no leg.
 
 ## Memory: what Bazel reserves for the largest actions
 

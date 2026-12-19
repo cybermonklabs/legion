@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,29 +53,30 @@ func membersOf(rows []memberRow) []mergebot.Member {
 	return members
 }
 
-// rankRow is a pull request's mergewindow.DeliveryRank as merge_bot_groups.members and left_out
-// keep it: priority is absent for an issue with none.
+// rankRow retains the display facts older groups carry beside the own and effective ranks.
+// An older row has no ranked field; its missing facts stay zero rather than being invented.
 type rankRow struct {
-	Known     bool   `json:"known"`
-	Unread    string `json:"unread,omitempty"`
-	HasIssue  bool   `json:"has_issue"`
-	IssueKey  string `json:"issue_key,omitempty"`
-	Project   string `json:"project,omitempty"`
-	Priority  *int   `json:"priority,omitempty"`
-	BoardRank string `json:"board_rank,omitempty"`
+	Known     bool                `json:"known"`
+	Unread    string              `json:"unread,omitempty"`
+	HasIssue  bool                `json:"has_issue"`
+	IssueKey  string              `json:"issue_key,omitempty"`
+	Project   string              `json:"project,omitempty"`
+	Priority  *int                `json:"priority,omitempty"`
+	BoardRank string              `json:"board_rank,omitempty"`
+	Ranked    deliveryrank.Ranked `json:"ranked"`
 }
 
 func rankRowOf(rank mergewindow.DeliveryRank) rankRow {
 	return rankRow{
 		Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
-		Project: rank.Project, Priority: rank.Priority, BoardRank: rank.BoardRank,
+		Project: rank.Project, Priority: rank.Priority, BoardRank: rank.BoardRank, Ranked: rank.Ranked,
 	}
 }
 
 func (r rankRow) rank() mergewindow.DeliveryRank {
 	return mergewindow.DeliveryRank{
 		Known: r.Known, Unread: r.Unread, HasIssue: r.HasIssue, IssueKey: r.IssueKey,
-		Project: r.Project, Priority: r.Priority, BoardRank: r.BoardRank,
+		Project: r.Project, Priority: r.Priority, BoardRank: r.BoardRank, Ranked: r.Ranked,
 	}
 }
 

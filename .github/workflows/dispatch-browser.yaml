@@ -68,13 +68,13 @@ jobs:
         run: |
           bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
           runtime_inputs="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
-          "$runtime_inputs" browser full >> "$GITHUB_ENV"
+          "$runtime_inputs" browser >> "$GITHUB_ENV"
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
-        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" full
+        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}"
       - name: Restore the shard's test outputs
         if: always()
-        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" full "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
+        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

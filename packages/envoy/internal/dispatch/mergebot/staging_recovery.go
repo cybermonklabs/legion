@@ -104,7 +104,6 @@ var stagingSetupSteps = [...]string{
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",
-	"Set up Bazel and bazel-diff",
 	"Set up Go for the graph checks",
 	"Set up Bazel for the graph checks",
 	"Run actions/cache/restore",
