@@ -194,9 +194,12 @@ start_dispatch() {
     log "Dispatch made no pull on dispatch-ci in 300 s"
     consumer | jq -c '{num_waiting, num_pending, delivered, ack_floor}'
     grep -i 'ci intake\|dispatch-ci\|ENVOY_CI_EVENTS' "$DATA/dispatch.log" | tail -30 | cut -c1-600
-    return 1
+    # ALLOW_NO_PULL=1 goes on, for a run of the rig on a build with no intake: every check that
+    # reads the intake then fails, as it must.
+    [ "${ALLOW_NO_PULL:-}" = 1 ] || return 1
+  else
+    stamp "dispatch bound"
   fi
-  stamp "dispatch bound"
   grep -i 'ci intake' "$DATA/dispatch.log" | head -10 | cut -c1-600
   log "envoy-dispatch up: pid $DPID, live from seq $LIVE_FROM"
 }
