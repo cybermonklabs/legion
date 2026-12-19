@@ -435,7 +435,7 @@ test("accepting a suggestion changes the text in both browsers and names a versi
     const [response] = await Promise.all([
       alicePage.waitForResponse(
         (response) =>
-          response.url().endsWith(`/comments/${rejected.id}/reject`) &&
+          response.url().endsWith(`/comments/${rejected.id}/rejections`) &&
           response.request().method() === "POST"
       ),
       rejectButton.click(),
