@@ -5,7 +5,8 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { copyText } from "../../lib/clipboard";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -128,7 +129,11 @@ function savedRange(entry: KeptEntry): string {
  *  unknown, and what a person may do with it: copy that text, where the entry inserted text;
  *  apply it to the document, where `onApply` is given; or discard it. Discard removes this entry's
  *  rows and no other row; where the browser's store refuses a Discard or an Apply, the entry says
- *  so and stays. */
+ *  so and stays. A copy the browser refuses says so too, and leaves the text on the page to select
+ *  by hand: this panel asks a person to copy text no store holds before they discard it, so a
+ *  press that copied nothing must not read as one that did. Apply, whose press starts a write, is
+ *  held while that write is out (`components/held-press.ts`), never disabled, which would drop the
+ *  reader'"'"'s focus to the page'"'"'s body. */
 function KeptEditEntry({
   entry,
   login,
@@ -140,8 +145,16 @@ function KeptEditEntry({
 }): ReactNode {
   const queryClient = useQueryClient();
   const [applying, setApplying] = useState(false);
+  const applyHeld = useHeldThroughAnswer(applying);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
+  const { copy, status } = useCopyFeedback();
   const { insertedText, insertsText } = entry.summary;
+  const copySaid =
+    typeof status === "object"
+      ? "This text could not be copied: select it above and copy it yourself."
+      : status === "copied"
+        ? "Copied"
+        : "";
   return (
     <li className="space-y-1" data-testid="kept-edit">
       <p className={`text-xs ${textSecondaryOnSurface}`}>Edits saved {savedRange(entry)}</p>
@@ -158,21 +171,30 @@ function KeptEditEntry({
           {refusal}
         </p>
       )}
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {insertsText ? (
-          <button
-            className={secondaryButtonCompact}
-            onClick={() => void copyText(insertedText)}
-            type="button"
-          >
-            Copy text
-          </button>
+          <>
+            <p
+              className={`text-xs ${
+                typeof status === "object" ? dangerText : textSecondaryOnSurface
+              }`}
+              role="status"
+            >
+              {copySaid}
+            </p>
+            <button
+              className={secondaryButtonCompact}
+              onClick={() => copy(insertedText)}
+              type="button"
+            >
+              Copy text
+            </button>
+          </>
         ) : null}
         {onApply === undefined ? null : (
           <button
             className={secondaryButtonCompact}
-            disabled={applying}
-            onClick={() => {
+            {...heldPress(applyHeld, () => {
               setApplying(true);
               setRefusal(undefined);
               void onApply().catch((error: unknown) => {
@@ -180,7 +202,7 @@ function KeptEditEntry({
                 setApplying(false);
                 setRefusal("These edits could not be applied.");
               });
-            }}
+            })}
             type="button"
           >
             Apply to this document
