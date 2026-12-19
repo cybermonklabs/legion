@@ -121,7 +121,7 @@ Each item below names a status and code, then its meaning.
 - `400 REQUEST_BODY_UNREADABLE`
 
   The keyed layer could not read the whole body, so the handler did not run and no key was claimed, and the same key may be sent again.
-  [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) and [`body_drain.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/body_drain.go) define which read failures use this refusal.
+  [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) (`readKeyedBody` and `keyedWrites`) defines which read failures use this refusal.
 
 A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
@@ -170,7 +170,7 @@ The layer reads a keyed body before its handler runs, spooling at most the route
 - 1 MiB for every other keyed route.
 
 A body past it is answered its route's `413` by the layer itself, and the handler does not run.
-A body-read failure is answered before the handler runs; [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) and [`body_drain.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/body_drain.go) define its status and code.
+A body-read failure is answered `400 REQUEST_BODY_UNREADABLE` before the handler runs; [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) gives that answer, and [`apicode.RequestBodyUnreadable`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) defines its status and code.
 A body Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key and none of which runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.

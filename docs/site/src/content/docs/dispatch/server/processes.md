@@ -632,7 +632,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Messages.**
   Envelope and payload members are additive:
-  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`) and of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`).
+  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`) and of the GitHub envelopes the delivery intakes read (`internal/contracts/webhook_github.go`, `GithubEnvelopes`, and the mapper files, `internal/contracts/github_<event>.go`, that `internal/contracts/mappers.go` registers).
   Every consumer ignores a member it does not know.
   The listener decodes an envelope into the members it declares and hands the payload on unread (`cmd/listener/delivery.go`, `listenerDeliveryHandler`).
   The session plugins parse the envelope and the Dispatch event with schemas that drop or carry through every other member (`packages/envoy-client/src/delivery.ts`, `renderInbound`;
