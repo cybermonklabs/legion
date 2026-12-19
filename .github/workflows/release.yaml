@@ -29,7 +29,6 @@ on:
       # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
       - "tools/go.mod"
       - "tools/go.sum"
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
       - "tools/moves/cmd/**"
       - "tools/moves/internal/**"
       - "!tools/**/*_test.go"
@@ -70,16 +69,16 @@ on:
       - ".github/workflows/worker-image.yaml"
   workflow_dispatch:
 
-# why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
+# Every job declares its own permissions, so a job added later with no block gets no grant.
 permissions: {}
 
+# A pending run a newer one replaces loses nothing: each build releases every commit since its
+# package's last tag.
 concurrency:
-  # why: .github/ci-notes/release.md#why-a-run-a-newer-one-replaces-loses-nothing
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  # why: .github/ci-notes/release.md#what-the-version-argument-lists-are-and-the-envoy-plugins-own
   PI_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
     --patch-path skills/agent-secrets/
@@ -100,7 +99,6 @@ env:
     skills/using-dispatch/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
-  # why: .github/ci-notes/release.md#the-legion-plugins-version-arguments
   PI_LEGION_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
@@ -115,7 +113,8 @@ env:
     skills/legion-retro/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
-  # why: .github/ci-notes/release.md#the-claude-plugins-version-arguments-and-the-list-they-come-from
+  # The paths after `--` are the package and content paths of
+  # packages/claude-envoy/scripts/build-inputs.txt.
   CLAUDE_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/claude-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
@@ -125,7 +124,6 @@ env:
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/ packages/pi-legion/agents/ skills/
     scripts/third-party-notices.ts patches/
-  # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
@@ -157,14 +155,13 @@ env:
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
     tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
 
-  # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
+  # `|` falls through to direct after any proxy error, where `,` does so only after a 404 or 410;
+  # go.sum still checks the bytes the second source sends.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # why: .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
   legion_build:
-    # Only main releases, as .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
-    # says; a workflow_dispatch on main runs it as a push does.
+    # Only main releases; a workflow_dispatch on main runs it as a push does.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -186,17 +183,16 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      # why: .github/ci-notes/release.md#why-legion_build-reads-the-tags-before-setup-go
+      # This step and the next read the tags before setup-go, so no dependency code has run and
+      # no cache is restored when they decide the versions.
       - name: Determine next version
         id: version
         run: |
           # shellcheck disable=SC2086 # $LEGION_VERSION_ARGS is the argument list, split on purpose
           .github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/release.md#why-legion_build-resolves-the-plugin-pair-before-setup-go
       - name: Resolve plugin versions for the smoke test and worker image
         id: plugin_versions
         run: .github/scripts/release-plugin-versions.sh
-      # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - name: Read the contract entries' merge order
         id: contract_order
         if: steps.version.outputs.skip != 'true'
@@ -222,7 +218,6 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-
-      # why: .github/ci-notes/release.md#what-the-legion-build-writes-and-why-it-is-static
       - name: Build legion
         if: steps.version.outputs.skip != 'true'
         env:
@@ -251,7 +246,6 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
 
-      # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
@@ -271,12 +265,15 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # why: .github/ci-notes/release.md#what-legion_names-checks
+  # The private-name check of the changelog entries legion_build rendered, in a job of its own so
+  # the term list never reaches the build; publish's legion steps run only when it succeeded.
   legion_names:
     needs: legion_build
     if: always() && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # PRIVATE_NAME_TERMS and DEPLOY_KEY are secrets of the release Environment, which admits main
+    # alone; as repository secrets they would reach every branch's own copy of this workflow.
     environment:
       name: release
       deployment: false
@@ -294,9 +291,9 @@ jobs:
           artifact: legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
   pi_envoy_build:
-    # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
+    # Only main publishes: a workflow_dispatch from another branch fails this job and publish, so
+    # no branch build reaches npm or moves `latest`.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -314,7 +311,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # why: .github/ci-notes/release.md#why-pi_envoy_build-reads-the-tags-before-setup-bun-and-what-a-re-run-releases
+      # Before setup-bun, so no dependency code has run and no cache is restored when it reads the
+      # tags.
       - name: Determine next version
         id: version
         run: |
@@ -324,7 +322,6 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
 
-      # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
@@ -409,7 +406,7 @@ jobs:
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # Only main publishes, as pi_envoy_build says.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -427,7 +424,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # why: .github/ci-notes/release.md#why-pi_legion_build-reads-the-tags-before-setup-bun
+      # Before setup-bun, as in pi_envoy_build.
       - name: Determine next version
         id: version
         run: |
@@ -437,7 +434,6 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
 
-      # why: .github/ci-notes/release.md#what-the-legion-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
@@ -520,9 +516,8 @@ jobs:
           artifact: pi-legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first
   claude_envoy_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # Only main publishes, as pi_envoy_build says.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -540,7 +535,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # why: .github/ci-notes/release.md#why-claude_envoy_build-reads-the-tags-before-setup-bun
+      # Before setup-bun, as in pi_envoy_build.
       - name: Determine next version
         id: version
         run: |
@@ -550,7 +545,6 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
 
-      # why: .github/ci-notes/release.md#what-the-claude-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
@@ -585,7 +579,6 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-claude-envoy-manifest-repository.sh
 
-      # why: .github/ci-notes/release.md#what-the-claude-plugins-build-and-pack-step-checks
       - name: Build, check and pack the plugin
         if: steps.version.outputs.skip != 'true'
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
@@ -597,7 +590,6 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
 
-      # why: .github/ci-notes/release.md#what-the-claude-plugins-pack-step-puts-in-the-tarball
       - name: Pack plugin
         if: steps.version.outputs.skip != 'true'
         run: rm -f ./*.tgz && bun pm pack
@@ -617,7 +609,6 @@ jobs:
           path: packages/claude-envoy/*.tgz
           if-no-files-found: error
 
-      # why: .github/ci-notes/release.md#what-the-codex-plugins-build-and-pack-step-builds
       - name: Build and pack the Codex plugin
         if: steps.version.outputs.skip != 'true'
         run: |
@@ -642,13 +633,11 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # why: .github/ci-notes/release.md#what-claude_envoy_names-checks-and-why-it-is-a-job-of-its-own
   claude_envoy_names:
     needs: claude_envoy_build
     if: always() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
     environment:
       name: release
       deployment: false
@@ -683,17 +672,14 @@ jobs:
           artifact: codex-envoy-tarball
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # why: .github/ci-notes/release.md#what-the-publish-job-runs-and-why-one-job-publishes-all-four-packages
   publish:
     needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
     environment:
       name: release
       deployment: false
-    # why: .github/ci-notes/release.md#why-the-publish-job-holds-each-of-its-scopes
     permissions:
       contents: write
       id-token: write
@@ -766,7 +752,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
 
-      # why: .github/ci-notes/release.md#why-the-deploy-key-reaches-the-envoy-plugins-tag-push-alone
       - name: "pi-envoy: Push tag"
         id: pi_envoy_push_tag
         if: ${{ !cancelled() && steps.pi_envoy_tag.outcome == 'success' }}
@@ -797,7 +782,6 @@ jobs:
           name: pi-envoy-notes
           path: ${{ runner.temp }}/pi-envoy-notes
 
-      # why: .github/ci-notes/release.md#how-the-envoy-plugins-changelog-reaches-the-release-body
       - name: "pi-envoy: Write the changelog into the release body"
         if: ${{ !cancelled() && steps.pi_envoy_notes.outcome == 'success' }}
         env:
@@ -887,7 +871,6 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/pi-legion-notes/release-notes.md"
 
-      # why: .github/ci-notes/release.md#why-the-claude-plugin-is-not-part-of-the-plugin-pair
       - name: "claude-envoy: Download the tarball"
         id: claude_envoy_download
         if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' && needs.claude_envoy_names.result == 'success' }}
@@ -969,7 +952,6 @@ jobs:
 
       # The Codex scan continues on error, so a Codex finding does not fail claude_envoy_names and
       # stop the Claude publish; its outcome output, codex_scan, gates the Codex publish alone.
-      # why: .github/ci-notes/release.md#what-the-publish-job-does-with-the-codex-plugin
       - name: "codex-envoy: Download the tarball"
         id: codex_envoy_download
         if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' && needs.claude_envoy_names.result == 'success' && needs.claude_envoy_names.outputs.codex_scan == 'success' }}
@@ -1022,7 +1004,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" plugin-pair >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/release.md#why-legion-is-released-only-once-both-plugins-are-on-npm
       - name: "legion: Check the linked plugin pair"
         id: legion_pair
         if: ${{ !cancelled() && steps.pair.outputs.ok == 'true' && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' && needs.legion_names.result == 'success' }}
@@ -1054,7 +1035,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" legion-assets "$VERSION" "$RUNNER_TEMP/legion-assets" >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/release.md#why-the-deploy-key-reaches-legions-tag-step-alone
       - name: "legion: Tag release"
         id: legion_tag
         if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
@@ -1066,7 +1046,6 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
 
-      # why: .github/ci-notes/release.md#what-the-archives-attestation-is-for-and-how-a-consumer-verifies-it
       - name: "legion: Attest the archives"
         id: legion_attest
         if: ${{ !cancelled() && steps.legion_tag.outcome == 'success' }}
@@ -1074,7 +1053,6 @@ jobs:
         with:
           subject-path: ${{ steps.legion_assets.outputs.subjects }}
 
-      # why: .github/ci-notes/release.md#what-legions-github-release-step-does-on-a-re-run
       - name: "legion: Create GitHub release"
         id: legion_release
         if: ${{ !cancelled() && steps.legion_attest.outcome == 'success' }}
@@ -1118,12 +1096,14 @@ jobs:
           echo "::error::claude_envoy_names' Codex scan did not pass, so codex-envoy was not published"
           exit 1
 
-  # why: .github/ci-notes/release.md#what-the-worker-image-build-is-given-and-what-it-pushes
   worker_image:
     needs: legion_build
     if: always() && needs.legion_build.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
-    # why: .github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
+    # The call must grant every scope worker-image.yaml declares, the `attest` job's id-token and
+    # attestations: write among them, or GitHub refuses the run; a caller may grant more.
+    # No `secrets:`: the called workflow reads only GITHUB_TOKEN, and `inherit` would hand every
+    # secret to a job that builds a Dockerfile a pull request wrote.
     permissions:
       contents: read
       packages: write
@@ -1137,7 +1117,6 @@ jobs:
       pi_legion_version: ${{ needs.legion_build.outputs.pi_legion_version }}
       pi_envoy_version: ${{ needs.legion_build.outputs.pi_envoy_version }}
 
-  # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
   worker_image_attest:
     needs: [worker_image, publish]
     if: always() && needs.worker_image.result == 'success'
@@ -1151,12 +1130,9 @@ jobs:
       attestations: write
     with:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
-      # why: .github/ci-notes/release.md#why-the-attest-call-is-handed-the-image-repository
       image: ${{ needs.worker_image.outputs.image }}
-      # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
 
-  # why: .github/ci-notes/release.md#what-names-the-worker-image-on-the-legion-release
   worker_image_release:
     needs: [worker_image, worker_image_attest, publish]
     if: >-
@@ -1181,7 +1157,6 @@ jobs:
       VERSION: ${{ needs.publish.outputs.version }}
       RELEASE_TAG: ${{ needs.publish.outputs.tag }}
     steps:
-      # why: .github/ci-notes/release.md#why-worker_image_release-checks-the-runs-commit-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -1199,7 +1174,6 @@ jobs:
             --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
             --source-ref refs/heads/main --deny-self-hosted-runners
 
-      # why: .github/ci-notes/release.md#why-the-version-tag-is-a-carbon-copy-of-the-manifest-the-build-pushed
       - name: Tag the worker image with the legion version
         run: |
           test -n "$IMAGE"
@@ -1213,7 +1187,6 @@ jobs:
           fi
           echo "$IMAGE:$VERSION names $DIGEST"
 
-      # why: .github/ci-notes/release.md#what-the-releases-worker-image-section-holds
       - name: Name the worker image on the legion release
         run: |
           test -n "$REF"

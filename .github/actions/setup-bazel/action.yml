@@ -98,7 +98,6 @@ runs:
     # key holds (bazel/rc/ci-test-env.bazelrc's test:ci --test_env=LEGION_PLATFORM). It hashes a
     # few thousand files of the Debian packages that hold them, so it starts here, in the
     # background, and the last step of this action waits for it.
-    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
     - name: Start the platform identity
       shell: bash
       run: |
@@ -113,7 +112,6 @@ runs:
     # a run that is not from a fork. A fork or an empty input starts no cache and fails no step for
     # that absence. This step and the start step below are the only ones that receive the bucket
     # and the R2 key.
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache
     - id: remote-cache
       name: Decide whether this job uses the remote cache
       shell: bash
@@ -129,7 +127,6 @@ runs:
 
     # bazelisk, Bazel and bazel-diff, the host Go's caches and ~/.bazelrc's repository cache,
     # downloader config and jobs (install.sh, which runs go-env.sh and home-rc.sh).
-    # why: .github/ci-notes/ci-caches.md#the-downloader-config
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -167,7 +164,6 @@ runs:
 
     # linux-sandbox for the job's sandboxed actions, and the test Docker where the job asks
     # (sandbox.sh).
-    # why: .github/ci-notes/ci-caches.md#the-sandbox
     - if: inputs.restore-cache != 'false'
       name: Allow linux-sandbox's user namespaces
       shell: bash
@@ -179,7 +175,6 @@ runs:
     # does so for one that a composite action uses as a step; this composite action has no post:
     # of its own. So the drain of every job that uses the remote cache runs from here, registered
     # before the start so that it runs whatever the steps after this one do.
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache
     - if: steps.remote-cache.outputs.use == 'true'
       name: Wait for queued remote cache uploads at the job's end
       uses: ./.github/actions/remote-cache-drain
@@ -205,7 +200,6 @@ runs:
         USE: ${{ steps.cache.outputs.use == 'true' }}
       run: printf 'setup-bazel remote-cache=%s\n' "$USE"
 
-    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
     - name: Key every test by the platform's programs
       shell: bash
       run: |

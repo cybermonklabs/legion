@@ -29,8 +29,9 @@
 # SHA-256 it keeps in leg/runtime.bazelrc.sha256. It runs from the checkout's root, whatever
 # directory it is called from.
 #
-# The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
-# the event; the step conditions read what restores writes, and the script decides the rest):
+# The job's steps call the subcommands in this order (the job conditions of ci.yaml read the event,
+# the targets result and the gate's tests output; the step conditions read what restores writes,
+# and the script decides the rest):
 #
 #   restores  Validates the manifest and reads the part, after its download and before any
 #             restore, and appends to $GITHUB_OUTPUT: empty=true where the part holds no label, a
@@ -206,7 +207,6 @@
 #             exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
-#             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone

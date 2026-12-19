@@ -4,7 +4,6 @@
 The `gate` job of ci.yaml runs .github/scripts/ci-targets/gate.sh: it reads the pull request
 (pr-state.sh), runs `decide` here, and cancels the runs that decision replaces (cancel-runs.sh).
 .github/workflows/ci-approved.yaml runs start-approved-tests.sh, which runs `approved` here.
-Why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
 
 decide --event <payload> --state <pr-state.json> --head-runs <file> --out <dir>
   The first row of `decide_run` that matches. It prints the whole record first, as one log line
@@ -40,7 +39,9 @@ HELD_LABEL = "merge-window:held"
 PUSH_ACTIONS = ("opened", "reopened", "synchronize", "ready_for_review")
 LABEL_ACTIONS = ("labeled", "unlabeled")
 APPROVED = "APPROVED"
-# The required check, and the names a run that tested nothing posts its verdict under instead.
+# The required check, and the names a run that tested nothing posts its verdict under instead. Never
+# a failed ci-ok for an untested head: a Legion reviewer holds its approval on a red required check,
+# and only the approval starts the tests.
 CHECK = "ci-ok"
 NOT_TESTED = {
     "draft": "ci-ok (not tested: a draft)",

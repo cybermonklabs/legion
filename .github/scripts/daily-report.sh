@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # daily-report.sh <selection.json> <legs> <out>: names each target whose result from nothing
 # differs from its cached result, over every leg's daily pair.
-# why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 # Exit codes: 0 a pass, 1 a difference, a failure on both sides or an UNKNOWN, 2 a usage error.
 set -euo pipefail
 shopt -s inherit_errexit

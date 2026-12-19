@@ -64,7 +64,6 @@ echo "$name: LEGION_CONTRACT_ORDER=$LEGION_CONTRACT_ORDER"
 echo "$name: PI_LEGION_VERSION=$PI_LEGION_VERSION"
 echo "$name: PI_ENVOY_VERSION=$PI_ENVOY_VERSION"
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
 repository=${GITHUB_REPOSITORY-}
 digest=${WORKER_IMAGE_CACHE_DIGEST-}
 cache=()

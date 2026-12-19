@@ -12,7 +12,7 @@
         "archived_by": null,
         "color": "BFD4F2",
         "default": false,
-        "description": "Runs this one queue-only job on the pull request (.github/ci-notes/ci.md)",
+        "description": "Runs this one queue-only job on the pull request",
         "id": 13424226682,
         "name": "lane:daemon_go_tests",
         "node_id": "LA_kwDORFy7ds8AAAADICVxeg",

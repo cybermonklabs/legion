@@ -5,8 +5,7 @@ description: >-
   as WORKER_IMAGE_CACHE_DIGEST, which //packages/daemon:worker_image inherits. A restore finds the
   entry in the run's own ref's scope, which only that ref's runs write, or in main's, which only
   runs of main's own workflow files write. With no entry, or one that is not one sha256 digest, it
-  writes nothing and the target builds every step
-  (.github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved).
+  writes nothing and the target builds every step.
 runs:
   using: composite
   steps:

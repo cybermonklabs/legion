@@ -23,7 +23,8 @@ runs:
         esac
         bash "$GITHUB_ACTION_PATH/install.sh" --pins >> "$GITHUB_OUTPUT"
 
-    # why: .github/ci-notes/ci-caches.md#the-zsh-packages
+    # ports.ubuntu.com has been unreachable for minutes at a time, failing legs before any test, so
+    # a leg first restores the packages ci-caches.yaml's zsh-debs job saves.
     - name: Restore the zsh packages
       id: cache
       if: steps.zsh.outputs.pins != ''

@@ -19,8 +19,7 @@ const DefaultDeadline = 6 * time.Minute
 // GolangciDeadline is the time golangci-lint may take on one side. The base side runs first on a
 // CI runner: it builds golangci-lint, and analyses every package the change's packages import
 // while golangci-lint's own cache is still empty, which on a change to Envoy's larger packages
-// takes longer than DefaultDeadline. .github/ci-notes/ci-job-lint.md#the-quality-report holds the
-// measurement this rests on.
+// takes longer than DefaultDeadline.
 const GolangciDeadline = 9 * time.Minute
 
 // DefaultCache is the directory the report installs its tools into: QUALITY_CACHE, else

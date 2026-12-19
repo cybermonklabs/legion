@@ -56,7 +56,6 @@ rig_binaries(
 # the build ran only in the merge group and the daily run before the graph chose CI's work, as the
 # image job of the suite whose tests need an image built at the head, and keeps that placement,
 # which is no hold.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
 # keep
 step_test(
     name = "worker_image",

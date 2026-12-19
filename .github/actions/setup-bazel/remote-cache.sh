@@ -16,15 +16,14 @@
 # to the bucket in the background. Bazel keeps up to 64 actions in flight (home-rc.sh), so it can
 # look up many cached results and prefetch inputs for waiting actions at once, outside the local CPU
 # budget. Each blob read has a 120-second deadline, and retryable failures count toward the circuit
-# breaker. Only three jobs with relatively small downloads were measured
-# (.github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once). At the job's end, pass or
+# breaker. Only three jobs with relatively small downloads were measured. At the job's end, pass or
 # fail, a post step waits a bounded time for that queue and prints the job's remote cache hits and
 # the bytes it downloaded from the bucket (.github/actions/remote-cache-drain). A fork or a missing
 # input starts no cache and fails nothing: the job runs its requested targets uncached. The R2 key
 # reaches the cache decision, the start step and bazel-remote. A cache lookup that misses or fails
 # runs the action on the runner; an output of a cache hit that a later action needs and cannot
 # download is recovered by action rewinding where configured. An unrecoverable loss fails the
-# command (.github/ci-notes/ci-caches.md#the-remote-cache).
+# command.
 set -euo pipefail
 
 usage() {
@@ -50,7 +49,7 @@ require() {
 # Every run of this repository that builds or tests uses the cache, with one credential: the one R2
 # key reads and writes the R2 bucket, so no list of refs is kept here. A fork's run gets no secret,
 # and runs uncached. The cache needs all four R2 settings, and no other bucket stands in for R2:
-# R2 bills nothing for the bytes a runner downloads (.github/ci-notes/ci-caches.md#the-remote-cache).
+# R2 bills nothing for the bytes a runner downloads.
 decide() {
   require GITHUB_OUTPUT REPOSITORY
   case "${BUILDS:-}" in
@@ -228,7 +227,7 @@ start() {
   # of up to 2 MiB, gRPC's send buffer and a zstd decoder), which held most of its heap in the profiles
   # of the arm64 probe runs; a local load of 2,000 reads in flight of 1.5 MB blobs took it to about
   # 8 GiB, and 100 reads to 1.1 to 1.2 GiB. On 2026-12-17 it peaked at 7.1 to 10.0 GiB on five arm64
-  # legs that swapped and lost their runner (.github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions).
+  # legs that swapped and lost their runner.
   # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
   # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {
