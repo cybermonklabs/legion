@@ -53,7 +53,7 @@ const DOCUMENT_CONTEXT_AT_MARK: readonly DocumentContextItem[] = [
     kinds: ["decision", "decision-reply"],
     action: "Skip to the answer",
     sources: {
-      base: "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at 2f8ca6adeaa04c83271506a7662a5eb4ae87aa5b: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
+      base: "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at debd6f6a2ec3b3b017771d936e9a991f98c593bb: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
       candidate:
         "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at ce0c57e0723078811d0b3fb1d9a6105733d411c8: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
     },
