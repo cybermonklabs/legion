@@ -1,0 +1,72 @@
+# check: c-reader-resources
+# must fail: rss-delta
+# must pass: native-piece-bound
+--- a/packages/envoy/internal/cipher/store/audit_projection_run.go
++++ b/packages/envoy/internal/cipher/store/audit_projection_run.go
+@@ -158,6 +158,8 @@
+ 	fetching               *runRow
+ 	draining, exhausted    bool
+ 	scratch                projectionRow
++	// stored is each selected row's stored size, which the fault takes for its decoded size.
++	stored []int64
+ 
+ 	// The run's safe counts: rows served, rows that left, FETCH statements, pure Window calls and
+ 	// projected bytes, and the audit id of the last row served or left.
+@@ -389,6 +391,27 @@
+ 		generations[i] = pgtype.UUID{Bytes: identity.SourceGeneration, Valid: true}
+ 		ats[i], ids[i] = identity.At, identity.AuditID
+ 	}
++	// Fault: the run decides each row's eligibility by its stored size, pg_column_size, which
++	// TOAST compression makes small, not by its decoded source bytes.
++	r.stored = make([]int64, r.selected)
++	sizes, err := tx.Query(f.statements, `select c.place, pg_column_size(a.detail) + coalesce(pg_column_size(a.facts), 0)
++		from unnest($1::uuid[], $2::timestamptz[], $3::bigint[]) with ordinality as c(source_generation, at, id, place)
++		join audit as a on a.source_generation = c.source_generation and a.at = c.at and a.id = c.id`, generations, ats, ids)
++	if err != nil {
++		return err
++	}
++	for sizes.Next() {
++		var place, size int64
++		if err := sizes.Scan(&place, &size); err != nil {
++			sizes.Close()
++			return err
++		}
++		r.stored[place-1] = size
++	}
++	sizes.Close()
++	if err := sizes.Err(); err != nil {
++		return err
++	}
+ 	_, err = tx.Exec(f.statements, "declare "+auditProjectionRunCursor+" no scroll cursor without hold for "+auditProjectionRunSourceSQL,
+ 		pgx.QueryExecModeDescribeExec, generations, ats, ids)
+ 	return err
+@@ -434,11 +457,6 @@
+ 		if err != nil {
+ 			return err
+ 		}
+-		row.size += int64(len(span.Data))
+-		if row.size > auditProjectionRunRowBytes {
+-			r.leave(row)
+-			return nil
+-		}
+ 		if span.Data != nil {
+ 			span.Data = row.keep(span.Data)
+ 		}
+@@ -481,7 +499,7 @@
+ 	row.counts = counts
+ 	last := auditProjectionSegments - 1
+ 	spans := bases[last] + counts[last] - 2
+-	if spans > auditProjectionRunRowBytes/auditProjectionRunSpanBytes {
++	if r.stored[at] > auditProjectionRunRowBytes {
+ 		r.leave(row)
+ 		return nil
+ 	}
+@@ -522,7 +540,7 @@
+ // kept so far moves with it: their payloads lie in data in span order.
+ func (row *runRow) keep(payload []byte) []byte {
+ 	if len(row.data)+len(payload) > cap(row.data) {
+-		grown := make([]byte, len(row.data), min(max(2*cap(row.data), len(row.data)+len(payload), 4<<10), auditProjectionRunRowBytes))
++		grown := make([]byte, len(row.data), max(2*cap(row.data), len(row.data)+len(payload), 4<<10))
+ 		copy(grown, row.data)
+ 		at := 0
+ 		for i := range row.spans {

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
 # The tests of the host-build path: each runs a copy of this test binary whose BuildCommand runs
@@ -20,14 +20,17 @@ go_library(
     srcs = [
         "cmdtest.go",
         "constexpr.go",
+        "offline.go",
         "sweep_other.go",
         "sweep_unix.go",
+        "tempdir.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cmdtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/procgroup",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
     ] + select({
@@ -158,4 +161,14 @@ go_test_part(
 go_srcs(
     name = "commands_go_srcs",
     deps = [":cmdtest"],
+)
+
+# The dial cmdtest.Offline runs through its network-namespace wrapper (testdata/offlinedial),
+# which the test targets that call Offline declare in ENVOY_TEST_BINARIES. Gazelle reads no
+# testdata directory, so this binary is kept by hand.
+# keep
+go_binary(
+    name = "offlinedial",
+    srcs = ["testdata/offlinedial/main.go"],
+    visibility = ["//packages/envoy:__subpackages__"],
 )

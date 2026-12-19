@@ -220,6 +220,7 @@ func generationText(generation *int64) string {
 // holder's row.
 func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 	st := storetest.Open(t)
+	admin := storetest.AdminPool(t, st.Pool)
 	ctx := context.Background()
 	for _, subject := range []string{guardReplaced, guardOther} {
 		tx, err := st.Pool.Begin(ctx)
@@ -247,10 +248,10 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 		return nil
 	}
-	// rolledBack runs steps in a transaction of its own on the pool, rolled back.
+	// Trigger refusals and disabled-trigger controls run as administrator, not as ACL refusals.
 	rolledBack := func(t *testing.T, steps ...string) error {
 		t.Helper()
-		tx, err := st.Pool.Begin(ctx)
+		tx, err := admin.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +299,7 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 	// before it goes back to the pool.
 	onOneConnection := func(t *testing.T, first []string, second ...string) error {
 		t.Helper()
-		conn, err := st.Pool.Acquire(ctx)
+		conn, err := admin.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -493,7 +494,7 @@ func TestAReplacedAccountWithNoGenerationIsRefused(t *testing.T) {
 	if _, err := st.Pool.Exec(ctx, insert, signInIssuer); !errors.As(err, &pgError) || pgError.Code != "23502" {
 		t.Errorf("a replaced account inserted with no generation answered %v, want it refused with SQLSTATE 23502", err)
 	}
-	tx, err := st.Pool.Begin(ctx)
+	tx, err := storetest.AdminPool(t, st.Pool).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

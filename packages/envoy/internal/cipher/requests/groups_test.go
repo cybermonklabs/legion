@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -365,6 +366,7 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 	capture := captureRecords(f.m)
 	ctx := context.Background()
 	recordID, grantID := f.approvedTeamKey(t)
+	admin := storetest.AdminPool(t, f.m.Store.Pool)
 	lapsedSoFar := func() int { return len(loggedLines(t, capture, GrantApproverLapsedMessage)) }
 	chainsSoFar := func() int { return len(loggedLines(t, capture, GrantChainInvalidMessage)) }
 
@@ -383,7 +385,7 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 
 	// The group fresh again, and the decision row rewritten to name a person it never held.
 	f.directory.Set(approversGroup, groupMember, secondMember)
-	if _, err := f.m.Store.Pool.Exec(ctx, `update credential_request_events set login=$2 where record_id=$1 and event='approved'`, recordID, groupOutsider); err != nil {
+	if _, err := admin.Exec(ctx, `update credential_request_events set login=$2 where record_id=$1 and event='approved'`, recordID, groupOutsider); err != nil {
 		t.Fatalf("rewrite the decision row: %v", err)
 	}
 	mark, chainMark = lapsedSoFar(), chainsSoFar()
@@ -391,7 +393,7 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 		t.Fatalf("Values of a decision row naming an outsider = %v, want ErrGrantChainInvalid", err)
 	}
 	requireLines(t, capture, mark, chainMark, 1, lapsedLine{grantID, recordID, groupOutsider, "values"})
-	if _, err := f.m.Store.Pool.Exec(ctx, `update credential_request_events set login=$2 where record_id=$1 and event='approved'`, recordID, groupMember); err != nil {
+	if _, err := admin.Exec(ctx, `update credential_request_events set login=$2 where record_id=$1 and event='approved'`, recordID, groupMember); err != nil {
 		t.Fatalf("restore the decision row: %v", err)
 	}
 
@@ -547,7 +549,7 @@ func TestAJudgedGroupGrantStaysOnAMembersListWhileTheGroupIsStale(t *testing.T) 
 	f.m.Chain.Groups = f.directory
 	f.m.Judge = func(PendingRequest) {}
 	req := pendingJudgeable(t, f.m, f.asker, f.askerKey, "ACME-12 needs the team key", 600, "TEAM_KEY")
-	dec, err := f.m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := f.m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("the judge's approval of TEAM_KEY = %+v, %v; want a grant", dec, err)
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -73,8 +74,8 @@ func TestOneDenyingCallDeniesTheRequest(t *testing.T) {
 		t.Fatalf("the model was asked %d times; want both keys' calls made", model.asked())
 	}
 	row, refusal := theOneRefusal(t, machine)
-	if row["verdict"] != requests.JudgedRefused || !strings.Contains(refusal, shortJudgeSecret) || !strings.Contains(refusal, "the reason names no release job") {
-		t.Errorf("the refusal row says verdict %v, and its agent read %q; want refused, naming %s and its call's reason", row["verdict"], refusal, shortJudgeSecret)
+	if row.Verdict != requests.JudgedRefused || !strings.Contains(refusal, shortJudgeSecret) || !strings.Contains(refusal, "the reason names no release job") {
+		t.Errorf("the refusal row says verdict %v, and its agent read %q; want refused, naming %s and its call's reason", row.Verdict, refusal, shortJudgeSecret)
 	}
 }
 
@@ -91,15 +92,14 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 		p.Secrets, p.Decided, p.LifetimeSeconds = []string{testSecret, shortJudgeSecret}, []string{testSecret, shortJudgeSecret}, new(300)
 		return p
 	}
-	calls := func(t *testing.T, row map[string]any) map[string]map[string]any {
+	calls := func(t *testing.T, row audit.Judged) map[string]audit.JudgedCall {
 		t.Helper()
-		listed, _ := row["calls"].([]map[string]any)
-		byKey := map[string]map[string]any{}
-		for _, c := range listed {
-			byKey[c["key"].(string)] = c
+		byKey := map[string]audit.JudgedCall{}
+		for _, c := range row.Calls {
+			byKey[c.Key] = c
 		}
 		if len(byKey) != 2 {
-			t.Fatalf("the row lists calls %v; want one for each of the two judge keys", row["calls"])
+			t.Fatalf("the row lists calls %v; want one for each of the two judge keys", row.Calls)
 		}
 		return byKey
 	}
@@ -112,12 +112,12 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 			t.Fatalf("the run applied %d and logged %d; want the request granted", len(applied), len(logged))
 		}
 		row := applied[0]
-		if row["verdict"] != requests.JudgedGranted {
-			t.Errorf("the row's verdict is %v; want %q", row["verdict"], requests.JudgedGranted)
+		if row.Verdict != requests.JudgedGranted {
+			t.Errorf("the row's verdict is %v; want %q", row.Verdict, requests.JudgedGranted)
 		}
 		for key, c := range calls(t, row) {
-			if c["verdict"] != callGranted {
-				t.Errorf("the call for %s reads %v; want %q", key, c, callGranted)
+			if c.Verdict != callGranted {
+				t.Errorf("the call for %s reads %+v; want %q", key, c, callGranted)
 			}
 		}
 	})
@@ -149,20 +149,20 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 			t.Errorf("the verdict line is %q; want it to say handed to the person, with the granted and the failed call, and no deny", line)
 		}
 		row := theOneRow(t, machine)
-		if row["verdict"] != requests.JudgedHandedOver {
-			t.Errorf("the row's verdict is %v; want %q, since the request went to its person", row["verdict"], requests.JudgedHandedOver)
+		if row.Verdict != requests.JudgedHandedOver {
+			t.Errorf("the row's verdict is %v; want %q, since the request went to its person", row.Verdict, requests.JudgedHandedOver)
 		}
 		byKey := calls(t, row)
-		if byKey[testSecret]["verdict"] != callGranted {
-			t.Errorf("the call for %s reads %v; want %q", testSecret, byKey[testSecret], callGranted)
+		if byKey[testSecret].Verdict != callGranted {
+			t.Errorf("the call for %s reads %+v; want %q", testSecret, byKey[testSecret], callGranted)
 		}
 		failed := byKey[shortJudgeSecret]
-		if errText, _ := failed["error"].(string); failed["verdict"] != callFailed || errText == "" {
-			t.Errorf("the call for %s reads %v; want %q with its error", shortJudgeSecret, failed, callFailed)
+		if failed.Verdict != callFailed || failed.Error == nil || *failed.Error == "" {
+			t.Errorf("the call for %s reads %+v; want %q with its error", shortJudgeSecret, failed, callFailed)
 		}
-		for _, word := range []any{row["verdict"], byKey[testSecret]["verdict"], failed["verdict"]} {
-			if word == Deny || word == callDenied || word == requests.JudgedRefused {
-				t.Errorf("the row reads a deny (%v) for a request nobody refused: %v", word, row)
+		for _, word := range []string{row.Verdict, string(byKey[testSecret].Verdict), string(failed.Verdict)} {
+			if word == Deny || word == string(callDenied) || word == requests.JudgedRefused {
+				t.Errorf("the row reads a deny (%v) for a request nobody refused: %+v", word, row)
 			}
 		}
 	})
@@ -178,15 +178,14 @@ func TestEachCallKeepsItsOwnRawAnswer(t *testing.T) {
 		p.Secrets, p.Decided, p.LifetimeSeconds = []string{testSecret, shortJudgeSecret}, []string{testSecret, shortJudgeSecret}, new(300)
 		return p
 	}
-	rawOf := func(t *testing.T, row map[string]any) map[string]any {
+	rawOf := func(t *testing.T, row audit.Judged) map[string]string {
 		t.Helper()
-		listed, _ := row["calls"].([]map[string]any)
-		raw := map[string]any{}
-		for _, c := range listed {
-			raw[c["key"].(string)] = c["raw_answer"]
+		raw := map[string]string{}
+		for _, c := range row.Calls {
+			raw[c.Key] = c.RawAnswer
 		}
 		if len(raw) != 2 {
-			t.Fatalf("the row lists calls %v; want one for each of the two judge keys", row["calls"])
+			t.Fatalf("the row lists calls %v; want one for each of the two judge keys", row.Calls)
 		}
 		return raw
 	}
@@ -196,7 +195,7 @@ func TestEachCallKeepsItsOwnRawAnswer(t *testing.T) {
 		model.replies = map[string]string{testSecret: first, shortJudgeSecret: verdictReply(Deny, "the reason names no release job")}
 		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request())
 		row, _ := theOneRefusal(t, machine)
-		if raw := rawOf(t, row); raw[testSecret] != first || raw[shortJudgeSecret] != nil {
+		if raw := rawOf(t, row); raw[testSecret] != first || raw[shortJudgeSecret] != "" {
 			t.Errorf("the calls carry raw answers %v; want %q on %s's call and none on the call that denied", raw, first, testSecret)
 		}
 	})
@@ -241,25 +240,24 @@ func TestOneKeysGuidanceCannotGrantAnotherKey(t *testing.T) {
 			t.Fatalf("the request was granted (%v); want it refused: K1's guidance granted %s", applied, shortJudgeSecret)
 		}
 		row, refusal := theOneRefusal(t, machine)
-		if row["verdict"] != requests.JudgedRefused || !strings.Contains(refusal, shortJudgeSecret) {
-			t.Errorf("the row says verdict %v and the agent read %q; want refused, naming %s: K1's guidance must not grant it", row["verdict"], refusal, shortJudgeSecret)
+		if row.Verdict != requests.JudgedRefused || !strings.Contains(refusal, shortJudgeSecret) {
+			t.Errorf("the row says verdict %v and the agent read %q; want refused, naming %s: K1's guidance must not grant it", row.Verdict, refusal, shortJudgeSecret)
 		}
 		if model.asked() != 2 {
 			t.Errorf("the model was asked %d times; want one call for each key", model.asked())
 		}
-		calls, _ := row["calls"].([]map[string]any)
-		did := map[string]any{}
-		for _, c := range calls {
-			did[c["key"].(string)] = c["verdict"]
+		did := map[string]audit.CallVerdict{}
+		for _, c := range row.Calls {
+			did[c.Key] = c.Verdict
 		}
 		if did[testSecret] != callGranted || did[shortJudgeSecret] != callDenied {
-			t.Errorf("the row's calls are %v; want %s granted and %s denied", row["calls"], testSecret, shortJudgeSecret)
+			t.Errorf("the row's calls are %v; want %s granted and %s denied", row.Calls, testSecret, shortJudgeSecret)
 		}
 	})
 
 	t.Run("control: a reason that holds k43-ok", func(t *testing.T) {
 		_, machine := run(t, "rotate the release token, k43-ok")
-		if applied, logged := machine.rows(); len(applied) != 1 || len(logged) != 0 || applied[0]["verdict"] != requests.JudgedGranted {
+		if applied, logged := machine.rows(); len(applied) != 1 || len(logged) != 0 || applied[0].Verdict != requests.JudgedGranted {
 			t.Fatalf("the run applied %v and logged %d rows; want the request granted, K2's own guidance being met", applied, len(logged))
 		}
 	})

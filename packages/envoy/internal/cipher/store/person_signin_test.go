@@ -691,6 +691,7 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			// A separate schema lets setup commit for rows that need to distinguish transactions.
 			st := storetest.Open(t)
+			admin := storetest.AdminPool(t, st.Pool)
 			mustExec := func(t *testing.T, db interface {
 				Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 			}, sql string) {
@@ -709,7 +710,7 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 					name = "control without guards"
 				}
 				t.Run(name, func(t *testing.T) {
-					tx, err := st.Pool.Begin(ctx)
+					tx, err := admin.Begin(ctx)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -772,8 +773,10 @@ func TestExistingSignInsReadApproveFalseAfterTheMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Use a dedicated connection so changing its search_path never affects the pool.
-	conn, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig.Copy())
+	// Apply the historical schema as administrator on a dedicated connection; production sign-ins
+	// in this file still use the serving pool.
+	admin := storetest.AdminPool(t, st.Pool)
+	conn, err := pgx.ConnectConfig(ctx, admin.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +785,7 @@ func TestExistingSignInsReadApproveFalseAfterTheMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := st.Pool.Exec(context.Background(), `drop schema approve_upgrade cascade`); err != nil {
+		if _, err := admin.Exec(context.Background(), `drop schema approve_upgrade cascade`); err != nil {
 			t.Error(err)
 		}
 	})

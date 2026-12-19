@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// A second login with CREATEDB runs the broker's tests on a server where another login already
-// made the template of the same migration set: URL says the server's login needs CREATEDB, and
-// every later run of the same migration set on that server finds the template that is there.
+// A second administrator login runs the broker's tests on a server where another
+// administrator already made the template of the same authority contract.
+// Every later run with that contract finds its own administrator's template.
 // Postgres copies a database only for its owner, for a superuser, or for any login where the
 // database is marked a template (datistemplate), and a template is left unmarked, so the one the
 // first login made refuses every other login ("permission denied to copy database"): the second
@@ -35,12 +35,19 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 	// Made before the second login makes anything, so newLogin's cleanup, which drops through the
 	// server's login the second login's template and every database it still owns and then the
 	// login, runs after the copy's drop, which databaseOn's cleanup runs through the server's login.
-	second := newLogin(t, *server, "broker_login_test")
+	second := newBootstrapLogin(t, *server, "broker_login_test")
 	raw = second.url.String()
 	dsn := second.databaseOn(t, template(t, raw), "broker_test", "search_path="+testSchema)
-	conn, err := pgx.Connect(ctx, dsn)
+	// The copy's tables belong to cipher_migrate, which the second login only administers, so the
+	// server's own login reads what the copy records.
+	reader, err := url.Parse(dsn)
 	if err != nil {
-		t.Fatalf("connect as the second login to its test database: %v", err)
+		t.Fatal("the second login's copy URL does not parse")
+	}
+	reader.User = server.User
+	conn, err := pgx.Connect(ctx, reader.String())
+	if err != nil {
+		t.Fatalf("connect as the server's login to the second login's test database: %v", err)
 	}
 	defer conn.Close(ctx)
 	var recorded int

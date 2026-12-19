@@ -43,8 +43,10 @@ const (
 type Broker struct {
 	// URL is the server's base URL, a client's holdrecord.Config.BrokerURL.
 	URL string
-	// Pool is a pool on the test's schema, for a test that writes the hold's tables as a database
-	// writer other than the operator would (a forged row, a deleted row).
+	// Pool is an administrator pool on the test's database (storetest.AdminPool), for a test that
+	// writes the hold's tables as a database writer other than the operator would (a forged row,
+	// a deleted row, a table or trigger of its own) or reads them past the routes. The routes and
+	// HoldView read and write through a restricted serving pool of their own, as the broker does.
 	Pool *pgxpool.Pool
 	// SigningKey is the operator's hold signing key, and VerifyKey its public half, the one key
 	// the routes check every write against.
@@ -61,11 +63,12 @@ type Broker struct {
 	recordWrites atomic.Int64
 }
 
-// Start serves the hold's routes over a fresh migrated schema (storetest.URL), skipping t when
-// BROKER_TEST_DATABASE_URL is unset, and stops them when t ends. The routes admit
-// OperatorToken as the operator entry OperatorAccount, and refuse every other token
-// not_operator. Every request comes from the test's one address, so the broker's per-address
-// account bucket is opened wide: a test of the hold is not a test of its rate limit.
+// Start serves the hold's routes over a fresh migrated schema (storetest.URL), on the schema's
+// restricted serving login, skipping t when BROKER_TEST_DATABASE_URL is unset, and stops them
+// when t ends. The routes admit OperatorToken as the operator entry OperatorAccount, and refuse
+// every other token not_operator. Every request comes from the test's one address, so the
+// broker's per-address account bucket is opened wide: a test of the hold is not a test of its
+// rate limit.
 func Start(t testing.TB) *Broker {
 	t.Helper()
 	dsn := storetest.URL(t)
@@ -74,19 +77,20 @@ func Start(t testing.TB) *Broker {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("holdrecordtest: the test schema's DSN does not parse")
 	}
-	pool, err := testpool.NewPool(context.Background(), dsn)
+	serving, err := testpool.NewPool(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("holdrecordtest: open the test schema: %v", err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(serving.Close)
+	admin := storetest.AdminPool(t, serving)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("holdrecordtest: generate the hold signing key: %v", err)
 	}
-	b := &Broker{Pool: pool, SigningKey: key, VerifyKey: pub, deps: api.Deps{
+	b := &Broker{Pool: admin, SigningKey: key, VerifyKey: pub, deps: api.Deps{
 		AccountLimit: &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20},
 		NATSHold: api.NATSHold{
-			Pool:            pool,
+			Pool:            serving,
 			Schema:          parsed.Query().Get("search_path"),
 			Keys:            []ed25519.PublicKey{pub},
 			OperatorToken:   verifyOperatorToken,
@@ -156,14 +160,14 @@ func (b *Broker) depsWith(floor *signedrecord.Floor) api.Deps {
 func (b *Broker) UseReplica(on bool) { b.onReplica.Store(on) }
 
 // HoldView is the auth service's hold view of the first replica's process, or of the second's
-// when second is true: it reads the hold row from b's tables and shares that process's floor of
-// the row with its routes, as cmd/cipherd wires one process.
+// when second is true: it reads the hold row from b's tables on the routes' serving pool and
+// shares that process's floor of the row with its routes, as cmd/cipherd wires one process.
 func (b *Broker) HoldView(second bool) *natscallout.HoldView {
 	floor := b.floor.Load()
 	if second {
 		floor = b.replicaFloor.Load()
 	}
-	pool, schema := b.Pool, b.deps.NATSHold.Schema
+	pool, schema := b.deps.NATSHold.Pool, b.deps.NATSHold.Schema
 	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
 	return natscallout.NewHoldView(read, []ed25519.PublicKey{b.VerifyKey}, floor, nil)
 }

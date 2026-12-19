@@ -1,0 +1,10 @@
+{
+  "profiles": [
+    {
+      "name": "ROLE_LISTENER_PROBE",
+      "proxy": {
+        "hosts": ["proxy.example.invalid"]
+      }
+    }
+  ]
+}

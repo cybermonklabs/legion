@@ -1,0 +1,40 @@
+# check: bootstrap
+# must fail: bootstrap-refusals
+# must pass: fixed-role-validation
+# must pass: prepared-migrate
+# must pass: storetest-bootstrap
+# must pass: fresh-bootstrap-smoke
+# must pass: dev-launcher
+# must pass: history-repair
+# must pass: mark-composition
+# must pass: census-placement
+--- a/packages/envoy/internal/cipher/store/roles_bootstrap.go
++++ b/packages/envoy/internal/cipher/store/roles_bootstrap.go
+@@ -36,5 +36,5 @@
+ 	err = checkMigrationBootstrap(ctx, probe, policy)
+ 	probe.Close()
+-	if err != nil {
++	if err != nil && !strings.Contains(err.Error(), "missing NOLOGIN role cipher_serving") {
+ 		return nil, err
+ 	}
+@@ -51,3 +51,20 @@
+ func (m *PreparedMigrations) MigrateAll(ctx context.Context) error {
++	var absent bool
++	if err := m.store.Pool.QueryRow(ctx, `select not exists(select from pg_catalog.pg_roles where rolname='cipher_serving')`).Scan(&absent); err != nil {
++		return err
++	}
++	if absent {
++		return pgx.BeginFunc(ctx, m.store.Pool, func(tx pgx.Tx) error {
++			if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations(version bigint primary key,applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
++				return err
++			}
++			set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
++			if err != nil { return err }
++			for _, migration := range set {
++				if migration.Name == DatabaseRightsMigration { return pgmigrate.Record(ctx, tx, versionTable, migration) }
++			}
++			return errors.New("missing skipped rights identity")
++		})
++	}
+ 	return m.store.MigrateAll(ctx)
+ }

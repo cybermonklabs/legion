@@ -21,6 +21,7 @@ import (
 // the trigger that refuses them.
 func TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes(t *testing.T) {
 	st := storetest.Open(t)
+	admin := storetest.AdminPool(t, st.Pool)
 	ctx := context.Background()
 	if _, err := st.Pool.Exec(ctx, `
 		insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at, dispatch_scopes) values
@@ -45,9 +46,10 @@ func TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes(t *testing.T) {
 		{"a revoke", `update launcher_credentials set revoked_at = clock_timestamp() where key_thumbprint = 'thumbprint-none'`},
 		{"the scopes restated", `update launcher_credentials set dispatch_scopes = dispatch_scopes, expires_at = expires_at`},
 	}
+	// Use administrator authority so each refusal comes from the trigger, not the table ACL.
 	// attempt runs statement in a transaction of its own and rolls it back, answering its error.
 	attempt := func(statement string) error {
-		tx, err := st.Pool.Begin(ctx)
+		tx, err := admin.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin: %v", err)
 		}
@@ -70,7 +72,7 @@ func TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes(t *testing.T) {
 		t.Error("a sign-in's record made a machine login's passed, want it refused: a record is never updated")
 	}
 
-	if _, err := st.Pool.Exec(ctx, `drop trigger launcher_credentials_dispatch_scopes_unchanged on launcher_credentials`); err != nil {
+	if _, err := admin.Exec(ctx, `drop trigger launcher_credentials_dispatch_scopes_unchanged on launcher_credentials`); err != nil {
 		t.Fatalf("drop the trigger for the control: %v", err)
 	}
 	for _, change := range changes {

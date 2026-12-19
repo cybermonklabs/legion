@@ -1,0 +1,23 @@
+# check: c-export-fence
+# must fail: source-xact-no-xid
+--- a/packages/envoy/internal/cipher/store/audit_export.go
++++ b/packages/envoy/internal/cipher/store/audit_export.go
+@@ -137,7 +137,7 @@
+ 	if from != nil && through != nil && through.Compare(*from) <= 0 {
+ 		return found, fmt.Errorf("store: an audit export range from %s through %s is empty", from.Position(), through.Position())
+ 	}
+-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
++	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadWrite})
+ 	if err != nil {
+ 		return found, fmt.Errorf("begin the audit export discovery: %w", err)
+ 	}
+@@ -146,6 +146,9 @@
+ 	if _, err := tx.Exec(ctx, boundIdleSource); err != nil {
+ 		return found, fmt.Errorf("bound the audit export discovery: %w", err)
+ 	}
++	if _, err := tx.Exec(ctx, "select pg_current_xact_id()"); err != nil {
++		return found, err
++	}
+ 	var state, phase string
+ 	var xact *string
+ 	var lastID int64

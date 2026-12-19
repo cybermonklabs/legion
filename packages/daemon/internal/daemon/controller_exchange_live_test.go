@@ -325,11 +325,13 @@ func (r *controllerExchangeRun) startBroker() {
 	go func() { _ = server.ServeTLS(listener, "", "") }()
 	t.Cleanup(func() { _ = server.Close() })
 	account := func(name string) string { return "system:serviceaccount:" + controllerExchangeNamespace + ":" + name }
-	file := map[string][]byte{"database": []byte(roleProfileEnv(t, "CONTROLLER_EXCHANGE_BROKER_DSN"))}
+	serving := cipherServingDatabase(t, roleProfileEnv(t, "CONTROLLER_EXCHANGE_BROKER_BIN"), roleProfileEnv(t, "CONTROLLER_EXCHANGE_BROKER_DSN"))
+	file := map[string][]byte{"database": []byte(serving)}
 	r.tools.apply(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "controller-exchange-broker", Namespace: controllerExchangeNamespace}, Data: file})
 	r.tools.apply(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "controller-exchange-broker", Namespace: controllerExchangeNamespace}, Data: map[string]string{"secrets.json": `{"secrets":[]}`}})
 	env := []corev1.EnvVar{
 		{Name: "BROKER_DATABASE_URL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "controller-exchange-broker"}, Key: "database"}}},
+		{Name: "BROKER_DATABASE_SERVING_ROLE", Value: "cipher_serving"},
 		{Name: "BROKER_PUBLIC_URL", Value: r.broker}, {Name: "BROKER_LISTEN_ADDR", Value: "0.0.0.0:18090"},
 		{Name: "BROKER_METRICS_LISTEN_ADDR", Value: "0.0.0.0:18091"}, {Name: "BROKER_SIGNIN", Value: "off"},
 		{Name: "BROKER_SECRETS_STORE", Value: "memory"}, {Name: "BROKER_SECRETS_PREFIX", Value: "fixture/agent-secrets/"},

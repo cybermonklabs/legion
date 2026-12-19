@@ -194,13 +194,14 @@ func TestKeepPersonAnswerWritesBothRowsOrNeither(t *testing.T) {
 // writes fail while person_member_kind's do not.
 func refuseStandingWrites(t *testing.T, st *store.Store) {
 	t.Helper()
+	admin := storetest.AdminPool(t, st.Pool)
 	for _, statement := range []string{
 		`create function refuse_person_standing_writes() returns trigger language plpgsql as $$
 			begin raise exception 'this test refuses every write to person_standing'; end $$`,
 		`create trigger person_standing_refused before insert or update on person_standing
 			for each row execute function refuse_person_standing_writes()`,
 	} {
-		if _, err := st.Pool.Exec(context.Background(), statement); err != nil {
+		if _, err := admin.Exec(context.Background(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}

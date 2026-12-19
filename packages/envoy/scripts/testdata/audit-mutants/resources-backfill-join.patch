@@ -1,0 +1,31 @@
+# check: c-reader-resources
+# must fail: archive-v1-immutable
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -27,8 +27,10 @@
+ const auditProjectionSourceSQL = `WITH selected AS MATERIALIZED (
+   SELECT a.source_generation, a.at, a.id, a.xact_id, a.kind,
+          a.enrollment_id, a.request_id, a.grant_id, a.actor,
+-         a.detail, a.facts
++         a.detail, coalesce(a.facts, b.facts) AS facts
+   FROM audit AS a
++  LEFT JOIN audit_facts_backfill AS b
++    ON b.source_generation = a.source_generation AND b.audit_id = a.id AND b.at = a.at
+   WHERE a.source_generation = $1 AND a.at = $2 AND a.id = $3
+ )
+ SELECT s.source_generation, s.at, s.id, p.*
+--- a/packages/envoy/internal/cipher/store/audit_projection_run.go
++++ b/packages/envoy/internal/cipher/store/audit_projection_run.go
+@@ -30,9 +30,11 @@
+ const auditProjectionRunSourceSQL = `WITH selected AS MATERIALIZED (
+   SELECT c.place, a.source_generation, a.at, a.id, a.xact_id, a.kind,
+          a.enrollment_id, a.request_id, a.grant_id, a.actor,
+-         a.detail, a.facts
++         a.detail, coalesce(a.facts, b.facts) AS facts
+   FROM unnest($1::uuid[], $2::timestamptz[], $3::bigint[]) WITH ORDINALITY AS c(source_generation, at, id, place)
+   JOIN audit AS a ON a.source_generation = c.source_generation AND a.at = c.at AND a.id = c.id
++  LEFT JOIN audit_facts_backfill AS b
++    ON b.source_generation = a.source_generation AND b.audit_id = a.id AND b.at = a.at
+   ORDER BY c.place
+ )
+ SELECT s.source_generation, s.at, s.id, p.*

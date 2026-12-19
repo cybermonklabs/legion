@@ -88,7 +88,7 @@ mkdir "$work/base"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
 # The base binary runs this checkout's driver and its GitHub stand-in, which answers the
 # controller's role-file and skill reads from the run's origin.
-for proof in controller_exchange_live_test.go automatic_upgrade_world_live_test.go; do
+for proof in controller_exchange_live_test.go automatic_upgrade_world_live_test.go cipher_serving_database_live_test.go; do
   cp "$source/packages/daemon/internal/daemon/$proof" "$work/base/packages/daemon/internal/daemon/$proof"
 done
 
@@ -162,7 +162,9 @@ drive() {
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_REPO_ROOT="$tree" -e LEGION_E2E_CHECKOUT_ROOT="$tree" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/listener" \
     -e LEGION_E2E_FIXTURE_BUCKETS_BIN="$work/bin/fixturebuckets" \
-    -e CONTROLLER_EXCHANGE_DISPATCH_BIN="$work/bin/dispatch" -e CONTROLLER_EXCHANGE_FIXTURE_IMAGE="$kind_busybox" \
+    -e CONTROLLER_EXCHANGE_DISPATCH_BIN="$work/bin/dispatch" -e CONTROLLER_EXCHANGE_BROKER_BIN="$work/bin/cipherd" \
+    -e LEGION_E2E_CIPHER_SOURCE="$source" \
+    -e CONTROLLER_EXCHANGE_FIXTURE_IMAGE="$kind_busybox" \
     -e CONTROLLER_EXCHANGE_NODE_IP="$node_ip" -e CONTROLLER_EXCHANGE_EVIDENCE_DIR="$evidence/$arm" \
     -e CONTROLLER_EXCHANGE_ARM="$arm" --entrypoint /bin/sh "$image" \
     -c 'export LEGION_E2E_HOST=$(awk -v h="$(cat /etc/hostname)" "\$2 == h {print \$1; exit}" /etc/hosts); exec "$0" -test.v -test.count=1 -test.timeout=90m -test.run "^TestControllerOnlyExchangeLive$"' \

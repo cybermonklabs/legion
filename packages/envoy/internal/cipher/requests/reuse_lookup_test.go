@@ -187,13 +187,18 @@ type reuseSeedGroup struct {
 	grantKinds []string // comma-separated grant kinds per request: "live", "live_session", "revoked", "revoked_session", "revoked_expired", "expired", or "" for no grant
 }
 
-// initReuseSeedSequence creates a sequence in the test database so every grant inserted by
-// seedReuseGroup gets a distinct millisecond offset from origin and no two grants ever tie on
-// created_at.
+// initReuseSeedSequence creates a test-only sequence as administrator. Serving seed writes need
+// only USAGE to assign each grant a distinct millisecond offset from origin.
 func initReuseSeedSequence(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `create sequence if not exists reuse_seed_grant_seq`); err != nil {
-		t.Fatalf("create reuse_seed_grant_seq: %v", err)
+	admin := storetest.AdminPool(t, pool)
+	for _, statement := range []string{
+		`create sequence if not exists reuse_seed_grant_seq`,
+		`grant usage on sequence reuse_seed_grant_seq to cipher_serving`,
+	} {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
 }
 
@@ -371,7 +376,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			nameSets:   []string{"MISMATCH_SECRET"},
 			grantKinds: []string{"live"},
 		})
-		if _, err := m.Store.Pool.Exec(ctx, `update grants set enrollment_id = $2 where enrollment_id = $1`, reqEnr, grantEnr); err != nil {
+		if _, err := storetest.AdminPool(t, m.Store.Pool).Exec(ctx, `update grants set enrollment_id = $2 where enrollment_id = $1`, reqEnr, grantEnr); err != nil {
 			t.Fatalf("repoint grant to another enrollment: %v", err)
 		}
 
@@ -447,14 +452,34 @@ type namedPlan struct {
 // statements of schema: with its values args under sequential scans off, under the generic plan a
 // prepared statement settles on (prepared on conn as preparedName with the parameter types params
 // and run with literals) under sequential scans off, and with args under the planner's own
-// settings. Each runs in a transaction it rolls back, so neither a write nor schema outlasts it.
+// settings. Schema controls run as administrator in an outer transaction that is rolled back;
+// each measured query runs as the pool's serving login in a savepoint rolled back on its own.
 func analyzedPlans(t *testing.T, ctx context.Context, pool *pgxpool.Pool, conn *pgxpool.Conn, label, preparedName, query string,
 	params, literals []string, args []any, schema ...string) []namedPlan {
 	t.Helper()
-	withSeqScanOff := append([]string{seqScanOff}, schema...)
-	custom := explaintest.AnalyzedPlanUnder(t, ctx, pool, query, withSeqScanOff, args...)
-	generic := explaintest.AnalyzedGenericPlan(t, ctx, conn, preparedName, query, params, literals, withSeqScanOff...)
-	planner := explaintest.AnalyzedPlanUnder(t, ctx, pool, query, schema, args...)
+	var db explaintest.Beginner = pool
+	var session explaintest.Session = conn
+	if len(schema) != 0 {
+		tx, err := storetest.AdminPool(t, pool).Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the schema control's transaction: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		for _, statement := range schema {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		// The uncommitted DDL must be visible to the query, but the query must retain serving's
+		// exact rights rather than the administrator's.
+		if _, err := tx.Exec(ctx, "set local role "+pgx.Identifier{pool.Config().ConnConfig.User}.Sanitize()); err != nil {
+			t.Fatalf("select the serving login for the schema control's queries: %v", err)
+		}
+		db, session = tx, tx
+	}
+	custom := explaintest.AnalyzedPlanUnder(t, ctx, db, query, []string{seqScanOff}, args...)
+	generic := explaintest.AnalyzedGenericPlan(t, ctx, session, preparedName, query, params, literals, seqScanOff)
+	planner := explaintest.AnalyzedPlanUnder(t, ctx, db, query, nil, args...)
 	return []namedPlan{
 		{label + " (AnalyzedPlanUnder, seqscan off)", custom},
 		{label + " (AnalyzedGenericPlan, seqscan off)", generic},
@@ -542,7 +567,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 	// Second half of the other enrollment's live grants, after caller's rows.
 	seedReuseGroup(t, ctx, st.Pool, other, origin, otherBatch)
 
-	if _, err := st.Pool.Exec(ctx, `analyze grants, requests, request_secrets`); err != nil {
+	if _, err := storetest.AdminPool(t, st.Pool).Exec(ctx, `analyze grants, requests, request_secrets`); err != nil {
 		t.Fatalf("analyze grants, requests, request_secrets: %v", err)
 	}
 

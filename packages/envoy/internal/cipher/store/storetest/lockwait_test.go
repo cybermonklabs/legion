@@ -55,7 +55,7 @@ func TestABuilderBehindAHeldTemplateLockGivesUpNamingIt(t *testing.T) {
 	}
 	ctx := context.Background()
 	server := ownServer(t)
-	login := newLogin(t, server, "broker_lock_wait_test")
+	login := newBootstrapLogin(t, server, "broker_lock_wait_test")
 	builder := login.databaseOn(t, "", "broker_lock_wait_test")
 	holder := holdTemplateLock(t, testdb.DatabaseURL(server, lockDatabase))
 

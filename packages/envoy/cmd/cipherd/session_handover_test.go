@@ -489,8 +489,14 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	t.Run("a commit failure rolls back the attempted swap and tokens", func(t *testing.T) {
 		register(t, live, podAccount, "handover-rollback-pod", handoverRollback, registrarToken, key)
 		// nextval survives rollback. It proves this deferred trigger saw the exact swap at
-		// COMMIT, rather than accepting an unrelated server error as a rollback proof.
-		if _, err := db.Exec(testwait.Context(t), `create sequence test_handover_commit_reached;
+		// COMMIT, rather than accepting an unrelated server error as a rollback proof. The
+		// sequence, function and trigger are the fixture administrator's (storetest.AdminURL),
+		// as is each read of the sequence; the broker's restricted serving login, which runs the
+		// deferred trigger at its COMMIT, is granted USAGE on that sequence alone, the one right
+		// nextval needs.
+		admin := connectToBroker(t, storetest.AdminURL(t, databaseURL))
+		if _, err := admin.Exec(testwait.Context(t), `create sequence test_handover_commit_reached;
+			grant usage on sequence test_handover_commit_reached to `+pgx.Identifier{db.Config().User}.Sanitize()+`;
 			create function test_refuse_handover_commit() returns trigger language plpgsql as $$
 			begin
 				perform nextval('test_handover_commit_reached');
@@ -503,14 +509,14 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() {
-			if _, err := db.Exec(context.Background(), `drop trigger test_refuse_handover_commit on oauth_session_bindings;
+			if _, err := admin.Exec(context.Background(), `drop trigger test_refuse_handover_commit on oauth_session_bindings;
 				drop function test_refuse_handover_commit(); drop sequence test_handover_commit_reached`); err != nil {
 				t.Errorf("remove the test-created rollback trigger, function and sequence: %v", err)
 			}
 		}()
 		before := readHandoverState(t, db, handoverRollback)
 		var reached bool
-		if err := db.QueryRow(testwait.Context(t), `select is_called from test_handover_commit_reached`).Scan(&reached); err != nil {
+		if err := admin.QueryRow(testwait.Context(t), `select is_called from test_handover_commit_reached`).Scan(&reached); err != nil {
 			t.Fatal(err)
 		}
 		if reached {
@@ -523,7 +529,7 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		before.unchanged(t, readHandoverState(t, db, handoverRollback))
 		requireHandoverHolder(t, db, handoverRollback, from, false)
 		awaitLogCaughtUp(t, broker)
-		if err := db.QueryRow(testwait.Context(t), `select is_called from test_handover_commit_reached`).Scan(&reached); err != nil {
+		if err := admin.QueryRow(testwait.Context(t), `select is_called from test_handover_commit_reached`).Scan(&reached); err != nil {
 			t.Fatal(err)
 		}
 		if !reached {

@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -33,9 +32,9 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	// Plant an empty database closed to connections instead of migrating a template we will
 	// invalidate. The migrations run only once, and finding them in the copy proves the harness
 	// dropped and rebuilt the template rather than copying the empty database.
-	digest, err := store.MigrationsDigest()
+	digest, err := templateDigest()
 	if err != nil {
-		t.Fatalf("digest the embedded migrations: %v", err)
+		t.Fatalf("digest the template authority contract: %v", err)
 	}
 	name := "broker_template_" + digest[:16] + "_" + loginKey(server.User.Username())
 	quoted := pgx.Identifier{name}.Sanitize()

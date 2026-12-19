@@ -27,9 +27,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,9 +125,9 @@ type forwardRepairCallout struct {
 
 func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRepairCallout {
 	t.Helper()
-	// Both broker and Dispatch databases come from storetest's one Postgres server. Neither
-	// schema is migrated by the test: the actual binaries migrate their own empty databases.
-	databaseURL := storetest.Empty(t)
+	// The broker serves a clone of Cipher's migrated template without boot migration.
+	// Dispatch's real binaries migrate their separate, initially empty database.
+	databaseURL := cipherstoretest.URL(t)
 	keys := testnats.NewCalloutKeys(t)
 	// The broker admits no client of the test's own, so the provisioning step's stand-in is a
 	// static user holding a listener's grant, the grant a deployed listener makes the stream under.
@@ -153,6 +154,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	cmd.Env = []string{
 		"HOME=" + home,
 		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
@@ -383,7 +385,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
-	databaseURL := storetest.Empty(t)
+	databaseURL := dispatchstoretest.Empty(t)
 	dispatchSlots.reserve(t, 2)
 	start := func(build forwardRepairBuild) *dispatchProcess {
 		t.Helper()

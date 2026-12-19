@@ -197,6 +197,7 @@ func newEdgeRig(t *testing.T) edgeRig {
 	}
 	rig.base = []string{
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
+		"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE=memory",

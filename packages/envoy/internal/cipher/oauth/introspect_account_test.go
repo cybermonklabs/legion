@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -104,7 +105,7 @@ func TestIntrospectionAnswersTheAccountTheTokensCredentialRecords(t *testing.T) 
 			name: "a token minted before the broker recorded its account, whose sign-in row another account's trade wrote",
 			token: func(t *testing.T) string {
 				token, jkt := signIn(t, "ada-box-2")
-				writeWithoutTheAccountGuard(t, f.pool, `update oauth_access_tokens
+				writeWithoutTheAccountGuard(t, storetest.AdminPool(t, f.pool), `update oauth_access_tokens
 					set request = request #- '{session,extra,account_issuer}' #- '{session,extra,account_subject}'
 					where request #>> '{session,extra,person}' = $1 and request #>> '{session,jwk_thumbprint}' = $2`, person, jkt)
 				if _, err := f.pool.Exec(context.Background(), `insert into person_signins (person, thumbprint, machine_account, issuer, subject)
@@ -189,14 +190,14 @@ func TestATokenRecordsWhenItsCredentialWasMade(t *testing.T) {
 	}
 }
 
-// writeWithoutTheAccountGuard runs statement with migration 0048's trigger on oauth_access_tokens
-// turned off for its own transaction alone: it stands in for a token row written before the
-// broker recorded the account on its tokens, whose shape the trigger, which refuses only a later
-// change of a recorded account, never lets any statement make now.
-func writeWithoutTheAccountGuard(t *testing.T, pool *pgxpool.Pool, statement string, args ...any) {
+// writeWithoutTheAccountGuard runs statement through admin with migration 0048's trigger on
+// oauth_access_tokens turned off for its own transaction alone. It stands in for a token row
+// written before the broker recorded the account on its tokens, whose shape the trigger, which
+// refuses only a later change of a recorded account, never lets any statement make now.
+func writeWithoutTheAccountGuard(t *testing.T, admin *pgxpool.Pool, statement string, args ...any) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := pool.Begin(ctx)
+	tx, err := admin.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -233,7 +234,7 @@ func TestAnExchangedTokenRecordsOnlyTheAccountItsOwnTradeNames(t *testing.T) {
 	key := newKey(t)
 	credential := f.approvedCredential(t, "", "")
 	subjectToken := f.devBoxTokenOf(t, key, person, credential)
-	writeWithoutTheAccountGuard(t, f.pool, `update oauth_access_tokens
+	writeWithoutTheAccountGuard(t, storetest.AdminPool(t, f.pool), `update oauth_access_tokens
 		set request = jsonb_set(jsonb_set(request, '{session,extra,account_issuer}', '"https://carried.example"'),
 			'{session,extra,account_subject}', '"109carried"')
 		where request #>> '{session,extra,credential_id}' = $1`, credential)

@@ -1,0 +1,5 @@
+kind: Changed
+body: Cipher writes its existing audit event kinds through one typed transactional writer and exchanges typed judge detail. Release rows, release lines and grant-log projections redact caller text without changing signed authority data. The airlock call line has one typed representation and remains log-only.
+time: 2026-12-06T16:54:04Z
+custom:
+  Issue: pr7554

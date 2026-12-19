@@ -62,7 +62,7 @@ func TestEveryRecordedAccountTriggerRunsUnderItsOwnSearchPath(t *testing.T) {
 	if names := read(t); len(names) != 0 {
 		t.Errorf("the trigger functions %q of %q run under the caller's search_path, want every one set to %q", names, recordedAccountTables, want)
 	}
-	if _, err := st.Pool.Exec(ctx, `alter function guard_person_replacement_generations() reset search_path`); err != nil {
+	if _, err := storetest.AdminPool(t, st.Pool).Exec(ctx, `alter function guard_person_replacement_generations() reset search_path`); err != nil {
 		t.Fatal(err)
 	}
 	if names := read(t); !slices.Equal(names, []string{"guard_person_replacement_generations"}) {
@@ -84,6 +84,7 @@ func TestEveryRecordedAccountTriggerRunsUnderItsOwnSearchPath(t *testing.T) {
 func TestASessionOperatorDoesNotLowerTheAppliedGeneration(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.Open(t)
+	admin := storetest.AdminPool(t, st.Pool)
 	schema := tablesSchema(t, st)
 	const person = "session-operator@example.com"
 	if _, err := st.Pool.Exec(ctx, `insert into person_replacement_generations (person, session_generation) values ($1, 7)`, person); err != nil {
@@ -91,7 +92,7 @@ func TestASessionOperatorDoesNotLowerTheAppliedGeneration(t *testing.T) {
 	}
 	lower := func(t *testing.T, setup ...string) error {
 		t.Helper()
-		tx, err := st.Pool.Begin(ctx)
+		tx, err := admin.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

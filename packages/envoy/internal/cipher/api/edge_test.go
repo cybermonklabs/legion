@@ -708,21 +708,23 @@ func holdDeviceCodeWrites(t *testing.T, rig *ciphertest.Rig, hold time.Duration)
 	ctx := context.Background()
 	for _, statement := range []string{
 		`create table held_device_code_writes (held_at timestamptz not null default clock_timestamp())`,
+		// The trigger runs as serving, so it needs INSERT on this test-only observation table.
+		`grant insert on held_device_code_writes to cipher_serving`,
 		fmt.Sprintf(`create function hold_device_code_write() returns trigger language plpgsql as $$
 			begin insert into held_device_code_writes default values; perform pg_sleep(%.3f); return new; end $$`, hold.Seconds()),
 		`create trigger hold_device_code_write before insert on oauth_device_codes for each row execute function hold_device_code_write()`,
 	} {
-		if _, err := rig.Store.Pool.Exec(ctx, statement); err != nil {
+		if _, err := rig.Admin.Exec(ctx, statement); err != nil {
 			t.Fatalf("hold the device code writes: %v", err)
 		}
 	}
 	return func() int {
 		t.Helper()
-		if _, err := rig.Store.Pool.Exec(ctx, `drop trigger hold_device_code_write on oauth_device_codes`); err != nil {
+		if _, err := rig.Admin.Exec(ctx, `drop trigger hold_device_code_write on oauth_device_codes`); err != nil {
 			t.Fatalf("release the device code writes: %v", err)
 		}
 		var held int
-		if err := rig.Store.Pool.QueryRow(ctx, `select count(*) from held_device_code_writes`).Scan(&held); err != nil {
+		if err := rig.Admin.QueryRow(ctx, `select count(*) from held_device_code_writes`).Scan(&held); err != nil {
 			t.Fatalf("count the held device code writes: %v", err)
 		}
 		return held

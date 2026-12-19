@@ -365,7 +365,7 @@ func TestARefreshMovesTheCredentialsExpiry(t *testing.T) {
 	// stand an hour apart rather than within one second: launcher_credentials_approver_unchanged
 	// refuses an update of created_at once the row is in, so the row takes it from the column's
 	// default, here on this test's own database.
-	if _, err := rig.Store.Pool.Exec(ctx, `alter table launcher_credentials alter column created_at set default now() - interval '1 hour'`); err != nil {
+	if _, err := rig.Admin.Exec(ctx, `alter table launcher_credentials alter column created_at set default now() - interval '1 hour'`); err != nil {
 		t.Fatal(err)
 	}
 	m, tok, credentialID := approvedLogin(t, rig)

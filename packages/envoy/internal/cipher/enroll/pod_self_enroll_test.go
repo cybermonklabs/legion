@@ -689,6 +689,7 @@ func TestTheNextReleasesIndexDropWaitsForALoginInFlight(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
 	pool := r.svc.Store.Pool
+	admin := storetest.AdminPool(t, pool)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -699,7 +700,7 @@ func TestTheNextReleasesIndexDropWaitsForALoginInFlight(t *testing.T) {
 	var waited bool
 	r.svc.testSchemaReadHook = func() {
 		go func() {
-			_, err := pool.Exec(context.Background(), `drop index `+legacySubjectIndex)
+			_, err := admin.Exec(context.Background(), `drop index `+legacySubjectIndex)
 			dropped <- err
 		}()
 		pid := tx.Conn().PgConn().PID()

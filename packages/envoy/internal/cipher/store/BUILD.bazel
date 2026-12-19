@@ -1,41 +1,85 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "store",
     srcs = [
+        "audit.go",
+        "audit_backfill.go",
+        "audit_export.go",
+        "audit_facts.go",
+        "audit_generation.go",
+        "audit_projection.go",
+        "audit_projection_run.go",
         "browser_sessions.go",
         "chainverifier.go",
         "grantlog.go",
+        "migrate.go",
         "pending_requests.go",
         "person_signin.go",
         "person_signin_approve.go",
         "person_standing.go",
         "person_subject.go",
         "project_standing.go",
+        "roles.go",
+        "roles_authority.go",
+        "roles_bootstrap.go",
+        "roles_catalog.go",
+        "roles_metadata.go",
+        "roles_partition.go",
         "secretstore_database.go",
+        "serving_gate.go",
         "session_lock.go",
         "signin_status.go",
         "store.go",
         "token_issuer.go",
     ],
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
-    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
-    embedsrcs = glob(["migrations/**"]),  # keep
+    # directory), so a new migration needs no line here, and the rights policy and its migration
+    # template, which roles.go embeds. `# keep`: Gazelle leaves the list as it is.
+    embedsrcs = [
+        "roles_catalog.sql",
+        "roles_migration.sql",
+        "roles_objects.sql",
+        "roles_policy.json",
+    ] + glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/cipher/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/store/advisory",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/migrationid",
         "//packages/envoy/pgdsn",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
+
+# The binaries store_test runs in place of the builds cmdtest would make with the host go.
+_STORE_BINARIES = [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipherd)",
+        }],
+        "command": "broker",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/cmdtest:offlinedial)",
+        }],
+        "command": "offlinedial",
+    },
+]
 
 go_test(
     name = "store_test",
@@ -43,6 +87,19 @@ go_test(
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
+        "audit_backfill_partition_test.go",
+        "audit_backfill_test.go",
+        "audit_export_test.go",
+        "audit_facts_test.go",
+        "audit_generation_test.go",
+        "audit_keep_test.go",
+        "audit_partition_test.go",
+        "audit_projection_resources_test.go",
+        "audit_projection_run_test.go",
+        "audit_projection_test.go",
+        "audit_projection_workspace_test.go",
+        "audit_rights_test.go",
+        "audit_writer_test.go",
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
@@ -50,7 +107,11 @@ go_test(
         "guards_search_path_test.go",
         "iam_test.go",
         "identity_test.go",
+        "migrate_compatibility_test.go",
         "migrate_guard_test.go",
+        "migrate_maintenance_test.go",
+        "migrate_runner_relay_test.go",
+        "migrate_runner_test.go",
         "nontransactional_runner_test.go",
         "person_signin_fold_test.go",
         "person_signin_plan_test.go",
@@ -59,28 +120,73 @@ go_test(
         "person_subject_test.go",
         "project_standing_test.go",
         "refresh_tokens_redeemable_test.go",
+        "roles_authority_test.go",
+        "roles_bootstrap_test.go",
+        "roles_operations_test.go",
+        "roles_partition_test.go",
+        "roles_repair_test.go",
+        "roles_test.go",
+        "serving_gate_test.go",
         "signin_status_test.go",
         "store_test.go",
         "token_issuer_test.go",
+        "workpool_test.go",
     ],
+    # TestDatabaseRightsCommandMatchesTheMigrationPolicy runs in store_offline_test below.
+    args = [
+        "-test.skip",
+        anchored(["TestDatabaseRightsCommandMatchesTheMigrationPolicy"]),
+    ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    # The broker and the offline dial its roles tests run, the pinned PostgreSQL 18 they start
+    # isolated clusters of (BROKER_TEST_POSTGRES), and the preparation fixture script, which loads
+    # this package's roles_generate.py.
+    data = [
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
+        "//packages/envoy/cmd/cipherd",  # keep
+        "//packages/envoy/internal/cmdtest:offlinedial",  # keep
+        "//packages/envoy/scripts:cipher_roles_bootstrap_files",  # keep
+    ],
     embed = [":store"],
+    # The historical rights snapshots the repair tests replay.
+    embedsrcs = glob([
+        "testdata/rights_history/*.up.sql",
+        "testdata/rights_history/nested/*.up.sql",
+        "testdata/rights_history/pre_nested/*.up.sql",
+    ]),  # keep
+    # cmdtest takes the broker and the offline dial from these binaries rather than building them
+    # with the host go; pgcluster takes initdb and postgres from the pinned archive.
+    env = {
+        "BROKER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "ENVOY_TEST_BINARIES": json.encode(_STORE_BINARIES),
+    },  # keep
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    # The role fixtures run psql of the pinned PostgreSQL 18.
+    tools = ["postgresql_server"],  # keep
     deps = [
+        "//packages/envoy/internal/cipher/audit",
+        "//packages/envoy/internal/cipher/ciphertest/pgrelay",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store/advisory",
+        "//packages/envoy/internal/cipher/store/auditpartitiontest",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
+        "//packages/envoy/internal/testpg/pgcluster",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/migrationid",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -100,4 +206,39 @@ filegroup(
         "//packages/envoy/internal/cipher/store/storetest:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# TestDatabaseRightsCommandMatchesTheMigrationPolicy runs the database-rights command in a user and
+# network namespace of its own (cmdtest.Offline, unshare -r -n), which the leg allows before the
+# tests it runs (requires-userns), outside the sandbox, whose own namespaces would refuse a nested
+# one.
+# keep
+go_test_part(
+    name = "store_offline_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(["TestDatabaseRightsCommandMatchesTheMigrationPolicy"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    tags = [
+        "no-sandbox",
+        "requires-userns",
+    ],
+)
+
+# What scripts/bootstrap-cipher-roles-fixture.sh reads of this package: roles_generate.py, which it
+# loads, and the policy, SQL and migrations that generator reads. The script's own filegroup
+# (//packages/envoy/scripts:cipher_roles_bootstrap_files) holds them with the script.
+# keep
+filegroup(
+    name = "cipher_roles_policy_files",
+    srcs = [
+        "roles_catalog.sql",
+        "roles_generate.py",
+        "roles_migration.sql",
+        "roles_objects.sql",
+        "roles_policy.json",
+    ] + glob(["migrations/**"]),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )

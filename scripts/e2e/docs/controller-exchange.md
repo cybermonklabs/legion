@@ -86,7 +86,7 @@ The equal-scope mutation uses the same selected transport for its whoami and sub
 Configurations 1 through 4 use fresh daemon stores and supervised pods.
 The transition from 4 to 5 instead keeps the same store and pods and resumes the same sessions after a daemon restart, so that the comparison does not normalize away a session change.
 The base comparison omits only pod names, pod UIDs and the agents' independently allocated host sessions; their shared credentials prove no session, and all seven credential fields are compared literally.
-The base binary is built from the base revision with this checkout's `controller_exchange_live_test.go` and `automatic_upgrade_world_live_test.go`, so both arms run one driver and one GitHub stand-in.
+The base binary is built from the base revision with this checkout's `controller_exchange_live_test.go`, `automatic_upgrade_world_live_test.go` and `cipher_serving_database_live_test.go`, so both arms run one driver and one GitHub stand-in, and both migrate the broker's database with this checkout's role bootstrap.
 
 In configuration 3, suspend/resume must preserve the controller's actual recorded session and its credential must prove that session again.
 Fresh replacement uses suspend, waits for the suspended state, forgets exactly the recorded session and resumes.

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +48,7 @@ func answeredBeforeWaiting(t *testing.T, m *Machine, what string, holder uint32,
 func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
-	failureRow := map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": "the decision's COMMIT failed: unexpected EOF"}
+	failureRow := audit.Judged{Verdict: "approve", Applied: audit.AppliedUnknown, NotApplied: new("the decision's COMMIT failed: unexpected EOF")}
 	// hold runs the judge's approval of recordID in the background, held uncommitted with its
 	// rows written, and answers once it is held, with the backend that holds its transaction;
 	// release ends the hold with err, nil to commit.
@@ -60,7 +61,7 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 			return <-releases
 		}
 		go func() {
-			_, err := m.ApplyJudgeDecision(context.Background(), recordID, judgeModel, map[string]any{"verdict": "approve"})
+			_, err := m.ApplyJudgeDecision(context.Background(), recordID, judgeModel, audit.Judged{Verdict: "approve"})
 			done <- err
 		}()
 		select {
@@ -150,7 +151,7 @@ func TestLogJudgedRecordsACancelCommittingUnderIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	answered := onItsOwn(func() (JudgedLog, error) {
-		return m.LogJudged(ctx, *req.RecordID, judgeModel, map[string]any{"error": "the model did not answer"})
+		return m.LogJudged(ctx, *req.RecordID, judgeModel, audit.Judged{Error: new("the model did not answer")})
 	})
 	if early := answeredBeforeWaiting(t, m, "the held cancel", tx.Conn().PgConn().PID(), answered); early != nil {
 		t.Fatalf("LogJudged = %+v, %v while the cancel was still committing; want it to wait for the cancel and record it", early.value, early.err)

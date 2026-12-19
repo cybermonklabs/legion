@@ -113,6 +113,10 @@ bun_script_test(
 # service through DISPATCH_TEST_DATABASE_URL, which the macros give each external target.
 _STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
+# The suites that start the CI results stack (test/ci-results-stack.ts) hold the roles bootstrap it
+# runs against its broker's database as well.
+_CI_RESULTS_DATA = _STALL_DATA + ["//packages/envoy/scripts:cipher_roles_bootstrap_files"]
+
 _STALL_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     "LEGION_E2E_DISPATCH_STACK": "1",
@@ -157,7 +161,7 @@ bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
     bun_args = ["src/__tests__/ci-results.live.test.ts"],
-    data = _STALL_DATA,
+    data = _CI_RESULTS_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -184,8 +188,9 @@ bun_test(
 )
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
-# ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
-# test/route-answers.ts, so the copy assembles the API document first (GEN_API).
+# ci-report and spec-check beside the broker's stack and run the roles bootstrap the CI results
+# stack runs. ci-report.live.test.ts imports test/route-answers.ts, so the copy assembles the API
+# document first (GEN_API).
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
@@ -197,7 +202,7 @@ bun_test(
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    data = _STALL_DATA,
+    data = _CI_RESULTS_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -226,7 +231,7 @@ bun_test(
         name = "bun_test_" + lane,
         srcs = [test],
         bun_args = [test],
-        data = _STALL_DATA,
+        data = _CI_RESULTS_DATA if lane == "ci_result_refusal_log" else _STALL_DATA,
         deadline = 900,
         env = _STALL_ENV,
         env_inherit = ["LEGION_ENVOY_STACK_BIN"],

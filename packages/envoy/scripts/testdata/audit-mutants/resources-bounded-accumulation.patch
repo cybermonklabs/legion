@@ -1,0 +1,39 @@
+# check: c-reader-resources
+# must fail: rss-delta
+# must pass: native-piece-bound
+--- a/packages/envoy/internal/cipher/auditexport/batch.go
++++ b/packages/envoy/internal/cipher/auditexport/batch.go
+@@ -198,6 +198,20 @@
+ // of at most one fragment refills, then its manifest, and appends its manifest record. Each fill
+ // returns before the fragments it completes are uploaded.
+ func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, n int) error {
++	// Fault: hold the row's whole projection in Go, though each native row stays bounded.
++	whole := append([]byte(nil), b.stage[:n]...)
++	for {
++		piece := make([]byte, audit.ProjectionFragmentBytes)
++		k, done, err := window.Window(ctx, piece)
++		if err != nil {
++			return err
++		}
++		whole = append(whole, piece[:k]...)
++		if done {
++			break
++		}
++	}
++	window = &resourceAccumulatedWindow{body: whole[n:]}
+ 	a := b.archive
+ 	select {
+ 	case a.oversized <- struct{}{}:
+@@ -359,3 +373,12 @@
+ 		}
+ 	}
+ }
++
++// resourceAccumulatedWindow answers fills from a projection already held whole in memory.
++type resourceAccumulatedWindow struct{ body []byte }
++
++func (w *resourceAccumulatedWindow) Window(_ context.Context, dst []byte) (int, bool, error) {
++	n := copy(dst, w.body)
++	w.body = w.body[n:]
++	return n, len(w.body) == 0, nil
++}

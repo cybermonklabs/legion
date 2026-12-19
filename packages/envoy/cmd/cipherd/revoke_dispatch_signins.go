@@ -35,6 +35,10 @@ func revokeDispatchSignIns(ctx context.Context, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer st.Close()
+	if err := st.CheckServingAuthority(ctx); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", revokeDispatchSignInsCommand, err)
+		return 1
+	}
 	revoked, err := (&enroll.Service{Store: st}).RevokeDispatchSignIns(ctx)
 	fmt.Fprintf(stdout, "%s: revoked %s\n", revokeDispatchSignInsCommand, counted(revoked, "Dispatch sign-in"))
 	if err != nil {

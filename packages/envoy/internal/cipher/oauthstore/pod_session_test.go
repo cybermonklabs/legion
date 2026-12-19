@@ -203,17 +203,17 @@ func TestAWriteNamesTheKeyTheRowHeldWhenItWrote(t *testing.T) {
 func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
-	dsn := storetest.DatabaseURL(t)
-	st, err := store.Open(ctx, dsn)
+	fixture := storetest.Empty(t)
+	st, err := store.OpenPreparedMigrations(ctx, fixture.MigrationURL)
 	if err != nil {
 		t.Fatalf("open the test database: %v", err)
 	}
-	err = st.Migrate(ctx)
+	err = st.MigrateAll(ctx)
 	st.Close()
 	if err != nil {
 		t.Fatalf("migrate the test database: %v", err)
 	}
-	conn, err := pgx.Connect(ctx, dsn)
+	conn, err := pgx.Connect(ctx, fixture.AdminURL)
 	if err != nil {
 		t.Fatalf("connect to the test database: %v", err)
 	}
@@ -226,7 +226,7 @@ func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgx
 	if err != nil {
 		t.Fatalf("set the test database's default_transaction_isolation to %s: %v", isolation, err)
 	}
-	pool, err := testpool.NewPool(ctx, dsn)
+	pool, err := testpool.NewPool(ctx, fixture.ServingURL)
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}

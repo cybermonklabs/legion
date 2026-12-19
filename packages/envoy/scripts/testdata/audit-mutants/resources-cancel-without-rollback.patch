@@ -1,0 +1,14 @@
+# check: c-reader-resources
+# must fail: uncertain-connection-discarded
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -818,7 +818,8 @@
+ 	}
+ 	if !pg.IsClosed() {
+ 		f.sent++
+-		if _, rollbackErr := f.conn.Exec(cleanup, "rollback"); rollbackErr == nil && !pg.IsClosed() && pg.TxStatus() == 'I' {
++		// Fault: end the cancelled fill with COMMIT and reuse the connection; no ROLLBACK is confirmed.
++		if _, rollbackErr := f.conn.Exec(cleanup, "commit"); rollbackErr == nil && !pg.IsClosed() && pg.TxStatus() == 'I' {
+ 			f.conn.Release()
+ 			return err
+ 		} else if rollbackErr != nil {

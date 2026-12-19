@@ -212,6 +212,16 @@ type Deps struct {
 	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
 	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
+	// GrantLogPages are the grant-log page bound's series on the broker's registry
+	// (NewGrantLogPageSeries), which cmd/cipherd builds; the zero value counts nothing.
+	GrantLogPages GrantLogPageSeries
+	// GrantLogPageBound overrides the compiled page bound. cmd/cipherd supplies only its guarded
+	// test setting. Zero uses api.GrantLogPageBound. Register panics on a bound below 1 or above
+	// store.WorkPoolSize-1 (newGrantLogPages).
+	GrantLogPageBound int
+	// GrantLogPageWait is an API test's page wait. Zero uses api.GrantLogPageWait.
+	// Register panics on a wait below zero (newGrantLogPages).
+	GrantLogPageWait time.Duration
 	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
@@ -295,6 +305,8 @@ type server struct {
 	// ownOnlyLogged lets MachineLoginsOwnOnlyMessage be written once per person per
 	// ownOnlyLogEvery (machineLoginsOwnOnly).
 	ownOnlyLogged *ratelimit.Keyed
+	// grantLogPages bounds the GET /v1/grant-log pages this process builds at once.
+	grantLogPages *grantLogPages
 	// clock is Deps.Clock, clock.Real() when it names none (Deps.timers).
 	clock clock.Clock
 }
@@ -359,6 +371,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		repositoryCalls: newCallsInFlight(maxRepositoryCallsInFlight),
 		ownOnlyLogged:   ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
 		clock:           deps.timers(),
+		grantLogPages:   newGrantLogPages(deps.GrantLogPageBound, deps.GrantLogPageWait, deps.GrantLogPages, deps.timers()),
 	}
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}

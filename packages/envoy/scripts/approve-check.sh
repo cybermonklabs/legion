@@ -49,6 +49,8 @@
 # given. The Postgres server is LEGION_TEST_PG_DSN, else DATABASE_URL, as dev-stack.sh reads them.
 # It needs what dev-stack.sh needs, and bun, openssl and patch.
 set -euo pipefail
+# Fixture database URLs and revocation settings must not be traced.
+{ set +x; } 2>/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -97,6 +99,11 @@ echo "approve-check: work directory $WORK" >&2
 # The readers of dev-stack.sh's banner: rig_banner_complete, rig_banner_lines and rig_banner_read.
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
+# Fixture SQL keeps the administrator capability, never the broker's serving one.
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
+. "$SCRIPT_DIR/lib/exec-env.sh"
 
 # --- The two control builds, from this tree with one patch each, through go build's -overlay so
 # the tree is never written. ---
@@ -211,7 +218,7 @@ sign_in_box() {
   # The person's own sign-in to Dispatch, which a project's default assignee needs: the stack's
   # Dispatch serves no sign-in route under its https origin (dev sign-in takes a loopback origin
   # alone), so the row a browser sign-in writes is written here.
-  psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
+  pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
 }
 
 # run_on_box <file> <args>...: scripts/approve/<file> run with bun on the box, under BOX_ENV and the
@@ -222,12 +229,16 @@ sign_in_box() {
 # printed, is kept in $STACK_DIR/session.out as well as handed back: step 1e scans both
 # (session_scan_paths), since a token the session printed is the likeliest leak on a box.
 run_on_box() {
-  local file="$1"
+  local file="$1" revoke_env=()
   shift
-  env -i "${BOX_ENV[@]}" TMPDIR="$BOX/session" \
+  if [ -n "${REVOKE_COMMAND:-}" ]; then
+    revoke_env+=(APPROVE_CHECK_BROKER_ADMIN_URL="$BROKER_DB_URL")
+  fi
+  (exec_with_env "${BOX_ENV[@]}" TMPDIR="$BOX/session" \
     DISPATCH_URL="$DEV_STACK_DISPATCH_SERVER_URL" APPROVE_CHECK_DISPATCH_LOCAL="$DISPATCH_URL" \
     APPROVE_CHECK_STATE="$STACK_DIR/state.json" APPROVE_CHECK_REVOKE_COMMAND="${REVOKE_COMMAND:-}" \
-    "$BUN_BIN" "$SCRIPT_DIR/approve/$file" "$@" 2>>"$STACK_DIR/session.err" | tee -a "$STACK_DIR/session.out"
+    "${revoke_env[@]}" \
+    -- "$BUN_BIN" "$SCRIPT_DIR/approve/$file" "$@") 2>>"$STACK_DIR/session.err" | tee -a "$STACK_DIR/session.out"
 }
 
 # session <step> [args]...: one step of the agent session on the box.
@@ -237,8 +248,8 @@ session() { run_on_box session.ts "$@"; }
 # sign-in wrote under the box, and the session's stderr and stdout.
 session_scan_paths() { printf '%s\n' "$BOX" "$STACK_DIR/session.err" "$STACK_DIR/session.out"; }
 
-broker_sql() { psql "$BROKER_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
-dispatch_sql() { psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
+broker_sql() { pg_url_run "$BROKER_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
+dispatch_sql() { pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
 
 # body_count <member>: how many items the body of the session's answer on stdin holds: the body
 # itself where it is an array, else its <member> array.
@@ -340,7 +351,9 @@ fi
 # the scan compares with. (A diagnostic that presented arbitrary candidates once spent Dispatch's
 # broker-token rate limit for loopback, which the proxy shares; it now presents minted tokens
 # alone.)
-REVOKE_COMMAND="psql '$BROKER_DB_URL' -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
+printf -v REVOKE_COMMAND '. %q; pg_url_run "$APPROVE_CHECK_BROKER_ADMIN_URL" psql -v ON_ERROR_STOP=1 -Atqc %q' \
+  "$SCRIPT_DIR/lib/pg-url.sh" \
+  "update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)"
 revoked="$(session approve-then-revoked)"
 if [[ "$(jq -r .first.status <<<"$revoked")" == 2?? ]] && [ "$(jq -r .second.status <<<"$revoked")" = 407 ]; then
   result "1a control: the grant revoked" PASS "the review $(jq -r .first.status <<<"$revoked"), then on the same placeholder after the sign-in's credential was revoked 407 $(jq -r .second.proxy_code <<<"$revoked")"

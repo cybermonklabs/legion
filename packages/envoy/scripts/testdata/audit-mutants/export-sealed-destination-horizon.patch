@@ -1,0 +1,13 @@
+# check: c-export-fence
+# must fail: sealed-drain
+--- a/packages/envoy/internal/cipher/store/audit_export.go
++++ b/packages/envoy/internal/cipher/store/audit_export.go
+@@ -175,7 +175,7 @@
+ 	}
+ 	// horizon is the transaction id an active generation's rows stay below; zero is none.
+ 	var horizon uint64
+-	if !found.Sealed {
++	{
+ 		horizon = found.Xmin
+ 		if through != nil && through.Phase == audit.CursorXact && through.XactID >= found.Xmin {
+ 			return found, fmt.Errorf("%w: generation %s's range through %s, snapshot xmin %d", ErrAuditExportBeyondHorizon, generation, through.Position(), found.Xmin)

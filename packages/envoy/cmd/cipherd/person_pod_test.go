@@ -294,13 +294,14 @@ func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) 
 		registeredService  = "example-service"
 	)
 	env := map[string]string{
-		"BROKER_DATABASE_URL":        "postgres://unused",
-		"BROKER_PUBLIC_URL":          "https://secrets.internal.example",
-		"BROKER_SECRETS_PREFIX":      testSecretsPrefix,
-		"BROKER_SECRETS_KMS_KEY_ARN": testSecretsKMSKeyARN,
-		"BROKER_K8S_OIDC_ISSUER":     "https://cluster.example",
-		"BROKER_K8S_OIDC_AUDIENCE":   personPodAudience,
-		"BROKER_SERVICES":            registeredService + "=system:serviceaccount:example:example-sa",
+		"BROKER_DATABASE_URL":          "postgres://unused",
+		"BROKER_DATABASE_SERVING_ROLE": "cipher_serving",
+		"BROKER_PUBLIC_URL":            "https://secrets.internal.example",
+		"BROKER_SECRETS_PREFIX":        testSecretsPrefix,
+		"BROKER_SECRETS_KMS_KEY_ARN":   testSecretsKMSKeyARN,
+		"BROKER_K8S_OIDC_ISSUER":       "https://cluster.example",
+		"BROKER_K8S_OIDC_AUDIENCE":     personPodAudience,
+		"BROKER_SERVICES":              registeredService + "=system:serviceaccount:example:example-sa",
 		// The four that the approval page's sign-in needs. Every broker refuses to start without
 		// them, so this configuration is a whole one, as a deployment's is.
 		"BROKER_SIGNIN_ISSUER":             testSignInIssuer,

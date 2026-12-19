@@ -1,0 +1,23 @@
+# check: c-export-fence
+# must fail: skipped-rotation-diagnostic
+--- a/packages/envoy/internal/cipher/store/audit_export.go
++++ b/packages/envoy/internal/cipher/store/audit_export.go
+@@ -190,6 +190,6 @@
+-	if !found.Sealed && found.Cursor.Phase == audit.CursorXact && found.Cursor.XactID >= found.Xmax {
++	if false && !found.Sealed && found.Cursor.Phase == audit.CursorXact && found.Cursor.XactID >= found.Xmax {
+ 		return found, fmt.Errorf("%w: generation %s's cursor %s, snapshot xmax %d", ErrAuditExportCursorAhead, generation, found.Cursor.Position(), found.Xmax)
+ 	}
+-	if !found.Sealed && !anchored {
++	if false && !found.Sealed && !anchored {
+ 		return found, fmt.Errorf("%w: generation %s's cursor %s", ErrAuditExportAnchorMissing, generation, found.Cursor.Position())
+ 	}
+--- a/packages/envoy/internal/cipher/auditexport/export.go
++++ b/packages/envoy/internal/cipher/auditexport/export.go
+@@ -345,2 +345,2 @@
+-			if !sealed {
++			if false && !sealed {
+ 				return foreign(summary.Key, coverageAbsent)
+@@ -368,2 +368,2 @@
+-		if !sealed {
++		if false && !sealed {
+ 			return foreign(summary.Key, coverageAbsent)

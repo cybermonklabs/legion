@@ -24,6 +24,7 @@ import (
 // triggers that refuse them.
 func TestTheDatabaseRefusesAnyChangeOfARecordedAccount(t *testing.T) {
 	st := storetest.Open(t)
+	admin := storetest.AdminPool(t, st.Pool)
 	ctx := context.Background()
 	if _, err := st.Pool.Exec(ctx, `
 		insert into person_signins (person, thumbprint, machine_account, issuer, subject) values
@@ -69,9 +70,10 @@ func TestTheDatabaseRefusesAnyChangeOfARecordedAccount(t *testing.T) {
 		{"a token's revoke", `update oauth_access_tokens set active = false where signature = 'access-1'`},
 		{"another part of a token's request", `update oauth_access_tokens set request = jsonb_set(request, '{client_id}', '"another-client"') where signature = 'access-1'`},
 	}
+	// Use administrator authority so the trigger, not a missing UPDATE grant, judges each write.
 	// attempt runs statement in a transaction of its own and rolls it back, answering its error.
 	attempt := func(statement string) error {
-		tx, err := st.Pool.Begin(ctx)
+		tx, err := admin.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin: %v", err)
 		}
@@ -91,7 +93,7 @@ func TestTheDatabaseRefusesAnyChangeOfARecordedAccount(t *testing.T) {
 		}
 	}
 
-	if _, err := st.Pool.Exec(ctx, `
+	if _, err := admin.Exec(ctx, `
 		drop trigger person_signins_account_unchanged on person_signins;
 		drop trigger launcher_credentials_approver_unchanged on launcher_credentials;
 		drop trigger browser_sessions_account_unchanged on browser_sessions;
