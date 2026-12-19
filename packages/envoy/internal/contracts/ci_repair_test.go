@@ -48,6 +48,7 @@ func payloadMembers(t *testing.T, item contracts.Envelope) map[string]json.RawMe
 // and phase token; a lost workflow-run end is published as kind workflow_run, reason overdue, with
 // the run id, the attempt and the attempts/{n} answer as body.
 func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
+	t.Parallel()
 	item := contracts.GithubCIRepairEnvelope(repairInput(contracts.RepairOverdue))
 	members := payloadMembers(t, item)
 	body, ok := members["body"]
@@ -120,6 +121,7 @@ func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
 // reason passes listenerwire's generated Validate, so its source, dispatch-repair, is in the
 // envelope schema's list.
 func TestARepairEnvelopeOfEachReasonValidates(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{
 		contracts.RepairOverdue, contracts.RepairBodyOmitted, contracts.RepairUnresolved,
 		contracts.RepairSuiteShort, contracts.RepairReadFailed, contracts.RepairColdStart,
