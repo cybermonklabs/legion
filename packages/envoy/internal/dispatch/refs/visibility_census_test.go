@@ -249,14 +249,15 @@ var readsWithoutAViewer = map[string]string{
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
 	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +
 		"to, which GET /api/v2/access/projects/{key}/repositories answers to the subjects DISPATCH_PROJECT_REPOSITORY_READERS lists alone",
-	"QueueAskPartIDs":     nodeDetail,
-	"QueueHeldTargets":    serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
-	"QueueItemIndex":      serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
-	"QueueWholeItemIndex": serverWork + " - ReadItemIndex's reads, queued in a write's read phase with its other reads",
-	"ReadBlockIndex":      serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadEventPostMarks":  noNode + " - the edit and delete marks of the posts named by events its caller already read",
-	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
+	"QueueAskPartIDs":           nodeDetail,
+	"QueueBlockEmbeddingStates": nodeDetail,
+	"QueueHeldTargets":          serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
+	"QueueItemIndex":            serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
+	"QueueWholeItemIndex":       serverWork + " - ReadItemIndex's reads, queued in a write's read phase with its other reads",
+	"ReadBlockIndex":            serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadEventPostMarks":        noNode + " - the edit and delete marks of the posts named by events its caller already read",
+	"ReadIndexedVersion":        serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
 	"RecordExcerpts":   serverWork,
@@ -575,6 +576,12 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("Outgoing", func(recorder *recordingQueryer, record recordCall) {
 		record("Outgoing", "Outgoing of a document", func() error {
 			_, err := Outgoing(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			return err
+		})
+	})
+	family("OutgoingRows", func(recorder *recordingQueryer, record recordCall) {
+		record("OutgoingRows", "OutgoingRows of a document", func() error {
+			_, err := OutgoingRows(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
 			return err
 		})
 	})

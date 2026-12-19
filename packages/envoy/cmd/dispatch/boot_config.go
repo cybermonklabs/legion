@@ -78,7 +78,9 @@ type bootConfig struct {
 	MergeBotModes mergebot.Modes
 	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
 	MergeBotGroupSizes mergebot.GroupSizes
-	MergeBotCI         string
+	// MergeBotStacks is DISPATCH_MERGE_BOT_STACKS, the repositories whose stack route is proven
+	// (mergeBotStacks); land mode leaves every layer of a GitHub stack out elsewhere.
+	MergeBotStacks mergebot.Stacks
 	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
 	MergeBotRetryRecord string
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and

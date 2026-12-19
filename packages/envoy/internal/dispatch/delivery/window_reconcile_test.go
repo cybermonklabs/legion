@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1680,6 +1681,12 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
 		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
 	}
+	// The captured rules take ci-ok and pr-title from GitHub Actions alone and hold a merge_queue
+	// rule; the 304 keeps both, and the snapshot carries them.
+	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true}
+	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
+		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
+	}
 }
 
 func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
@@ -1726,8 +1733,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		pages = next
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, branch)
-		if (err != nil) != wantError || !slices.Equal(got, want) {
-			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got, err, want, wantError)
+		if (err != nil) != wantError || !slices.Equal(got.required, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.required, err, want, wantError)
 		}
 		mu.Lock()
 		defer mu.Unlock()

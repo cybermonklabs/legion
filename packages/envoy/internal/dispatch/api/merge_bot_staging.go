@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,7 +59,7 @@ type mergeBotStagingCancelV2 struct {
 type mergeBotStagingLeftV2 struct {
 	Number  int    `json:"number"`
 	Head    string `json:"head"`
-	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack"`
+	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack,not_ready,failed_alone,layer_below_left"`
 	Run     int64  `json:"run"`
 	Test    string `json:"test"`
 	Told    bool   `json:"told"`
@@ -91,12 +90,11 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request) (repo
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err = access.Resolve(r.Context(), pool, caller)
+	viewer, err = s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

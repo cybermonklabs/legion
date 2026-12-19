@@ -696,7 +696,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
-	required, err := r.readRules(ctx, repo, queue.branch)
+	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
 		return err
 	}
@@ -711,7 +711,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	// A list that went on past a pull request whose read failed still reads the retained pull
 	// requests, so one that fails on every pass keeps none of them unread; the repository's read
 	// still fails, and read_at stays at its last complete read.
-	if retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(required), cost); err != nil || retainedErr != nil {
+	if retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(rules.required), cost); err != nil || retainedErr != nil {
 		return errors.Join(err, retainedErr)
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
@@ -725,14 +725,20 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		return err
 	}
 	// read_at is when the complete read began, the oldest moment a fact it wrote is as of. The
-	// base moves only if no push event moved it since the pass began.
+	// base moves only if no push event moved it since the pass began. A check no rule pins to an App
+	// has no entry in required_check_apps.
+	apps := rules.checkApps
+	if apps == nil {
+		apps = map[string][]int64{}
+	}
 	_, err = r.pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, $2, $3, $4, $5)
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue)
+		values ($1, $2, $3, $4, $5, $7::jsonb, $8)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 then excluded.base_sha else merge_window_repositories.base_sha end,
-			required_checks = excluded.required_checks, read_at = excluded.read_at`,
-		full, queue.branch, queue.base, required, queue.started, prior)
+			required_checks = excluded.required_checks, read_at = excluded.read_at,
+			required_check_apps = excluded.required_check_apps, merge_queue = excluded.merge_queue`,
+		full, queue.branch, queue.base, rules.required, queue.started, prior, apps, rules.mergeQueue)
 	return err
 }
 
@@ -815,19 +821,24 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
+// windowRulesRead is a read of a repository's rules on branch: the names they require, the Apps
+// each required status check is pinned to, and whether a merge_queue rule applies
+// (githubapp.BranchRuleResult).
 type windowRulesRead struct {
 	branch, scope, etag string
 	required            []string
+	checkApps           map[string][]int64
+	mergeQueue          bool
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
-// names they require: each required_status_checks context and each code_scanning rule's tools.
-// A rate limit comes back as the client's *githubapp.RateLimitError, which ends the repository's
-// read (Pass).
-func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) ([]string, error) {
+// names they require, each required_status_checks context and each code_scanning rule's tools,
+// with the Apps each context is pinned to and whether a merge_queue rule applies. A rate limit
+// comes back as the client's *githubapp.RateLimitError, which ends the repository's read (Pass).
+func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (windowRulesRead, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
-		return nil, err
+		return windowRulesRead{}, err
 	}
 	scope := r.github.TokenScope(token)
 	r.rulesMu.Lock()
@@ -842,22 +853,24 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 		r.rulesMu.Unlock()
 	})
 	if err != nil {
-		return nil, err
+		return windowRulesRead{}, err
 	}
 	if result.NotModified {
-		return cached.required, nil
+		return cached, nil
 	}
+	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required, checkApps: result.CheckApps,
+		mergeQueue: result.MergeQueue}
 	r.rulesMu.Lock()
 	if scope != "" && result.ETag != "" {
 		if r.rulesCache == nil {
 			r.rulesCache = make(map[string]windowRulesRead, len(r.repos))
 		}
-		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required}
+		r.rulesCache[repo.full] = read
 	} else {
 		delete(r.rulesCache, repo.full)
 	}
 	r.rulesMu.Unlock()
-	return result.Required, nil
+	return read, nil
 }
 
 // windowReviewArgs are the arguments of every read of a pull request's opinionated reviews, its

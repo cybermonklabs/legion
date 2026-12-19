@@ -357,6 +357,41 @@ The call leaves out each issue of a private project that the credential does not
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 
+The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
+Every route states a sight class, and the server refuses to start with a route that states none.
+It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
+Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
+`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
+A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
+The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
+The project check and every hold of its handler that names another row take that one read, the holds seeing the project the token lists beside it, so such a write is told no more of another project's row its person does not see than of a row nobody holds.
+The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
+A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
+
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
+  For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
+  So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
+  A check result is also held to the project of the issue its check belongs to.
+  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
+
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+
+- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
+  A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
+  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only: its heartbeat re-checks the credential alone, until a later slice of INFRA-7414 re-checks the viewer.
+
+- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
+  The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
+  So do the creates whose path names no row: an issue and a project.
+  Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
+  The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
+
+- `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
+
+An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
+A kept comment list or event feed is keyed by the projects its caller sees.
+
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
@@ -616,6 +651,16 @@ Set both, and run a Dispatch release that reads the check, before any repository
 From the first complete pass after the restart that reads the settings, each pull request the reconcile reads holds a read of the check, or the check marked unread where GitHub's answer is no read of it, in review mode too.
 The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`).
 So at its cutover a repository's other pull requests hold no read of the check: in check mode the window takes the check as unread where the head's checks name a run of it, and the complete pass reads each of those.
+
+`DISPATCH_MERGE_BOT_STACKS` names the repositories whose merge-bot stack route is proven: comma-separated `owner/name` entries, each trimmed, lowercased, one of `DISPATCH_MERGE_WINDOW_REPOS` and named once.
+A repository is proven by a run in a throwaway repository with the same rules, in which one squash `merge-async` call on a GitHub stack's top layer, made as land mode makes it, landed every layer of the stack as tested.
+Until a repository is named, the merge bot's land mode leaves every layer of a GitHub stack, the lowest one included, out of its groups with the reason `stack_not_proven`, and takes the other pull requests as before; print and stage mode take stacks whatever the setting says.
+A blank setting names no repository, and Dispatch refuses to start on any other entry, naming the setting and the entry.
+The deployment's Dispatch component renders it from `mergeBotStacks`, and refuses that input for a repository outside `mergeWindowRepos`.
+
+`GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>` reads the merge bot's merge journal, `merge_bot_merges`: one entry for each unit the bot lands or tries to land, a pull request or a GitHub stack's unit, written before the bot posts `merge-bot` success on its heads, and the `drained` row drain mode writes.
+Each entry holds `staging` (empty for a `drained` row), `action` (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), `main_before` (the commit of the default branch the bot read before its post), `layers` (bottom first: `number`, the tested `head`, and `commit`, the squash commit its merge made, empty until it merged), `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged outside the landing: …`, why a merge the bot found is not its own), `intended_at`, `posted_at` and `confirmed_at`.
+For a confirmed stack entry (`confirmed_at` set), the first layer's squash commit has `main_before` as its parent, and each later layer's the layer below's.
 
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
@@ -7011,6 +7056,9 @@ A query Postgres's query parser cannot hold, more than about 30 dashes before on
 A search of the present ranks its keyword half by BM25 over `search_items` (Keyword search of the present, below): a question of plain words matches an item that holds any of them, and BM25 weighs a rare word above a common one.
 The keyword half of a search at a past time (`as_of`) matches what the question's `websearch_to_tsquery` matches, which ANDs adjacent words within each side of an `OR` and takes either side, and ranks each kind by `ts_rank_cd` (A search at a past time reads the keyword table, below); its meaning half is not held to the question's words.
 The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading at either time, and the answer names the ones it read (`query.operators`, `contracts.SearchOperator*`).
+Only `OR` in capitals is the operator: before `websearch_to_tsquery` reads the question, search puts in double quotes of its own each word outside the person's double quotes that is an `or` written in any other case, or begins with one and goes on past a mark that ends no word, up to where `websearch_to_tsquery` ends the word (`searchWebsearchText`).
+So `or` is a word, which the english configuration drops as a stop word, as a web search does, and an address, a host or a path that begins with it (`or@theorem.dev`, `or.example.com`, `or/x`) stays one word.
+`websearch_to_tsquery` reads an `or` in any case as `OR`, so a question in a sentence (`in a day or two`, `a layer on top of it or something`) asked for either half of it; an `or` inside a quoted phrase stays the phrase's own word.
 No search runs a second search over fewer of a question's words, so `query.broadened` is false in every answer.
 
 Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
@@ -7199,11 +7247,11 @@ Every server Dispatch runs on must set `pg_textsearch.compress_segments` off (pr
 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting block starts, past the end of a segment whose last block starts near it, and every search and vacuum that reads such an index then fails with `XX000 Invalid logical page` until a `REINDEX` ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0;
 `TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo`).
 The read takes its candidates after every narrowing and the reader's visibility, so a narrowed search reads the best matches it keeps.
-Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`).
+Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`), but for the one rule above: only `OR` in capitals is the operator.
 A question writes an operator where it writes a double quote, `websearch_to_tsquery`'s phrase mark, or where its `websearch_to_tsquery` is not the AND of each of its words read alone by `phraseto_tsquery`, as an exclusion or an `OR` makes it.
 So a word Postgres reads as a phrase of its parts (`search_items`, `well-known`, `NAVI-1042`) is a plain word, and the same word in double quotes is the phrase.
 One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
-Postgres's reading ANDs adjacent words within each side of an `OR`, so `alpha "beta gamma"` requires alpha as well as the phrase, and either side of `alpha or beta gamma` can match.
+Postgres's reading ANDs adjacent words within each side of an `OR`, so `alpha "beta gamma"` requires alpha as well as the phrase, and either side of `alpha OR beta gamma` can match; `alpha or beta gamma` is three plain words.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them, newest first and then by id.
 Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (`searchBM25NewestSQL`):
 on a copy of production's shape, 701,617 items, `the -spec` read 1,420 items and tested 500 of them for visibility in 12 ms to 14 ms warm and 1.1 s from a cold cache, where one numbering of every match of every kind tested all 399,689 matches in 5.4 s to 6.1 s warm.
@@ -8705,10 +8753,11 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `404 ARTIFACT_NOT_FOUND`, `404 ISSUE_NOT_FOUND`, `404 PROJECT_NOT_FOUND`
 
-  A route whose path names a document (by its id, by its issue's or its project's slug, as one of an issue's or a project's documents, or as the target of a `document` mark at `/api/v2/me/marks/document/{id}`) refuses a caller that cannot see the document's project with the answer it gives a document, an issue or a project that does not exist, built from the caller's own spelling of the path, and does not run its handler (`withinSeenDocument`, `missingDocumentAnswer`, `internal/dispatch/api/document_project.go`).
-  The refusal runs just outside the handler, so authentication, the authority gates, the body's decoder and the Idempotency-Key layer run first, in their own order: a request that one of those refuses gets that refusal, for a hidden document as for a missing one.
-  The check resolves the caller before it reads anything of the path, so a caller whose credential does not resolve gets the 401 or 503 that credential gets everywhere, whether the document, issue or project the path names exists or not.
-  The six routes that answer markdown in the form `Dispatch-Asks` asks for (`GET /api/v1/artifacts/{id}/text`, the two `/api/v1` slug text routes, `GET /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`) name `Dispatch-Asks` in `Vary` on every answer the document check or the handler writes, from their route declaration (`VariesOnAsks`).
+  A route whose path names a document (by its id, by its issue's or its project's slug, or as one of an issue's or a project's documents) is `sightPath` on that row, so the sight gate is its one rule: it refuses a caller that cannot see the document's project with the answer the route gives a document, an issue or a project that does not exist, before the project check, the body's decoder, the Idempotency-Key layer or the route read anything (The sight gate, above).
+  Two pairs of routes are held until a project is private (`sightUntilPrivate`), so the gate admits every full member and a check of their own holds the document behind it: the caller's read state of a document (`GET` and `PUT /api/v1/me/documents/{id}/read`) and the target of a `document` mark (`GET` and `PATCH /api/v2/me/marks/{kind}/{id}`).
+  That check runs just outside the handler, so authentication, the authority gates, the body's decoder and the Idempotency-Key layer run first, in their own order, and it answers a document the caller cannot see with the 404 the route gives an id no document has (`withinSeenDocument`, `internal/dispatch/api/document_project.go`).
+  It reads the viewer the gate resolved, so such a request resolves its caller once.
+  The six routes that answer markdown in the form `Dispatch-Asks` asks for (`GET /api/v1/artifacts/{id}/text`, the two `/api/v1` slug text routes, `GET /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`) name `Dispatch-Asks` in `Vary` on every answer their handler writes, from their route declaration (`VariesOnAsks`).
   The prefix layer reads no block of such a document for a block written short, and an upload to such an issue is refused as an upload to a missing issue.
   A read whose query or body names a document answers it the same way (`hiddenDocumentRefs`, `documentsHiddenFrom`): `GET /references`, `GET /reference-targets` (a member answered `gone`), `GET /block-links`, `GET /api/v1/references/questions` and `GET /api/v2/asks?source=` for a document's address, a block of it, its id or a source on it, a `document` item of `PATCH /api/v2/me/marks`, and a Define of a document (`POST /definitions` with `document`).
   `GET /reference-targets` holds every target to that rule, not only a document: an issue, an ask, a comment or a message, a block of any of them, a comment or an ask on a project document, and every other node of a project the caller cannot see is answered `gone` with nothing but its `ref` and `kind`, as a reference to a target no row holds is (`unreadProjectTargets`).

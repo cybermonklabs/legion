@@ -129,7 +129,8 @@ type Evaluator struct {
 	WantsJudgement func(repo string) bool
 	// OnPass records lease activity for each repository, even when its input is
 	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
-	OnPass func(ctx context.Context, repo string)
+	OnPass  func(ctx context.Context, repo string)
+	leaseMu sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -189,8 +190,12 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 		}()
 	}
 	gate := &publicationLease{Leases: leases}
-	duty.RunWoken(ctx, duty.WokenLoop{Lease: "merge-window", Leases: gate, Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Retry: 2 * time.Second, Clock: e.Clock,
-		Pass: func(ctx context.Context) time.Time { return e.pass(ctx, gate.conn) }})
+	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
+		Pass: func(ctx context.Context) time.Time {
+			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
+			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+			return next
+		}})
 }
 
 // Pass judges and posts every repository once, and answers when the next pass is due: PassInterval
@@ -201,8 +206,36 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	// The journal uses the exact session holding this gate. Losing the advisory-lock
 	// session cannot turn a later pooled connection into authority to finish this pass.
 	gate := &publicationLease{Leases: e.Pool}
-	duty.Exclusive(ctx, e.log(), gate, "merge-window", time.Time{}, 0, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
 	return next
+}
+
+// WindowPass takes the process guard before acquiring the shared merge-window lease.
+func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass func(context.Context)) bool {
+	if !e.leaseMu.TryLock() {
+		return false
+	}
+	defer e.leaseMu.Unlock()
+	return duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, pass)
+}
+
+// LeasedPass runs one step of the merge bot's landing under the same reservation, so no window
+// pass judges the repository while the bot merges, and bounds the bot's occupancy.
+func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if !e.leaseMu.TryLock() {
+		return false, nil
+	}
+	defer e.leaseMu.Unlock()
+	var err error
+	ran := duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
+		err = pass(ctx)
+	})
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return ran, err
 }
 
 // pass first stands down, judging nothing, while a project's delivery-rank setting is one this

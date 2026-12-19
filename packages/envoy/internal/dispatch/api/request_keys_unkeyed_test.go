@@ -168,9 +168,11 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// runs no handler, whichever layer of the row looks first, and its resend under the key, once
 	// the lookup works, runs it once. Each row's control is the fallback the layer took before: the
 	// write handed on with no key, which a row that names OAuth scopes holds back at its scope gate
-	// (gateRouteScopes), a row whose path names a document holds back at the document check, which
-	// resolves the caller before it reads anything of the path (readsDocumentProjectOf), and every
-	// other row runs. The walk's chain is one it builds, so each row is
+	// (gateRouteScopes), a row whose class reads the caller's viewer holds back at the sight gate,
+	// which refuses a caller whose lookup fails before it reads anything of the path
+	// (requestViewer; a row whose path names a document is among these), and every other row runs,
+	// a bearer-only row among them, whose gate leaves a browser to the route's own refusal of one.
+	// The walk's chain is one it builds, so each row is
 	// also sent through the server's own mux with a malformed key, which only the keyed layer
 	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
 	// fails here. That every write the server mounts is a row of this table is the routes package's
@@ -284,9 +286,9 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 					switch {
 					case len(route.OAuthScopes) > 0 || route.RaisesFence:
 						want = 0
-					case documentPathOf(route) != projectPathNone:
+					case route.Sight != sightOwn && route.Sight != sightDeployment && route.Auth != authBearer:
 						want = 0
-						heldByDocumentCheck++
+						heldByTheGate++
 					default:
 						handedOn++
 					}

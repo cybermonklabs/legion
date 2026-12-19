@@ -342,7 +342,9 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		// A recomputed snapshot takes the rank back when B is no longer a ready layer that needs
 		// A, and no guessed membership lends it: A read now in another stack, a fork's branch of
 		// A's name, a chain that is broken, or B's stack read failed or read at an older head. A
-		// then waits for C.
+		// then waits for C. With A read now in another stack B's stack shows no run, so the merge
+		// bot would not take B: B holds nothing (holder), and C is not judged while B's stack is
+		// unread (unread), as when B's stack read failed.
 		for _, row := range []struct {
 			name         string
 			lower, upper mergewindow.PullRequest
@@ -355,7 +357,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			{"the upper layer's stack read failed", lower(p3), upper(p1, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
 			{"the upper layer's stack read at an older head", lower(p3), upper(p1, func(p *mergewindow.PullRequest) { p.StackKnown = false }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
 			{"the upper layer's chain broken", lower(p3), upper(p1, func(p *mergewindow.PullRequest) { p.BaseRef = "gone" }), mergewindow.Held, "Held by #2", []int{2}},
-			{"the lower layer read now in another stack", lower(p3, layerOf(8, "main")), upper(p1), mergewindow.Held, "Held by #2", []int{2}},
+			{"the lower layer read now in another stack", lower(p3, layerOf(8, "main")), upper(p1), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
 			// LoadWindowSnapshot keeps no HeadRef for a fork's pull request (windowPullRequest).
 			{"a fork's branch of the lower layer's name", pull(1, p3, func(p *mergewindow.PullRequest) { p.HeadRef = "" }), upper(p1), mergewindow.Held, "Held by #2", []int{2}},
 		} {

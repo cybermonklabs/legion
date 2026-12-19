@@ -1469,7 +1469,9 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	WriteJSON(w, http.StatusOK, model.ArtifactReferences{
+		Outgoing: seenOutgoing(r.Context(), outgoing), ReferencedBy: seenReferencedBy(r.Context(), referencedBy),
+	})
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.

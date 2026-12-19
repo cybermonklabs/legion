@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
+		Sight:    sightPath,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
 		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
@@ -111,9 +113,16 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	credential := access.Credential{Listed: []string{caller}}
+	credential := listedCredential(ctx, caller)
+	// What the caller sees holds every input too, whatever its credential names: a project its
+	// viewer does not see is an input the answer leaves out (deliveryrank's hidden inputs).
+	viewer, held := viewerFrom(ctx)
+	hides := held && !viewerSeesEveryRow(viewer)
 	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, func(project string, private bool) bool {
-		return !scoped || access.CredentialCovers(credential, project, private)
+		if scoped && !access.CredentialCovers(credential, project, private) {
+			return false
+		}
+		return !hides || slices.Contains(viewer.Sees, project)
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
