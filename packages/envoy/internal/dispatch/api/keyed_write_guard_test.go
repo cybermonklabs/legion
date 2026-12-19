@@ -78,9 +78,6 @@ var keyedWriteGuardStops = map[string]string{
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the
 // request's key needs no mark from it.
 var keyedWriteGuardAllowed = map[string]string{
-	// The suggestions a write offered, recorded after that write's own transaction committed and
-	// marked the key; a failure is only logged, and the write is never undone for it.
-	"api.server.persistSuggestions": "records what a committed write offered, after that write marked its key",
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees), and the trees a read
 	// made for itself, written after its answer (api's displayTreeReader). Both end in the one
@@ -96,6 +93,11 @@ var keyedWriteGuardAllowed = map[string]string{
 	// and an admission deletes the rows of every process that is no member, so a count a crash
 	// left behind is cleared rather than replayed.
 	"docs.Service.releaseConditionalEdit": "writes the queue's own count after the edit, which no key marks",
+	// The mention sender's give-back of a claim on a committed comment's delivery
+	// (mentionSender.release): enqueue gives back the claim of a send the sender refused, and wait
+	// gives back the claims of sends never started at shutdown. Delivery bookkeeping of that
+	// comment, which no key marks.
+	"api.server.releaseMentionClaims": "gives back the claim of a mention send the sender refused or never started, which no key marks",
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside
@@ -104,14 +106,21 @@ type keyedWriteOffence struct {
 	at, function, why string
 }
 
-// keyedWriteGuard is what the guard reads off the graph: every keyed write route's handler
-// (keyedRouteNames), and every function those handlers run while their commit step may be live
-// (walk).
+// keyedWriteGuard is what the guard reads off the graph: every guarded write route's handler
+// (keyedRouteNames for the keyed layer's guard), and every function those handlers run while their
+// commit step may be live (walk). The Legion fence's guard walks the daemon's routes through it
+// too (TestNoDaemonRouteWritesOutsideAFencedTransaction), with stops and an allow-list of its own.
 type keyedWriteGuard struct {
 	graph   *lockGraph
 	objects map[*lockFunction]*types.Func
 	routes  map[string]*lockFunction
 	reached map[*lockFunction]bool
+	// stops are the functions the walk does not follow, and allowed the functions whose bare writes
+	// it leaves, each with its reason: keyedWriteGuardStops and keyedWriteGuardAllowed for the
+	// keyed layer's guard. stopped is each stop the walk met, so a guard can hold its list to the
+	// stops it needs.
+	stops, allowed map[string]string
+	stopped        map[string]bool
 	// poolStatements is every bare pool statement a keyed handler reaches, write or not, by the
 	// function that makes it: the guard's proof that it sees them.
 	poolStatements map[string]int
@@ -130,6 +139,12 @@ type keyedWriteGuard struct {
 	// writingCall matches a call of any SQL function the migrations define to write a row
 	// (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
+	// fenceWalk has the walk follow, beside each route's handler, the work a handler hands the
+	// server's background tracker (detached), the Replay a route's declaration literal names and
+	// the layers routeLayers puts inside the Legion fence's check (fenceInnerLayers): the fence's
+	// guard does, since every transaction a daemon's write opens must check the fence, where the
+	// keyed layer's mark is spent once the handler's own transactions have committed.
+	fenceWalk bool
 }
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
@@ -314,13 +329,25 @@ func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
 	return false
 }
 
+// newKeyedWriteGuard is the keyed layer's guard: every keyed write route's handler, walked past
+// keyedWriteGuardStops, its bare writes left where keyedWriteGuardAllowed names their function.
 func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
+	t.Helper()
+	return newWriteGuard(t, keyedRouteNames(), keyedWriteGuardStops, keyedWriteGuardAllowed, false)
+}
+
+// newWriteGuard walks the handler of every route named in routes ("<method> <pattern>", as the
+// table mounts it) through the copy-lock guard's graph, past stops, and judges the bare writes it
+// reaches but those of the functions allowed names; with fenceWalk, it walks what keyedWriteGuard's
+// fenceWalk says too.
+func newWriteGuard(t *testing.T, routes map[string]bool, stops, allowed map[string]string, fenceWalk bool) *keyedWriteGuard {
 	t.Helper()
 	graph := copyLockGraph(t)
 	guard := &keyedWriteGuard{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
 		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, interfaceStatements: map[string]int{},
-		carriers: map[*types.Func]int{},
+		carriers: map[*types.Func]int{}, stops: stops, allowed: allowed, stopped: map[string]bool{},
+		fenceWalk: fenceWalk,
 	}
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
@@ -330,9 +357,8 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 		t.Fatalf("read the SQL functions the migrations define: %v", err)
 	}
 	guard.writingCall = writingCallOf(writing)
-	keyed := keyedRouteNames()
 	for _, row := range tableRowsInSource(t, graph) {
-		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })
+		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !routes[name] })
 		if len(names) == 0 {
 			continue
 		}
@@ -342,8 +368,71 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 			}
 			guard.walk(handler)
 		}
+		if fenceWalk && row.replay != nil {
+			for _, replay := range guard.valueFunctions(row.replay) {
+				guard.walk(replay)
+			}
+		}
+	}
+	if fenceWalk {
+		for _, layer := range guard.fenceInnerLayers(t) {
+			guard.walk(layer)
+		}
 	}
 	return guard
+}
+
+// valueFunctions is the functions a value expr makes run when it is called: a function written in
+// place or named, or, for a call that builds one (replayRecovered(s, s.replayComment)), the call's
+// callee, each function handed to it and each function it returns.
+func (g *keyedWriteGuard) valueFunctions(expr ast.Expr) []*lockFunction {
+	if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok {
+		return append(g.callees(call), g.graph.returnedBy(call)...)
+	}
+	return g.graph.functionValue(expr)
+}
+
+// fenceInnerLayers is each layer routeLayers wraps a route's handler in inside the Legion fence's
+// check (server.fenceDaemonWrites), read from routeLayers' own body, each assignment to its
+// handler in the order it wraps them: each layer's constructor and the handler it returns.
+// A layer runs for every route it wraps, so the walk judges it once for all of them.
+func (g *keyedWriteGuard) fenceInnerLayers(t *testing.T) []*lockFunction {
+	t.Helper()
+	layers := g.graph.named["api.server.routeLayers"]
+	if layers == nil {
+		t.Fatal("the guard finds no api.server.routeLayers, whose layers inside the fence's check it walks")
+	}
+	var inner []*lockFunction
+	reached := false
+	ast.Inspect(layers.body, func(node ast.Node) bool {
+		if reached {
+			return false
+		}
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return true
+		}
+		if wrapped, ok := assign.Lhs[0].(*ast.Ident); !ok || wrapped.Name != "handler" {
+			return true
+		}
+		call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if _, object := g.graph.resolve(call.Fun); object != nil && object.Name() == "fenceDaemonWrites" {
+			reached = true
+			return false
+		}
+		// The layer's constructor and the handler it returns, but not the handler it is handed:
+		// routeLayers' own variable, which holds every route's handler.
+		constructor, _ := g.graph.resolve(call.Fun)
+		inner = append(append(inner, constructor...), g.graph.returnedBy(call)...)
+		return true
+	})
+	if !reached || len(inner) == 0 {
+		t.Fatalf("the guard reads no layer inside the fence's check off api.server.routeLayers (reached the check %t, %d layers)", reached, len(inner))
+	}
+	return inner
 }
 
 // keyedRouteNames is the "<method> <pattern>" of every route register keys (keyedMethod), its test
@@ -366,6 +455,8 @@ func keyedRouteNames() map[string]bool {
 type sourceRow struct {
 	names   []string
 	handler ast.Expr
+	// replay is the row's Replay, how a repeat of its key is answered, nil where it has none.
+	replay ast.Expr
 }
 
 // tableRowsInSource reads the table's routes from the source that declares them, since a handler
@@ -401,8 +492,8 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 	}
 	var rows []sourceRow
 	named := map[string]bool{}
-	add := func(declaring, method string, handler ast.Expr, columns bool, patterns ...string) {
-		row := sourceRow{handler: handler}
+	add := func(declaring, method string, handler, replay ast.Expr, columns bool, patterns ...string) {
+		row := sourceRow{handler: handler, replay: replay}
 		for _, pattern := range patterns {
 			name := method + " " + pattern
 			if isColumns, served := mounted[name]; served && isColumns == columns {
@@ -444,14 +535,14 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 				return
 			}
 			if kind == "routeRow" {
-				add(source.path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
+				add(source.path, method, columns["Handler"], columns["Replay"], true, "/api/v1"+pattern, "/api/v2"+pattern)
 				return
 			}
 			patterns := []string{pattern}
 			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
 				patterns = append(patterns, testHookV2Pattern(pattern))
 			}
-			add(source.path, method, columns["Handler"], false, patterns...)
+			add(source.path, method, columns["Handler"], columns["Replay"], false, patterns...)
 		}
 		ast.Inspect(source.file, func(node ast.Node) bool {
 			literal, ok := node.(*ast.CompositeLit)
@@ -491,17 +582,19 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 	return rows
 }
 
-// walk marks fn and everything it runs while its request's commit step is live reached.
+// walk marks fn and everything it runs while its request's commit step is live reached, and, where
+// the guard follows detached work, what it hands the server's background tracker.
 func (g *keyedWriteGuard) walk(fn *lockFunction) {
 	if fn == nil || g.reached[fn] {
 		return
 	}
-	if _, stop := keyedWriteGuardStops[fn.name]; stop {
+	if _, stop := g.stops[fn.name]; stop {
+		g.stopped[fn.name] = true
 		return
 	}
 	g.reached[fn] = true
 	for _, call := range ownCalls(fn) {
-		if g.detached(call) {
+		if g.detached(call) && !g.fenceWalk {
 			continue
 		}
 		for _, callee := range g.callees(call) {
@@ -633,7 +726,7 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 }
 
 func (g *keyedWriteGuard) refused(fn *lockFunction, call ast.Node, why string) (keyedWriteOffence, bool) {
-	if _, allowed := keyedWriteGuardAllowed[fn.name]; allowed {
+	if _, allowed := g.allowed[fn.name]; allowed {
 		return keyedWriteOffence{}, false
 	}
 	return keyedWriteOffence{g.graph.line(fn.source, call), fn.name, why}, true

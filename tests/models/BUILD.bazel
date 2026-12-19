@@ -8,6 +8,11 @@ _MANIFEST_READS = [
     "//.github/actions/install-model-tools:all_files",
     "//:go_work",
     "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/dispatch/api:all_files",
+    "//packages/envoy/internal/dispatch/legion:all_files",
+    "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
+    "//packages/envoy/internal/dispatch/processes:all_files",
+    "//packages/envoy/internal/dispatch/store:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/modelreplay/fixturelock:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
@@ -39,6 +44,8 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
+        # //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence
+        "dispatch-fence",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
     ],
@@ -62,6 +69,7 @@ exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )

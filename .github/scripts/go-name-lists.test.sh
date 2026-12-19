@@ -14,7 +14,10 @@
 # skips, which passes while that part does not skip it; rule 1 fails naming a name a wrapper's
 # -test.run holds that no test file declares, under the wrapper's public label; rule 3 fails
 # naming the !race file's test once its only plain part is a race build, the tagged wrapper
-# covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
+# covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name, unless
+# it is a model's leg (tests/models/matrix-leg.sh run in the checkout by bazel/sh:checkout.sh)
+# whose model's manifest entry lists the inner's package under go_tests, which is no target, while
+# a leg whose entry lists it not, and a step of another runner or another command, still fail; a
 # with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
 # reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
 # TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
@@ -44,7 +47,10 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
-mkdir -p "$root/.github/scripts" "$root/bazel" "$root/$dir"
+mkdir -p "$root/.github/scripts" "$root/bazel" "$root/$dir" "$root/tests/models"
+# The models manifest a model's leg is read against: model lists the daemon package's Go test.
+printf '{"models": [{"id": "model", "go_tests": [{"module": "packages/daemon", "package": "./internal/daemon"}]}, {"id": "other", "go_tests": []}]}\n' \
+  > "$root/tests/models/manifest.json"
 cp "$script_dir/go_name_lists.py" "$script_dir/go_build_tags.py" "$root/.github/scripts/"
 cp "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/"
 printf 'module example.com/daemon\n\ngo 1.21\n' > "$root/packages/daemon/go.mod"
@@ -285,6 +291,39 @@ run_check unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the wrapper and its inner" \
   "$(contains "$out" "^$pkg:daemon_plugin_pack_test: its data holds the inner test $pkg:daemon_plugin_pack_test_inner, and its args name it in no \$(rootpath ...)")"
+
+echo "case: a model's leg that names its inner in no \$(rootpath) is no target; any other such step fails"
+defaults
+step_inner=$(rule "$pkg:daemon_model_step_inner" go_test auto "ci-inner,manual" "//:bazel_pins")
+# Each word of the step's command as step_test writes it, shell-quoted.
+extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
+  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "'model'")
+$step_inner
+"
+run_check models_leg
+check "exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+unnamed_step="^$pkg:daemon_model_step: its data holds the inner test $pkg:daemon_model_step_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST"
+extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
+  900 '$(rootpath //bazel/sh:harness.sh)' "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "'model'")
+$step_inner
+"
+run_check leg_by_harness
+check "the same command run by another runner fails by name" "$(contains "$out" "$unnamed_step")"
+extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900" "$pkg:daemon_model_step_inner,//:bazel_pins" \
+  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'scripts/other-step.sh'")
+$step_inner
+"
+run_check checkout_not_models
+check "a checkout step whose command is no model's leg fails by name" "$(contains "$out" "$unnamed_step")"
+extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
+  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "'other'")
+$step_inner
+"
+run_check leg_unlisted
+check "a model's leg whose manifest entry lists no go_tests package of its inner fails by name" \
+  "$(contains "$out" "^$pkg:daemon_model_step: its models leg runs other, whose manifest entry lists no go_tests package $dir, so the inner test it holds runs nowhere")"
+extra=
 
 echo "case: a with_tools_test's args are read as what it passes the inner its env names"
 defaults

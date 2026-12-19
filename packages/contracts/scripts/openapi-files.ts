@@ -62,7 +62,7 @@ export async function assembleOpenAPI(
   path: string,
   onRead?: (file: string) => void,
   outputPath = path
-): Promise<Record<string, unknown>> {
+): Promise<unknown> {
   const rendered = openAPISource(path, onRead);
   const output = Bun.file(outputPath);
   if (!(await output.exists()) || (await output.text()) !== rendered)

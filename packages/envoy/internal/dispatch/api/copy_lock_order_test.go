@@ -226,6 +226,10 @@ type lockGraph struct {
 	// stored are the functions this module assigns to each variable or struct field, which a
 	// call through it runs.
 	stored map[*types.Var][]*lockFunction
+	// fieldParams is each struct field written from a local variable, with those variables
+	// (send: send in a constructor): where the variable is a parameter of a declared function, the
+	// field stores what that function's callers hand it (addHanded).
+	fieldParams map[*types.Var][]*types.Var
 	// concrete are this module's named types that are not interfaces, the candidates for an
 	// interface method call.
 	concrete        []types.Type
@@ -399,8 +403,8 @@ func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, 
 // newLockGraph builds the call graph over the packages modules type-checked from source, as the
 // copy-lock guard (buildCopyLockGraph) reads it: the module's concrete types, the candidates for
 // an interface method call; every function, method and function literal (addFile); and the
-// functions each variable and struct field stores (addStored). It reads no lock: what each
-// function takes is the copy-lock guard's own pass over the graph.
+// functions each variable and struct field stores (addStored, addHanded). It reads no lock: what
+// each function takes is the copy-lock guard's own pass over the graph.
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {
 	graph := &lockGraph{
 		root:            root,
@@ -411,6 +415,7 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 		declared:        map[*types.Func]*lockFunction{},
 		literals:        map[*ast.FuncLit]*lockFunction{},
 		stored:          map[*types.Var][]*lockFunction{},
+		fieldParams:     map[*types.Var][]*types.Var{},
 		implementations: map[*types.Func][]*lockFunction{},
 	}
 	for _, pkg := range modules.checked {
@@ -430,6 +435,7 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 	for _, source := range modules.sources {
 		graph.addStored(source)
 	}
+	graph.addHanded()
 	return graph
 }
 
@@ -503,14 +509,23 @@ func functionName(fn *types.Func) string {
 }
 
 // addStored records the functions source stores in a variable or a struct field: assigned,
-// declared with one, or written into a struct literal.
+// declared with one, or written into a struct literal, the functions a call returns included
+// (returnedBy), as going.Request's Search and Bodies are filled.
 func (g *lockGraph) addStored(source moduleSource) {
 	store := func(target types.Object, value ast.Expr) {
 		variable, ok := target.(*types.Var)
 		if !ok {
 			return
 		}
-		if functions := g.functionValue(value); len(functions) > 0 {
+		if local, ok := g.info.Uses[identOf(value)].(*types.Var); ok && variable.IsField() && !local.IsField() {
+			field := variable.Origin()
+			g.fieldParams[field] = append(g.fieldParams[field], local)
+		}
+		functions := g.functionValue(value)
+		if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && len(functions) == 0 {
+			functions = g.returnedBy(call)
+		}
+		if len(functions) > 0 {
 			variable = variable.Origin()
 			g.stored[variable] = append(g.stored[variable], functions...)
 		}
@@ -583,6 +598,118 @@ func (g *lockGraph) resolve(expr ast.Expr) ([]*lockFunction, types.Object) {
 		return g.stored[named.Origin()], named
 	}
 	return nil, nil
+}
+
+// addHanded fills each field fieldParams names with the functions the module's calls of a declared
+// function hand the parameter it was written from, or a parameter that parameter is handed on to
+// (newMentionSender hands its send to newMentionSenderOn, which stores it): a function written in
+// place or named, or one a call returns.
+func (g *lockGraph) addHanded() {
+	if len(g.fieldParams) == 0 {
+		return
+	}
+	fields := map[*types.Var][]*types.Var{}
+	for field, locals := range g.fieldParams {
+		for _, local := range locals {
+			fields[local] = append(fields[local], field)
+		}
+	}
+	type handed struct {
+		param    *types.Var
+		argument ast.Expr
+	}
+	var calls []handed
+	onward := map[*types.Var][]*types.Var{}
+	for _, source := range g.sources {
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			_, object := g.resolve(call.Fun)
+			fn, ok := object.(*types.Func)
+			if !ok {
+				return true
+			}
+			signature, _ := fn.Origin().Type().(*types.Signature)
+			if signature == nil {
+				return true
+			}
+			for index, argument := range call.Args {
+				if index >= signature.Params().Len() {
+					break
+				}
+				param := signature.Params().At(index)
+				if local, ok := g.info.Uses[identOf(argument)].(*types.Var); ok && !local.IsField() {
+					onward[local] = append(onward[local], param)
+				}
+				calls = append(calls, handed{param, argument})
+			}
+			return true
+		})
+	}
+	var reach func(v *types.Var, seen map[*types.Var]bool) []*types.Var
+	reach = func(v *types.Var, seen map[*types.Var]bool) []*types.Var {
+		if seen[v] {
+			return nil
+		}
+		seen[v] = true
+		targets := slices.Clone(fields[v])
+		for _, next := range onward[v] {
+			targets = append(targets, reach(next, seen)...)
+		}
+		return targets
+	}
+	for _, call := range calls {
+		targets := reach(call.param, map[*types.Var]bool{})
+		if len(targets) == 0 {
+			continue
+		}
+		functions := g.functionValue(call.argument)
+		if inner, ok := ast.Unparen(call.argument).(*ast.CallExpr); ok && len(functions) == 0 {
+			functions = g.returnedBy(inner)
+		}
+		for _, field := range targets {
+			g.stored[field] = append(g.stored[field], functions...)
+		}
+	}
+}
+
+// identOf is expr's identifier, nil when expr is no plain name.
+func identOf(expr ast.Expr) *ast.Ident {
+	ident, _ := ast.Unparen(expr).(*ast.Ident)
+	return ident
+}
+
+// returnedBy is the module's functions a call of call.Fun returns: each function value a return of
+// its bodies gives, written in place or the value a call there returns in turn, a few calls deep.
+func (g *lockGraph) returnedBy(call *ast.CallExpr) []*lockFunction {
+	bodies, _ := g.resolve(call.Fun)
+	return g.returnedFrom(bodies, 3)
+}
+
+// returnedFrom is the functions bodies return, following a returned call depth calls deep.
+func (g *lockGraph) returnedFrom(bodies []*lockFunction, depth int) []*lockFunction {
+	var returned []*lockFunction
+	for _, body := range bodies {
+		ast.Inspect(body.body, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ReturnStmt:
+				for _, result := range n.Results {
+					if functions := g.functionValue(result); len(functions) > 0 {
+						returned = append(returned, functions...)
+					} else if inner, ok := ast.Unparen(result).(*ast.CallExpr); ok && depth > 0 {
+						next, _ := g.resolve(inner.Fun)
+						returned = append(returned, g.returnedFrom(next, depth-1)...)
+					}
+				}
+			}
+			return true
+		})
+	}
+	return returned
 }
 
 // A route table names its handler, and lockGraph.callees counts a function passed to a call, only
