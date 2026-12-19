@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -9,8 +10,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,10 +42,7 @@ func TestTheDailyAgesNameARelationAsTheFreezeDoes(t *testing.T) {
 	if quoted == bare {
 		t.Fatalf("control: the quoted name %s is the bare one, so this test cannot tell them apart", quoted)
 	}
-	ages, _, err := reader{q: db.Pool, log: &statementLog{}}.ages(ctx)
-	if err != nil {
-		t.Fatalf("read the daily ages: %v", err)
-	}
+	ages := dailyAges(ctx, t, db.Pool)
 	names := make([]string, 0, len(ages))
 	for _, reading := range ages {
 		names = append(names, reading.Relation)
@@ -52,12 +52,23 @@ func TestTheDailyAgesNameARelationAsTheFreezeDoes(t *testing.T) {
 	}
 }
 
-// dailyAges reads the daily ages on q as collect reads them.
+// dailyAges reads the daily ages on q as collect reads them, for the login q signs in as, which is
+// the login of the tests' server.
 func dailyAges(ctx context.Context, t *testing.T, q querier) []AgeReading {
 	t.Helper()
-	ages, _, err := reader{q: q, log: &statementLog{}}.ages(ctx)
+	var login string
+	if err := q.QueryRow(ctx, `select current_user::text`).Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	return dailyAgesOf(ctx, t, q, login)
+}
+
+// dailyAgesOf reads the daily ages on q as collect reads them, for Dispatch's login login.
+func dailyAgesOf(ctx context.Context, t *testing.T, q querier, login string) []AgeReading {
+	t.Helper()
+	ages, _, err := reader{q: q, log: &statementLog{}, login: login}.ages(ctx)
 	if err != nil {
-		t.Fatalf("read the daily ages: %v", err)
+		t.Fatalf("read the daily ages for the login %s: %v", login, err)
 	}
 	return ages
 }
@@ -122,5 +133,75 @@ func TestTheDailyAgesLeaveOutWhatTheFreezeNeverVacuums(t *testing.T) {
 	}
 	if failed(temporary) {
 		t.Errorf("freeze-each-past-threshold failed the temporary table %s, which the freeze never vacuums: %+v", temporary, e.failures)
+	}
+}
+
+// TestTheDailyAgesAskDispatchsLoginWhatItMayVacuum: the daily ages read the relations Dispatch's
+// login may vacuum, as its freeze asks them, not those of the login that reads them. For a login
+// that holds MAINTAIN on one table and no other privilege, the read holds that table and its TOAST
+// table, and neither the table nor the TOAST table of a second table it holds nothing on. The
+// control reads the same database for the session's own login, which owns both tables and holds
+// both, so the answer turns on the login the read names.
+func TestTheDailyAgesAskDispatchsLoginWhatItMayVacuum(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	const granted, withheld = "public.upkeep_granted", "public.upkeep_withheld"
+	for _, table := range []string{granted, withheld} {
+		if _, err := db.Pool.Exec(ctx, `create table `+table+` (body text)`); err != nil {
+			t.Fatalf("create %s: %v", table, err)
+		}
+	}
+	login, err := testdb.NewDatabaseName("upkeep_login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := pgx.Identifier{login}.Sanitize()
+	if _, err := db.Pool.Exec(ctx, `create role `+role+` nologin`); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			testdb.SkipOutsideCI(t, "the test server's login may not create the login the read names: %v", err)
+		}
+		t.Fatalf("create the login the read names: %v", err)
+	}
+	t.Cleanup(func() {
+		// A role spans the server: its grant goes first, while the test's database is there.
+		for _, sql := range []string{`revoke maintain on ` + granted + ` from ` + role, `drop role ` + role} {
+			if _, err := db.Pool.Exec(context.Background(), sql); err != nil {
+				t.Errorf("%s: %v", sql, err)
+			}
+		}
+	})
+	if _, err := db.Pool.Exec(ctx, `grant maintain on `+granted+` to `+role); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{granted: true, withheld: false}
+	for table, in := range map[string]bool{granted: true, withheld: false} {
+		var toast string
+		if err := db.Pool.QueryRow(ctx, `select pg_catalog.format('%I.%I', n.nspname, t.relname)
+			from pg_catalog.pg_class c join pg_catalog.pg_class t on t.oid = c.reltoastrelid
+			join pg_catalog.pg_namespace n on n.oid = t.relnamespace where c.oid = $1::regclass`, table).Scan(&toast); err != nil {
+			t.Fatalf("read %s's TOAST table: %v", table, err)
+		}
+		want[toast] = in
+	}
+	holds := func(ages []AgeReading) map[string]bool {
+		read := map[string]bool{}
+		for _, reading := range ages {
+			read[reading.Relation] = true
+		}
+		return read
+	}
+	own := holds(dailyAges(ctx, t, db.Pool))
+	for name := range want {
+		if !own[name] {
+			t.Fatalf("control: the daily ages for the session's own login hold no %s", name)
+		}
+	}
+	read := holds(dailyAgesOf(ctx, t, db.Pool, login))
+	for name, in := range want {
+		if read[name] != in {
+			t.Errorf("the daily ages for the login %s hold %s: %t, want %t", login, name, read[name], in)
+		}
 	}
 }

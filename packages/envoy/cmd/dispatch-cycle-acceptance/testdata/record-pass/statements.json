@@ -3,7 +3,7 @@
     {
       "at": "2026-12-22T06:00:00Z",
       "purpose": "daily ages",
-      "sql": "select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind, greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0)) from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_class t on t.oid = c.reltoastrelid where c.relkind in ('r', 'm', 't') and not c.relisshared",
+      "sql": "with population as (select c.oid, c.reltoastrelid from pg_class c where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared and (has_table_privilege($1::name, c.oid, 'MAINTAIN') or pg_has_role($1::name, (select d.datdba from pg_database d where d.datname = current_database()), 'USAGE'))) select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind, greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0)) from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_class t on t.oid = c.reltoastrelid where c.oid in (select oid from population union all select reltoastrelid from population)",
       "can_scan_measured_index": false
     },
     {
@@ -63,7 +63,7 @@
     {
       "at": "2026-12-23T04:40:00Z",
       "purpose": "daily ages",
-      "sql": "select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind, greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0)) from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_class t on t.oid = c.reltoastrelid where c.relkind in ('r', 'm', 't') and not c.relisshared",
+      "sql": "with population as (select c.oid, c.reltoastrelid from pg_class c where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared and (has_table_privilege($1::name, c.oid, 'MAINTAIN') or pg_has_role($1::name, (select d.datdba from pg_database d where d.datname = current_database()), 'USAGE'))) select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind, greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0)) from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_class t on t.oid = c.reltoastrelid where c.oid in (select oid from population union all select reltoastrelid from population)",
       "can_scan_measured_index": false
     },
     {

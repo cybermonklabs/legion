@@ -327,7 +327,8 @@ func (p *probe) database(ctx context.Context) (string, func(), error) {
 		return "", nil, err
 	}
 	p.db = db
-	p.read = reader{q: db.Pool, log: &statementLog{}}
+	// The head's server signs in as DATABASE_URL's login, so its freeze's relations are that login's.
+	p.read = reader{q: db.Pool, log: &statementLog{}, login: config.User}
 	p.say("stage=database name=%s version=%d", name, version)
 	return dsn, db.Pool.Close, nil
 }
