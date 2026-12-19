@@ -166,6 +166,10 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 				run, table, hold.Name, hold.Step, table, hold.Step, locked)
 		}
 	}
+	if (hold.Step == StepNode || hold.Step == StepTuple) && !slices.Contains(locked, "graph_transactions") {
+		t.Errorf("%s waits behind %s (%s) outside a graph transaction: it holds no lock on graph_transactions, so no graph transaction's open took its heads before it (it holds locks on %v)",
+			run, hold.Name, hold.Step, locked)
+	}
 }
 
 // RequireTheStoreLockOrder holds the order the writer queued behind holds in to the invariants
