@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -474,5 +475,53 @@ func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
 			t.Fatalf("the fold of %s/%s then %s/%s keeps %+v, want the copy naming App %s, %+v",
 				order[0].Owner, order[0].Repo, order[1].Owner, order[1].Repo, got, named.AppID, named)
 		}
+	}
+}
+
+// TestTheFoldKeepsEachRunAndEachSuitesFactsAndIsWholeOnlyWhereEachRecordIs: the fold of a head's
+// records keeps every run of a name, the run of the highest id in Checks and every other run of
+// every record in Runs, sorted by id, each run once; it keeps the facts of each suite any record
+// holds, attempts merged by number, a start one record lacks taken from the other; and its runs are
+// whole only where each record's are, whichever record comes first (cistore.MergeStates).
+func TestTheFoldKeepsEachRunAndEachSuitesFactsAndIsWholeOnlyWhereEachRecordIs(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	r10 := cistore.Check{Name: "unit", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
+	r20, r30 := r10, r10
+	r10.CheckRunID, r20.CheckRunID, r30.CheckRunID = 10, 20, 30
+	r10.SuiteID, r20.SuiteID, r30.SuiteID = "100", "200", "300"
+	lower := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, RunsWhole: true,
+		Checks: map[string]cistore.Check{"unit": r30},
+		Runs:   map[string][]cistore.Check{"unit": {r10}},
+		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1",
+			Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-12-01T08:00:00Z"}, {Number: 2}}}}}
+	upper := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: sha,
+		Checks: map[string]cistore.Check{"unit": r20},
+		Runs:   map[string][]cistore.Check{"unit": {r10}},
+		SuiteFacts: map[string]cistore.SuiteFacts{
+			"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1", Attempts: []cistore.Attempt{{Number: 2, StartedAt: "2026-12-01T08:30:00Z"}}},
+			"200": {Listed: true}}}
+	wantFacts := map[string]cistore.SuiteFacts{
+		"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1",
+			Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-12-01T08:00:00Z"}, {Number: 2, StartedAt: "2026-12-01T08:30:00Z"}}},
+		"200": {Listed: true}}
+	for _, order := range [][]cistore.State{{lower, upper}, {upper, lower}} {
+		folded := cistore.MergeStates(order...)
+		if got := folded.Checks["unit"].CheckRunID; got != 30 {
+			t.Fatalf("the fold of %s/%s then %s/%s holds run %d in Checks, want 30", order[0].Owner, order[0].Repo, order[1].Owner, order[1].Repo, got)
+		}
+		runs := folded.Runs["unit"]
+		if len(runs) != 2 || runs[0] != r10 || runs[1] != r20 {
+			t.Fatalf("the fold of %s/%s then %s/%s holds Runs %+v, want runs 10 and 20 with their suites", order[0].Owner, order[0].Repo, order[1].Owner, order[1].Repo, runs)
+		}
+		if !reflect.DeepEqual(folded.SuiteFacts, wantFacts) {
+			t.Fatalf("the fold of %s/%s then %s/%s holds facts %+v, want %+v", order[0].Owner, order[0].Repo, order[1].Owner, order[1].Repo, folded.SuiteFacts, wantFacts)
+		}
+		if folded.RunsWhole {
+			t.Fatalf("the fold of a whole record and one that is not reads whole")
+		}
+	}
+	upper.RunsWhole = true
+	if !cistore.MergeStates(lower, upper).RunsWhole {
+		t.Fatal("the fold of two whole records does not read whole")
 	}
 }

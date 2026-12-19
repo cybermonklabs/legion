@@ -128,6 +128,90 @@ func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 	})
 }
 
+// A check run's observation names the run's check suite, its start and its end as the delivery
+// gives them, so the CI record keeps each run with its suite (cistore's Check.SuiteID).
+func TestACheckRunObservationKeepsItsSuiteStartAndEnd(t *testing.T) {
+	t.Parallel()
+	body := map[string]any{
+		"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
+		"check_run": map[string]any{
+			"id":            float64(149587544943),
+			"name":          "unit-tests-2 / test",
+			"status":        "completed",
+			"conclusion":    "success",
+			"head_sha":      "3c49b5c038a1488fa186b1f9cf2982f0a272b697",
+			"started_at":    "2026-12-10T23:05:01Z",
+			"completed_at":  "2026-12-10T23:09:44Z",
+			"app":           map[string]any{"id": float64(15368)},
+			"check_suite":   map[string]any{"id": float64(131569176232)},
+			"pull_requests": []any{map[string]any{"number": float64(42)}},
+		},
+	}
+	observations := GithubCIObservations("check_run", body, "")
+	if len(observations) != 1 {
+		t.Fatalf("observations = %+v, want one", observations)
+	}
+	got := observations[0]
+	if got.SuiteID != "131569176232" || got.StartedAt != "2026-12-10T23:05:01Z" || got.CompletedAt != "2026-12-10T23:09:44Z" {
+		t.Fatalf("observation = %+v, want suite 131569176232, start 23:05:01Z and end 23:09:44Z", got)
+	}
+}
+
+// A workflow_run delivery maps to the facts of its check suite once for each pull request it lists:
+// the workflow file, the event, the run's id and the attempt with its start. A delivery that lists
+// no pull request, that names no suite or no event, or of another event, maps to none.
+func TestAWorkflowRunMapsToItsSuitesFactsForEachPullRequestItLists(t *testing.T) {
+	t.Parallel()
+	body := func(edit func(run map[string]any)) map[string]any {
+		run := map[string]any{
+			"id":             float64(48668129440),
+			"check_suite_id": float64(131569172323),
+			"head_sha":       "3c49b5c038a1488fa186b1f9cf2982f0a272b697",
+			"path":           ".github/workflows/pull-request.yaml",
+			"event":          "pull_request",
+			"run_attempt":    float64(2),
+			"run_started_at": "2026-12-10T23:21:56Z",
+			"pull_requests":  []any{map[string]any{"number": float64(11155)}, map[string]any{"number": float64(11160)}},
+		}
+		if edit != nil {
+			edit(run)
+		}
+		return map[string]any{
+			"action":       "requested",
+			"repository":   map[string]any{"name": "infra", "owner": map[string]any{"login": "acme"}},
+			"workflow_run": run,
+		}
+	}
+	want := SuiteEventObservation{
+		Owner: "acme", Repo: "infra", SHA: "3c49b5c038a1488fa186b1f9cf2982f0a272b697",
+		SuiteID: "131569172323", Event: "pull_request", Path: ".github/workflows/pull-request.yaml",
+		RunID: "48668129440", Attempt: 2, RunStartedAt: "2026-12-10T23:21:56Z",
+	}
+	got := GithubSuiteEventObservations("workflow_run", body(nil))
+	if len(got) != 2 {
+		t.Fatalf("observations = %+v, want one for each of the two pull requests", got)
+	}
+	for i, number := range []string{"11155", "11160"} {
+		expected := want
+		expected.Number = number
+		if got[i] != expected {
+			t.Errorf("observation %d = %+v, want %+v", i, got[i], expected)
+		}
+	}
+	for name, refused := range map[string]map[string]any{
+		"no pull request": body(func(run map[string]any) { run["pull_requests"] = []any{} }),
+		"no suite":        body(func(run map[string]any) { delete(run, "check_suite_id") }),
+		"no event":        body(func(run map[string]any) { delete(run, "event") }),
+	} {
+		if got := GithubSuiteEventObservations("workflow_run", refused); got != nil {
+			t.Errorf("a delivery with %s maps to %+v, want none", name, got)
+		}
+	}
+	if got := GithubSuiteEventObservations("workflow_job", body(nil)); got != nil {
+		t.Errorf("a workflow_job delivery maps to %+v, want none", got)
+	}
+}
+
 // A commit status keeps the fields it is given, its state lower-cased: a status whose state is
 // written in upper case, such as FAILURE, maps to the observation of the same status in lower
 // case. A status with no link and no description maps with both empty.

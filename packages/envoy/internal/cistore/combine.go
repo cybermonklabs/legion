@@ -93,7 +93,8 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 			return false, err
 		}
 	}
-	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha})
+	// A record this write creates holds every run written to it, so it starts whole (State.RunsWhole).
+	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
 }
 
 // leave ends the wait of a queued caller whose ctx ended, returning cause unless the write that
