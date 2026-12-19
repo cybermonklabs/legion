@@ -257,8 +257,15 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	// The lane seed's windows before the head runs, which its activation, stores and dead mark must
-	// keep: an owner the test writes later is its own.
+	// keep: an owner the test writes later is its own. The lane's template holds a seed window only
+	// where its boots served a block index tick, so a pending window of an owner nothing marks owed
+	// is written here first, as the activation test writes Y.
+	const seededOwner = "dead-mark-seed"
+	upkeepExec(t, db, `select embedding_windows_enqueue('document_block', $1, '[{"suffix":"S","text":"A window the head must keep","covers":["S"]}]')`, seededOwner)
 	seeded := upkeepWindows(t, db, releaseBeforeShape)
+	if len(seeded["document_block:"+seededOwner]) != 1 {
+		t.Fatalf("the old shape holds no window of %s before the head runs: %v", seededOwner, seeded)
+	}
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	head := b.startCurrent(t, env)
 	prepareUpkeepProject(t, db, head)
@@ -780,11 +787,23 @@ func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 
 func requireQueueAgreesWithOldShape(t *testing.T, db *store.Store) {
 	t.Helper()
-	if !upkeepSQLBool(t, db, `select not exists(select from (
+	rows, err := db.Pool.Query(t.Context(), `select coalesce(e.kind, q.kind), coalesce(e.id, q.id),
+		coalesce(e.content_hash || ' ' || coalesce(e.project_key, '') || ' dead=' || e.dead::text, 'absent'),
+		coalesce(q.content_hash || ' ' || coalesce(q.project_key, '') || ' dead=' || q.dead::text, 'absent')
+	from (
 		select kind,id,content_hash,project_key,dead from embeddings where embedded_hash is distinct from content_hash
 	) e full join embedding_queue q using(kind,id)
-	where e.id is null or q.id is null or (e.content_hash,e.project_key,e.dead) is distinct from (q.content_hash,q.project_key,q.dead))`) {
-		t.Fatal("the reactivated queue differs from the earlier scanner's pending and dead items")
+	where e.id is null or q.id is null or (e.content_hash,e.project_key,e.dead) is distinct from (q.content_hash,q.project_key,q.dead)`)
+	upkeepRequire(t, err)
+	var differences []string
+	var kind, id, earlier, queued string
+	_, err = pgx.ForEachRow(rows, []any{&kind, &id, &earlier, &queued}, func() error {
+		differences = append(differences, fmt.Sprintf("%s %s: the earlier scanner's pending row %s, the queue's row %s", kind, id, earlier, queued))
+		return nil
+	})
+	upkeepRequire(t, err)
+	if len(differences) != 0 {
+		t.Fatalf("the reactivated queue differs from the earlier scanner's pending and dead items:\n%s", strings.Join(differences, "\n"))
 	}
 }
 
@@ -815,7 +834,10 @@ type upkeepItemState struct {
 // window item only where it has text to embed, beside whether the hash it holds or waits for is
 // its text's.
 var upkeepShapeItems = map[upkeepShape]string{
-	releaseBeforeShape: `select e.kind, e.id, coalesce(e.content_hash, ''), coalesce(e.project_key, ''),
+	releaseBeforeShape: `select e.kind, e.id,
+			case when e.embedded_hash is distinct from e.content_hash or coalesce(e.dead, false)
+				or (e.embedding is not null and e.embedded_hash = e.content_hash) then coalesce(e.content_hash, '') else '' end,
+			coalesce(e.project_key, ''),
 			coalesce(e.embedding is not null and e.embedded_hash = e.content_hash, false), coalesce(e.dead, false),
 			e.content_hash = encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex')
 		from embeddings e where e.kind = 'issue' or e.text_snapshot ~ '[^[:space:]]'`,
