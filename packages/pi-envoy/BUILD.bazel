@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 _PACKAGE = glob(
     ["**"],
@@ -30,10 +31,11 @@ _TEST_DATA = _PACK_DATA + [
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
-# The package's `test` script is three `bun run`s, and each is a lane of this file, so Bazel's JUnit
-# flags reach each: `test:main` (bun_test), `test:answers-omp` (bun_test_answers_omp) and
-# `test:delivery-omp` (bun_test_delivery_omp). Each lane's `before` holds the script to those
-# three, so a command the script gains fails here rather than running in no target. One `bun test`
+# The package's `test` script is four `bun run`s, and each is a lane of this file, so Bazel's JUnit
+# flags reach each: `test:main` (bun_test), `test:answers-omp` (bun_test_answers_omp),
+# `test:delivery-omp` (bun_test_delivery_omp) and `test:reply-grant` (bun_test_reply_grant). Each
+# lane's `before` holds the script to those four, so a command the script gains fails here rather
+# than running in no target. One `bun test`
 # of every file ran its rows one after another for about 600 s on four CPUs of its own, and past
 # its 900 s timeout beside other targets; the files that run the pinned Oh My Pi take nearly all
 # of that, so each lane runs a part of them in a process of its own.
@@ -42,7 +44,7 @@ _TEST_DATA = _PACK_DATA + [
 # the committed entries, so each lane's copy assembles it first (GEN_API).
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/pi-envoy",
-    "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
+    "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp && bun run test:reply-grant",
 )
 
 # What each lane reads beside its test files. The retention regression's real role takeover
@@ -71,25 +73,47 @@ _DELIVERY_OMP = [
     "extensions/tmux-place-omp.test.ts",
 ]
 
+# The test file that starts a container, which `test:reply-grant` runs and `test:main` ignores
+# (--path-ignore-patterns): extensions/envoy-reply-grant.test.ts runs the NATS image
+# (@legion/envoy-client/test/nats-server) with LEGION_E2E on. It stays in bun_test's copy, since
+# src/fixture-secrets.test.ts reads every test file of the package.
+_REPLY_GRANT = ["extensions/envoy-reply-grant.test.ts"]
+
 # Job test-x86_64: the test script's first command (`bun run test:main`): every test file but the
-# Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
-# under the runner's Docker. That daemon is outside the sandbox's mounts, so the target runs outside
-# it, as every target that uses Docker does.
+# Oh My Pi lanes' and _REPLY_GRANT. It runs no file that starts a container, so its result is the
+# same on a machine with no Docker.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _ANSWERS_OMP + _DELIVERY_OMP,
+        exclude = _ANSWERS_OMP + _DELIVERY_OMP + _REPLY_GRANT,
     ),
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP,
-    env = {"LEGION_E2E": "1"},
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _REPLY_GRANT,
     env_inherit = ["LEGION_TEST_OMP"],
     script = "test:main",
+    tags = ["x86_64"],
+)
+
+# Job test-x86_64: `bun run test:reply-grant`, the files of _REPLY_GRANT, with LEGION_E2E on. Their
+# NATS server is the image of //bazel/images:ci_nats_2_10, which with-tools.sh loads into the test
+# Docker (requires-docker, bazel/sh/defs.bzl), so the result is cached, as for envoy-client's
+# bun_test, which starts the same image.
+bun_test(
+    name = "bun_test_reply_grant",
+    timeout = "long",
+    srcs = _REPLY_GRANT,
+    before = _SAME_TEST_SCRIPT + GEN_API,
+    data = _SUITE_DATA,
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
+    script = "test:reply-grant",
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "x86_64",
     ],
 )

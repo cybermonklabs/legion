@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 _PACKAGE = glob(
     ["**"],
@@ -87,13 +88,13 @@ bun_script_test(
     script = "verify-build",
 )
 
-# The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
-# flags reach both: `test:main` (bun_test) and `test:alone` (bun_test_alone). Each lane's
-# `before` holds the script to those two, so a command the script gains fails here rather than
-# running in no target.
+# The package's `test` script is three `bun run`s, and each is a lane of this file, so Bazel's JUnit
+# flags reach each: `test:main` (bun_test), `test:alone` (bun_test_alone) and `test:reply-grant`
+# (bun_test_reply_grant). Each lane's `before` holds the script to those three, so a command the
+# script gains fails here rather than running in no target.
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/claude-envoy",
-    "bun run test:main && bun run test:alone",
+    "bun run test:main && bun run test:alone && bun run test:reply-grant",
 )
 
 # The test files `test:alone` runs one after another in one process, and `test:main` ignores
@@ -107,17 +108,21 @@ _ALONE = [
     "tests/codex-real.test.ts",
 ]
 
+# The test file that starts a container, which `test:reply-grant` runs and `test:main` ignores
+# (--path-ignore-patterns): tests/agent-stream-reply-grant.test.ts runs the NATS image
+# (@legion/envoy-client/test/nats-server) with LEGION_E2E on.
+_REPLY_GRANT = ["tests/agent-stream-reply-grant.test.ts"]
+
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
-# build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
-# the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
+# build its tests read (_BUILT). tests/send-arguments.test.ts runs a row under zsh, refusing on
+# GitHub Actions without it. This command excludes the files of _ALONE and _REPLY_GRANT, which
+# bun_test_alone and bun_test_reply_grant run. They stay in this copy because
+# tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it starts
+# and expects open-asks-hook.test.ts among them. Both this target and bun_test_alone reserve all
+# four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's four-CPU runner. It runs
+# no file that starts a container, so its result is the same on a machine with no Docker.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
-# daemon is outside the sandbox's mounts, so the target runs outside it.
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -126,18 +131,34 @@ bun_test(
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _ALONE,
+        exclude = _ALONE + _REPLY_GRANT,
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE,
-    env = {"LEGION_E2E": "1"},
+    data = _TEST_DATA + _ALONE + _REPLY_GRANT,
     script = "test:main",
     store_in_copy = True,
-    tags = [
-        "cpu:4",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+# Job test-arm64: the test script's third command (`bun run test:reply-grant`): the files of
+# _REPLY_GRANT, with LEGION_E2E on. Their NATS server is the image of //bazel/images:ci_nats_2_10,
+# which with-tools.sh loads into the test Docker (requires-docker, bazel/sh/defs.bzl), so the result
+# is cached, as for envoy-client's bun_test, which starts the same image. The files import the
+# package's sources and no build, so the copy builds nothing.
+bun_test(
+    name = "bun_test_reply_grant",
+    timeout = "long",
+    srcs = _REPLY_GRANT,
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA,
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
+    script = "test:reply-grant",
+    tags = ["requires-docker"],
     tmpdir_left_empty = True,
 )
 
