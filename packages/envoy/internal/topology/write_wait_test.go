@@ -49,12 +49,11 @@ func (l *lateAnswers) RequestWithContext(ctx context.Context, subject string, da
 	}
 }
 
-// Apply waits for the answer to each create and update as long as its context lasts, past the
-// bound of its reads (requestTimeout). Each row holds one write's answer for lateAnswer: the
-// stream's create, its durable's create, the stream's update that raises its byte limit, and the
-// durable's update of its ack wait. Each Apply succeeds, waited at least lateAnswer, and leaves the
-// declared store. A create whose answer never comes ends at the context's 2-second deadline,
-// naming the stream.
+// Apply waits for each create and update beyond the bound of its reads (requestTimeout). Each row
+// holds one write's answer for lateAnswer: the stream's create, its durable's create, the stream's
+// update that raises its byte limit, and the durable's update of its ack wait. Each Apply succeeds,
+// waited at least lateAnswer, and leaves the declared store. A create whose answer never comes ends
+// at the context's 2-second deadline, naming the stream.
 func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
 	row := revisionsRow(t)
@@ -153,5 +152,23 @@ func TestApplyStopsWhenAWriteAnswerIsLost(t *testing.T) {
 				t.Fatalf("Apply: err=%v, caller context=%v, writes=%d; want one unanswered %s within the caller's deadline", err, ctx.Err(), dropped.held.Load(), tc.prefix)
 			}
 		})
+	}
+}
+
+// A hub refusal is an answer, not an unanswered write.
+func TestApplyReturnsARefusedCreate(t *testing.T) {
+	t.Parallel()
+	row := revisionsRow(t)
+	h := startHub(t)
+	overlap := row.Config()
+	overlap.Name = "OVERLAP_" + row.Name()
+	h.cluster.CreateStream(t, overlap)
+	counted := &lateAnswers{Requester: h.api, prefix: "$JS.API.STREAM.CREATE." + row.Name()}
+	h.api = counted
+	changes, err := h.apply(t, []topology.Store{row})
+	var refusal *reconcile.APIError
+	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), "overlap") ||
+		!strings.Contains(err.Error(), row.Name()) || len(changes) != 0 || counted.held.Load() != 1 {
+		t.Fatalf("Apply returned changes %v, error %v, and %d creates; want the hub's overlap refusal naming %s and one create", changes, err, counted.held.Load(), row.Name())
 	}
 }

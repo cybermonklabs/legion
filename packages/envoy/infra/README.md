@@ -5340,6 +5340,9 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
+Each create or update waits at most 10 seconds for the hub's answer.
+If the answer does not arrive, `apply` exits 1 and names the unanswered request.
+The hub may already have applied it; inspect the hub before running `apply` again.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.

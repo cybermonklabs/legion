@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Requester sends one request of the JetStream API and returns its answer, as *nats.Conn's
@@ -72,21 +74,23 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
-// requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
-// nats.go v1.55.0's jetstream client bounds each of its own (defaultAPITimeout,
-// jetstream/jetstream.go:461): a read whose answer is lost fails after it, though the caller's
-// context, envoy-infra topology's among them, has no deadline. A create or an update takes no such
-// bound. nats-server answers such a write on a store of more than one copy from the store's leader
-// once its group has elected one (processStreamLeaderChange and processConsumerLeaderChange,
-// server/jetstream_cluster.go of v2.15.1 and v2.15.3), and an election whose first vote is lost
-// waits a random 4 to 9 seconds more (minElectionTimeoutDefault and maxElectionTimeoutDefault,
-// server/raft.go), so the answer can come after requestTimeout from a server that made the change.
+// requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig).
 const requestTimeout = 5 * time.Second
 
+// write sends a create or update once. The server can apply a write without returning its answer,
+// so a timeout reports an unknown outcome rather than assuming the write did not take effect.
+func write(ctx context.Context, conn Requester, subject string, body []byte) error {
+	requestCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	err := request(requestCtx, conn, subject, body, nil)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("request %s unanswered; the write may have been applied: %w", subject, err)
+	}
+	return err
+}
+
 // request sends body on subject through conn within ctx and decodes the answer into answer, unless
-// answer is nil. An answer that holds an error object returns it as an *APIError. Only ctx or a
-// closed connection ends a request that is never answered: envoy-infra topology's create or update
-// ends at the command's interrupt or SIGTERM.
+// answer is nil. An answer that holds an error object returns it as an *APIError.
 func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {
