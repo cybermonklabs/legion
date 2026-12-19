@@ -46,7 +46,7 @@ func awaitWritten(t *testing.T, conn *nats.Conn, what string) {
 
 // stallWithMarker stalls relay with conn's connection through it, fills the relay's window with a
 // 64 KiB filler, and writes marker to subject on conn, so the marker's bytes wait in the socket's own
-// kernel send queue, where nothing in user space has read them.
+// kernel send queue, where nothing in user space has read them (receivedOnceSettled checks it).
 func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, subject string, marker []byte) {
 	t.Helper()
 	relay.Stall()
@@ -59,16 +59,19 @@ func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, 
 		t.Fatalf("publish the marker: %v", err)
 	}
 	awaitWritten(t, conn, "the marker")
-	if bytes.Contains(relay.ReadByRelay(t), marker) {
-		t.Fatal("control: the marker reached the relay before its window filled, so it left the socket")
-	}
 }
 
-// receivedOnceSettled lets the stalled link move, waits until the server has handled everything the
-// stalled socket still sent and the subscriber has had everything the server sent it by then, and
-// reports whether the marker reached the subscriber.
+// receivedOnceSettled, called once the stalled socket has closed, fails the test when the marker
+// left that socket for the relay before it closed: the relay reads nothing of a stalled connection
+// until Move, so what it read or holds then is everything the socket sent, and a marker there is
+// beyond any reset. It then lets the stalled link move, waits until the server has handled
+// everything the stalled socket still sent and the subscriber has had everything the server sent it
+// by then, and reports whether the marker reached the subscriber.
 func receivedOnceSettled(t *testing.T, relay *testnats.StallRelay, subscriber *nats.Conn, received chan *nats.Msg, marker []byte) bool {
 	t.Helper()
+	if bytes.Contains(relay.ReadByRelay(t), marker) {
+		t.Fatal("control: the marker left the socket for the relay before the socket closed, so no reset of that socket could discard it")
+	}
 	relay.Move()
 	relay.AwaitEnded(t)
 	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {

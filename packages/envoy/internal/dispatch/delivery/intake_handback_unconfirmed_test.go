@@ -285,22 +285,27 @@ func writtenIntoTheSocket(conn *natsgo.Conn) error {
 }
 
 // requireHandBackStillOnTheHolder fails the test when the relay read the hand-back's -NAK or holds
-// it in its socket's receive queue: the bytes would have left the holder's socket, which no reset can
-// withdraw, and the row would not measure the holder.
+// it in its socket's receive queue: the bytes left the holder's socket, which no reset can
+// withdraw, and the row would not measure the holder. The relay reads nothing of a stalled
+// connection until Move, so a read made once the holder's socket has closed covers every moment the
+// -NAK had to stay in that socket.
 func requireHandBackStillOnTheHolder(t *testing.T, relay *testnats.StallRelay) {
 	t.Helper()
 	if bytes.Contains(relay.ReadByRelay(t), []byte("-NAK")) {
-		t.Fatal("control: the hand-back's -NAK reached the relay before its window filled, so it left the holder's socket")
+		t.Fatal("control: the hand-back's -NAK left the holder's socket for the relay, so no reset of that socket could discard it")
 	}
 }
 
-// moveAndRequireNoLateHandBack has the standby try for the released hold until it takes the durable
-// over (holdTries.untilDelivering) and waits for it to create the durable, lets the stalled link
-// move, waits until the server has handled everything the stalled socket still sent, and fails the
-// test when a -NAK reached the server after the creation, or when the standby's consumer delivered
-// one of the row's messages more than once (requireNoHandBackAfterCreation).
+// moveAndRequireNoLateHandBack, called once the holder's socket that carries the hand-back has
+// closed, requires that the -NAK stayed in that socket until it closed
+// (requireHandBackStillOnTheHolder), has the standby try for the released hold until it takes the
+// durable over (holdTries.untilDelivering) and waits for it to create the durable, lets the stalled
+// link move, waits until the server has handled everything the stalled socket still sent, and fails
+// the test when a -NAK reached the server after the creation, or when the standby's consumer
+// delivered one of the row's messages more than once (requireNoHandBackAfterCreation).
 func moveAndRequireNoLateHandBack(t *testing.T, row unconfirmedHandBack) {
 	t.Helper()
+	requireHandBackStillOnTheHolder(t, row.relay)
 	row.standby.untilDelivering(t, "the standby to take over the released hold")
 	row.recorded.waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not take over the released hold and create the durable: %q; %s", row.recorded.since(row.from), consumerState(row.publisher))
@@ -322,10 +327,11 @@ func moveAndRequireNoLateHandBack(t *testing.T, row unconfirmedHandBack) {
 // closed connection as settled, releases the hold. A normal close leaves the -NAK in the kernel,
 // which sends it once the link moves: after the standby has recreated the durable. A socket that
 // carries an unconfirmed hand-back is reset as it closes (bus.Client.MarkUnconfirmed), which discards
-// it. The row requires that StartIntakes' stop returned with the hold released, and once the standby
-// has created the durable and the link has moved, that the server has handled everything the stalled
-// socket still sent with no -NAK after the creation. The negative control is the close before the
-// mark: the -NAK arrives after the creation.
+// it. The row requires that StartIntakes' stop returned with the hold released, with the -NAK still
+// in the holder's socket as it closed (the control), and once the standby has created the durable
+// and the link has moved, that the server has handled everything the stalled socket still sent with
+// no -NAK after the creation. The negative control is the close before the mark: the -NAK arrives
+// after the creation.
 //
 // The stop's deadline and the flushes' bounds and ticks pass where the row moves the holder's fakes
 // (passStop, finalize). The holder's hold is not renewed meanwhile, since the row moves its hold
@@ -338,7 +344,6 @@ func TestAHandBackUnconfirmedInTheSocketAtShutdownNeverReachesTheStandbysDurable
 	if !loggedMessage(row.logs(), intakeHoldFinalizing) || !holdLive(t, row.pool, row.holder.intake.holder) {
 		t.Fatalf("control: the stop released its hold although no flush could confirm its hand-back; logged %q", loggedMessages(row.logs()))
 	}
-	requireHandBackStillOnTheHolder(t, row.relay)
 	var runs sync.WaitGroup
 	closed := make(chan struct{})
 	go func() {
@@ -366,9 +371,9 @@ func TestAHandBackUnconfirmedInTheSocketAtShutdownNeverReachesTheStandbysDurable
 // which sends it once the link moves, after the standby has recreated the durable; a flush on the new
 // socket says nothing of it. A socket that carries an unconfirmed hand-back is reset as it closes
 // (bus.Client.MarkUnconfirmed). The row requires a second connection through the relay and the hold
-// released, and, once the standby has created the durable and the old link has moved, no -NAK after
-// the creation. The negative control is the close before the mark: the -NAK arrives after the
-// creation.
+// released, with the -NAK still in the old socket as it closed (the control), and, once the standby
+// has created the durable and the old link has moved, no -NAK after the creation. The negative
+// control is the close before the mark: the -NAK arrives after the creation.
 //
 // The stop's deadline and the finalizer's ticks pass where the row moves the holder's fakes
 // (passStop, finalize). What the row waits out is internal/bus's silent-cut detection: nats.go's
@@ -377,7 +382,6 @@ func TestAHandBackOnAConnectionGivenUpAsStaleNeverReachesTheStandbysDurable(t *t
 	t.Parallel()
 	row := stopWithAnUnconfirmedHandBack(t, bus.WithSilentCutDetection())
 	row.passStop(t)
-	requireHandBackStillOnTheHolder(t, row.relay)
 	row.finalize(t, func() bool { return row.relay.Accepted() >= 2 && holdReleased(t, row.pool) }, func() string {
 		return fmt.Sprintf("control: the holder has not reconnected on a new socket and released its hold: %d connection(s) through the relay, hold released=%t; logged %q",
 			row.relay.Accepted(), holdReleased(t, row.pool), loggedMessages(row.logs()))

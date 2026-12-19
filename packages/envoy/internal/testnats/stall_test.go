@@ -5,6 +5,9 @@ package testnats
 import (
 	"bytes"
 	"fmt"
+	"net"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -116,6 +119,106 @@ func TestAStallRelayStalledPartWayThroughAMessageHoldsNoReloadOfItsServer(t *tes
 			}
 		})
 	}
+}
+
+// A StallRelay's socket keeps the smallest receive buffer however much its client sends through it.
+// A kernel that tunes a socket's receive buffer to what its reader takes would grow the relay's as
+// the relay reads, and once Stall stops the reads, the next window the socket offers would take in
+// what the client wrote after the stall. A row that needs those bytes to wait in the client's own
+// kernel send queue, where the client's reset discards them, would then find them in the relay's
+// receive queue, which the relay forwards after Move whatever the client did
+// (keepSmallestReceiveBuffer).
+//
+// The row relays 16 MiB of 64 KiB PUBs to a server that reads and drops them, waits until that
+// server has read every byte, and requires the receive buffer of the relay's socket to be what it
+// was before the client wrote. The negative control is a relay that sets the smallest receive
+// buffer on its listener alone: gVisor keeps tuning a socket that only took the listener's size,
+// and the row fails there; Linux tunes no such socket, so on Linux the row passes either way.
+func TestAStallRelayKeepsTheSmallestReceiveBufferHoweverMuchItsClientSends(t *testing.T) {
+	t.Parallel()
+	sink, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the server that drops what the relay forwards: %v", err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	var drained atomic.Int64
+	go func() {
+		for {
+			conn, err := sink.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				read := make([]byte, 64<<10)
+				for {
+					n, err := conn.Read(read)
+					drained.Add(int64(n))
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	relay := StartStallRelay(t, "nats://"+sink.Addr().String())
+	client, err := net.Dial("tcp", relay.listener.Addr().String())
+	if err != nil {
+		t.Fatalf("connect through the stall relay: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	accepted := testwait.Until(t, "the stall relay to accept the client's socket", func() (net.Conn, bool) {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		if len(relay.conns) == 0 {
+			return nil, false
+		}
+		return relay.conns[0].client, true
+	})
+	before := receiveBuffer(t, accepted)
+
+	const relayed = 16 << 20
+	op := append([]byte("PUB testnats.stall.window 65536\r\n"), make([]byte, 64<<10)...)
+	op = append(op, "\r\n"...)
+	deadline, _ := Context(t).Deadline()
+	if err := client.SetWriteDeadline(deadline); err != nil {
+		t.Fatalf("set the client's write deadline: %v", err)
+	}
+	var sent int64
+	for range relayed / (64 << 10) {
+		n, err := client.Write(op)
+		sent += int64(n)
+		if err != nil {
+			t.Fatalf("write through the stall relay: %v", err)
+		}
+	}
+	testwait.Until(t, "the server behind the stall relay to read every byte the client sent", func() (string, bool) {
+		read := drained.Load()
+		return fmt.Sprintf("%d of %d bytes", read, sent), read == sent
+	})
+	if after := receiveBuffer(t, accepted); after != before {
+		t.Fatalf("the stall relay's socket took a receive buffer of %d bytes once it had relayed %d bytes, not the %d it had before: a stalled client's bytes would no longer wait in its own send queue", after, sent, before)
+	}
+}
+
+// receiveBuffer reads the receive buffer of conn's socket (SO_RCVBUF).
+func receiveBuffer(t *testing.T, conn net.Conn) int {
+	t.Helper()
+	raw, err := conn.(*net.TCPConn).SyscallConn()
+	if err != nil {
+		t.Fatalf("reach the stall relay's socket: %v", err)
+	}
+	var size int
+	var readErr error
+	if err := raw.Control(func(fd uintptr) {
+		size, readErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+	}); err != nil {
+		t.Fatalf("reach the stall relay's socket: %v", err)
+	}
+	if readErr != nil {
+		t.Fatalf("read the stall relay's receive buffer: %v", readErr)
+	}
+	return size
 }
 
 // requireFlushed fails the test unless conn's flush, which what names, is answered, and waits for

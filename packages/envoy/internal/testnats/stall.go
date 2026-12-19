@@ -17,9 +17,10 @@ import (
 
 // StallRelay relays each TCP connection a client makes to a NATS server, and reads what the client
 // sends through a socket whose receive buffer is the smallest the kernel allows (about a kilobyte of
-// window on loopback). Stall stops it reading what the clients of the connections it relays now send:
-// once the relay's window is full, everything those clients write stays in their own kernel send
-// queues, unacknowledged, where nothing in user space has read it, as on a link that has stalled.
+// window on loopback) and never grows (keepSmallestReceiveBuffer). Stall stops it reading what the
+// clients of the connections it relays now send: once the relay's window is full, everything those
+// clients write stays in their own kernel send queues, unacknowledged, where nothing in user space
+// has read it, as on a link that has stalled.
 // What the server sends a stalled connection is read and dropped from then on, so a client's kernel
 // is never handed bytes for a socket it has closed, which it would answer with a reset of its own.
 // Connections the clients make after Stall are relayed as usual. Move reads the stalled connections
@@ -74,14 +75,7 @@ func StartStallRelay(t testing.TB, target string) *StallRelay {
 		t.Fatalf("read the NATS URL %q the stall relay relays to: %v", target, err)
 	}
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
-		var set error
-		if err := raw.Control(func(fd uintptr) {
-			// The kernel raises 1 to its minimum, and the sockets the listener accepts take it.
-			set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
-		}); err != nil {
-			return err
-		}
-		return set
+		return smallestReceiveBuffer(raw)
 	}}
 	listener, err := config.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -229,6 +223,10 @@ func (r *StallRelay) serve() {
 		if err != nil {
 			return
 		}
+		if err := keepSmallestReceiveBuffer(client); err != nil {
+			_ = client.Close()
+			continue
+		}
 		server, err := net.Dial("tcp", r.target)
 		if err != nil {
 			_ = client.Close()
@@ -242,6 +240,37 @@ func (r *StallRelay) serve() {
 		go r.toServer(c)
 		go r.toClient(c)
 	}
+}
+
+// smallestReceiveBuffer sets the receive buffer of raw's socket to the smallest the kernel allows,
+// which it raises 1 to. Set on the listener, it is the window the handshake of each socket the
+// listener accepts offers.
+func smallestReceiveBuffer(raw syscall.RawConn) error {
+	var set error
+	if err := raw.Control(func(fd uintptr) {
+		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
+	}); err != nil {
+		return err
+	}
+	return set
+}
+
+// keepSmallestReceiveBuffer sets the smallest receive buffer on client, a socket the listener
+// accepted, before the relay reads it. A kernel that tunes a socket's receive buffer to what its
+// reader takes grows the buffer as the relay reads, and the next window it offers then lets in
+// what a stalled client wrote after the stall, which then no longer waits in that client's own
+// send queue. Linux tunes no socket whose listener set SO_RCVBUF. gVisor gives an accepted socket
+// the listener's size and still tunes it, until SO_RCVBUF is set on that socket itself.
+func keepSmallestReceiveBuffer(client net.Conn) error {
+	tcp, ok := client.(*net.TCPConn)
+	if !ok {
+		return fmt.Errorf("the stall relay accepted a %T, not a TCP socket", client)
+	}
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		return err
+	}
+	return smallestReceiveBuffer(raw)
 }
 
 // stallReadBuffer is the most one read of a client takes, so a reader waiting inside a read as a
