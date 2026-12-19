@@ -230,7 +230,8 @@ type CIObservation struct {
 	// StartedAt and CompletedAt are a check run's started_at and completed_at as GitHub gives
 	// them, "" where it gives none and on a suite. A run belongs to the attempt of its suite's
 	// workflow run whose start it follows, and GitHub's copy of a job a partial re-run did not run
-	// shares its start and end, so the CI record keeps both apart from ObservedAt.
+	// shares its start and end, so the CI record keeps both apart from ObservedAt. The start also
+	// decides whether a run of ci-ok's proves a check (CIOKRunProves).
 	StartedAt   string
 	CompletedAt string
 }

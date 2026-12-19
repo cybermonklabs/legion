@@ -102,7 +102,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"pull_request_target, deployment or deployment_status, or is not known. A run of another event, such " +
 			"as workflow_dispatch, decides nothing, unless the file's workflows member names its workflow file for " +
 			"the name: then only the runs of that workflow count for the name, at every head and whatever their " +
-			"event. A skipped run counts for nothing, so it never replaces a run of its name. Within one suite, a " +
+			"event. A skipped run counts for nothing, so it never replaces a run of its name. A run of ci-ok's " +
+			"(named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText + ", or carries no " +
+			"started_at, counts for nothing, and a check with no earlier run of ci-ok's reads case absent: from " +
+			"then a pull request's run of ci.yaml runs no test job. Within one suite, a " +
 			"run whose start, end and conclusion equal those of a run of its name with a lower id (GitHub's copy " +
 			"of a job that a partial re-run did not run) counts for nothing; runs that all concluded alike decide; " +
 			"else, where the suite holds one job of the name, its newest recorded attempt decides. Where the " +

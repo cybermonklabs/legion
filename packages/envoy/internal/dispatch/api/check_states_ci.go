@@ -118,8 +118,11 @@ type ciWholeReads struct {
 //   - Otherwise the selection decides each check (cichecks.Select) from the record's runs of the
 //     names it reads (cichecks.Map.RunNames) and its suites' facts, as the results read decides
 //     one from GitHub's runs (ciAnswerOfSelection). A check whose needed suite the record lacks,
-//     or whose record's runs are not whole, reads unread for read_failed. A failing conclusion
-//     the event's cases do not list is the case failure.
+//     or whose record's runs are not whole, reads unread for read_failed. A run of ci-ok's that
+//     started at or after contracts.CIOKEvidenceEnd proves nothing, by the start the record holds
+//     or, where it holds none, the time it observed the run (recordedStart); of the runs of ci-ok's
+//     that started before it, the selection decides, and with none the check is absent. A failing
+//     conclusion the event's cases do not list is the case failure.
 //
 // Where the selection answered, and a check read unread for a suite the record lacks or for runs
 // that are not whole, the read asks for a whole read of the commit on the row of each pull
@@ -353,6 +356,8 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 			head.HeldSuites[run.SuiteID] = true
 		}
 	}
+	// A record this build writes keeps every run of a name in Runs, so the run of ci-ok's from before
+	// contracts.CIOKEvidenceEnd that Check.BeforeCIOKEnd also keeps is among the runs read here.
 	for key, check := range record.Checks {
 		add(key, check)
 	}
@@ -384,13 +389,21 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 }
 
 // ciRecordedRun is check, a run the record holds under key (contracts.CheckNameKey of its name), as
-// the selection reads a run. A field the record holds empty, or that does not read, is zero.
+// the selection reads a run. A field the record holds empty, or that does not read, is zero, but a
+// run of ci-ok's with no start the record holds takes the time the record observed it
+// (recordedStart): its start decides whether it proves a check, while for any other name a start
+// places the run in its suite's attempt, which an observation's time would misplace.
 func ciRecordedRun(key string, check cistore.Check) cichecks.Run {
 	run := cichecks.Run{ID: int64(check.CheckRunID), Name: cmp.Or(check.Name, key), Status: check.Status,
 		Conclusion: check.Conclusion, URL: check.URL}
 	run.AppID, _ = strconv.ParseInt(check.AppID, 10, 64)
 	run.SuiteID, _ = strconv.ParseInt(check.SuiteID, 10, 64)
-	run.StartedAt, _ = time.Parse(time.RFC3339, check.StartedAt)
+	if contracts.NamesCIOK(run.Name) {
+		observed, _ := time.Parse(time.RFC3339, check.ObservedAt)
+		run.StartedAt = recordedStart(check.StartedAt, observed)
+	} else {
+		run.StartedAt, _ = time.Parse(time.RFC3339, check.StartedAt)
+	}
 	run.CompletedAt, _ = time.Parse(time.RFC3339, check.CompletedAt)
 	return run
 }
@@ -405,4 +418,13 @@ const ciCaseFailure = string(cievidence.ConclusionFailure)
 // settle marks the issue again for a retry.
 func ciReadSettles(err error) bool {
 	return err == nil || errors.Is(err, cistore.ErrRecordOverflowed)
+}
+
+// recordedStart is a run's start as the CI record holds it: started, its StartedAt, where that
+// reads, and else observed, the time the record observed the run, which is never before its start.
+func recordedStart(started string, observed time.Time) time.Time {
+	if at, err := time.Parse(time.RFC3339, started); err == nil {
+		return at
+	}
+	return observed
 }

@@ -189,8 +189,9 @@ func (s *selection) answer(name string) Answer {
 	return own.answer
 }
 
-// choose applies the rules to the runs of name: its App's (R2), then the map's workflow for it or
-// the events GitHub counts for a pull request (R7's rules 2 and 3), then decide.
+// choose applies the rules to the runs of name: its App's (R2), then for a name of ci-ok's the end
+// of its evidence (contracts.CIOKRunProves), then the map's workflow for it or the events GitHub
+// counts for a pull request (R7's rules 2 and 3), then decide.
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
 	var kept, others []Run
@@ -203,6 +204,16 @@ func (s *selection) choose(name string) choice {
 	}
 	if len(kept) == 0 {
 		return choice{answer: Answer{Case: CaseAbsent, Detail: s.noRunDetail(name, app, others)}, app: app, others: others}
+	}
+	if contracts.NamesCIOK(name) {
+		// From contracts.CIOKEvidenceEnd a pull request's run of ci.yaml tests nothing, so only a
+		// run of ci-ok's that started before it counts, whatever later run of the name the head
+		// holds; with none, the newest run reads as no run.
+		proving := slices.DeleteFunc(slices.Clone(kept), func(run Run) bool { return !contracts.CIOKRunProves(run.StartedAt) })
+		if len(proving) == 0 {
+			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKUntestedDetail(kept[len(kept)-1])}, held: true, app: app, others: others}
+		}
+		kept = proving
 	}
 	if unknown := s.unknownNeeded(name, kept); len(unknown) > 0 {
 		answer := Answer{Case: CaseReadFailed, Detail: s.unknownSuitesDetail(name, kept, unknown)}
@@ -487,6 +498,16 @@ func (s *selection) noRunDetail(name string, app int64, others []Run) string {
 	}
 	return fmt.Sprintf("No CI run named %s by App %d is on %s, only runs of it by %s, which prove nothing for it.",
 		name, app, s.head.Place, appNames(others))
+}
+
+func (s *selection) ciOKUntestedDetail(run Run) string {
+	end := contracts.CIOKEvidenceEnd.Format(time.RFC3339)
+	if run.StartedAt.IsZero() {
+		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+			run.Name, s.head.Place, end)
+	}
+	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+		run.Name, s.head.Place, run.StartedAt.UTC().Format(time.RFC3339), end)
 }
 
 func (s *selection) droppedDetail(name, workflow string, named bool, dropped []Run) string {

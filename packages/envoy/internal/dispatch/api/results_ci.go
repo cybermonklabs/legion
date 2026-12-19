@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -133,6 +134,10 @@ const ciRunCompleted = "completed"
 // resultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
 // that already has a narrower kind, such as the merge bot, keeps that kind.
 const resultsCaller = "results"
+
+// ciOKEvidenceEndText is contracts.CIOKEvidenceEnd, from which a run of ci-ok's proves no check
+// (cichecks), as the route descriptions write it: 2026-12-19T02:00:00Z.
+var ciOKEvidenceEndText = contracts.CIOKEvidenceEnd.Format(time.RFC3339)
 
 // ciRun is one GitHub check run, with the fields a derived result is made of. app is the App that
 // created it, whose slug names the derived result's actor.
