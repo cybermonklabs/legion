@@ -3,9 +3,9 @@ package ghroutetest
 import "strings"
 
 // PinnedCheckPortSHA256 is the sha256 of the public_leak_check.py PinnedCheckReads was ported
-// from, leak-check-v51's. ghroute's TestGhReadsAreProvenAgainstThePinnedCheck fails while it is
+// from, leak-check-v49's. ghroute's TestGhReadsAreProvenAgainstThePinnedCheck fails while it is
 // not ghroute.ReadsProvenCheckSHA256, so a bump of the pin fails until this port moves with it.
-const PinnedCheckPortSHA256 = "93576d75c45c02051dc1d45da5ed86c66cf8c1c35a1edd1601435a869bb3fc7c"
+const PinnedCheckPortSHA256 = "2fa92072dc0eb60a857d56597da5867bca8d1ce159a2c1ccef5ecd074bae0770"
 
 // PinnedCheckReads says whether the pinned check, the public_leak_check.py whose sha256 is
 // PinnedCheckPortSHA256, reads argv, a gh call's arguments, as a read in its gh_guard: whether it
