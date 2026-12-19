@@ -210,7 +210,8 @@ theorem sign_off_moves : SignOffMoves passAttested moveOn := by
 
 /-! ## A task that implements keeps the record before the rule -/
 
-/-- `passAttested`'s record before the rule: the head every pass names, `stepHead`. -/
+/-- `passAttested`'s record before the rule: the head every pass names, `stepHead`; a new passed head drops the
+loader's ancestry fact, as `passAttested` does (WF-OM1, ProgressProof's `control_flag_outlives_head`). -/
 def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   let mut t := st.s.tasks.getD ti default
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
@@ -221,7 +222,7 @@ def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
     let row := rowAt st.s.rows t.id t.«at» step.role
     let head := stepHead t step row
     if implemented || !implements t then
-      t := { t with passedHead := head }
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return (t, changed)

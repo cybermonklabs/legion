@@ -1471,10 +1471,27 @@ theorem KpE.waitAttestation {a x : Stepping} {ti : Nat} (h : KpE a x) (hw : Wait
 
 /-! ### The head a pass records -/
 
-/-- The pass of the task at `ti`, of a line of the shape `Shape`, records a non-empty head wherever it records one. -/
+/-- Off the owner's sign-off of a task that implements nothing, the head a pass records (`passHead`, `Attest.lean`) is
+the one `passHeadOf` reads: its step's head (`stepHead`), the chain both write. At that sign-off the head is the task's
+joined head (LEGION 2026-12-19 06:55:33Z, `SignOffRules.passHead_signOff`). -/
+theorem passHead_at_eq {T : Task} (row : Row)
+    (h : (stepAt T T.«at»).1.phase ≠ Accepting ∨ implements T = true) :
+    passHead T (stepAt T T.«at»).1 row = passHeadOf T row := by
+  have hs : passHead T (stepAt T T.«at»).1 row = stepHead T (stepAt T T.«at»).1 row := by
+    rcases h with h | h
+    · simp [passHead, h]
+    · simp [passHead, h]
+  rw [hs]
+  unfold stepHead passHeadOf
+  cases h1 : ((stepAt T T.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved) <;> simp [h1] <;>
+    split <;> rfl
+
+/-- The pass of the task at `ti`, of a line of the shape `Shape`, records a non-empty head wherever it records one (the
+head `passAttested` records, `passHead`). -/
 def HeadOK (st : Stepping) (ti : Nat) : Prop :=
   Shape (st.s.tasks.getD ti default) → passRecordsHead st.s (st.s.tasks.getD ti default) = true →
-    passHeadOf (st.s.tasks.getD ti default)
+    passHead (st.s.tasks.getD ti default)
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) ≠ ""
 
@@ -1495,20 +1512,22 @@ theorem passRecords_iff (s : State) (t : Task) :
     cases (t.«at» == lastImplementation t) <;> cases isStepPlace t (t.«at» + 1) <;> rfl
 
 /-- What `passAttested`'s first part writes: the task's passed and joined heads alone; the passed head stays, or is
-the head `passHeadOf` reads where the pass records one, and is that head where the pass records one at the task's last
+the head `passHead` gives where the pass records one, and is that head where the pass records one at the task's last
 implementation step or where it implements nothing. -/
 theorem passRecorded_spec (st : Stepping) (ti : Nat) :
     ∃ p jh pm, (SettleFrame.passRecorded st ti).1 =
         { st.s.tasks.getD ti default with passedHead := p, joinedHead := jh, passedHeadOnMain := pm } ∧
       (p = (st.s.tasks.getD ti default).passedHead ∨
-        p = passHeadOf (st.s.tasks.getD ti default)
+        p = passHead (st.s.tasks.getD ti default)
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
           (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
             (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) ∧
           passRecordsHead st.s (st.s.tasks.getD ti default) = true) ∧
       (passRecordsHead st.s (st.s.tasks.getD ti default) = true →
         ((st.s.tasks.getD ti default).«at» == lastImplementation (st.s.tasks.getD ti default) ||
           !implements (st.s.tasks.getD ti default)) = true →
-        p = passHeadOf (st.s.tasks.getD ti default)
+        p = passHead (st.s.tasks.getD ti default)
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
           (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
             (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role)) ∧
       (pm = (st.s.tasks.getD ti default).passedHeadOnMain ∨ passRecordsHead st.s (st.s.tasks.getD ti default) = true) ∧
@@ -1521,8 +1540,7 @@ theorem passRecorded_spec (st : Stepping) (ti : Nat) :
   split
   · rename_i hr
     rw [hc] at hr
-    unfold passHeadOf
-    split <;> split <;> split <;> rename_i h1 h2 h3 <;> refine ⟨_, _, _, rfl, ?_, ?_, ?_, ?_⟩ <;> simp_all
+    split <;> rename_i h1 <;> refine ⟨_, _, _, rfl, ?_, ?_, ?_, ?_⟩ <;> simp_all
   · rename_i hr
     rw [hc] at hr
     exact ⟨T.passedHead, T.joinedHead, T.passedHeadOnMain, rfl, Or.inl rfl, fun h => absurd h hr, Or.inl rfl, id⟩
@@ -1776,7 +1794,7 @@ theorem passRecorded_same {st : Stepping} {ti : Nat} (h : (SettleFrame.passRecor
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
   · intro _; rfl
 
 /-- The task `passAttested`'s first part writes carries a passed head where its pass moves it past its last recording
@@ -2974,13 +2992,18 @@ theorem passHeadOf_rows {T : Task} {a b : Row} (h1 : a.commit = b.commit) (h2 : 
 def HeadAt (S : State) (T : Task) : Prop :=
   Shape T → passRecordsHead S T = true → passHeadOf T (rowAt S.rows T.id T.«at» (stepAt T T.«at»).1.role) ≠ ""
 
+/-- A task that agrees with `T`, whose pass `HeadAt` reads and which stands at no acceptance, records a non-empty head
+wherever it records one: off the owner's sign-off the head is `passHeadOf`'s (`passHead_at_eq`). -/
 theorem headOK_of_agree {x : Stepping} {ti : Nat} {S : State} {T : Task} (h : HeadAt S T)
-    (ha : x.s.attests = S.attests) (hr : x.s.rows = S.rows) (hT : Agree (x.s.tasks.getD ti default) T) :
+    (ha : x.s.attests = S.attests) (hr : x.s.rows = S.rows) (hT : Agree (x.s.tasks.getD ti default) T)
+    (hna : (stepAt T T.«at»).1.phase ≠ Accepting) :
     HeadOK x ti := by
   intro hS hrec
   have hl := hT.2.2.1
   rw [passRecordsHead_agree ha hT] at hrec
-  rw [passHeadOf_agree hT, hr, stepAt_line hl, hT.1, hT.2.1]
+  have hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Accepting := by
+    rw [hT.2.1, stepAt_line hl]; exact hna
+  rw [passHead_at_eq _ (Or.inl hph), passHeadOf_agree hT, hr, stepAt_line hl, hT.1, hT.2.1]
   exact h ((shape_congr hl).1 hS) hrec
 
 /-! ### The row a report writes -/
@@ -3534,7 +3557,13 @@ theorem moveOK_report {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
     unfold stepAt
     rw [hag.2.2.1]
     exact hok
-  refine ⟨headOK_of_agree (headAt_report hT hR hc ha hcond hrows) rfl rfl hag, fun _ hS hw => ?_, hokX⟩
+  have hna : (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Accepting := by
+    rcases hcond with h | h
+    · simp only [PassCond, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+      rcases h with ((h | h) | ⟨h | h, -⟩) | ⟨h, -⟩ <;>
+        rw [(standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.2] <;> decide
+    · rw [(standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.2]; decide
+  refine ⟨headOK_of_agree (headAt_report hT hR hc ha hcond hrows) rfl rfl hag hna, fun _ hS hw => ?_, hokX⟩
   right
   exact no_failHeld_of_code (code_cases (code_of_taken hT hc hl)) hS ha hsame.1 (getD_shape' hsame.1 _) hag.2.1
     hag.2.2.2.1 hw
@@ -3994,7 +4023,7 @@ theorem pull_moveOK {s : State} {X : Stepping} {p : PullRequestEvent} (hP : Pull
   refine ⟨fun hS _ => ?_, fun _ hS _ => Or.inl ?_, hok⟩
   · have hmem := stepAt_mem hS.1 hok
     have hrole : (stepAt T T.«at»).1.role = Implementer := (hS.2.2.2.2.2 _ hmem).1 hph
-    rw [hrole]
+    rw [passHead_at_eq _ (Or.inl (by rw [hph]; decide)), hrole]
     rw [rolePlace_at hok hrole] at hcm'
     exact passHeadOf_commit (by rw [hph]; decide) (by rw [hcm']; exact hhead)
   · unfold implements

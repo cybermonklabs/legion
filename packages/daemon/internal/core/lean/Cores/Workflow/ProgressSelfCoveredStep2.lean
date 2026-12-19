@@ -163,7 +163,7 @@ theorem passRecorded_spec (st : Stepping) (ti : Nat) :
     have hw : u.wait ≠ WaitAttestation := by
       intro h
       simp [h] at hc
-    split <;> split <;> split
+    split
     all_goals first
       | exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl rfl, fun h => by simp at h⟩
       | (rename_i hI
