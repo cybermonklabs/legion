@@ -1159,13 +1159,14 @@ func (b *bridge) journalFailed(err error) {
 // ops of unconfirmed tried again wait for the Flush of their batch. The queued ops tried again go
 // back to the queue, ahead of each record an op's unwritable makes meanwhile (endTurnWithout,
 // holdUndecided): the queue is empty while they hear, so each such record is told once, as record
-// tells it, and kept. The caller has armed the retry or has no journal open, so no such record
-// starts a batch before them.
+// tells it, and queued only where its own unwritable answers true (notifyUnwritable). The caller
+// has armed the retry or has no journal open, so no such record starts a batch before them.
 func (b *bridge) failQueue(unconfirmed []*journalOp, err, queuedErr error) {
 	queued := b.journalOps
 	b.journalOps = nil
 	b.unconfirmed = append(b.unconfirmed, b.notifyUnwritable(unconfirmed, err)...)
-	b.journalOps = append(b.notifyUnwritable(queued, queuedErr), b.journalOps...)
+	kept := b.notifyUnwritable(queued, queuedErr)
+	b.journalOps = append(kept, b.journalOps...)
 }
 
 // notifyUnwritable marks the journal unwritable and calls each op's unwritable at its first

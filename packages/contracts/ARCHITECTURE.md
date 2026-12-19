@@ -7,7 +7,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 ## Where each contract's source is
 
-The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
+The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture or a test, apart from the delivery modes' hand-written checks (Invariants) and the bridge's copies of claude-envoy 7.3.0 to 10.0.6 (below), which nothing holds.
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`.

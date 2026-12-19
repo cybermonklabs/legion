@@ -1207,7 +1207,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 			b.log.Printf("the restart hands attempt %s over no more: the journal holds its refusal after its transcript_unread answer", a.UUID)
 			return
 		}
-		b.log.Printf("the restart hands attempt %s over no more: the journal holds it given up at its third refusal", a.UUID)
+		b.log.Printf("the restart hands attempt %s over no more: the journal holds it given up at refusal %d", a.UUID, givenUpAt(d.receipts))
 	default:
 		if why := b.replayBar(s, read); why != "" {
 			b.leaveUndecided(s, d, why)
@@ -1540,11 +1540,11 @@ func (b *bridge) recordRowsFound() {
 	})
 }
 
-// errGivenUp answers a delivery whose client gave it up at its third refusal.
+// errGivenUp answers a delivery whose client gave it up (givenUpAt).
 var errGivenUp = errors.New("Claude Code refused this delivery three times; it is given up")
 
 // answeredFromJournal answers d from what the journal holds of its attempt, and answers whether
-// it did: a delivery whose third refusal the journal holds is refused, given up; a delivery the
+// it did: a delivery the journal holds given up (givenUpAt) is refused, given up; a delivery the
 // restart left owed, undecided, taken, replayed or withdrawn is answered as that decision says,
 // and never handed over twice. One whose take the journal holds is answered taken while the
 // restart hands its frame over once more, since that take stands whatever Claude Code does with
@@ -1560,7 +1560,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 	case s == nil:
 		return b.answeredAsCard(*d)
 	case s.refused >= givenUpAt(d.receipts):
-		b.log.Printf("Envoy delivery %s is refused: its client gave it up at its third refusal", d.id)
+		b.log.Printf("Envoy delivery %s is refused: its client gave it up at refusal %d", d.id, givenUpAt(d.receipts))
 		b.retireHeld(*d)
 		d.respond(errGivenUp)
 	case s.outcome == recoveredTaken && s.decided:
@@ -2012,11 +2012,11 @@ type cardReadEnd struct {
 // decided as any card nothing withdrew is where it does not (answeredAsCard). While it cannot be
 // read the card stays held, with no limit, and is read again at a rate that backs off on the
 // bridge's clock (readBackoff): refused, the card would be lost, since that client's relay gives a
-// frame up at its third refusal and then writes its notice of a Send that may have been withdrawn.
-// That client writes none of its later deliveries while a line of it waits for an answer, so
-// while Dispatch cannot be read every later delivery of that client waits behind the card. A stop
-// never waits on the read: a stop of the turn running withdraws the card as a saved line
-// (withdrawCards), on the read or, once read, in the queue, so its Send never runs.
+// frame up after legacyRelayAttemptsBeforeFailed refusals and then writes its notice of a Send
+// that may have been withdrawn. That client writes none of its later deliveries while a line of it
+// waits for an answer, so while Dispatch cannot be read every later delivery of that client waits
+// behind the card. A stop never waits on the read: a stop of the turn running withdraws the card
+// as a saved line (withdrawCards), on the read or, once read, in the queue, so its Send never runs.
 func (b *bridge) readCardWithdrawal(d delivery, message string) {
 	b.retireHeld(d)
 	if c := b.cardReads[d.id]; c != nil {

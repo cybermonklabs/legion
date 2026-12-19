@@ -1280,7 +1280,8 @@ async function handledTurn(
       throw new Error("recovery answered without this message's stored body and mode");
     }
     // Any write_receipt here (pending, written, unconfirmed, taken) is a receipts-taking plugin's
-    // accept, not an earlier release's, so it never runs again; the deadline answers a pending one.
+    // accept, not an earlier release's, so it never runs again. Dispatch expires a pending one only
+    // once its session is gone, and never where its handoff is recorded.
     if (answer.write_receipt != null) return "settled";
     if (answer.accepted_as !== "user_turn") return undefined;
     const thread = await client.getMessageThread(delivery.id, options.actorId);

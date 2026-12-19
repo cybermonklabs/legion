@@ -1015,6 +1015,7 @@ A session that accepts a person's Send or Aside reserves it as that session's us
 A plugin that accepts with `?write_receipt=required` leaves the attempt `write_receipt=pending`, with a deadline stored on the attempt's row, and later confirms the write through the `write-receipts` route.
 A plugin that records its handoffs, as claude-envoy does in a pane whose bridge takes receipts, also accepts with `handoff=required`, which leaves the attempt `handoff=pending`.
 Before it hands the Send to its host, that plugin records the handoff through the `handoffs` route, and the attempt reads `handoff=recorded` from then on.
+Where Dispatch's router answers a handoff record `404 NO_ROUTE`, as a Dispatch build that serves no `handoffs` route does, claude-envoy can fall back for up to ten minutes at a time, as its README says; meanwhile it accepts without `handoff=required`, and the attempt carries no `handoff`.
 An acceptance without `write_receipt=required`, as an older plugin makes, records no receipt and no deadline, and Dispatch never expires it.
 The [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) describes `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, and the [HTTP API reference](/legion/dispatch/reference/api/) describes `POST /api/v2/messages/{id}/deliveries/{attempt}/recover`, `…/handoffs` and `…/write-receipts`, with each refusal they answer.
 
@@ -1042,6 +1043,7 @@ An attempt accepted with `handoff=required` reads by its handoff record alone, w
 - One whose handoff is recorded is never expired: it keeps its state and `write_receipt=pending`, and once its session is gone reads `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.`, since it may already have arrived.
 
 - One whose handoff is still `pending` is expired as above, and its notice reads `Not delivered: …` even where the bridge reported it held `undecided_input` or `awaiting_take`.
+  Under that notice the card shows the held line of the bridge's report where that hold has one: the `Held: …` line above for `undecided_input`, and none for `awaiting_take`.
 
 An attempt accepted without `handoff=required`, which a Claude Code session's bridge reported held `undecided_input` or `awaiting_take`, handed over or waiting in the bridge's queue and not yet decided, is expired as above but reads the same `Held: …` line instead, since it may already have arrived.
 Later evidence from the session changes the outcome:
