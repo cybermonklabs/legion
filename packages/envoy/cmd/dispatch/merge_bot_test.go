@@ -32,7 +32,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff},
-		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, api.Deps{Store: database}, nil)
+		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, api.Deps{Store: database}, nil, mergeBotWriter{})
 	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(), nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")

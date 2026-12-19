@@ -810,11 +810,14 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},
 			"to":   {"2222222222222222222222222222222222222222"},
 		}.Encode(),
+		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
 
 		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
 		// the relay, which this server has none of (routesNoSeedAnswers).
