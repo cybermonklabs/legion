@@ -78,9 +78,12 @@ daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
 # daemon, authenticated by the operator bearer (the daemon's `operator_tokens`; not the agents').
 claims_list() { "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token"; }
 issue_phase() { daemon_state | jq -e --arg issue "$1" --arg phase "$2" '.issues[$issue].phase == $phase'; }
-issue_worker_state() {
-  daemon_state | jq -e --arg issue "$1" --arg role "$2" --arg state "$3" \
-    'if $role == "architect" then .issues[$issue].architect.state == $state else .issues[$issue].workers[$role].claim.state == $state end'
+# issue_worker_at_rest ISSUE ROLE: the daemon serves the role's claim of ISSUE as running and not in
+# a turn (the claim words: `state` and `inTurn`), an agent whose last turn has ended.
+issue_worker_at_rest() {
+  daemon_state | jq -e --arg issue "$1" --arg role "$2" '
+    (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim
+    | $claim.state == "running" and $claim.inTurn == false'
 }
 issue_worker_session() {
   daemon_state | jq -er --arg issue "$1" --arg role "$2" '.issues[$issue].workers[$role].claim.session'
@@ -90,7 +93,7 @@ issue_worker_live() {
   local issue=$1 role=$2 not_pane=${3:-}
   daemon_state | jq -e --arg issue "$issue" --arg role "$role" --arg not_pane "$not_pane" '
     (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim
-    | ($claim.session // "") != "" and ($claim.state | IN("ready", "working", "idle"))
+    | ($claim.session // "") != "" and $claim.state == "running"
       and ($not_pane == "" or ($claim.locator.tmux.pane // "") != $not_pane)'
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
