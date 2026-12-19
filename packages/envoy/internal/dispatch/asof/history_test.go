@@ -28,18 +28,15 @@ var publicRelation = regexp.MustCompile(`\bpublic\.([a-z_][a-z0-9_]*)\b`)
 // history and no post_body_history, whose rows the history copies, and no public.events at all.
 // Its payload derivation, which a read binds until the entity's fill is done, reads public.events
 // and no typed history. Every other shadow has one definition, which reads no typed history. Each
-// picked entity registers its history (registerHistory), and no other entity does.
+// entity of store.HistoryEntities registers its history (registerHistory), and no other does.
 func TestTheShadowsThatReadHistoryAreThePickedSet(t *testing.T) {
-	if !slices.Equal(pickedEntities[:], store.HistoryEntities[:]) {
-		t.Errorf("the picked entities are %v, and the history fills of store.HistoryEntities %v", pickedEntities, store.HistoryEntities)
-	}
 	for table := range historyEntities {
-		if !slices.Contains(pickedEntities[:], table) {
-			t.Errorf("%s registers a history, and the count picked no such entity", table)
+		if store.HistoryIndex(table) < 0 {
+			t.Errorf("%s registers a history, and store.HistoryEntities has no such entity", table)
 		}
 	}
 	typed := map[string]bool{}
-	for _, table := range pickedEntities {
+	for _, table := range store.HistoryEntities {
 		typed[table+"_history"] = true
 	}
 	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
@@ -47,7 +44,7 @@ func TestTheShadowsThatReadHistoryAreThePickedSet(t *testing.T) {
 		reader, derivation := asof.Shadows(cut, table), asof.ShadowsWith(cut, 0, table)
 		history, payload := relationsNamed(reader), relationsNamed(derivation)
 		var problems []string
-		if !slices.Contains(pickedEntities[:], table) {
+		if store.HistoryIndex(table) < 0 {
 			if derivation != reader {
 				problems = append(problems, "has a payload derivation beside its definition")
 			}
@@ -57,7 +54,7 @@ func TestTheShadowsThatReadHistoryAreThePickedSet(t *testing.T) {
 				}
 			}
 			if len(problems) > 0 {
-				t.Errorf("the %s shadow, of no picked entity, %s", table, strings.Join(problems, ", "))
+				t.Errorf("the %s shadow, of no entity of store.HistoryEntities, %s", table, strings.Join(problems, ", "))
 			}
 			continue
 		}
@@ -108,12 +105,13 @@ var historyCommitAt = time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 // and with no foreign key; the trigger on events fires after each insert, for each row, at once
 // and not at the commit, when the event's type is one the trigger names, and those types are
 // exactly L, so a type added to the log later that the shadow reads fails here until a migration
-// replaces the trigger; its function's first statement leaves out any event its owners P do not
-// select, where P is SQL null as well as false. Then each event of each type the trigger names
-// that P selects commits its history row, copying the event's id, seq, created_at, type and owner
-// columns; a write that rolls back leaves none; an event of a type the trigger does not name
-// writes none. And the entity's own rows: each event its shadow reads that writes no row of its
-// table, and each event that its owners leave out.
+// replaces the trigger; where L is every type, its when clause holds P after L too, so an event
+// its owners do not select calls no function; its function's first statement leaves out any event
+// its owners P do not select, where P is SQL null as well as false. Then each event of each type
+// the trigger names that P selects commits its history row, copying the event's id, seq,
+// created_at, type and owner columns; a write that rolls back leaves none; an event of a type the
+// trigger does not name writes none. And the entity's own rows: each event its shadow reads that
+// writes no row of its table, and each event that its owners leave out.
 func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 	t.Parallel()
 	for _, entity := range registeredHistory() {
@@ -177,8 +175,10 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 					if row.read != nil {
 						commitHistoryWrite(t, w.on(t), row.read.prior, priorAt)
 					}
-					// Twice on one connection, so the second insert runs the trigger's cached plan.
-					ids := commitHistoryWrites(t, w.on(t), row.write, at, at.Add(time.Second))
+					// historyCommitAppends times on one connection, so at least the last append runs
+					// past the trigger's five custom plans.
+					times := historyCommitTimes(at)
+					ids := commitHistoryWrites(t, w.on(t), row.write, times...)
 					for _, id := range ids {
 						got := historyRow(t, w.database.Pool, entity, id)
 						switch {
@@ -196,7 +196,7 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 					}
 					if row.read != nil {
 						requireCommitRead(t, w.on(t), entity, row, priorAt, row.read.before)
-						requireCommitRead(t, w.on(t), entity, row, at.Add(time.Second), row.read.after)
+						requireCommitRead(t, w.on(t), entity, row, times[len(times)-1], row.read.after)
 					}
 				})
 			}
@@ -334,8 +334,11 @@ func requireTheHistoryTable(t *testing.T, w world, entity *historyEntity) {
 	}
 }
 
-// requireTheSelectionRule holds the trigger on events to the entity's L and its function's
-// first statement to the guard of its P.
+// requireTheSelectionRule holds the trigger on events to the entity's L and its function's first
+// statement to the guard of its P. Its when clause is L alone, or, where L is every type of
+// contracts.DispatchEventTypes and so selects every event, L and then the guard's P, compared as
+// pg_get_triggerdef deparses both (deparsedWhen), with L's types left out, which typeListProblems
+// holds.
 func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 	t.Helper()
 	ctx := context.Background()
@@ -353,20 +356,85 @@ func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 		t.Fatalf("read the trigger %s: %v", entity.trigger(), err)
 	}
 	head := "CREATE TRIGGER " + entity.trigger() + " AFTER INSERT ON public.events FOR EACH ROW WHEN ("
-	before, after, found := strings.Cut(definition, ") EXECUTE FUNCTION ")
+	_, after, found := strings.Cut(definition, ") EXECUTE FUNCTION ")
 	if !strings.HasPrefix(definition, head) || !found || after != entity.trigger()+"()" || deferrable || constraint {
 		t.Errorf("%s: the trigger is %q, deferrable %t, a constraint trigger %t; want %s…) EXECUTE FUNCTION %s(), not deferred",
 			entity.table, definition, deferrable, constraint, head, entity.trigger())
 	}
-	for _, problem := range typeListProblems(literalsOf(strings.TrimPrefix(before, head)), entity.types) {
+	for _, problem := range typeListProblems(whenTypes(definition), entity.types) {
 		t.Errorf("%s: the trigger's when list %s", entity.table, problem)
 	}
-	guard := "begin if (" + normalizedSQL(entity.owners("new")) + ") is not true then return null; end if;"
+	owners := normalizedSQL(entity.owners("new"))
+	guard := "begin if (" + owners + ") is not true then return null; end if;"
 	_, body, _ := strings.Cut(normalizedSQL(function), " AS $function$ ")
 	if !strings.HasPrefix(body, guard) {
 		t.Errorf("%s: the function %s() begins %q, want its first statement the guard of its owners, %q",
 			entity.table, entity.trigger(), body[:min(len(body), len(guard))], guard)
 	}
+	quoted := make([]string, len(entity.types))
+	for index, eventType := range entity.types {
+		quoted[index] = "'" + strings.ReplaceAll(eventType, "'", "''") + "'"
+	}
+	clause, what := "new.type in ("+strings.Join(quoted, ", ")+")", "its when list alone"
+	if slices.Equal(entity.types, contracts.DispatchEventTypes) {
+		clause += " and (" + owners + ")"
+		what = "its when list and then the owners of its function's guard, since that list is every type"
+	}
+	if got, want := whenWithoutTypes(definition, entity.trigger()), deparsedWhen(t, w, entity, clause); got != want {
+		t.Errorf("%s: the trigger's when clause is %s, want %s, %s", entity.table, got, what, want)
+	}
+}
+
+// whenTypeList is the type list that leads a history trigger's WHEN clause as pg_get_triggerdef
+// deparses it: new.type = ANY (ARRAY[…]) for two types or more, new.type = '…'::text for one.
+var whenTypeList = regexp.MustCompile(`WHEN \(+new\.type = (?:ANY \(ARRAY\[((?:'(?:[^']|'')*'::text(?:, )?)+)\]\)|('(?:[^']|'')*'::text))`)
+
+// whenTypes are the types of the type list that leads the WHEN clause of definition, a trigger's
+// pg_get_triggerdef, in order; none where no type list leads it.
+func whenTypes(definition string) []string {
+	match := whenTypeList.FindStringSubmatch(definition)
+	if match == nil {
+		return nil
+	}
+	return literalsOf(match[1] + match[2])
+}
+
+// whenWithoutTypes is the WHEN condition of definition, the pg_get_triggerdef of the trigger name
+// on events, with the types of the type list that leads it written as one "…".
+func whenWithoutTypes(definition, name string) string {
+	if match := whenTypeList.FindStringSubmatchIndex(definition); match != nil {
+		group := 2
+		if match[group] < 0 {
+			group = 4
+		}
+		definition = definition[:match[group]] + "…" + definition[match[group+1]:]
+	}
+	before, _, _ := strings.Cut(definition, ") EXECUTE FUNCTION ")
+	return strings.TrimPrefix(before, "CREATE TRIGGER "+name+" AFTER INSERT ON public.events FOR EACH ROW WHEN (")
+}
+
+// deparsedWhen is clause, a WHEN condition of the entity's trigger, as whenWithoutTypes gives it: of
+// a trigger on events created with it in a transaction that rolls back, since Postgres keeps a
+// trigger's condition as a tree, not as text.
+func deparsedWhen(t *testing.T, w world, entity *historyEntity, clause string) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	probe := entity.trigger() + "_probe"
+	if _, err := tx.Exec(ctx, `create trigger `+probe+` after insert on public.events for each row
+		when (`+clause+`) execute function public.`+entity.trigger()+`()`); err != nil {
+		t.Fatalf("%s: create a trigger when (%s): %v", entity.table, clause, err)
+	}
+	var definition string
+	if err := tx.QueryRow(ctx, `select pg_get_triggerdef(oid) from pg_trigger
+		where tgrelid = 'public.events'::regclass and tgname = $1`, probe).Scan(&definition); err != nil {
+		t.Fatalf("%s: read the trigger %s: %v", entity.table, probe, err)
+	}
+	return whenWithoutTypes(definition, probe)
 }
 
 // A picked entity's shadow reads its history and not its events once its fill is done: on a store

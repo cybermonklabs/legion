@@ -21,17 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// pickedEntities are the entities whose payload shadow the count of reads at a cut picked (R4),
-// in the order of the two-digit index ii of their migrations: an entity's history table is
-// migration 202612141000ii and its trigger 202612141001ii, ii its place here counted from 01. All
-// the tables come first, then all the triggers, so TestAVersionBeforeTheHistoryAnswersAtItsCut
-// applies each block whole. Each fill's progress row, <entity>_history_fill, is a migration of
-// its own after them, in the same order (store.HistoryEntities).
-var pickedEntities = [...]string{
-	"issues", "issue_links", "issue_external_links", "issue_components", "projects", "asks",
-	"ask_followers", "comments", "messages", "comment_deliveries", "message_deliveries", "artifacts",
-}
-
+// An entity's history table is migration historyTablesBlock+ii and its trigger
+// historyTriggersBlock+ii, ii its place in store.HistoryEntities counted from 01. All the tables
+// come first, then all the triggers, so TestAVersionBeforeTheHistoryAnswersAtItsCut applies each
+// block whole. Each fill's progress row, <entity>_history_fill, is a migration of its own after
+// them, in the same order.
 const (
 	historyTablesBlock   = 20261214100000
 	historyTriggersBlock = 20261214100100
@@ -93,6 +87,25 @@ type historyCommitRow struct {
 	columns  map[string]any
 	filled   bool
 	read     *historyCommitRead
+}
+
+// historyCommitAppends is how many times TestAHistoryRowCommitsWithItsWrite appends a commit
+// row's event, a second apart, in one transaction on one connection. PL/pgSQL plans each statement
+// of the trigger's function for its first five executions on a connection with the event's values
+// as constants, which the planner folds (custom plans); from the sixth it runs the generic plan it
+// caches, in which they are parameters, unless that plan costs more than the custom plans did with
+// their planning. A guard that a folded value decides can keep a cast from running in a custom
+// plan and not in the generic one, so the sixth append, past the five custom plans whatever the
+// connection ran before, holds the row under the generic plan too.
+const historyCommitAppends = 6
+
+// historyCommitTimes are the times of a commit row's appends: at, then a second apart.
+func historyCommitTimes(at time.Time) []time.Time {
+	times := make([]time.Time, historyCommitAppends)
+	for index := range times {
+		times[index] = at.Add(time.Duration(index) * time.Second)
+	}
+	return times
 }
 
 // historyCommitRead is a read of the state a commit row's events change: prior, committed in a
@@ -174,8 +187,8 @@ var historyEntities = map[string]*historyEntity{}
 
 // registerHistory adds an entity's history to the tests: each entity's file calls it from init.
 func registerHistory(entity historyEntity) {
-	if !slices.Contains(pickedEntities[:], entity.table) {
-		panic(fmt.Sprintf("registerHistory: %s is no picked entity", entity.table))
+	if store.HistoryIndex(entity.table) < 0 {
+		panic(fmt.Sprintf("registerHistory: %s has no typed history in store.HistoryEntities", entity.table))
 	}
 	if _, taken := historyEntities[entity.table]; taken {
 		panic(fmt.Sprintf("registerHistory: %s is registered twice", entity.table))
@@ -183,10 +196,10 @@ func registerHistory(entity historyEntity) {
 	historyEntities[entity.table] = &entity
 }
 
-// registeredHistory are the registered entities, in pickedEntities' order.
+// registeredHistory are the registered entities, in the order of store.HistoryEntities.
 func registeredHistory() []*historyEntity {
 	var entities []*historyEntity
-	for _, table := range pickedEntities {
+	for _, table := range store.HistoryEntities {
 		if entity, ok := historyEntities[table]; ok {
 			entities = append(entities, entity)
 		}
@@ -200,7 +213,7 @@ func (e *historyEntity) history() string { return e.table + "_history" }
 func (e *historyEntity) trigger() string { return e.table + "_history_capture" }
 
 func (e *historyEntity) version(block int) int {
-	return block + slices.Index(pickedEntities[:], e.table) + 1
+	return block + store.HistoryIndex(e.table) + 1
 }
 
 func (e *historyEntity) keyOf(row map[string]any) string {
@@ -239,10 +252,10 @@ var embeddedHistoryVersions = sync.OnceValues(func() (historyVersions, error) {
 		if err != nil {
 			return historyVersions{}, fmt.Errorf("the migration %s names no version: %w", entry.Name(), err)
 		}
-		if version <= historyTriggersBlock+len(pickedEntities) {
+		if version <= historyTriggersBlock+len(store.HistoryEntities) {
 			versions.throughTriggers = max(versions.throughTriggers, version)
 		}
-		if entity, isProgress := strings.CutSuffix(rest, "_history_fill"); isProgress && slices.Contains(pickedEntities[:], entity) {
+		if entity, isProgress := strings.CutSuffix(rest, "_history_fill"); isProgress && store.HistoryIndex(entity) >= 0 {
 			versions.progress[entity] = version
 			versions.throughProgress = max(versions.throughProgress, version)
 		}
@@ -304,8 +317,8 @@ func (s historyStart) open(t *testing.T) *store.Store {
 // isHistoryMigration answers whether the migration version is a history table, a trigger or a
 // fill's progress row.
 func isHistoryMigration(versions historyVersions, version int) bool {
-	if version > historyTablesBlock && version <= historyTablesBlock+len(pickedEntities) ||
-		version > historyTriggersBlock && version <= historyTriggersBlock+len(pickedEntities) {
+	if version > historyTablesBlock && version <= historyTablesBlock+len(store.HistoryEntities) ||
+		version > historyTriggersBlock && version <= historyTriggersBlock+len(store.HistoryEntities) {
 		return true
 	}
 	for _, row := range versions.progress {
@@ -503,8 +516,9 @@ func (r *historyRun) requireTheRecordSet() {
 	}
 }
 
-// triggerTypes are the types the WHEN clause of the entity's trigger on events names in the
-// database q reads, in order, as pg_get_triggerdef gives it; none where no such trigger exists.
+// triggerTypes are the types of the type list that leads the WHEN clause of the entity's trigger
+// on events in the database q reads, in order, as pg_get_triggerdef gives it (whenTypes), and not
+// the literals of the owners after it; none where no such trigger exists.
 func triggerTypes(t *testing.T, q eventAppender, entity *historyEntity) []string {
 	t.Helper()
 	var definition *string
@@ -515,7 +529,7 @@ func triggerTypes(t *testing.T, q eventAppender, entity *historyEntity) []string
 	if definition == nil {
 		return nil
 	}
-	return literalsOf(*definition)
+	return whenTypes(*definition)
 }
 
 // cuts are the cuts the comparison reads at: each time T of the events and of the entity's own

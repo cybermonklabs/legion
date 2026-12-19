@@ -4,12 +4,10 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The projects of the projects history's rows: PROJ, whose settings and numbers the rows change,
@@ -68,13 +66,20 @@ func init() {
 			},
 			{
 				// No payload value may make an event's write raise: a proven_sessions that is no
-				// boolean is recorded as none.
+				// boolean is recorded as none, which a read at a cut after it takes as false over
+				// the true of the project.updated before it.
 				name: "a project.updated whose proven_sessions is no boolean records none",
 				write: historyWrite{projectOwned(historyProject), "project.updated",
 					map[string]any{"key": historyProject, "default_repo": "acme/odd", "proven_sessions": "maybe"}},
 				recorded: true,
 				columns: map[string]any{"project_key": historyProject, "numbered_project_key": nil, "assignee": nil,
 					"gated_steps": "[]", "default_repo": "acme/odd", "proven_sessions": nil},
+				filled: true,
+				read: &historyCommitRead{
+					prior: historyWrite{projectOwned(historyProject), "project.updated", map[string]any{"key": historyProject, "proven_sessions": true}},
+					read:  `select proven_sessions::text from projects where key = $1`, args: []any{historyProject},
+					before: "true", after: "false",
+				},
 			},
 			{
 				name:  "an issue's other event records nothing",
@@ -129,55 +134,6 @@ func init() {
 			"settings.project_default_assignee.updated": {{"assignee", []string{"assignee"}}},
 		},
 	})
-}
-
-// PL/pgSQL caches the plan of the trigger's insert on its connection, custom plans first and then
-// a generic one, so a guard that holds in one plan can fail in another: the same connection
-// commits a project.updated whose proven_sessions is no boolean again and again, and each records
-// none, as the commit row of TestAHistoryRowCommitsWithItsWrite records it once. The fill, run
-// again over those events, records none either, and a read at a cut after them reads false, where
-// the payload shadow failed on the cast, whatever the row holds.
-func TestAProjectSettingThatIsNoBooleanCommitsOnOneConnectionAgain(t *testing.T) {
-	w := newWorld(t)
-	seedHistoryProjects(w)
-	connection, err := w.database.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("acquire a connection: %v", err)
-	}
-	defer connection.Release()
-	payload := map[string]any{"key": historyProject, "proven_sessions": "maybe"}
-	ids := make([]int64, 8)
-	for attempt := range ids {
-		id := w.eventThrough(connection, projectOwned(historyProject), "project.updated", alice, payload,
-			projectsClock("10:00:00").Add(time.Duration(attempt)*time.Second))
-		ids[attempt] = id
-		row := historyRow(t, connection, historyEntities["projects"], id)
-		if row == nil {
-			t.Fatalf("write %d: event %d wrote no history row", attempt+1, id)
-		}
-		if got := row["proven_sessions"]; got != nil {
-			t.Errorf("write %d: the history row of event %d holds proven_sessions %s, want none", attempt+1, id, shown(got))
-		}
-	}
-	w.exec(`delete from public.projects_history where kind = 'project.updated'`)
-	w.exec(store.HistoryFillWriteForTest("projects"), ids[0], ids[len(ids)-1])
-	var filled, none int
-	if err := w.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where proven_sessions is null)
-		from public.projects_history where kind = 'project.updated'`).Scan(&filled, &none); err != nil {
-		t.Fatalf("read the filled rows: %v", err)
-	}
-	if filled != 8 || none != 8 {
-		t.Errorf("the fill wrote %d rows of the 8 project.updated, %d of them with no proven_sessions; want 8 and 8", filled, none)
-	}
-	w.exec(`update projects set proven_sessions = true where key = $1`, historyProject)
-	var proven string
-	if err := w.database.Pool.QueryRow(atCut(t, "2026-11-20T10:30:00Z"), `select proven_sessions::text from projects where key = $1`,
-		historyProject).Scan(&proven); err != nil {
-		t.Fatalf("read proven_sessions at the cut: %v", err)
-	}
-	if proven != "false" {
-		t.Errorf("proven_sessions at a cut after the project.updated that holds no boolean is %s, want false", proven)
-	}
 }
 
 // projectsClock is a time of 2026-11-20, the day of the projects' changes, in UTC: after

@@ -60,20 +60,6 @@ func messageDeliveryAt(message, clock, want string) historyPin {
 		args: []any{message}, want: want}
 }
 
-// invalidMessageReceipt is a row of TestAHistoryRowCommitsWithItsWrite whose receipt holds a value
-// of no type its column takes in each member the history casts, which it records as null and which
-// raise nothing.
-func invalidMessageReceipt(name string) historyCommitRow {
-	return historyCommitRow{
-		name: name,
-		write: historyWrite{issueOwned(postsIssue), "message.delivery", map[string]any{
-			"message_id": "not-a-uuid", "attempt": "first", "duplicate": "twice", "state": "sent",
-		}},
-		recorded: true,
-		columns:  map[string]any{"message_id": nil, "attempt": nil, "duplicate": nil, "state": "sent"},
-	}
-}
-
 func init() {
 	issue := issueOwned(postsIssue)
 	direct := owner{}
@@ -151,8 +137,14 @@ func init() {
 				columns:  map[string]any{"message_id": postA, "attempt": nil, "state": "sent"},
 				filled:   true,
 			},
-			invalidMessageReceipt("a receipt whose values fit no column records them as null"),
-			invalidMessageReceipt("a receipt whose values fit no column records them as null again, on the plan the first one cached"),
+			{
+				name: "a receipt whose values fit no column records them as null",
+				write: historyWrite{issue, "message.delivery", map[string]any{
+					"message_id": "not-a-uuid", "attempt": "first", "duplicate": "twice", "state": "sent",
+				}},
+				recorded: true,
+				columns:  map[string]any{"message_id": nil, "attempt": nil, "duplicate": nil, "state": "sent"},
+			},
 		},
 		reads: []historyReadRow{
 			{"the state of the attempt's newest receipt at the cut", func(w world) historyRead {

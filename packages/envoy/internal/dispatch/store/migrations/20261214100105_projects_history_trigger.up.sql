@@ -17,6 +17,10 @@
 -- (last_seq and the settings), and an issue.created whose payload names a project, whichever issue
 -- owns it (next_number). It reads `is not true`, because a predicate over the nullable owner
 -- columns can be null, which `if not (…)` would let through and the fill's `where` leaves out.
+-- The when clause holds the same predicate after its type list, so an event of another owner calls
+-- no function: a when clause that is null skips the row, as `is not true` does. The guard stays
+-- the rule the fill writes, and asof's TestAHistoryRowCommitsWithItsWrite holds the when clause's
+-- predicate to it.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
@@ -65,5 +69,6 @@ create trigger projects_history_capture after insert on public.events for each r
     'settings.repo_project.updated', 'settings.spec_source.updated',
     'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
-    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated'))
+    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated')
+    and (new.project_key is not null or (new.type = 'issue.created' and new.payload->>'project' is not null)))
   execute function public.projects_history_capture();

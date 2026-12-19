@@ -12,7 +12,10 @@
 -- this trigger and fills that type (asof's TestAHistoryRowCommitsWithItsWrite names it until
 -- then). The function's guard selects the events of an issue. It reads `is not true`, because a
 -- predicate over the nullable owner column is null where it holds none, which `if not (…)` would
--- let through and the fill's `where` leaves out.
+-- let through and the fill's `where` leaves out. The when clause holds the same predicate after
+-- its type list, so an event of another owner calls no function: a when clause that is null skips
+-- the row, as `is not true` does. The guard stays the rule the fill writes, and asof's
+-- TestAHistoryRowCommitsWithItsWrite holds the when clause's predicate to it.
 --
 -- A whole-issue event's columns are its payload's (state); a whole-issue event's and a claim's
 -- claim columns are their payload's claim (claim); every other type holds null in both. A payload
@@ -83,5 +86,6 @@ create trigger issues_history_capture after insert on public.events for each row
     'settings.repo_project.updated', 'settings.spec_source.updated',
     'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
-    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated'))
+    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated')
+    and (new.issue_key is not null))
   execute function public.issues_history_capture();

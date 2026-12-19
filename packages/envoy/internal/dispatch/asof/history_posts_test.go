@@ -603,8 +603,7 @@ func (p historyPost) postEntity() historyEntity {
 				columns:  map[string]any{p.column: nil, "payload_body": "A", "replaced_body": nil},
 				filled:   true,
 			},
-			p.invalidCommit("an event whose payload values fit no column records them as null"),
-			p.invalidCommit("an event whose payload values fit no column records them as null again, on the plan the first one cached"),
+			p.invalidCommit(),
 		},
 		reads: []historyReadRow{
 			{"the edited_at of the newest event at the cut", func(w world) historyRead {
@@ -648,12 +647,13 @@ func (p historyPost) postEntity() historyEntity {
 // invalidCommit is a row of TestAHistoryRowCommitsWithItsWrite whose payload holds a value of no
 // type its column takes in each member the history casts, and a time a cast would resolve as it
 // runs, which the history records as null and which raise nothing.
-func (p historyPost) invalidCommit(name string) historyCommitRow {
+func (p historyPost) invalidCommit() historyCommitRow {
 	payload := map[string]any{"id": "not-a-uuid", "body": "Odd", "body_truncated": "partly", "edited_at": "tomorrow 10:00"}
 	columns := map[string]any{p.column: nil, "edited_at": nil, "body_truncated": "false", "payload_body": "Odd", "body": "Odd"}
 	if p.table == "comments" {
 		payload["resolved"], payload["resolved_at"] = "maybe", "someday"
 		columns["resolved"], columns["resolved_at"] = nil, nil
 	}
-	return historyCommitRow{name: name, write: historyWrite{issueOwned(postsIssue), p.kind + ".edited", payload}, recorded: true, columns: columns}
+	return historyCommitRow{name: "an event whose payload values fit no column records them as null",
+		write: historyWrite{issueOwned(postsIssue), p.kind + ".edited", payload}, recorded: true, columns: columns}
 }

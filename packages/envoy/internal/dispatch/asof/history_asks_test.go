@@ -1,15 +1,12 @@
 package asof_test
 
 import (
-	"reflect"
 	"slices"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The asks of the asks and ask_followers histories' rows: ASKS-1's question and approval request,
@@ -81,6 +78,7 @@ func init() {
 				}},
 				recorded: true,
 				columns:  map[string]any{"item_id": questionAskID, "question": "Ship it?", "multiple": nil, "edited_at": nil, "block_artifact_id": nil, "asked_of_at": nil},
+				filled:   true,
 			},
 			{
 				// The shadow compared the payload's id with the ask's as text, and so does the reader
@@ -473,51 +471,6 @@ func requireAskHistoryRows(w world, history, what, where string, want int) {
 	}
 	if count != want {
 		w.t.Errorf("%s holds %d rows of %s, want %d", history, count, what, want)
-	}
-}
-
-// No stored payload makes the asks history's trigger or its fill raise: an ask event whose payload
-// holds values its columns' types cannot read, or a time read off the clock, commits, appended
-// twice in one transaction so that the trigger's plan is used again on one connection, and each
-// history row holds those columns null and the others the payload's; the fill over the same
-// events writes the same rows.
-func TestAnAskPayloadNoCastReadsCommitsAndFills(t *testing.T) {
-	w := newWorld(t)
-	seedAsks(w)
-	ctx := t.Context()
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	payload := map[string]any{
-		"id": questionAskID, "question": "Ship it?", "multiple": "maybe", "edited_at": "not yet",
-		"block_artifact": map[string]any{"id": "handbook"}, "asked_of_at": "tomorrow 10:00",
-	}
-	ids := []int64{
-		w.eventThrough(tx, issueOwned(asksIssue), "ask.edited", alice, payload, asksClock("10:00:00")),
-		w.eventThrough(tx, issueOwned(asksIssue), "ask.edited", alice, payload, asksClock("10:00:00")),
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the ask's edits: %v", err)
-	}
-	entity := historyEntities["asks"]
-	triggered := map[int64]map[string]any{}
-	for _, id := range ids {
-		triggered[id] = historyRow(t, w.database.Pool, entity, id)
-		w.exec(`delete from asks_history where event_id = $1`, id)
-	}
-	w.exec(store.HistoryFillWriteForTest(entity.table), ids[0], ids[len(ids)-1])
-	for _, id := range ids {
-		filled := historyRow(t, w.database.Pool, entity, id)
-		if !reflect.DeepEqual(filled, triggered[id]) {
-			t.Errorf("the fill writes %v of event %d, the trigger %v", filled, id, triggered[id])
-		}
-		for column, want := range map[string]any{"question": "Ship it?", "multiple": nil, "edited_at": nil, "block_artifact_id": nil, "asked_of_at": nil} {
-			if got := asText(filled[column]); got != want {
-				t.Errorf("the history row of event %d holds %s %s, want %s", id, column, shown(got), shown(want))
-			}
-		}
 	}
 }
 

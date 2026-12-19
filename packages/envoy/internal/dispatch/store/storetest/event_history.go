@@ -3,21 +3,28 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const eventHistoryTables = `array[
-	'issues_history', 'issue_links_history', 'issue_external_links_history', 'issue_components_history',
-	'projects_history', 'asks_history', 'ask_followers_history', 'comments_history', 'messages_history',
-	'comment_deliveries_history', 'message_deliveries_history', 'artifacts_history'
-]::text[]`
+// eventHistoryTables is a SQL text[] of every typed history table, <entity>_history of each of
+// store.HistoryEntities.
+var eventHistoryTables = func() string {
+	names := make([]string, len(store.HistoryEntities))
+	for index, entity := range store.HistoryEntities {
+		names[index] = "'" + entity + "_history'"
+	}
+	return "array[" + strings.Join(names, ", ") + "]::text[]"
+}()
 
 // ClearEventHistory belongs in the same fixture transaction as a full event-log reset: these
 // tables have no foreign key to events, and their unique event IDs must be free before reuse.
 // Older migration fixtures have none of them. Keep the original event lock/delete/truncate first.
-const ClearEventHistory = `do $event_history$
+var ClearEventHistory = `do $event_history$
 declare history_name text;
 begin
 	foreach history_name in array ` + eventHistoryTables + ` loop

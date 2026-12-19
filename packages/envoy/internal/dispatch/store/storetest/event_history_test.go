@@ -6,14 +6,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var historyTables = []string{
-	"issues_history", "issue_links_history", "issue_external_links_history", "issue_components_history",
-	"projects_history", "asks_history", "ask_followers_history", "comments_history", "messages_history",
-	"comment_deliveries_history", "message_deliveries_history", "artifacts_history",
-}
+// historyTables are the typed history tables, <entity>_history of each of store.HistoryEntities.
+var historyTables = func() []string {
+	tables := make([]string, len(store.HistoryEntities))
+	for index, entity := range store.HistoryEntities {
+		tables[index] = entity + "_history"
+	}
+	return tables
+}()
 
 // eventsWithHistory makes a database whose events carry ids from 1 and whose histories each hold a
 // row of every event, so the tests need no migration.

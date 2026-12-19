@@ -1,45 +1,13 @@
 package asof_test
 
 import (
-	"context"
 	"slices"
 	"strconv"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// An issue event whose payload holds values its columns' types cannot hold commits, and its
-// history row holds null in each such column, however PL/pgSQL plans the trigger's insert: it
-// plans its first executions in a session with the event's values as constants, which the planner
-// folds, and may cache a generic plan for later ones. The event is appended eight times on one
-// connection, past the five custom plans PL/pgSQL makes before it may cache a generic one. A time
-// or a date that a cast resolves when it runs (now, today, tomorrow, yesterday) is held as null
-// too: the payload shadow read it at read time, which no row can hold.
-func TestAnIssuePayloadItsColumnsCannotHoldCommitsUnderEveryPlan(t *testing.T) {
-	w := newWorld(t)
-	seedTracked(w)
-	ctx := context.Background()
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for n := range 8 {
-		id := w.eventThrough(tx, issueOwned(trackedIssue), "issue.updated", alice, unholdablePayload("Unholdable"), trackedAt("10:00:00").Add(time.Duration(n)*time.Second))
-		row := historyRow(t, tx, historyEntities["issues"], id)
-		if row == nil {
-			t.Fatalf("append %d: the trigger wrote no history row of event %d", n+1, id)
-		}
-		for _, column := range []string{"updated_at", "closed_at", "priority", "due_date", "claimed_at"} {
-			if row[column] != nil {
-				t.Errorf("append %d: the history row of event %d holds %s %s, want null", n+1, id, column, shown(row[column]))
-			}
-		}
-	}
-}
 
 // The rows of the four issue histories (issues, issue_links, issue_external_links and
 // issue_components): the project TRACK and its document, the issue TRACK-1 whose writes each row

@@ -17,14 +17,18 @@
 -- (last_seq, and such a document's retirement), a rename of any owner (the name), and a retirement
 -- on an issue (the role of an issue's document). It reads `is not true`, because a predicate over
 -- the nullable owner columns can be null, which `if not (…)` would let through and the fill's
--- `where` leaves out. The payload's document id, which the shadow compared as text with the row's
--- (`payload->'artifact'->>'id' = a.id::text`, `payload->>'artifact_id' = a.id::text`), is a uuid
--- only where it is a uuid's own text, lower-case hex in hyphenated groups, so no payload makes the
--- event's write fail, and an id that comparison matched with no document (one that does not
--- parse, or one in upper case or in braces) names none here either. The cast is of the CASE, not
--- of the text: PL/pgSQL plans the insert with new's fields as constants, and the planner folds a
--- cast of a constant before a guard around it, raising on the very value the guard leaves out; a
--- cast of the CASE casts only what the guard lets through.
+-- `where` leaves out. The when clause holds the same predicate after its type list, so an event of
+-- another owner calls no function: a when clause that is null skips the row, as `is not true`
+-- does. The guard stays the rule the fill writes, and asof's TestAHistoryRowCommitsWithItsWrite
+-- holds the when clause's predicate to it. The payload's document id, which the shadow compared
+-- as text with the row's (`payload->'artifact'->>'id' = a.id::text`,
+-- `payload->>'artifact_id' = a.id::text`), is a uuid only where it is a uuid's own text,
+-- lower-case hex in hyphenated groups, so no payload makes the event's write fail, and an id that
+-- comparison matched with no document (one that does not parse, or one in upper case or in
+-- braces) names none here either. The cast is of the CASE, not of the text: PL/pgSQL plans the
+-- insert with new's fields as constants, and the planner folds a cast of a constant before a guard
+-- around it, raising on the very value the guard leaves out; a cast of the CASE casts only what the
+-- guard lets through.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
@@ -74,5 +78,6 @@ create trigger artifacts_history_capture after insert on public.events for each 
     'settings.repo_project.updated', 'settings.spec_source.updated',
     'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
-    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated'))
+    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated')
+    and (new.artifact_id is not null or new.type = 'artifact.renamed' or (new.issue_key is not null and new.type = 'document.retired')))
   execute function public.artifacts_history_capture();

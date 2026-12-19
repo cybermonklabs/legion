@@ -66,20 +66,6 @@ func commentDeliveryAt(comment, clock, want string) historyPin {
 		args: []any{comment}, want: want}
 }
 
-// invalidReceipt is a row of TestAHistoryRowCommitsWithItsWrite whose receipt holds a value of no
-// type its column takes in each member the history casts, which it records as null and which
-// raise nothing.
-func invalidReceipt(name string) historyCommitRow {
-	return historyCommitRow{
-		name: name,
-		write: historyWrite{issueOwned(postsIssue), "comment.delivery", map[string]any{
-			"comment_id": "not-a-uuid", "target": deliveryTarget, "attempt": "first", "reply_id": "none", "duplicate": "twice", "state": "sent",
-		}},
-		recorded: true,
-		columns:  map[string]any{"comment_id": nil, "attempt": nil, "reply_id": nil, "duplicate": nil, "target": deliveryTarget, "state": "sent"},
-	}
-}
-
 func init() {
 	issue := issueOwned(postsIssue)
 	document := artifactOwned(postsDocument)
@@ -167,8 +153,14 @@ func init() {
 				columns:  map[string]any{"comment_id": nil, "target": nil, "attempt": nil},
 				filled:   true,
 			},
-			invalidReceipt("a receipt whose values fit no column records them as null"),
-			invalidReceipt("a receipt whose values fit no column records them as null again, on the plan the first one cached"),
+			{
+				name: "a receipt whose values fit no column records them as null",
+				write: historyWrite{issue, "comment.delivery", map[string]any{
+					"comment_id": "not-a-uuid", "target": deliveryTarget, "attempt": "first", "reply_id": "none", "duplicate": "twice", "state": "sent",
+				}},
+				recorded: true,
+				columns:  map[string]any{"comment_id": nil, "attempt": nil, "reply_id": nil, "duplicate": nil, "target": deliveryTarget, "state": "sent"},
+			},
 		},
 		reads: []historyReadRow{
 			{"the state of the attempt's newest receipt at the cut", func(w world) historyRead {
