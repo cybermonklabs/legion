@@ -41,7 +41,7 @@
 -- reads no row. It rewrites and refuses no row; a document the release before writes, renames or
 -- removes re-reads the references that name it. Rollback is an image rollback; the triggers stay.
 create function public.dispatch_reread_document_citations(address text, document uuid) returns void
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   update public.block_refs b set target_project_key = public.dispatch_project_of_item(b.to_kind, b.to_id)
@@ -58,19 +58,17 @@ revoke execute on function public.dispatch_reread_document_citations(text, uuid)
 grant execute on function public.dispatch_reread_document_citations(text, uuid) to dispatch_app;
 
 create function public.dispatch_reread_artifact_citations() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
-declare
-  item_names text[];
 begin
   if tg_op = 'INSERT' then
-    item_names := array['document:' || new.ref_key, 'document:' || new.id::text];
+    perform public.dispatch_lock_item_names(array['document', 'document'], array[new.ref_key, new.id::text]);
   elsif tg_op = 'DELETE' then
-    item_names := array['document:' || old.ref_key, 'document:' || old.id::text];
+    perform public.dispatch_lock_item_names(array['document', 'document'], array[old.ref_key, old.id::text]);
   else
-    item_names := array['document:' || old.ref_key, 'document:' || new.ref_key, 'document:' || new.id::text];
+    perform public.dispatch_lock_item_names(array['document', 'document', 'document'],
+      array[old.ref_key, new.ref_key, new.id::text]);
   end if;
-  perform public.dispatch_lock_item_names(item_names);
   if tg_op in ('UPDATE', 'DELETE') then
     perform public.dispatch_reread_document_citations(old.ref_key, old.id);
   end if;

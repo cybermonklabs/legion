@@ -71,8 +71,7 @@ var ErrKeyFillsGone = errors.New("the key fills have no key_fills table to recor
 // registers each of its tables here, and the tests over keyFills (TestTheKeyFillFillsEveryStoredRow,
 // TestAnUnfilledRowTakesTheOldWritersUpdates, TestTheKeyFillChangesNothingElse) take it in with
 // them. A keyset column whose type is not text is written `name::type`, the type its cursor's text
-// is read back as. An entry may also be a one-time pass over a table already keyed, named for the
-// pass, with no census of its own: key_fills records it by that name, so it runs once.
+// is read back as.
 var keyFills = []keyFill{
 	keyedFromIssue("check_results", []string{"id::uuid"}, "issue_key", "check_issue_key"),
 	{
@@ -203,14 +202,6 @@ var keyFills = []keyFill{
 	keyedFromDocument("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("user_document_reads", []string{"login", "artifact_id::uuid"}, keyFillBatch),
-	// Not a table: the one-time pass of plan ledger H94 over write_suggestions, after every fill
-	// that places a session or keys a document (writeSuggestionsReread). Its rows are counted by
-	// write_suggestions' own census above.
-	{
-		Table: "write_suggestions_reread",
-		Batch: keyFillBatch,
-		Fill:  writeSuggestionsReread,
-	},
 }
 
 // agentSessionsFill places each session the proven project records place in exactly one
@@ -248,41 +239,35 @@ const agentSessionsFill = `
 		coalesce((select array_agg('session ' || b.id || ' is placed in ' || array_to_string(b.projects, ', ') order by b.id)
 			from batch b where cardinality(b.projects) > 1), '{}'::text[])`
 
-// writeSuggestionsReread is a one-time pass over write_suggestions that writes each row's
-// project_key and target_project_key again where they differ from what
-// dispatch_project_of_suggestion_source and dispatch_project_of_item answer now. A row goes stale
-// when the item it names, or the document its source is on, changes after the row was written:
-// a document's removal (api/artifact_removal.go) or rename, or a session's placement
-// (api/broker_token.go). 4k's triggers re-read such rows on every such change from its release
-// on, and write_suggestions' fill writes only rows whose keys are both null, so a row that went
-// stale between 2k's release and 4k's is mended here, once, and the census, which compares each
-// row with those two answers, reads it as keyed.
+// keyPasses are the one-time passes FillKeys runs after every fill of keyFills, each over a table
+// a fill already keys, in this order. A pass is a keyFill named for the pass, not a table: key_fills
+// records its cursor and done_at under that name, so it runs once, and it has no census of its
+// own, since its table's fill's census counts the rows it mends.
 //
-// It is a compare-and-set: one statement reads each row of the batch, its stored keys and the
-// keys the two functions answer, and updates a row only where its stored keys are still the ones
-// it read. A trigger that re-keys the row while the pass runs holds the row until it commits;
-// Postgres then checks the update's condition again against the row it wrote, which no longer
-// holds the keys the pass read, so the trigger's newer keys stay.
-const writeSuggestionsReread = `
-	with batch as materialized (
-		select t.id, t.project_key as stored_project, t.target_project_key as stored_target,
-			public.dispatch_project_of_suggestion_source(t.source_issue_key, t.source_artifact_id, t.source_ask_id) as project_key,
-			public.dispatch_project_of_item(t.suggested_kind, t.suggested_id) as target_project_key
-		from public.write_suggestions t
-		where $1::jsonb is null or t.id > ($1::jsonb ->> 0)::uuid
-		order by t.id
-		limit $2
-	), reread as (
-		update public.write_suggestions t set project_key = b.project_key, target_project_key = b.target_project_key
-		from batch b
-		where t.id = b.id
-			and (b.project_key, b.target_project_key) is distinct from (b.stored_project, b.stored_target)
-			and (t.project_key, t.target_project_key) is not distinct from (b.stored_project, b.stored_target)
-		returning 1
-	)
-	select (select count(*) from reread),
-		(select jsonb_build_array(b.id)::text from batch b order by b.id desc limit 1),
-		'{}'::text[]`
+// write_suggestions_reread writes each write suggestion's project_key and target_project_key again
+// where they differ from what dispatch_project_of_suggestion_source and dispatch_project_of_item
+// answer now (plan ledger H94): a row that a document's removal or rename, or a session's
+// placement, left stale between 2k's release and 4k's, whose re-reads no trigger before 4k's
+// made. Each batch is dispatch_reread_write_suggestions (20261219002220), which takes the batch's
+// targets' and sources' locks as a live write takes them and then writes by compare-and-set. Its
+// batch, keyPassBatch, bounds the advisory locks one batch holds.
+var keyPasses = []keyFill{
+	{
+		Table: "write_suggestions_reread",
+		Batch: keyPassBatch,
+		Fill: `select r.written,
+			case when r.last_id is null then null else jsonb_build_array(r.last_id)::text end,
+			'{}'::text[]
+		from public.dispatch_reread_write_suggestions(($1::jsonb ->> 0)::uuid, $2) r`,
+	},
+}
+
+// keyPassBatch is the rows one batch of write_suggestions_reread reads. Each row's target and
+// source take a shared name lock each and a session lock each for a conversation file, all held
+// until the batch commits, so 200 rows hold at most about 800 advisory locks of Postgres's shared
+// lock table (max_locks_per_transaction, 64 by default, times max_connections), where a batch of
+// keyFillBatch could hold 8,000.
+const keyPassBatch = 200
 
 // keyedFromIssue is the fill and the census of a table whose project_key is the project of the
 // issue its issueColumn names, and, where targetColumn is not empty, whose target_project_key is
@@ -421,25 +406,35 @@ func KeyFillTables() []string {
 	return tables
 }
 
+// keyFillNames is the name key_fills records each fill of keyFills and each pass of keyPasses
+// under, in the order FillKeys runs them.
+func keyFillNames() []string {
+	names := KeyFillTables()
+	for _, pass := range keyPasses {
+		names = append(names, pass.Table)
+	}
+	return names
+}
+
 // FillKeys keys the rows each registered table stored before its key migration, table by table in
-// the order of keyFills, and returns once every fill reads done in key_fills, or with the first
-// error. The boot runs it in the background under the lease key-fill (api.RunKeyFill), which tries
-// again every five minutes until KeyFillsDone; a fill already done costs one read of its row and
-// logs nothing.
+// the order of keyFills, then runs each one-time pass of keyPasses, and returns once every fill and
+// pass reads done in key_fills, or with the first error. The boot runs it in the background under
+// the lease key-fill (api.RunKeyFill), which tries again every five minutes until KeyFillsDone; a
+// fill already done costs one read of its row and logs nothing.
 //
-// It first records a row in key_fills for each registered table that has none, so a table a later
-// release registers starts from the beginning. Each batch is its own transaction (keyFill.batch); a
-// batch that runs out of time is tried again at half its size after keyFillPause, down to
-// keyFillFloor rows, and one that runs out of time at that size ends the pass with its error. Each
-// fill this pass runs logs `dispatch: key fill <table>: <rows> rows, cursor <cursor>` every
-// keyFillProgressEvery and `dispatch: key fill <table> done: <rows> rows in <duration>` when it
-// finishes, the rows being what every process's batches keyed.
+// It first records a row in key_fills for each registered table and pass that has none, so one a
+// later release registers starts from the beginning. Each batch is its own transaction
+// (keyFill.batch); a batch that runs out of time is tried again at half its size after
+// keyFillPause, down to keyFillFloor rows, and one that runs out of time at that size ends the
+// pass with its error. Each fill this pass runs logs `dispatch: key fill <table>: <rows> rows,
+// cursor <cursor>` every keyFillProgressEvery and `dispatch: key fill <table> done: <rows> rows in
+// <duration>` when it finishes, the rows being what every process's batches keyed.
 func FillKeys(ctx context.Context, db *Store, log *slog.Logger) error {
 	if _, err := db.Pool.Exec(ctx, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`,
-		KeyFillTables()); err != nil {
+		keyFillNames()); err != nil {
 		return fmt.Errorf("record the key fills: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
-	for _, fill := range keyFills {
+	for _, fill := range slices.Concat(keyFills, keyPasses) {
 		if err := fill.run(ctx, db, log); err != nil {
 			return err
 		}
@@ -559,20 +554,20 @@ func keyFillTimedOut(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "55P03")
 }
 
-// KeyFillsDone answers whether every registered fill reads done in key_fills. It reads the rows of
-// the registered tables and takes no lock.
+// KeyFillsDone answers whether every registered fill and pass reads done in key_fills. It reads
+// their rows and takes no lock.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, `select count(*) = cardinality($1::text[]) from key_fills where table_name = any($1) and done_at is not null`,
-		KeyFillTables()).Scan(&done); err != nil {
+		keyFillNames()).Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
 	return done, nil
 }
 
-// KeyCensusRow is one registered table as KeyCensus reads it: Rows, the rows whose key and owner
-// are both null or whose key is not its parent's, where Checked says the table has such a check;
-// and DoneAt, when its fill finished, nil while it has not.
+// KeyCensusRow is one registered table or pass as KeyCensus reads it: Rows, the rows whose key and
+// owner are both null or whose key is not its parent's, where Checked says the table has such a
+// check (a pass has none); and DoneAt, when its fill or pass finished, nil while it has not.
 type KeyCensusRow struct {
 	Table   string
 	Checked bool
@@ -580,7 +575,8 @@ type KeyCensusRow struct {
 	DoneAt  *time.Time
 }
 
-// KeyCensus reads, for each table of keyFills, the rows its census counts and its fill's done_at.
+// KeyCensus reads, for each table of keyFills, the rows its census counts and its fill's done_at,
+// and for each pass of keyPasses its done_at.
 // It reads as whichever role q's connection signs in as; `envoy-dispatch key-census` runs it as the
 // server's login, which owns every table, so no policy filters what it counts.
 func KeyCensus(ctx context.Context, q Queryer) ([]KeyCensusRow, error) {
@@ -597,8 +593,8 @@ func KeyCensus(ctx context.Context, q Queryer) ([]KeyCensusRow, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("read the key fills: %w", err)
 	}
-	census := make([]KeyCensusRow, 0, len(keyFills))
-	for _, fill := range keyFills {
+	census := make([]KeyCensusRow, 0, len(keyFills)+len(keyPasses))
+	for _, fill := range slices.Concat(keyFills, keyPasses) {
 		row := KeyCensusRow{Table: fill.Table, Checked: fill.Census != ""}
 		if doneAt, ok := finished[fill.Table]; ok {
 			row.DoneAt = &doneAt

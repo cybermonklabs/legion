@@ -1,0 +1,20 @@
+-- pgmigrate:non-transactional
+-- 20261219002219_write_suggestions_source_artifact.up.sql — the index that finds the write
+-- suggestions whose source is on one document.
+--
+-- A session's placement re-keys its conversation files (dispatch_rekey_session_documents,
+-- 20261219002211), and then writes project_key again on each write suggestion whose source is an
+-- ask on one of those files, by source_artifact_id. write_suggestions' only index on that column,
+-- write_suggestions_pending_artifact (0155), holds the rows of outcome 'ignored' alone, so without
+-- this one each placement would walk the table, inside the request that places the session
+-- (recordSessionProject's bound) and inside a fill batch that places sessions.
+-- store.TestThePlacementsSuggestionUpdateReadsTheSourceIndex reads the statement's plan with this
+-- index and without it.
+--
+-- It is built `concurrently`, outside the runner's transaction, because every suggestion pass
+-- writes write_suggestions: a plain build holds SHARE on it for one read of the table, which blocks
+-- those writes until it ends, where a concurrent build takes SHARE UPDATE EXCLUSIVE, which no
+-- ordinary read or write waits on. A failed build leaves an INVALID index of this name, which the
+-- runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot; its
+-- .down.sql drops it by hand.
+create index concurrently if not exists write_suggestions_source_artifact on write_suggestions (source_artifact_id) where source_artifact_id is not null;

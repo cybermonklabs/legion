@@ -126,17 +126,19 @@ func TestACitationOfAComponentTakesItsProjectOnceTheProjectIsMade(t *testing.T) 
 // item, written on one connection beside the write that makes, removes or places that item on
 // another, stores the target dispatch_project_of_item gives once both commit, in either order:
 // when the citation comes first, the write waits on it (the item's name lock, which
-// dispatch_lock_item_names takes exclusive and dispatch_share_item_name shared, or the session's
-// key lock) and its re-read sees it; when the write comes first, the citation waits and reads the
-// target after it. One row each: PUB-9 beside its insert; a document's address beside the
-// document's insert; a document's id beside its removal; a block <address>#<block> beside its
-// document's insert; NEW/component/api beside project NEW's insert; and a file of an unplaced
-// session beside that session's placement in PRIV. block_refs' census counts no row after each.
+// dispatch_lock_item_names takes exclusive and dispatch_share_item_targets shared, both naming it
+// through dispatch_item_name, or the session's key lock) and its re-read sees it; when the write
+// comes first, the citation waits and reads the target after it. One row each: PUB-9 beside its
+// insert; a document's address beside the document's insert; a document's id beside its removal; a
+// block <address>#<block> beside its document's insert; NEW/component/api beside project NEW's
+// insert; and a file of an unplaced session beside that session's placement in PRIV. block_refs'
+// census counts no row after each.
 //
-// Controls: dispatch_share_item_name made to take no lock fails the first five rows in both
-// orders; dispatch_item_name made to answer the raw kind:id fails the block's and the component's
-// rows, whose names it no longer shares with their target's write; dispatch_share_item_session_keys
-// made to take no lock fails the session's file's row.
+// Controls: dispatch_share_item_targets made to take no name lock fails the first five rows in both
+// orders, and so does dispatch_lock_item_names made to take none; dispatch_item_name made to answer
+// the raw kind:id fails the block's and the component's rows, whose kinds (block, component) are
+// not their writes' (document, project), and passes the other four; dispatch_share_item_session_keys
+// made to take no lock fails the session's file's row in both orders.
 func TestACitationWrittenBesideItsTargetTakesTheTarget(t *testing.T) {
 	t.Parallel()
 	const removed = "61680000-0000-4000-8000-000000000009"

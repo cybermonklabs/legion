@@ -23,7 +23,7 @@
 -- rewrites and refuses no row; a document the release before writes takes its id's rows. Rollback
 -- is an image rollback; the trigger stays.
 create function public.dispatch_rekey_reused_rows() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   update public.document_search set project_key = new.subject_project, owner = new.owner, parties = new.parties

@@ -18,7 +18,7 @@
 -- no issue, so it fires for no statement of that release. Rollback is an image rollback; the
 -- trigger stays.
 create function public.dispatch_issue_move_lock_order_documents() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   lock table

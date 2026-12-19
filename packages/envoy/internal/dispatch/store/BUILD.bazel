@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "access_changed.go",
         "asks_anchor_artifact_index.go",
+        "block_refs_drop.go",
         "canonical_uuid.go",
         "connect.go",
         "cursor_fill.go",
