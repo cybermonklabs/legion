@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -15,8 +16,9 @@ import (
 // pass: the report is where the retry shows.
 const playwrightReport = "test.outputs/playwright-report.json"
 
-// The parts of Playwright's JSON reporter's output (--reporter=json) the upload reads: suites
-// hold suites and specs, a spec's tests hold the results of each try, retries included.
+// The parts of Playwright's JSON reporter's output (--reporter=json) that ran and cases read:
+// suites hold suites and specs, a spec's tests hold, one for each project, the results of each
+// try, retries included.
 type pwSuite struct {
 	Title  string    `json:"title"`
 	Suites []pwSuite `json:"suites"`
@@ -25,6 +27,7 @@ type pwSuite struct {
 
 type pwSpec struct {
 	Title string   `json:"title"`
+	File  string   `json:"file"`
 	Tests []pwTest `json:"tests"`
 }
 
@@ -38,10 +41,18 @@ type pwResult struct {
 	Retry  int    `json:"retry"`
 }
 
-// retriedRows reads a Playwright JSON report and names each row whose results hold a try that
-// neither passed nor was skipped: a row that failed (or timed out, or was interrupted) on a try,
-// whatever its last try did. A target whose report names one failed for its digest.
-func retriedRows(report []byte) ([]string, error) {
+// pwCase is one row of a Playwright report: a spec in one project, with the result of each try.
+type pwCase struct {
+	project string
+	file    string
+	// titles are the titles of the suites that hold the row, its file's suite first, and then its
+	// spec's title.
+	titles  []string
+	results []pwResult
+}
+
+// playwrightCases reads a Playwright JSON report and answers its rows in the report's order.
+func playwrightCases(report []byte) ([]pwCase, error) {
 	var r struct {
 		Suites []pwSuite `json:"suites"`
 	}
@@ -51,26 +62,54 @@ func retriedRows(report []byte) ([]string, error) {
 	if r.Suites == nil {
 		return nil, fmt.Errorf("the Playwright report holds no suites")
 	}
-	var rows []string
-	var walk func(path []string, s pwSuite)
-	walk = func(path []string, s pwSuite) {
-		path = append(path, s.Title)
+	var cases []pwCase
+	var walk func(titles []string, s pwSuite)
+	walk = func(titles []string, s pwSuite) {
+		titles = append(titles, s.Title)
 		for _, spec := range s.Specs {
 			for _, test := range spec.Tests {
-				for _, res := range test.Results {
-					if res.Status != "passed" && res.Status != "skipped" {
-						rows = append(rows, fmt.Sprintf("%s (%s on try %d)", strings.Join(append(path, spec.Title), " > "), res.Status, res.Retry+1))
-						break
-					}
-				}
+				cases = append(cases, pwCase{
+					project: test.ProjectName,
+					file:    spec.File,
+					titles:  slices.Concat(titles, []string{spec.Title}),
+					results: test.Results,
+				})
 			}
 		}
 		for _, child := range s.Suites {
-			walk(path, child)
+			walk(titles, child)
 		}
 	}
 	for _, s := range r.Suites {
 		walk(nil, s)
+	}
+	return cases, nil
+}
+
+// retried names the row's first try that neither passed nor was skipped, as "failed on try 1",
+// or answers "" where each try passed or was skipped.
+func (c pwCase) retried() string {
+	for _, res := range c.results {
+		if res.Status != "passed" && res.Status != "skipped" {
+			return fmt.Sprintf("%s on try %d", res.Status, res.Retry+1)
+		}
+	}
+	return ""
+}
+
+// retriedRows reads a Playwright JSON report and names each row whose results hold a try that
+// neither passed nor was skipped: a row that failed (or timed out, or was interrupted) on a try,
+// whatever its last try did. A target whose report names one failed for its digest.
+func retriedRows(report []byte) ([]string, error) {
+	cases, err := playwrightCases(report)
+	if err != nil {
+		return nil, err
+	}
+	var rows []string
+	for _, c := range cases {
+		if try := c.retried(); try != "" {
+			rows = append(rows, fmt.Sprintf("%s (%s)", strings.Join(c.titles, " > "), try))
+		}
 	}
 	return rows, nil
 }

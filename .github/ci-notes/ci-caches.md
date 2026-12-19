@@ -891,10 +891,17 @@ deadline options are Bazel inputs. A caller comment or unrelated job edit change
 unless the target declares that file as data. Browser run identity is not a test action input.
 Linked NATS server code and its version are Go dependencies, not job containers.
 The finite runner-tool set does not establish host Docker/kernel state, arbitrary installed packages
-or every generated payload. Native browser/Postgres/SeaweedFS payloads, test-owned judge and other
-containers, bind-mounted configuration and retained direct browser callers still have coverage gaps;
-their affected targets stay `external`. No identity change removes that protection or makes an
+or every generated payload. A browser, Postgres or SeaweedFS that a test takes from the host or the
+job rather than from a declared tool, test-owned judge and other containers, bind-mounted
+configuration and direct browser callers outside the sandbox still have coverage gaps; their affected
+targets stay `external`. No identity change removes that protection or makes an
 uncovered runtime dependency eligible for caching.
+The Dispatch browser targets that run in the sandbox close those gaps by declaring what they read.
+A host target names `playwright_chromium` (`bazel/chromium.bzl`), whose `host-runtime.json` holds the digests of the host libraries, the libraries its Chromium opens with `dlopen`, the fonts, locales and zone files it reads, and the Vulkan layer directories it lists; a `test-browser` target reads the browsers of the container image, whose digest and options every key of that job holds (`ci-job-test-browser.md`).
+Every Dispatch browser target holds `@dispatch_e2e_host//:host-runtime.json` (`bazel/host_files.bzl`, through `packages/dispatch:e2e_shared_inputs`), the digests of the host files the harness's programs read beside their binaries and the runner key does not hold: OpenSSL's configuration, the user database, the name service's configuration, the loader's cache and `os-release`.
+The harness runs `held-port.py` with `python3 -S`, so python3 reads its standard library, which ships with the binary the runner key holds, and no site file.
+Each starts its stack's Postgres from the declared `postgresql_server` tree, and runs its browser through `packages/dispatch/e2e/own-network.sh`: a host target's `unshare` and `ip` are runner tools its key holds (`tools/bazelci/runtimeinputs/runner_tools.txt`), and a container target uses the image's `unshare` with the declared `ip` (`bazel/tools/defs.bzl`).
+The script binds the declared `own-network.hosts` and `own-network.resolv.conf` over `/etc/hosts` and `/etc/resolv.conf` in its namespace, since the runner's copies, and Docker's in a container, name the machine's own name and name servers and differ from machine to machine.
 Use an executed test spawn's compact log or its observed environment to prove the values the real
 test consumed; an analysis query does not expose that environment and does not apply `test:ci` entries.
 For a test of a server the job starts, a matching key does not make a result eligible for reuse: the key holds nothing of that server's state (its roles, its rows, whether it answers), so a pass taken on one run says nothing of the same server on a later run.
@@ -1168,6 +1175,26 @@ Invocation order does not change the result.
 Equal keys and counts exit 0.
 A difference exits 1, so the command can gate the same-head comparison.
 `--diff` and `--compare` are separate modes and cannot be combined.
+
+### The case reader compares a browser target's Playwright cases
+
+`bazel-cache daily` compares each target's native statuses, and a browser target reads PASSED even where a Playwright case passed only on its retry, or ran on one side and was skipped or absent on the other.
+`bazel-cache cases DIR...` compares the two runs' Playwright reports case by case.
+Each DIR is one leg's downloaded `bazel-bep-<job>-<leg>` artifact from a run that owes the daily pair, as `leg-evidence.sh` lays it out: `ordinary/` holds the leg's ordinary run, which reads the cache, and `fresh/` the daily step's run from nothing.
+The reader takes each report at `testlogs/<package>/<target>/test.outputs/playwright-report.json` under either run, and reads nothing else of the artifact.
+Give one DIR for each leg: a target's two reports are in one DIR, and a target found in two is an error.
+Without `--target` it compares each target that has a report on either side; with repeatable `--target //package:target` it compares those targets alone, and a named target with no report on a side differs.
+
+```sh
+gh run download <run> -p 'bazel-bep-test-*' -D legs
+bazel-cache cases --target //<package>:<target> legs/bazel-bep-test-browser-1 legs/bazel-bep-test-browser-2
+```
+
+A case is one project's spec, named by its file, its describe titles and its title.
+Its outcome is the status of its last try, or skipped where it has none.
+A target differs where it has a report on one side only, a case is on one side only, a case's outcome differs between the sides, or a case on either side has a try that neither passed nor was skipped, as `ran` reads a retried row.
+For each target, in label order, the reader prints `same` with its count of cases, or `differs` and an indented line for each difference, which names the case and the side.
+It exits 0 when every target is the same, 1 on a difference, on a report it cannot read, which it names, or where no DIR holds a report, and 2 on a usage error.
 
 ### The remote cache
 
