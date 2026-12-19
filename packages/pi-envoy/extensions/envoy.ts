@@ -4397,22 +4397,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const at = idle ? ring.newestPlace() : exited === undefined ? undefined : ring.placeOf(exited);
     if (at !== undefined) ring.turnEnded(agentStreamFramesSubject(session), at);
   };
-  /** Oh My Pi ended a turn of `session` (`agent_end`), which its journal keeps no entry of: each
-   *  call the ring holds with no result had its turn end, so the boundary stands at the newest
-   *  place the ring holds. */
-  const endAgentStreamTurn = (session: string): void => {
-    const ring = agentStreams.get(session);
-    const at = ring?.newestPlace();
-    if (ring === undefined || at === undefined) return;
-    try {
-      ring.turnEnded(agentStreamFramesSubject(session), at);
-    } catch (error) {
-      logger.warn("envoy: could not end the agent stream's turn", {
-        error: messageFor(error),
-        sessionID: session,
-      });
-    }
-  };
   const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
     session === sessionID
       ? legionManaged(session)
@@ -8058,7 +8042,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     cardWake.agentEnd(context);
     recordStreamBranchEvents(id, context, undefined, true);
-    endAgentStreamTurn(id);
+    // Oh My Pi's own turn end, which its journal keeps no entry of: every turn the ring holds has
+    // ended.
+    const endedRing = agentStreams.get(id);
+    try {
+      if (endedRing !== undefined) endAgentStreamTurns(endedRing, id, true);
+    } catch (error) {
+      logger.warn("envoy: could not end the agent stream's turn", {
+        error: messageFor(error),
+        sessionID: id,
+      });
+    }
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     // An interrupted run may have taken back the cards it held (`UnwrittenFrames`): those handed
     // before its end are looked at by the next heartbeat.

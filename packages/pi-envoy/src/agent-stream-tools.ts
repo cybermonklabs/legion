@@ -131,7 +131,7 @@ function cardCall(
   const status = cardCallStatus(
     work,
     call.toolCallId,
-    call.own,
+    call.status,
     call.result !== undefined,
     childEnded
   );

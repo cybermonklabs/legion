@@ -369,12 +369,10 @@ export interface BranchCall {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly intent: string | undefined;
-  /** Its own status, as its result says, else `in_progress` where the branch records its start. */
-  readonly own: AgentStreamToolStatus | undefined;
   /** The status and end its result goes out with (`AgentWork.result`); none while the branch holds
    *  no result of it. */
   readonly result: AgentWorkResult | undefined;
-  /** Its result's status, else its own. */
+  /** Its result's status, else `in_progress` where the branch records its start. */
   readonly status: AgentStreamToolStatus | undefined;
 }
 
@@ -441,26 +439,17 @@ export class BranchCalls {
   calls(count?: number): BranchCall[] {
     const calls = count === undefined ? this.#calls : this.#calls.slice(-count);
     return calls.map(({ intent, returned, started, toolCallId, toolName }) => {
-      const own: AgentStreamToolStatus | undefined =
-        returned === undefined
-          ? started === true
-            ? "in_progress"
-            : undefined
-          : returned.failed
-            ? "failed"
-            : "completed";
       const result =
-        returned === undefined || own === undefined
+        returned === undefined
           ? undefined
           : this.#work.result(toolCallId, {
-              status: own,
+              status: returned.failed ? "failed" : "completed",
               ...(returned.at !== undefined && { endedAt: returned.at }),
             });
       return {
         intent,
-        own,
         result,
-        status: result?.status ?? own,
+        status: result?.status ?? (started === true ? "in_progress" : undefined),
         toolCallId,
         toolName: returned?.toolName ?? toolName ?? "tool",
       };

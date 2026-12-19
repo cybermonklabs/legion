@@ -32,14 +32,13 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
-- The live view's adapter (`src/agent-stream-tools.ts`) only maps Oh My Pi's records to lifecycle events of work: each child a `task` call starts and its progress and end, each background job a result names and its end, and the end of the session's process (`session_exit`).
-  One function maps them (`noteWork` in `src/omp-jobs.ts`), for the session's own records and for a child's own file alike.
-  pi-shared alone derives the state of that work from them (`@legion/pi-shared/agent-work`): each child's state and times, both counts of the children left out, and the status and end of each call that started work, which its own result decides only where it started none.
-  A child's own page and its card read its calls from its file by those events and the same rules (`BranchCalls`), so a call, a `task` call included, reads alike in the session's rows and on a child's page.
+- The live view's adapter only maps Oh My Pi's records to lifecycle events of work, the start, progress and end of a child or a background job and the end of the session's process, with one mapping for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
+  So a call, a `task` call included, reads alike in the session's rows, on a child's page and on its card.
   No record of a child written before its end undoes that end.
 
-- The adapter reports a turn boundary only where Oh My Pi itself ends a turn, in its records or at its own turn's end (`agent_end`), never at a message a person or a card adds to a running turn, and pi-shared alone gives a call left with no result at a boundary `incomplete`.
+- The adapter reports a turn boundary only where Oh My Pi itself ends a turn, never at a message a person or a card adds to a running turn, and pi-shared alone gives a call left with no result at a boundary `incomplete`.
   Oh My Pi's journal keeps no entry of a turn's end, and each call gets its result before its turn ends, so a call with none is one whose run or process stopped first.
+  The boundaries are therefore Oh My Pi's own end of a turn, the end of the session's process, and a take-up of the session while no turn of this process runs on it; at such a take-up every turn of the records read has ended, so that boundary stands at the newest place the ring holds.
 
 ## Build and deploy
 
