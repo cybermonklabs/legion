@@ -813,7 +813,7 @@ export function IssueBoard({
         if (own !== null) moveFocus.current = null;
         return;
       }
-      claimFocus(active, (own?.scrolled ?? false) || movedSince(own?.at ?? pressedAt));
+      claimFocus(active, movedSince(pressedAt));
     };
     const listener = { placed, restored };
     const moved =
