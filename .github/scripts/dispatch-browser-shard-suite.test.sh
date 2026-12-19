@@ -384,6 +384,9 @@ STANDIN
   echo "$dir"
 }
 
+# start_suite <dir> <mode> <lane> [<wrapped test>]: the target as the nightly and a ci.yaml leg run
+# it, through the tool wrapper and the run identity reader, with no RUNNER_TEMP or GITHUB_WORKSPACE
+# and the identity's file named by LEGION_BROWSER_IDENTITY_FILE.
 start_suite() {
   local dir=$1 mode=$2 lane=$3
   local legacy_env=()
@@ -392,7 +395,8 @@ start_suite() {
   (
     cd "$dir/repo/packages/dispatch"
     exec env -u DISPATCH_E2E_LEGACY_WEB_DIST -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT -u GITHUB_JOB \
-      -u RUNNER_NAME -u GITHUB_SHA -u OTHER -u LEGION_TOOL_FILES \
+      -u RUNNER_NAME -u GITHUB_SHA -u OTHER -u LEGION_TOOL_FILES -u RUNNER_TEMP -u GITHUB_WORKSPACE \
+      -u LEGION_BROWSER_IDENTITY_FILE \
       -u LEGION_BUN_CHECKOUT_INSTALL -u LEGION_BUN_CHECKOUT_TOOL --default-signal=INT,QUIT \
       PATH="$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" LANE="$lane" \
       TEST_SRCDIR="$dir/runfiles" TEST_TMPDIR="$dir/testtmp" \
@@ -400,7 +404,7 @@ start_suite() {
       LEGION_TOOL_DIRS=PGBIN PGBIN=declared/postgresql/psql \
       LEGION_WRAPPED_TEST="${4:-_main/bazel/sh/checkout.sh}" DISPATCH_E2E_PG_CONNECTIONS=100 \
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
-      RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
+      LEGION_BROWSER_IDENTITY_FILE="$dir/temp/run-identity.env" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
       BASH_ENV="$dir/wrapper-sleep.sh" "${legacy_env[@]}" "$real_timeout" --kill-after=5s 50s \
       bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh --target 1 "$LANE" real -- e2e/first.e2e.ts'
   ) > "$dir/log" 2>&1 &
@@ -453,10 +457,10 @@ for lane in full pull-request; do
   check 'records the owned store PID and start ticks' \
     "$([ "$store_pid" = "$(cat "$dir/control/store.pid")" ] && [[ $store_start =~ ^[0-9]+$ ]] && echo true || echo false)"
   check 'keeps worker diagnostics' "$(is "$(cat "$dir/outputs/dispatch-e2e-record/workers/worker-0/dispatch.log")" 'worker diagnostic')"
-  check 'keeps the blob' "$([ -s "$dir/outputs/leg-report/blob-report/report-$lane-shard-1.zip" ] && echo true || echo false)"
-  check 'keeps the count' "$(is "$(cat "$dir/outputs/leg-report/rows/$lane-shard-1.txt")" 4)"
+  check 'keeps the blob at the top of its outputs' "$([ -s "$dir/outputs/blob-report/report-$lane-shard-1.zip" ] && echo true || echo false)"
+  check 'keeps the count' "$(is "$(cat "$dir/outputs/rows/$lane-shard-1.txt")" 4)"
   check 'keeps the whole seconds the runner took' \
-    "$(grep -qxE '[0-9]+' "$dir/outputs/leg-report/rows/$lane-shard-1.seconds" && echo true || echo false)"
+    "$(grep -qxE '[0-9]+' "$dir/outputs/rows/$lane-shard-1.seconds" && echo true || echo false)"
   check 'keeps traces' "$(is "$(cat "$dir/outputs/test-results/trace.zip")" trace)"
   check 'removes only its private runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && [ -d "$dir/temp" ] && echo true || echo false)"
   bucket=dispatch-e2e-files
@@ -488,22 +492,22 @@ for lane in full pull-request; do
     collect_status=$?
     set -e
     [ "$collect_status" -eq 0 ] || printf '%s\n' "$collected" >&2
-    check "the nightly collector restores this run's outputs, all $(grep -c '^leg-report/' "$collect/files.txt") report files among them" \
+    check "the nightly collector restores this run's outputs, all $(grep -cE '^(blob-report|rows)/' "$collect/files.txt") report files among them" \
       "$(is "$collect_status" 0)"
     check 'which hold the blob, the count, the seconds and both row lists' \
-      "$(is "$(grep -c '^leg-report/' "$collect/files.txt")" 5)"
+      "$(is "$(grep -cE '^(blob-report|rows)/' "$collect/files.txt")" 5)"
     restored_all=true
     while IFS= read -r file; do
       case "$file" in
-        leg-report/*) cmp -s "$dir/outputs/$file" "$collect/restored/$file" || restored_all=false ;;
+        blob-report/* | rows/*) cmp -s "$dir/outputs/$file" "$collect/restored/leg-report/$file" || restored_all=false ;;
       esac
     done < "$collect/files.txt"
-    check 'and each report file byte for byte' "$restored_all"
+    check 'and each report file byte for byte, under leg-report/ where the upload reads them' "$restored_all"
   fi
 done
 
-# run_target <dir> <mode> <argument>...: the runner in target mode, as a group target runs it;
-# NO_RUNNER_TEMP=1 runs it as a ci.yaml leg's Bazel does, with no RUNNER_TEMP in its environment.
+# run_target <dir> <mode> <argument>...: the runner in target mode with a RUNNER_TEMP in its
+# environment; NO_RUNNER_TEMP=1 runs it as the nightly and a ci.yaml leg do, with none.
 run_target() {
   local dir=$1 mode=$2
   local stack_env=() temp_env=(RUNNER_TEMP="$dir/temp")

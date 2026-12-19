@@ -26,8 +26,8 @@
 #
 # Each target owns its store and private runtime, on ports the OS picks. Bazel-built inputs reach
 # a real-stack group through dispatch-browser-built-inputs.sh, which its command runs first.
-# Reports and records are undeclared test outputs: under leg-report/ where the caller set
-# RUNNER_TEMP (the nightly), at the top of the outputs where it did not (a leg of ci.yaml).
+# Reports and records are undeclared test outputs: at the top of the outputs where the caller set
+# no RUNNER_TEMP, as the nightly's and ci.yaml's legs do, and under leg-report/ where it set one.
 set -euo pipefail
 # The readiness wait below is bash 5.1's `wait -n -p`: refuse an older bash before anything starts.
 if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); then
