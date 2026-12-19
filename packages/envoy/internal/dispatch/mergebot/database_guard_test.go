@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const databaseGuardChild = "MERGEBOT_TEST_DATABASE_GUARD_CHILD"
@@ -26,10 +27,7 @@ func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 	}
 	t.Parallel()
 	requireDatabaseInCI(t)
-	raw := os.Getenv(storetest.DatabaseURLEnv)
-	if from := os.Getenv(storetest.DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
-		raw = os.Getenv(from)
-	}
+	raw, _, _ := testdb.Server()
 	for _, tc := range []struct {
 		name, from                string
 		direct, indirect          bool
@@ -44,12 +42,12 @@ func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]string{
-				storetest.DatabaseURLEnv: "", storetest.DatabaseURLFromEnv: tc.from,
+				testdb.DatabaseURLEnv: "", testdb.DatabaseURLFromEnv: tc.from,
 				databaseGuardURL: "", "MERGEBOT_TEST_MISSING_DATABASE": "",
 				"GITHUB_ACTIONS": "false", databaseGuardChild: "1",
 			}
 			if tc.direct {
-				values[storetest.DatabaseURLEnv] = raw
+				values[testdb.DatabaseURLEnv] = raw
 			}
 			if tc.indirect {
 				values[databaseGuardURL] = raw
@@ -62,7 +60,7 @@ func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 			skipped := strings.Contains(text, "--- SKIP:")
 			switch {
 			case tc.wantFailure:
-				if err == nil || skipped || reached || !strings.Contains(text, "set "+storetest.DatabaseURLEnv) {
+				if err == nil || skipped || reached || !strings.Contains(text, "set "+testdb.DatabaseURLEnv) {
 					t.Fatalf("missing database did not fail at the guard: error=%v\n%s", err, text)
 				}
 			case tc.wantSkip:
@@ -118,12 +116,12 @@ func TestStandaloneDatabaseWitnessesRequireServerInCI(t *testing.T) {
 			for _, ci := range []string{"true", "false"} {
 				t.Run("GITHUB_ACTIONS="+ci, func(t *testing.T) {
 					text, err := runDatabaseTestProcess(t, name, map[string]string{
-						storetest.DatabaseURLEnv: "", storetest.DatabaseURLFromEnv: "",
+						testdb.DatabaseURLEnv: "", testdb.DatabaseURLFromEnv: "",
 						databaseGuardURL: "", databaseGuardChild: "", "GITHUB_ACTIONS": ci,
 					})
 					skipped := strings.Contains(text, "--- SKIP:")
 					if ci == "true" {
-						if err == nil || skipped || !strings.Contains(text, "set "+storetest.DatabaseURLEnv) {
+						if err == nil || skipped || !strings.Contains(text, "set "+testdb.DatabaseURLEnv) {
 							t.Fatalf("standalone CI witness did not refuse its missing database: error=%v\n%s", err, text)
 						}
 					} else if err != nil || !skipped {

@@ -20,12 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// The I1 inventory's walk reads only each row's site, route and name, so it opens no database and
+// runs with the module's source scans (MODULE_SOURCE_GUARDS in BUILD.bazel).
+func TestEveryWriteIntoAThreadIsListedWithTheRouteThatReachesIt(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteIntoAThreadIsListed(t, ownDismissInventory(&ownDismissFixture{}))
+}
+
 func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *testing.T) {
 	t.Parallel()
 	f := newOwnDismissFixture(t)
-	t.Run("I1: every write into a thread is listed with the route that reaches it, only a person's own answer, review or decline dismisses, and their own reply keeps the thread", func(t *testing.T) {
+	t.Run("I1: only a person's own answer, review or decline dismisses, and their own reply keeps the thread", func(t *testing.T) {
 		rows := ownDismissInventory(f)
-		requireEveryWriteIntoAThreadIsListed(t, rows)
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
 				t.Logf("%s via %s (dismisses: %t, keeps: %t)", row.site, row.route, row.dismisses, row.keeps)

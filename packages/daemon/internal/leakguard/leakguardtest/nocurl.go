@@ -16,9 +16,10 @@ import "strings"
 //     leakguardCurl in that process.
 //   - A `legion` that a test builds links it with NoCurlLinked. That binary has no other way to
 //     learn of a stand-in, so a test that needs a curl read builds a binary of its own. The
-//     `legion` that Bazel builds for the tmux runtime's real-tmux tests
-//     (//packages/daemon/cmd/legion:legion_test_nocurl) writes this path in its x_defs, since
-//     Bazel cannot read this constant: a change here changes that target too.
+//     `legion`s that Bazel builds for the tmux runtime's real-tmux tests
+//     (//packages/daemon/internal/runtime/tmux:legion) and for cmd/legion's command-line rows
+//     (//packages/daemon/cmd/legion:legion_linked) write this path in their x_defs, since Bazel
+//     cannot read this constant: a change here changes those targets too.
 const NoCurl = "/nonexistent/legion-test-names-no-curl"
 
 // NoCurlLinked is the linker flag that sets NoCurl as the guards' curl of a `legion` that a test
@@ -36,7 +37,8 @@ const NoCurlLinked = "-X main.leakguardCurl=" + NoCurl
 // (prepushCheckPath), so it reads no list and runs no push step of the pod's; and deadline, the
 // building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
 // built binary sets on a program it starts takes what is left of it, none where deadline is
-// empty. Callers pass their linked values as arguments.
+// empty: cmd/legion's tests pass none and link the variable that hands it on instead
+// (programbound's linkedDeadlineEnv). Callers pass their linked values as arguments.
 // Each -X assignment is one argument under Go's quoted.Split grammar. Whitespace-free
 // assignments need no quoting; quotes inside them and all backslashes are literal.
 func LegionLinkFlags(roleState, stamps, list, check, deadline string) string {
