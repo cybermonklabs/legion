@@ -685,7 +685,9 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 // project it does not see too, and refuse every other caller: as for a key no project holds where
 // it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
 // service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
-// an entry (servesServiceToken).
+// an entry (servesServiceToken). On a server whose settings list no entry, a token of the one bare
+// issuer is a caller on every route, and the answers' own check (isAccessAccount) refuses it 403
+// ACCESS_ACCOUNT_REQUIRED, the account's own subject included.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -757,5 +759,13 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 			wantAccess(t, version+" the person answer by "+name, agentRequest(t, f.handler, http.MethodGet,
 				version+"/access/person?person="+accessRestricted, nil, caller.token), caller.person.status, caller.person.code)
 		}
+	}
+	unlisted := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t)})
+	unlisted.project(t, "OPEN")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		wantAccess(t, version+" the person answer on a server that lists no access account", agentRequest(t, unlisted.handler,
+			http.MethodGet, version+"/access/person?person="+accessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
+		wantAccess(t, version+" OPEN's membership on a server that lists no access account", agentRequest(t, unlisted.handler,
+			http.MethodGet, version+"/projects/OPEN/membership?person="+accessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
 	}
 }
