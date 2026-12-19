@@ -798,7 +798,8 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # copy holds (API_GENERATED, each target's overlay), and contracts' dist/, which
 # _HOST_BROWSER_BEFORE builds first in that copy (the harness lane's `before`). _HOST_BROWSER_TOOLS
 # are what the stacks run beside the built programs, each a declared input (bazel/tools/defs.bzl):
-# Playwright's Chromium as its install lays it out, and the PostgreSQL 18 tree, with pgvector and
+# the Node.js that Playwright's command line (`#!/usr/bin/env node`) runs on, Playwright's
+# Chromium as its install lays it out, and the PostgreSQL 18 tree, with pgvector and
 # pg_textsearch, each stack's Postgres starts from.
 # The tree's PGBIN is what each target's script hands the harness as DISPATCH_E2E_PG_BIN
 # (e2e/harness-postgres.ts's binaries provider), and its psql is first on PATH. So such a target
@@ -808,6 +809,7 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 _HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
+    "node",
     "playwright_chromium",
     "postgresql_server",
 ]
