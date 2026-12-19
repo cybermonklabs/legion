@@ -48,7 +48,7 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"id":5}`)
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ID: cancelTestAppID, ClientID: cancelTestClientID, PEM: pemText}, base)
 	if err != nil {
 		t.Fatal(err)

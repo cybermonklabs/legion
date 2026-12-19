@@ -13,6 +13,7 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
+import { useTextareaHistory } from "../conversation/textarea-history";
 import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
@@ -229,9 +230,10 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
  * in this order: Fields - Deploy repository, Deploy workflow, Production jobs, Production apply
  * step, the three Pipeline job names, PR checks workflow, Population authors and Excluded
  * repositories, each one item - then Save, and under them the refusal of a save, or why the
- * timeline a save brings is not drawn. Fields are two columns from `sm` and one below it; Save
- * stays on its own line under them. A one-line value longer than its field ends in an ellipsis
- * with the whole value as its title; a list wraps inside its own box.
+ * timeline a save brings is not drawn. Fields are two columns from `sm` and one below it, each as
+ * tall as itself beside a taller one; Save stays on its own line under them. A one-line value
+ * longer than its field ends in an ellipsis with the whole value as its title; a list wraps
+ * inside its own box.
  *
  * Save and the fields are held while the save is out - and, where the caller holds the record
  * (`replacedByCaller`), as the Delivery page's live view does, drawing the timeline in the form's
@@ -289,6 +291,25 @@ function DeliverySettingsFields({
       sent: sent && { ...sent, fields: stillSent(sent.fields, changed) },
     });
   };
+  // The three list boxes, each with its own undo history, which takes each input as the box's
+  // change rewrites it and writes an undo back as that change does where the browser makes no
+  // native edit.
+  const writeJobs = (text: string) =>
+    setDraft({ ...draft, production_job_names: textOrEmpty(text) });
+  const writeAuthors = (text: string) =>
+    setDraft({ ...draft, population_authors: listOrEmpty(text) });
+  const writeExcluded = (text: string) => setDraft({ ...draft, excluded_repos: text });
+  const jobsBox = useTextareaHistory({
+    normalize: textOrEmpty,
+    value: draft.production_job_names,
+    write: writeJobs,
+  });
+  const authorsBox = useTextareaHistory({
+    normalize: listOrEmpty,
+    value: draft.population_authors,
+    write: writeAuthors,
+  });
+  const excludedBox = useTextareaHistory({ value: draft.excluded_repos, write: writeExcluded });
   // The write time of the record the form was handed, which its host's read or its caller moves
   // once a save has been drawn, and so what the holds and the refusal below wait on: the cache's
   // answer the fields take at the landing is no sign that the caller has drawn it.
@@ -369,7 +390,7 @@ function DeliverySettingsFields({
   return (
     <>
       <form className={`mt-6 grid gap-4 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
-        <fieldset className="grid min-w-0 gap-4 sm:grid-cols-2">
+        <fieldset className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
           <label className={settingsFieldLabel} htmlFor={`${id}-deploy-repo`}>
             Deploy repository
             <input
@@ -410,10 +431,9 @@ function DeliverySettingsFields({
                 aria-describedby={`${id}-production-jobs-hint`}
                 className={settingsMonoInput}
                 id={`${id}-production-jobs`}
-                onChange={(event) =>
-                  setDraft({ ...draft, production_job_names: textOrEmpty(event.target.value) })
-                }
+                onChange={(event) => writeJobs(event.target.value)}
                 placeholder="One job name per line, as a deploy run lists it"
+                ref={jobsBox}
                 required
                 rows={2}
                 value={draft.production_job_names}
@@ -496,10 +516,9 @@ function DeliverySettingsFields({
                 aria-describedby={`${id}-population-authors-hint`}
                 className={settingsMonoInput}
                 id={`${id}-population-authors`}
-                onChange={(event) =>
-                  setDraft({ ...draft, population_authors: listOrEmpty(event.target.value) })
-                }
+                onChange={(event) => writeAuthors(event.target.value)}
                 placeholder="One GitHub login per line"
+                ref={authorsBox}
                 required
                 rows={4}
                 value={draft.population_authors}
@@ -519,8 +538,9 @@ function DeliverySettingsFields({
                 aria-describedby={`${id}-excluded-repos-hint`}
                 className={settingsMonoInput}
                 id={`${id}-excluded-repos`}
-                onChange={(event) => setDraft({ ...draft, excluded_repos: event.target.value })}
+                onChange={(event) => writeExcluded(event.target.value)}
                 placeholder="One owner/repo per line"
+                ref={excludedBox}
                 rows={4}
                 value={draft.excluded_repos}
               />

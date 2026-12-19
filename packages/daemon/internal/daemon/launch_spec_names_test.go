@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/runtime/tmux/testdata/launch_spec_names.txt TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry reads it as ../runtime/tmux/testdata/launch_spec_names.txt and holds it to the names the daemon's builders put in a launch spec
-
 import (
 	"context"
 	"maps"
@@ -9,7 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -71,10 +71,12 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
-		identity:        func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) { return bot, nil },
+		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
+			return bot, nil
+		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(context.Context, string) (string, string, error) {
+		reviewCommits: func(context.Context, string, claim.Role, claim.Token, time.Time) (string, string, error) {
 			return strings.Repeat("a", 40), strings.Repeat("b", 40), nil
 		},
 		prepareReview: func(context.Context, string, ghrepo.Repository, string, string, string) error { return nil },

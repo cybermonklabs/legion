@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -674,7 +675,7 @@ func TestACheckOfASessionThatStopsAnsweringReturnsWithinItsBound(t *testing.T) {
 		t.Fatalf("open the store through the outage proxy: %v", err)
 	}
 	t.Cleanup(st.Close)
-	direct, err := PoolConfig(dsn)
+	direct, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatalf("parse the direct DSN: %v", err)
 	}

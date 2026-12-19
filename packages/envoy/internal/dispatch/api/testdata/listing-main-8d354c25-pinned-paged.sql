@@ -186,7 +186,7 @@ with recursive advances_relations as (
 	       coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}'),
 	       moved.created_at, moved.actor,
 	       priority_resolved.priority, priority_resolved.source,
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, coalesce((select revision from delivery_rank_issue_revisions where issue_key = i.key), 0), i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       i.claimed_by, i.claimed_at,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,

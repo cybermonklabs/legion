@@ -609,8 +609,25 @@ func (s *e2eServer) servedSignIn(t *testing.T) ([]e2eObservation, *http.Cookie) 
 // presenting token, each call signing a fresh proof whose htu is that URL.
 func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string) http.Header {
 	t.Helper()
-	signed := caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token)
-	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
+	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
+}
+
+// e2eDispatchCLI is the bun that runs the dispatch command and the bin/dispatch.ts it runs: the
+// one e2eDispatchCLIEnv names, or this checkout's where it names none.
+func e2eDispatchCLI(t *testing.T) (bun, cli string) {
+	t.Helper()
+	cli = os.Getenv(e2eDispatchCLIEnv)
+	if cli == "" {
+		var err error
+		if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("bun runs the dispatch command: %v", err)
+	}
+	return bun, cli
 }
 
 // servedProofs are c-l-served (4)'s broker-token requests, each GET /api/v1/whoami with the
@@ -1135,17 +1152,7 @@ func TestServedAddressesLive(t *testing.T) {
 		requireSession(t)
 		server.seed(t, title)
 		key := server.issues[title]
-		cli := os.Getenv(e2eDispatchCLIEnv)
-		if cli == "" {
-			var err error
-			if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		bun, err := exec.LookPath("bun")
-		if err != nil {
-			t.Fatalf("bun runs the dispatch command: %v", err)
-		}
+		bun, cli := e2eDispatchCLI(t)
 		// The pod's /etc/hosts is not writable, so the command reaches each example host through
 		// an HTTP CONNECT proxy (HTTPS_PROXY, which Bun's fetch honours) that takes every
 		// *.example.test:443 to the front door, and trusts the run's CA (NODE_EXTRA_CA_CERTS).

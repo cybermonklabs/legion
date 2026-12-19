@@ -689,20 +689,35 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			// The boot and `legion config check` each run the probe through the row's helper, over a
+			// state directory of their own, and neither reads what the other does, so they run at
+			// once: a row whose helper a pane stopped waits out the probe's bound once rather than
+			// twice.
 			cfg := testConfig(t)
 			if tc.bound != 0 {
 				cfg.SlowCommandTimeout = tc.bound
 			}
+			checkCfg := cfg
+			checkCfg.StateDir = shortTempDir(t)
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 			helper := &probedHelper{}
-			helper.answerWith(paneusertest.StandIn(t, account, tc.helper).Switch)
+			helper.answerWith(paneusertest.StandInStopping(t, account, tc.helper).Switch)
 			cfg, panes := probedStandInPaneUser(cfg, account, helper, tc.proc)
+			checkCfg, checkPanes := probedStandInPaneUser(checkCfg, account, helper, tc.proc)
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
 			var logged syncBuffer
 
+			checking := make(chan struct{})
+			var warnings []string
+			var checked error
+			checkEnviron, getenv := tmuxCheckEnviron(checkCfg.StateDir, nil), checkGetenv(t)
+			go func() {
+				defer close(checking)
+				_, warnings, checked = checkStartWith(checkCfg, checkEnviron, getenv, *checkPanes)
+			}()
 			_, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
-			_, warnings, checked := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
+			<-checking
 
 			if len(tc.refuses) > 0 {
 				for what, err := range map[string]error{"the boot": booted, "legion config check": checked} {
@@ -843,7 +858,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		return func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 			fault(&clean)
 			h := &probedHelper{}
-			h.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
+			h.answerWith(paneusertest.StandInStopping(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 			return h
 		}
 	}
@@ -853,7 +868,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		return func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 			h := &probedHelper{}
 			h.answerWith(probeSwitch{self: clean})
-			h.answerCanReadWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, fault))).Switch)
+			h.answerCanReadWith(paneusertest.StandInStopping(t, account, paneusertest.Stops(mustJSON(t, fault))).Switch)
 			return h
 		}
 	}
@@ -961,7 +976,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 		clean := cleanFor(t, cfg, account)
 		helper := &probedHelper{run: &theHelpersWork{t: t}}
-		helper.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
+		helper.answerWith(paneusertest.StandInStopping(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 		cfg, panes := probedStandInPaneUser(cfg, account, helper)
 		o := bootEnviron(cfg, overrides{getenv: getenv, paneUser: panes})
 		var logged syncBuffer

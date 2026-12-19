@@ -67,7 +67,7 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 		renews bool
 		write  func() error
 	}{
-		{"role claim", true, func() error { _, _, err := reg.PutClearingGap(t.Context(), key, "listener", true, nil); return err }},
+		{"role claim", true, func() error { _, _, _, err := reg.PutClearingGap(t.Context(), key, "listener", true, nil); return err }},
 		{"edge renewal", true, func() error { return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }) }},
 		{"gap set", false, func() error { return reg.SetRepositoryGap(t.Context(), key, "owed") }},
 		{"gap clear", false, func() error {
@@ -97,7 +97,7 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			}
 		})
 	}
-	if _, _, err := reg.PutClearingGap(t.Context(), "claim-without-admission", "listener", true, nil); err != nil {
+	if _, _, _, err := reg.PutClearingGap(t.Context(), "claim-without-admission", "listener", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	bare, err := reg.Get("claim-without-admission")
@@ -200,7 +200,7 @@ func TestTheSharedRecordWriteBoundaryStampsOnlyAChangedUpdatedAt(t *testing.T) {
 				if writer == "rewrite" {
 					err = reg.rewriteStoredEntry(t.Context(), key, "exercise the shared write boundary", nil, change)
 				} else {
-					err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
+					_, err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
 						change(&entry)
 						return entry
 					})

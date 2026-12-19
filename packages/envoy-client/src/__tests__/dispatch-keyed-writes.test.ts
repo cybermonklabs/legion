@@ -74,10 +74,10 @@ function waitingAfterFirst(): RequestCredential {
 }
 
 // Every POST or PATCH the `dispatch` command makes, but `dispatch api`'s and the read-only
-// `dispatch delivery-rank`, carries one `Idempotency-Key` for that call. It asks Dispatch again
-// under that key while an attempt gets no definitive answer, so a dropped answer never makes
-// the session's write apply twice and a short outage never fails it. A read, including delivery
-// rank's POST, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
+// `dispatch delivery-rank` and `dispatch next-issue`, carries one `Idempotency-Key` for that call.
+// It asks Dispatch again under that key while an attempt gets no definitive answer, so a dropped
+// answer never makes the session's write apply twice and a short outage never fails it. A read,
+// including the delivery-rank POSTs, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
 // Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on keyed routes, and that
 // layer answers a repeat under the key from the key rather than running it again, so the write
 // asks again whatever failed, and asks nothing else first. `dispatch-keyed-resend.test.ts` uses a
@@ -372,11 +372,10 @@ describe("DispatchClient's writes", () => {
     expect(keys.slice(5)).toEqual([undefined, undefined, undefined]);
   });
 
-  // A caller whose intent outlives the call names the key itself: AskGate's decision document is
-  // created once per session, whatever process reaches for it and however many times, and each of
-  // its records is appended once (packages/pi-envoy/extensions/askgate/decision-record.ts). The
-  // key it gives goes on every attempt of that write, and on every call it is given to, so
-  // Dispatch runs that intent once and replays it rather than writing a second time.
+  // A caller whose intent outlives the call names the key itself: a document created once,
+  // whatever process reaches for it and however many times, or a record appended once. The key
+  // it gives goes on every attempt of that write, and on every call it is given to, so Dispatch
+  // runs that intent once and replays it rather than writing a second time.
   test("send a caller's own key on every attempt of its write, and mint one only where it gives none", async () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
@@ -386,12 +385,12 @@ describe("DispatchClient's writes", () => {
       json(posted),
     ]);
     const dispatch = client(fetchImpl, pacing().retry);
-    const create = "askgate-doc.3f7a91";
-    const append = "askgate-rec.0c5e22";
+    const create = "caller-doc.3f7a91";
+    const append = "caller-rec.0c5e22";
 
     await dispatch.projectArtifact(
       "DSP",
-      { name: "askgate-decisions-sess-1.md", content: "# Decisions", actor },
+      { name: "decisions-sess-1.md", content: "# Decisions", actor },
       create
     );
     await dispatch.docEdit(

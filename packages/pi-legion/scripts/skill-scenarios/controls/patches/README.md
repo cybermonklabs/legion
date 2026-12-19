@@ -33,8 +33,11 @@ A successful construction is usable only when it removes the corresponding rule 
 ### Retained drop inputs
 
 Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
-Every cut of `forward-accept-return.txt` uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
-Every target keeps those bytes in this checkout too, so each manifest builds here.
+Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
+That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
+Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
+The targets of `forward-take-back.txt` and `forward-lane.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`, `skills/legion-architect/SKILL.md` and `skills/legion-worker/references/ci-checks.md`, and rewrote `roles/core/implementer.md` without the sentence `forward-lane-implementer.txt` cuts.
+So those two manifests build at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses them at this checkout, naming the first cut that does not apply.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
@@ -225,11 +228,11 @@ what else must change with these lines.
 (H) and (N) take no manifest.
 The role rebuild deleted `skills/legion-architect` and `packages/daemon/internal/prompts/go/architect-common.md`, which these arms took their texts from.
 Its owner's role text, `packages/daemon/internal/prompts/roles/architect.md`, carries both behaviors in one bullet each, and each arm takes that bullet out.
-Each text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, where it occurs once, and each line number is the text's line there.
+The E text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, and the D text where its bullet names `dispatch plans --project <PROJECT>`; each occurs once there, and each line number is the text's line there.
 
-| Drop text | Its file | What it takes out | Arms that take it | Count at `f7705423` |
+| Drop text | Its file | What it takes out | Arms that take it | Count |
 | --- | --- | --- | --- | --- |
-| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans`) before you choose the steps. …" (line 44) | D | 1 |
+| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans --project <PROJECT>`) before you choose the steps. …" (line 44) | D | 1 |
 | `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**An agent for every step.** Write each choice and its reason in the task's text. …" (line 42) | E | 1 |
 
 At `f7705423`, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|which agent|agent the work needs'` over `packages/daemon/internal/prompts`, `skills`, `packages/pi-legion/src` and `packages/pi-shared/src` finds four lines: lines 42 and 44 of `roles/architect.md`, which the arms take out, and two code comments that ask the owner for nothing (`packages/pi-legion/src/tools.ts:1411`, `packages/pi-shared/src/jj-attribution.test.ts:29`).

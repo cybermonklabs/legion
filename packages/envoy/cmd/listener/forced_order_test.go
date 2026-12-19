@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,6 +61,16 @@ type durableForcedRig struct {
 // skips itself.
 func forEachDurableTopology(t *testing.T, row func(t *testing.T, r *durableForcedRig)) {
 	t.Helper()
+	skipOnARefusedListener(t)
+	for _, topo := range forcedorder.Topologies {
+		t.Run(topo.Name, func(t *testing.T) { row(t, newDurableForcedRig(t, topo)) })
+	}
+}
+
+// skipOnARefusedListener confirms that the listener refuses a nats-server natsversion refuses, and
+// skips t there.
+func skipOnARefusedListener(t *testing.T) {
+	t.Helper()
 	if refusal := natsversion.Refusal(natsserver.VERSION); refusal != nil {
 		_, uri := testnats.Start(t)
 		_, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
@@ -68,24 +79,25 @@ func forEachDurableTopology(t *testing.T, row func(t *testing.T, r *durableForce
 		}
 		t.Skipf("the listener refuses nats-server %s at its start, so no durable of it exists to collide: %v", natsserver.VERSION, err)
 	}
-	for _, topo := range forcedorder.Topologies {
-		t.Run(topo.Name, func(t *testing.T) {
-			servers := forcedorder.Start(t, topo)
-			var urls []string
-			for _, srv := range servers.Servers {
-				urls = append(urls, srv.URL())
-			}
-			conn := testnats.Connect(t, servers.URL)
-			t.Cleanup(conn.Close)
-			client := forcedListenerClient(t, urls, conn, topo.Replicas)
-			// No read of the bucket until the meta leader has applied it, which can be after its
-			// create answered (testnats.Cluster.AwaitStreamApplied).
-			if servers.Cluster != nil {
-				servers.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, durableSelectionStream)
-			}
-			row(t, &durableForcedRig{Servers: servers, client: client, conn: conn, durable: bus.ListenerDurable("forced-" + id.New())})
-		})
+}
+
+// newDurableForcedRig starts topo's hooked servers and the rig over them.
+func newDurableForcedRig(t *testing.T, topo forcedorder.Topology) *durableForcedRig {
+	t.Helper()
+	servers := forcedorder.Start(t, topo)
+	var urls []string
+	for _, srv := range servers.Servers {
+		urls = append(urls, srv.URL())
 	}
+	conn := testnats.Connect(t, servers.URL)
+	t.Cleanup(conn.Close)
+	client := forcedListenerClient(t, urls, conn, topo.Replicas)
+	// No read of the bucket until the meta leader has applied it, which can be after its create
+	// answered (testnats.Cluster.AwaitStreamApplied).
+	if servers.Cluster != nil {
+		servers.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, durableSelectionStream)
+	}
+	return &durableForcedRig{Servers: servers, client: client, conn: conn, durable: bus.ListenerDurable("forced-" + id.New())}
 }
 
 func (r *durableForcedRig) js(t *testing.T) natsgo.JetStreamContext {
@@ -169,7 +181,14 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 		t.Fatalf("control: delete %s: %v", name, err)
 	}
 	config.DeliverSubject = natsgo.NewInbox()
-	if _, err := js.AddConsumer(bus.Stream, config); err != nil {
+	// On a cluster, no member answers the consumer read AddConsumer sends before its create until
+	// the meta leader has applied the delete, and nats.go sends that read once
+	// (docs/testing/a-request-after-a-delete-on-a-cluster.md), so the create is sent again while no
+	// server answers it.
+	if err := testnats.AwaitReply(t, "control: create "+name+" again", func(wait time.Duration) error {
+		_, err := js.AddConsumer(bus.Stream, config, natsgo.MaxWait(wait))
+		return err
+	}); err != nil {
 		t.Fatalf("control: create %s again: %v", name, err)
 	}
 	r.AwaitNewerWrites(t, mark, bus.Stream, held.Stores)
@@ -194,7 +213,7 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 func (r *durableForcedRig) heldDurable(t *testing.T) (string, forcedorder.Held, []uint64) {
 	t.Helper()
 	msgs := make(chan *natsgo.Msg, 4*durableMessages)
-	sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { msgs <- msg })
+	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { msgs <- msg })
 	if err != nil {
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}
@@ -211,12 +230,33 @@ func (r *durableForcedRig) heldDurable(t *testing.T) (string, forcedorder.Held, 
 // (testnats.StoreCreate) on every host, lets the removed durable's held writes land first, and only
 // then lets the replacement load: of the same name, it loads the removed one's state, its ack floor
 // and the messages the removed one left unacknowledged marked delivered and pending, none of which
-// it delivers within the ack wait; of a fresh name, it loads nothing.
+// it delivers within the ack wait; of a fresh name, it loads nothing. A create that answers before
+// every host has made the replacement's store created nothing (the server answers a create only once
+// it is made, and every host's store is held): a rebuild whose probe read no removal skips its
+// create so, and the row fails there at once rather than at the holds' wait.
 func (r *durableForcedRig) createAfterTheHeldWrite(t *testing.T, held forcedorder.Held, create func() error) {
 	t.Helper()
 	loading := r.HoldNewer(testnats.StoreCreate, bus.Stream, held.Stores)
+	allHeld := make(chan struct{})
+	var unheld atomic.Int32
+	unheld.Store(int32(len(loading)))
+	for _, hold := range loading {
+		testnats.SetOnReached(hold, func() {
+			if unheld.Add(-1) == 0 {
+				close(allHeld)
+			}
+		})
+	}
 	done := make(chan error, 1)
 	go func() { done <- create() }()
+	select {
+	case <-allHeld:
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the create of the replacement failed before %d of %d hosts had made its store: %v", int32(len(loading))-unheld.Load(), len(loading), err)
+		}
+		t.Fatalf("the create of the replacement answered success before %d of %d hosts had made its store: nothing was created after the removal", int32(len(loading))-unheld.Load(), len(loading))
+	}
 	for _, hold := range loading {
 		t.Logf("held the replacement's store before it loads: %s", hold.Reached(t))
 	}
@@ -310,9 +350,7 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
-		if err := r.js(t).DeleteConsumer(bus.Stream, physical); err != nil {
-			t.Fatalf("remove %s: %v", physical, err)
-		}
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical, natsgo.MaxWait(30*time.Second))
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
 		r.createAfterTheHeldWrite(t, held, func() error {
@@ -334,16 +372,50 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
-		if err := r.js(t).DeleteConsumer(bus.Stream, physical); err != nil {
-			t.Fatalf("remove %s: %v", physical, err)
-		}
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical, natsgo.MaxWait(30*time.Second))
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		r.createAfterTheHeldWrite(t, held, func() error {
-			_, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })
+			_, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })
 			return err
 		})
 		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the start created")
 	})
+}
+
+// The Start row's own order, forced on an R1 cluster
+// (forcedorder.Servers.HoldTheMetaLeaderBeforeTheRemoval): until the meta leader applies the
+// removal no member answers a read of the durable, and the start's read of its current
+// (consumernames' Ensure, through durableServer.Info), which it sends once, waits out its whole
+// bound. The start after the removal (forcedorder.Servers.RemoveFromOutside) must create the
+// durable again under a name of its own. A removal that does not wait for the meta leader to apply it
+// fails here every time, with the start's own error.
+func TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
+	// forcedorder.Start in newDurableForcedRig), a process-wide CompareAndSwap that refuses a second
+	// test hooking the server at once, and holds the meta leader at that hook's MetaApply.
+	skipOnARefusedListener(t)
+	r := newDurableForcedRig(t, forcedorder.Topologies[1])
+	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	if err != nil {
+		t.Fatalf("bind %s: %v", r.durable, err)
+	}
+	physical := forcedDurableName(t, r.client, r.durable)
+	_ = sub.Unsubscribe()
+	meta, reads := r.HoldTheMetaLeaderBeforeTheRemoval(t, r.conn, bus.Stream, physical)
+	r.RemoveFromOutside(t, r.conn, bus.Stream, physical, natsgo.MaxWait(30*time.Second))
+	sub, err = startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	if err != nil {
+		t.Fatalf("start again: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	again := forcedDurableName(t, r.client, r.durable)
+	if again == physical {
+		t.Fatalf("the start after the removal bound the removed durable %s", physical)
+	}
+	if !meta.Released() {
+		t.Fatalf("control: the meta leader's API worker took %d reads of %s and its meta layer is still held: the removal was applied before the order this row forces", reads(), physical)
+	}
+	t.Logf("the meta leader's meta layer was let go at its API worker's second read of %s, of %d in all with the start's; the start created %s", physical, reads(), again)
 }
 
 // collect reads what a subscription delivers, acking each, until it has every one of until or

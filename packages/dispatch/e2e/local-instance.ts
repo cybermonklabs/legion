@@ -44,8 +44,8 @@ function check(ok: boolean, what: string): void {
 }
 
 /** The repository's dev Postgres through packages/envoy/scripts/dev-postgres.sh, which creates,
- *  starts or reuses the `dispatch-pg` container and refuses one on any image but its pinned
- *  pgvector one, and its database `dispatch_local`, created once. `boundMs` is how long the
+ *  starts or reuses the `dispatch-pg` container (its header lists the image it pins and the
+ *  containers it refuses), and its database `dispatch_local`, created once. `boundMs` is how long the
  *  server may take to answer once the script returns. psql runs through e2e/psql.ts, without
  *  PGHOSTADDR: libpq would otherwise connect to that address instead of the URL's host, and no
  *  check here or in the server sees it. */
@@ -110,7 +110,7 @@ async function main(): Promise<void> {
   // The e2e modules read the ports when they are first imported, so they are imported only now.
   Object.assign(process.env, harness.env);
   const { baseUrl, listAgents, listBroadcasts, userHeaders } = await import("./api");
-  const { resetDatabase } = await import("./seed");
+  const { resetDatabase } = await import("./reset");
   const { seedWorkspace, workspaceSessionIds } = await import("./workspace");
 
   // 5. Reset, seed, and prove the signed-in surfaces over HTTP before handing out the URL. The

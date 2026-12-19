@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`GET /api/v1`''s own description, in its route list and in the committed `/api/v1` OpenAPI entry, names `skills/using-dispatch/SKILL.md`, the guide its `docs` member names, where it named `skills/dispatch/SKILL.md`, a skill no plugin ships any longer.'
+time: 2026-12-17T22:43:34.433041834Z
+custom:
+    Issue: pr10198

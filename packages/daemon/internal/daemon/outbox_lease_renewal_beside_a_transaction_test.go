@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -37,11 +36,7 @@ func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	const issue = "LEGION-208"
 	// The issue the hand-over's read finds first, so the read goes on to the hand-over table the
 	// test locks.
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, runningRoot(issue, phase.Implementing))
-	}); err != nil {
-		t.Fatalf("record the issue the hand-over's read finds: %v", err)
-	}
+	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Implementing))
 	client := &blockingDispatch{issue: dispatch.Issue{Key: issue, Status: "todo"}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger()}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue,

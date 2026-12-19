@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The rows the delivery and CI measures count, read by one function for every reader that counts
@@ -30,11 +31,11 @@ import (
 // readAll runs statements side by side on the pool and sequentially in a transaction.
 
 // readAll runs reads, the reads of one answer in q: on the pool side by side, each on a connection
-// of its own (store.ReadSideBySide), and in a transaction one after the other, since its one
+// of its own (poolguard.ReadSideBySide), and in a transaction one after the other, since its one
 // connection runs one statement at a time and every read then reads its one snapshot.
 func readAll(ctx context.Context, q store.Queryer, reads ...func(ctx context.Context) error) error {
 	if _, pooled := q.(*store.Pool); pooled {
-		return store.ReadSideBySide(ctx, reads...)
+		return poolguard.ReadSideBySide(ctx, reads...)
 	}
 	for _, read := range reads {
 		if err := read(ctx); err != nil {
@@ -133,7 +134,7 @@ func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettin
 func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
 	var rows MergedRows
 	var window Deploys
-	err := store.ReadSideBySide(ctx,
+	err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) (err error) {
 			rows.PullRequests, err = ListPullRequestsInWindow(ctx, pool, from, to)
 			return err
@@ -175,7 +176,7 @@ func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySett
 			return err
 		})
 	}
-	if err := store.ReadSideBySide(ctx, reads...); err != nil {
+	if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
 		return RunsWithJobs{}, RunsWithJobs{}, err
 	}
 	return RunsWithJobs{Runs: listed.apply, Jobs: namedAndFailedJobs(listed.apply, named, failed)},
@@ -251,7 +252,7 @@ func ReadHistoryRows(ctx context.Context, pool *store.Pool, deployRepos []string
 				return err
 			})
 	}
-	if err := store.ReadSideBySide(ctx, reads...); err != nil {
+	if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
 		return HistoryRows{}, err
 	}
 	for i, repo := range deployRepos {
@@ -361,7 +362,7 @@ func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names
 			}
 		})
 	}
-	if err := store.ReadSideBySide(ctx, reads...); err != nil {
+	if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
 		return nil, 0, err
 	}
 	for _, reader := range done {
@@ -626,7 +627,7 @@ func readEachDay(ctx context.Context, days int, read func(ctx context.Context, d
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(daysSideBySide)
 	for day := range days {
-		readCtx, err := store.ForConcurrentRead(groupCtx)
+		readCtx, err := poolguard.ForConcurrentRead(groupCtx)
 		if err != nil {
 			_ = group.Wait()
 			return err
@@ -999,7 +1000,7 @@ func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days [
 	}
 	var checks, pushes [][]DeliveryRun
 	var checksRefused, pushesRefused []*RefusedWindow
-	err = store.ReadSideBySide(ctx,
+	err = poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) (err error) {
 			checks, checksRefused, err = listRunsStartedOnDays(ctx, pool, deployRepo, DeliveryRunKindPRChecks, "", "pull_request", from, to)
 			return err
@@ -1017,7 +1018,7 @@ func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days [
 			read[day].Refused = pushesRefused[day]
 		}
 	}
-	err = store.ReadSideBySide(ctx,
+	err = poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error {
 			return readEachDay(ctx, len(days), func(ctx context.Context, day int) error {
 				if read[day].Refused != nil {

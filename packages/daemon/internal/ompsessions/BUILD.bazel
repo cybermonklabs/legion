@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/ompsessions",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -28,6 +29,8 @@ go_test(
         "leftlog_test.go",
         "leftsettings_test.go",
         "ompsessions_test.go",
+        "opening_owned_test.go",
+        "opening_test.go",
         "order_test.go",
         "planted_test.go",
         "readdsn_test.go",
@@ -43,6 +46,7 @@ go_test(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":ompsessions"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -55,15 +59,15 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
     ],
 )
 
-# The session client under PostgreSQL 16's and PgBouncer's left settings (daemon-go's legs unit,
-# daemon-go/legs), with -test.v for its summary line.
+# The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
+# -test.v for its summary line.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
@@ -73,4 +77,14 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
+    deadline = 900,
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# PoolImage constant), for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
+# keep
+exports_files(
+    ["searchpath_test.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

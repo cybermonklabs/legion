@@ -26,17 +26,17 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 		ProductionCheckBound: checkBound, RepositoryRenames: ghrepo.MustRenames(ghrepo.MustRename(oldName, newName))}, nil)
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(t.Context(), pool, "renamed", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "renamed", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 		}
 	}
-	seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: oldName, GitHubRepo: oldName,
-		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
+	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: oldName, GitHubRepo: oldName,
+		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 	issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: oldName, GitHubRepo: oldName,
 		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
-	seedIssue(t, pool, issue)
-	seedIssue(t, pool, record.Issue{Key: other, Tree: other, Project: "ACME", Repo: newName, GitHubRepo: newName,
-		DefaultBranch: "main", Title: "other", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"})
+	seedAt(t, pool, issue, phase.Merging)
+	seedAt(t, pool, record.Issue{Key: other, Tree: other, Project: "ACME", Repo: newName, GitHubRepo: newName,
+		DefaultBranch: "main", Title: "other", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"}, phase.Implementing)
 	seedStackedArchitects(t, pool, root, child)
 	masker := record.PullRequest{Issue: root, Repo: oldName, Number: 101, Branch: shared, Base: "release/draft", HeadSHA: "head-101",
 		State: record.PullRequestOpen, Failing: []string{}}

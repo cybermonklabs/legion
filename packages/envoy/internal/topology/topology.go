@@ -3,8 +3,9 @@
 // without deleting data or lowering limits; Check compares every key of each store's and
 // consumer's configuration with the declaration and changes nothing. Both send the JetStream API's
 // requests themselves (Requester) and read the raw configuration nats-server returns. Both take
-// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer, and
-// Check reports a missing consumer as owed to its creator.
+// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer that
+// its creator names afresh (topology.Consumer.FreshlyNamed), and Check reports such a consumer the
+// hub lacks as owed to its creator.
 package topology
 
 import (
@@ -40,7 +41,8 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s (status %d, error code %d)", e.Description, e.Code, e.ErrCode)
 }
 
-// The error codes of nats-server v2.15.1's answers that Apply and Check read (server/errors.json).
+// The error codes of nats-server v2.15.1's answers that Apply, Check and CreateOnly read
+// (server/errors.json).
 const (
 	// errCodeStreamNotFound is JSStreamNotFoundErr, the answer for a stream the hub lacks.
 	errCodeStreamNotFound = 10059
@@ -49,6 +51,19 @@ const (
 	// errCodeConsumerDoesNotExist is JSConsumerDoesNotExist, the answer to an update of a consumer
 	// the hub lacks.
 	errCodeConsumerDoesNotExist = 10149
+	// errCodeStreamNameExists is JSStreamNameExistErr, the answer to a create of a stream the hub
+	// holds at other settings.
+	errCodeStreamNameExists = 10058
+	// errCodeConsumerExists is JSConsumerAlreadyExists, the answer to a create of a consumer the
+	// hub holds at other settings.
+	errCodeConsumerExists = 10148
+	// ErrCodeTemporarilyUnavailable is JSClusterNotAvailErr, "JetStream system temporarily
+	// unavailable": the answer a member gives while the store it is asked about has no leader, an
+	// answer that a later request can find changed.
+	ErrCodeTemporarilyUnavailable = 10008
+	// ErrCodeNoSuitablePeers is JSClusterNoPeersErrF, "no suitable peers for placement": the answer
+	// to a create of a store of more copies than the hub has servers up, as while one restarts.
+	ErrCodeNoSuitablePeers = 10005
 )
 
 // isAPIError reports whether err is an answer of the JetStream API with the error code code.
@@ -57,18 +72,22 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
-// requestTimeout bounds each request of the JetStream API that Apply and Check send, as nats.go
-// v1.55.0's jetstream client bounds each of its own (defaultAPITimeout, jetstream/jetstream.go:461):
-// a request whose answer is lost fails after it, though the caller's context, envoy-infra
-// topology's among them, has no deadline.
+// requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
+// nats.go v1.55.0's jetstream client bounds each of its own (defaultAPITimeout,
+// jetstream/jetstream.go:461): a read whose answer is lost fails after it, though the caller's
+// context, envoy-infra topology's among them, has no deadline. A create or an update takes no such
+// bound. nats-server answers such a write on a store of more than one copy from the store's leader
+// once its group has elected one (processStreamLeaderChange and processConsumerLeaderChange,
+// server/jetstream_cluster.go of v2.15.1 and v2.15.3), and an election whose first vote is lost
+// waits a random 4 to 9 seconds more (minElectionTimeoutDefault and maxElectionTimeoutDefault,
+// server/raft.go), so the answer can come after requestTimeout from a server that made the change.
 const requestTimeout = 5 * time.Second
 
-// request sends body on subject through conn, bounded by requestTimeout within ctx, and decodes
-// the answer into answer, unless answer is nil. An answer that holds an error object returns it as
-// an *APIError.
+// request sends body on subject through conn within ctx and decodes the answer into answer, unless
+// answer is nil. An answer that holds an error object returns it as an *APIError. Only ctx or a
+// closed connection ends a request that is never answered: envoy-infra topology's create or update
+// ends at the command's interrupt or SIGTERM.
 func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {
 		return err
@@ -96,9 +115,11 @@ func request(ctx context.Context, conn Requester, subject string, body []byte, a
 type rawConfig map[string]json.RawMessage
 
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
-// and reports false, with no error, where the answer is the error code missing: a stream or a
-// consumer the hub lacks.
+// bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
+// error code missing: a stream or a consumer the hub lacks.
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}
@@ -181,9 +202,10 @@ const (
 	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
 	// it, and never makes a consumer again under its old name. Dispatch then makes its durable
 	// itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply
-	// makes no declared consumer. It only updates an existing one in place, never recreating one
-	// that vanishes. Check owes a declared consumer the hub lacks to Dispatch (Owed) rather than
-	// counting it a difference.
+	// makes no declared consumer the table marks topology.Consumer.FreshlyNamed. It only updates an
+	// existing one in place, never recreating one that vanishes. Check owes such a consumer the hub
+	// lacks to Dispatch (Owed) rather than counting it a difference. A declared consumer not so
+	// marked keeps its declared name, and Apply and Check take it as in FixedNames.
 	FreshNames ConsumerNames = true
 )
 

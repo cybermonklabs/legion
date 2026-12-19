@@ -233,7 +233,7 @@ export function AskHeader(props: AskHeaderProps): ReactNode {
 }
 
 function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(props.ask.author);
   const { author } = props.ask;
   // `author` is `label` everywhere but inside `NoTooltips`, where it is the name `AgentName`
   // draws there: a session nothing names is the page's word for an agent, never its short id.
@@ -498,7 +498,7 @@ function useCopyControl(
 /** What clips the start of a line container's own lines: its left edge, 2 px out so a focus ring
  *  there is still drawn, and nothing on its other three sides. A part that starts one of its
  *  lines draws its separator (`SEPARATOR`) further left than that, so the separator is cut away
- *  and no line starts on a bare dot. Lengths in px, which `e2e/ask-header-reader.ts` reads as
+ *  and no line starts on a bare dot. Lengths in px, which `e2e/ask-header-geometry.ts` reads as
  *  the clip it is. */
 const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
 
@@ -666,7 +666,7 @@ function CardAskHeader({
   marks,
   tooltips,
 }: PlaceProps): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(ask?.author);
   const author = ask?.author;
   const session = author?.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);

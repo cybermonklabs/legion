@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -177,7 +178,9 @@ var maxStreams = 32
 //	GET /tar      a tar stream of the bare clone's refs and packs (workspace.CacheEntry), taken
 //	              under the read lock, so no fetch moves refs or packs while it streams, at most
 //	              maxStreams at once, a request past them waiting its turn; 503 before the narrowed
-//	              clone is there.
+//	              clone is there. A stream of the snapshot whose history the cache checked whole
+//	              after a refresh (checkHistory) names its digest in
+//	              workspace.VerifiedHistoryHeader.
 //	GET /packs    where Options.Bucket names a bucket, and only there: the listed set, the refs
 //	              and every pack with its index of one snapshot of the narrowed clone, each pack
 //	              and index an object of the bucket with a V4 address signed for it on this
@@ -241,6 +244,7 @@ func Serve(ctx context.Context, opts Options) error {
 	defer c.closeStore()
 	c.health.Store(&Health{Repo: opts.Repo.String()})
 	c.loadRepackFailure()
+	c.loadVerified()
 	server := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: opts.ErrorLog}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
@@ -272,6 +276,7 @@ func Serve(ctx context.Context, opts Options) error {
 		c.syncUnlisted(ctx)
 		c.maint.Unlock()
 	}
+	c.checkHistory(ctx)
 	ticker := time.NewTicker(opts.Refresh)
 	defer ticker.Stop()
 	for {
@@ -284,6 +289,7 @@ func Serve(ctx context.Context, opts Options) error {
 			if err := c.refresh(ctx); err != nil && ctx.Err() == nil {
 				opts.Log("fetch failed; serving the clone as it was: " + oneLine(err))
 			}
+			c.checkHistory(ctx)
 		}
 	}
 }
@@ -329,6 +335,8 @@ func (opts Options) check() error {
 // names under the prefix the cache does not write that it has logged, and lone the names of the
 // clone's packs without an index, and indexes without a pack, that it has logged leaving out of the
 // set (leaveOut). clock is the time the switches and retirement read, the real one but in a test.
+// verified is the last snapshot of the clone whose history the cache checked whole (verifyHistory),
+// nil while there is none, swapped whole under maint and read by each /tar (vouchedHistory).
 //
 // packsGate orders each /packs answer against every change of what /packs may answer: an answer
 // holds its read side from its last check of health and listed through its write (servePacks), and
@@ -359,6 +367,7 @@ type cache struct {
 	foreign          map[string]bool
 	lone             map[string]bool
 	clock            clock.Clock
+	verified         atomic.Pointer[verifiedHistory]
 	packsGate        sync.RWMutex
 	packsWrite       time.Duration
 	packsChecked     func()
@@ -806,8 +815,8 @@ func reapExited() (int, error) {
 			continue
 		}
 		got, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-		if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EINTR) {
-			return reaped, fmt.Errorf("reap process %d: %w", pid, err)
+		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
+			return reaped, fmt.Errorf("reap process %d: %w", pid, f.Err)
 		}
 		if got == pid {
 			reaped++
@@ -854,27 +863,10 @@ func (c *cache) publishLocked(ctx context.Context, fetched time.Time) error {
 
 // walk calls visit, in lexical order, for every regular file and directory of the clone the tar
 // streams, with its slash-separated path relative to the clone: the clone's history and refs
-// (workspace.CacheEntry), nothing of its own configuration, and no temporary or lock file git is
-// writing.
+// (workspace.WalkCacheEntries), nothing of its own configuration, and no temporary or lock file git
+// is writing.
 func (c *cache) walk(visit func(name string, entry fs.DirEntry, info fs.FileInfo) error) error {
-	return filepath.WalkDir(c.dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == c.dir {
-			return nil
-		}
-		relative, err := filepath.Rel(c.dir, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(relative)
-		if (!entry.IsDir() && !entry.Type().IsRegular()) || !workspace.CacheEntry(name, entry.IsDir()) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
+	return workspace.WalkCacheEntries(c.dir, func(name string, entry fs.DirEntry) error {
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -937,7 +929,9 @@ func (c *cache) authorized(next http.HandlerFunc) http.HandlerFunc {
 // lock the clone holds. Once maxStreams streams are being sent it waits, holding no lock and no
 // open pack, for one of them to end, first come first served, and gives up with nothing sent when
 // its request ends first. A failure once the stream has begun aborts the connection, so the reader
-// sees a broken transfer rather than a tar that merely ends early.
+// sees a broken transfer rather than a tar that merely ends early. A stream of the snapshot whose
+// history the cache checked whole names that history's digest (vouchedHistory) in
+// workspace.VerifiedHistoryHeader, so the issue pod need not check it again.
 func (c *cache) serveTar(w http.ResponseWriter, r *http.Request) {
 	if !c.health.Load().Ready {
 		http.Error(w, "the repository cache holds no clone yet", http.StatusServiceUnavailable)
@@ -962,6 +956,9 @@ func (c *cache) serveTar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeEntries(entries)
+	if vouched := c.vouchedHistory(entries); vouched != "" {
+		w.Header().Set(workspace.VerifiedHistoryHeader, vouched)
+	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	archive := tar.NewWriter(w)
 	for _, entry := range entries {

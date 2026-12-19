@@ -74,11 +74,15 @@ var contractComparisonRows = []contractComparisonRow{
 		{"internal/api/plan.go", "OwnerPlanContract"},
 	}},
 	// The running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
-	// caller below the entry, as the two refusals' rows take their bodies' newer parts off.
+	// caller below the entry, and the several-tasks entry's row `needs` and `added`, and the
+	// step-run waits entry's row (contract_20261209015059_step-run-waits.go) `wait` off the owed
+	// answer, as the two refusals' rows take their bodies' newer parts off.
 	{row: "The pause and plan refusals", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < pauseContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < OwnerPlanContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(severalTasksContract)"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(stepRunWaitsContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take
 	// `replaces` off both registration answers; the Design's table predates the entry.
@@ -182,12 +186,12 @@ var contractComparisonRows = []contractComparisonRow{
 	// The 409 STALE_PLUGIN_CONTRACT is written where StaleRefusesCalls says the claim is stale
 	// (internal/api's staleClaim), and compares nothing of its own.
 	{row: "Stale claims", compares: []comparisonSite{
-		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract != daemonContract"),
+		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract == daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
-		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
+		comparedIn("internal/daemon/daemon_reconciliation.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
 		// A launch installs the current pair for a registered claim on another plugin, and for the
 		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),

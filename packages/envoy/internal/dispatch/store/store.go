@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Store is the shared Dispatch database handle.
@@ -363,15 +364,29 @@ func Migrations() fs.FS {
 	return migrationFiles
 }
 
-// embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, or LoadBuilt's
-// refusal of it and no migration, and makes that load once per process, at its first call: every
-// later call answers the same slice, or the same error. Every Migrate and MigrateThrough of the
-// process shares the slice, so nothing that applies it writes to the slice or to its elements'
-// fields: prepareVersionTable, applyMigration and the pgmigrate functions they hand it to only
-// read them.
+// embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, with the earlier
+// text each edited file records as applied (earlierTexts), or the refusal of it and no migration,
+// and makes that load once per process, at its first call: every later call answers the same
+// slice, or the same error. Every Migrate and MigrateThrough of the process shares the slice, so
+// nothing that applies it writes to the slice or to its elements' fields: prepareVersionTable,
+// applyMigration and the pgmigrate functions they hand it to only read them.
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+		return nil, err
+	}
+	return set, nil
 })
+
+// EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
+// a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum).
+func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
+	set, err := embeddedMigrations()
+	return slices.Clone(set), err
+}
 
 // MigrationText is the whole text of the embedded forward migration numbered version, comments
 // included, as the runner applies it. It refuses a version no embedded forward migration carries,
@@ -390,6 +405,18 @@ func MigrationText(version int) (string, error) {
 		return "", fmt.Errorf("read migration %d: %w", version, err)
 	}
 	return string(text), nil
+}
+
+// MigrationCount is how many forward migrations the embedded set holds, read as Migrate reads them
+// (pgmigrate.LoadBuilt): the count a cold migration of an empty database applies. The command that
+// times that migration (cmd/coldmigration) prints it beside the time from here rather than from a
+// second copy of the set.
+func MigrationCount() (int, error) {
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return 0, fmt.Errorf("migrations refused: %w", err)
+	}
+	return len(migrations), nil
 }
 
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
@@ -612,7 +639,7 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 	// From here the caller holds a connection of this pool, so the pool refuses it a second one
 	// exactly as it refuses one asked for inside a transaction (ErrNestedAcquire). The mark goes
 	// on after the acquisition, which would otherwise refuse itself.
-	ctx, unmark := HoldsConnection(ctx)
+	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
 	if err := s.lockMigrations(ctx, conn.Conn()); err != nil {
 		// This connection may hold the key: a server-side error can arrive after the grant - a
@@ -758,9 +785,12 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // It then judges every row before the runner applies anything (pgmigrate.ReconcileRecorded, whose
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
 // with the table, and each is logged once they have (pgmigrate.LogFixes). It answers the versions
-// that judgment read as recorded, which the runner applies nothing for (migrateThrough). From its
-// commit the table holds every identity column, which each migration's recheck relies on: it
-// selects them by name rather than read the table's columns again (pgmigrate.RecheckRecorded).
+// that judgment read as recorded, which the runner applies nothing for (migrateThrough). This
+// transaction gives the table each identity column it lacks before that judgment
+// (pgmigrate.EnsureIdentityColumns), so that judgment, and each migration's recheck after the
+// commit (pgmigrate.RecheckRecorded, in applyMigrationOnce), select the columns by name: a boot
+// reads the table's columns from information_schema.columns here alone, not again before each
+// migration.
 //
 // The callback pins its transaction first (the store's Locking's Pin), as applyMigrationOnce's
 // does, so every statement the runner sends on its version table runs under one set of values:
@@ -877,7 +907,8 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		// The key was released after prepareVersionTable judged the table, so another process may
 		// have recorded any version since. RecheckRecorded judges this version's row where there is
 		// one, and, before this migration applies, every row against the whole set again, so no
-		// migration is applied while the table records a version the set refuses.
+		// migration is applied while the table records a version the set refuses. It reads the rows
+		// with the identity columns named, which prepareVersionTable ensured, and reads no catalog.
 		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)

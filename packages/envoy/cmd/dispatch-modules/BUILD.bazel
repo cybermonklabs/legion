@@ -46,6 +46,12 @@ go_test(
         "prove_test.go",
         "write_test.go",
     ],
+    # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's
+    # git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary directories, with the declared
+    # module proxy. They read the tree of the files declared here, made a git repository of one
+    # commit (source_tree_git), whose tracked files the real notes' proof lists (git ls-files):
+    # the module's every file (packages/envoy:tree), the module notes and the workspace and module
+    # files (the go tool's //:go_work), so they run in the sandbox and Bazel can reuse their result.
     data = glob(["testdata/**"]) + [
         # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
         # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
@@ -55,11 +61,9 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":dispatch-modules_lib"],
-    # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
-    # trees outside the runfiles, with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "go",
+        "source_tree_git",
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
@@ -68,14 +72,14 @@ go_test(
     ],
 )
 
-# The baseline that check and prove read, for the step target of lint's boundary step
-# (//.github/ci/jobs:lint_boundary_steps).
+# The baseline that check and prove read, for the boundary check
+# (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
         "baseline.txt",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

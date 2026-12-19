@@ -37,7 +37,7 @@ import (
 // an authorization request one of them sends before then reaches no replica, and the hub refuses
 // its client at its own timeout. Right after Ready, 25 of 40 rigs had a member without it, for 1 to
 // 3 ms, so the wait reads each member's interest (testnats.Cluster.WithoutInterest).
-func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
+func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	urls := cluster.URLs()
 	settings := serviceSettings(t, urls[0], keys)
@@ -157,7 +157,7 @@ type decisionLog struct {
 func newDecisionLog() *decisionLog { return &decisionLog{byName: map[string][]decided{}} }
 
 // wrap is decide, keeping each decision it admits.
-func (l *decisionLog) wrap(decide decideFunc) decideFunc {
+func (l *decisionLog) wrap(decide DecideFunc) DecideFunc {
 	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := decide(ctx, deps, services, req)
 		if err == nil {
@@ -300,14 +300,10 @@ var rigBuckets = slices.Concat(copiedBuckets, []string{sessionConsumers}, otherP
 // ENVOY_NOTIFICATIONS capped at maxConsumers (0 for the server's default), and returns the admin's
 // JetStream context. Each create is sent until the cluster answers it (testnats.SendCreate): a
 // create can land while its reply is lost, and the same create sent again is answered with the
-// stream it made. Before the first create it waits until every member holds every member's
-// JetStream statistics (testnats.Cluster.AwaitStatistics): a meta leader that lacks a member's
-// refuses the three-copy bucket, "no suitable peers for placement, peer offline", and the rig's
-// AwaitReady reads only the leader it found then.
+// stream it made.
 func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumers int) nats.JetStreamContext {
 	t.Helper()
 	admin, js := r.admin(t)
-	r.cluster.AwaitStatistics(t)
 	for _, bucket := range rigBuckets {
 		replicas := 1
 		if bucket == bus.SessionBucket {

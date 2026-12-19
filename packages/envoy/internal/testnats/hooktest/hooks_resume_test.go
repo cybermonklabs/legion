@@ -17,8 +17,8 @@ import (
 // The hooked server's points the row below reads (testdata/hooked/v<version>/server.patch):
 // deleteClosed is a consumer store's delete with the store marked closed, after the consumer left
 // its stream and before the store removes the consumer's directory (consumerFileStore.delete,
-// nats-server v2.15.1 filestore.go:14603-14609); storeLoaded is a consumer store made, carrying the
-// state it loaded from that directory (fileStore.ConsumerStore, filestore.go:13625).
+// nats-server v2.15.4 filestore.go:14989-14995); storeLoaded is a consumer store made, carrying the
+// state it loaded from that directory (fileStore.ConsumerStore, filestore.go:14000).
 const (
 	deleteClosed = testnats.Point("delete.closed")
 	storeLoaded  = testnats.Point("store.loaded")
@@ -29,12 +29,12 @@ const resumedName = "D"
 
 // A create of a durable while a delete of its name still runs resumes the deleted durable: the
 // durable it makes carries the deleted one's delivered and ack-floor sequences and its pending
-// message, and ignores the create's start. In nats-server v2.15.1 a delete takes the consumer out
-// of its stream under the stream's lock (consumer.go:6852) and removes the consumer's store
-// directory only later, outside that lock (consumer.go:6887, filestore.go:14609), and the server
-// answers the delete once the directory is gone (jetstream_api.go:5835-5841). A create of the same
-// name in between makes its store in the same directory (filestore.go:13523), loads the deleted
-// durable's o.dat (filestore.go:13625) and applies it (consumer.go:1350-1353). nats-server
+// message, and ignores the create's start. In nats-server v2.15.4 a delete takes the consumer out
+// of its stream under the stream's lock (consumer.go:7041) and removes the consumer's store
+// directory only later, outside that lock (consumer.go:7076, filestore.go:14995), and the server
+// answers the delete once the directory is gone (jetstream_api.go:5855-5861). A create of the same
+// name in between makes its store in the same directory (filestore.go:13884), loads the deleted
+// durable's o.dat (filestore.go:14000) and applies it (consumer.go:1374-1377). nats-server
 // v2.10.29, which the package's second forced-order step hooks, orders its delete and create the
 // same way (consumer.go:5248 and 5283, filestore.go:10515, consumer.go:962-965). The take-over's
 // create step rests on this (heldDurable.finishTakeOver,
@@ -200,7 +200,7 @@ func deleteAnswer(t *testing.T, srv *testnats.Server, stream string) <-chan erro
 
 // resumes reports whether info, the answer of a create, reports a delivery or an acknowledgement:
 // the deleted durable's numbering. nats-server takes the answer of a durable it makes afresh before
-// that durable's delivery loop starts (v2.15.1 consumer.go:1910, the loop at :1921; v2.10.29
+// that durable's delivery loop starts (v2.15.4 consumer.go:1941, the loop at :1952; v2.10.29
 // consumer.go:1299), so a fresh durable's answer reports neither, and the take-over's create step
 // (heldDurable.finishTakeOver) treats any delivery an answer reports as resumed.
 func resumes(info *natsgo.ConsumerInfo) bool {

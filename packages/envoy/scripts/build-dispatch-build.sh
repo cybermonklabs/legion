@@ -27,7 +27,8 @@
 # or hold a complete build of the same commit in the requested mode, which the script leaves as it
 # is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
 # builds nothing: it makes the same full-build refusals and prints the full sha it would build,
-# so a caller can key a cache of <dir> by it before the build (CI's dispatch-two-builds job).
+# so a caller can key a cache of <dir> by it before the build (dispatch-build-prepare.sh resolve,
+# which the `builds` steps of ci.yaml and of ci-caches.yaml's dispatch-builds fill run).
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
@@ -39,17 +40,27 @@
 #   text/testdata/                    the commit's reference-form fixtures
 #   COMMIT                            the full sha, written last for the requested build mode
 #
-# Its last line, the receipt, says that <dir> holds the build: that it built it, or that <dir>
-# already held it. --receipt <file> writes that line, with its newline, to exactly <file> before
-# printing it, and fails if it cannot write it. It creates no parent directory. Without --receipt
-# it writes no receipt file, since callers that build in parallel must not share one. --resolve
-# rejects --receipt.
+# Its last lines, the receipt, say that <dir> holds the build. The first says that it built it, or
+# that <dir> already held it. Each after it is sha256sum's line, `<sha-256 in hex>  <path from
+# <dir>>`, for one part a later test reads, in this order: envoy-dispatch, dispatch.js,
+# web/index.html, and the entry chunk web/assets/<name>.js, the one
+# `<script type="module" crossorigin src="/assets/<name>.js"></script>` web/index.html names. So a
+# caller that reads only the receipt can compare those parts with another digest of them. A
+# --web-only request lists only web/index.html and the entry chunk, also when <dir> holds a full
+# build. A web/index.html that names no entry chunk, or more than one, fails the run without a
+# receipt. --receipt <file> first copies every immediate regular web/assets/*.js file, including
+# empty files, into a new <file>.scripts/ directory under the same base names. Nested scripts and
+# non-.js assets are excluded. A .js symlink or other non-regular member, or an entry outside that
+# immediate population, fails without a receipt. An existing snapshot or a failed copy also fails.
+# It then writes these receipt lines, each with its newline, to exactly <file> before printing
+# them, and fails if it cannot write them. It creates no parent directory. Without --receipt it
+# writes neither a receipt file nor a snapshot. --resolve rejects --receipt.
 #
 # Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
 # release carries migration 0117, from which two builds share one database, and migration
 # 20261111210103, after which a project must name a default assignee, which an older build does not
-# write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
+# write when it creates one (internal/dispatch/store/README.md); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
 # key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
 set -euo pipefail
@@ -68,12 +79,48 @@ note() {
   printf 'build-dispatch-build: %s\n' "$*" >&2
 }
 
+# entry_chunk sets entry to the path from <dir> of the web app's entry chunk, found with the pattern
+# entryChunkIn (packages/dispatch/e2e/harness-processes.ts) reads the same page with. It counts the
+# matches, where entryChunkIn takes the first, so a page that names two fails here.
+entry_chunk() {
+  local -r page=$out/web/index.html
+  local -r pattern='<script type="module" crossorigin src="(/assets/[^"]+\.js)"></script>'
+  local html chunks=()
+  html=$(<"$page")
+  while [[ "$html" =~ $pattern ]]; do
+    chunks+=("${BASH_REMATCH[1]}")
+    html=${html#*"${BASH_REMATCH[0]}"}
+  done
+  ((${#chunks[@]} > 0)) ||
+    fail "$page names no entry chunk, no <script type=\"module\" crossorigin src=\"/assets/<name>.js\"></script>."
+  ((${#chunks[@]} == 1)) || fail "$page names ${#chunks[@]} entry chunks (${chunks[*]}), not one."
+  entry=web${chunks[0]}
+  [[ -f "$out/$entry" ]] || fail "$page names the entry chunk ${chunks[0]}, which is not a file of $out/web."
+}
+
 # Write the receipt before printing it, so a failed write prints no success receipt.
 receipt() {
+  local parts=() digests lines entry script
+  [[ -n "$web_only" ]] || parts=(envoy-dispatch dispatch.js)
+  entry_chunk
+  parts+=(web/index.html "$entry")
+  digests=$(cd -- "$out" && sha256sum -- "${parts[@]}") || fail "sha256sum could not read the parts of the build in $out."
+  printf -v lines 'build-dispatch-build: %s\n%s\n' "$1" "$digests"
   if [[ -n "$receipt" ]]; then
-    note "$*" 2>"$receipt" || fail "could not write the receipt to $receipt."
+    (
+      shopt -s nullglob dotglob
+      [[ "${entry#web/assets/}" != */* ]] ||
+        fail "$out/web/index.html names $entry, which is not an immediate file of $out/web/assets."
+      mkdir -- "$receipt.scripts" || fail "could not create the JavaScript snapshot $receipt.scripts."
+      for script in "$out/web/assets/"*.js; do
+        [[ -f "$script" && ! -L "$script" ]] || fail "$script is not a regular JavaScript file."
+        cp -- "$script" "$receipt.scripts/${script##*/}" ||
+          fail "could not copy $script into the JavaScript snapshot $receipt.scripts."
+      done
+    ) || fail "could not write the receipt to $receipt."
+    printf '%s' "$lines" >"$receipt" || fail "could not write the receipt to $receipt."
   fi
-  note "$*"
+  printf '%s' "$lines" >&2
 }
 
 commit=
@@ -130,7 +177,7 @@ done
 
 required=(git)
 if [[ -z "$resolve" ]]; then
-  required+=(tar bun)
+  required+=(tar bun sha256sum)
   [[ -n "$web_only" ]] || required+=(go)
 fi
 for command in "${required[@]}"; do

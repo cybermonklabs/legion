@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
@@ -7,7 +7,6 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
@@ -17,8 +16,10 @@ import {
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
+import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -43,6 +44,7 @@ import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
@@ -166,6 +168,20 @@ function renderPage(
 ) {
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   return { client, ...drawBoxPage(client, reads, place, root) };
+}
+
+async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {
+  answerRegistry([...agents], {
+    listAgentStates: api.listAgentStates as unknown as Mock<typeof api.listAgentStates>,
+    listAgents: api.listAgents as unknown as Mock<typeof api.listAgents>,
+  });
+  await act(async () => {
+    client.setQueryData(agentsQuery().queryKey, [...agents]);
+    for (const query of client.getQueryCache().findAll({ queryKey: ["agent-states"] })) {
+      const [, values] = query.queryKey as [string, readonly string[]];
+      seedChunk(client, values, agents);
+    }
+  });
 }
 
 /** Holds the page's frames: each `requestAnimationFrame` callback waits until `run`, which runs
@@ -306,37 +322,33 @@ function renderFoot() {
 test("the footer follows Conversation, document and Threads addresses without losing a hidden draft", async () => {
   const user = userEvent.setup();
   const page = renderFoot();
-  try {
-    await waitFor(() => expect(page.client.isFetching()).toBe(0));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
-    await user.type(writeField(), "Half a thought");
+  await waitFor(() => expect(page.client.isFetching()).toBe(0));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+  await user.type(writeField(), "Half a thought");
 
-    page.follow(presetPath(KEY, "plan"));
-    expect(composerBox()).toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Half a thought");
-    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
-    page.follow(presetPath(KEY, "spec"));
-    expect(composerBox()).toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Half a thought");
+  page.follow(presetPath(KEY, "plan"));
+  expect(composerBox()).toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Half a thought");
+  expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+  page.follow(presetPath(KEY, "spec"));
+  expect(composerBox()).toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Half a thought");
 
-    page.follow(presetPath(KEY, "conversation"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
-    page.follow(`/issues/${KEY}/artifacts/spec`);
-    expect(composerBox()).toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Half a thought");
-    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+  page.follow(presetPath(KEY, "conversation"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+  page.follow(`/issues/${KEY}/artifacts/spec`);
+  expect(composerBox()).toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Half a thought");
+  expect(page.container.querySelector("[data-outline-end]")).toBeNull();
 
-    page.follow(presetPath(KEY, "threads"));
-    expect(page.queryByTestId(FOOT_BOX_TEST_ID)).toBeNull();
-    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
-    page.follow(presetPath(KEY, "conversation"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
-  } finally {
-    cleanup();
-  }
+  page.follow(presetPath(KEY, "threads"));
+  expect(page.queryByTestId(FOOT_BOX_TEST_ID)).toBeNull();
+  expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+  page.follow(presetPath(KEY, "conversation"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
 });
 
 test("a pending send and its refusal stay in the footer through preset-only switches", async () => {
@@ -348,34 +360,28 @@ test("a pending send and its refusal stay in the footer through preset-only swit
       .mockResolvedValue(commentRecord("comment-9", ALICE, "Sent at rest"))
   );
   const page = renderFoot();
-  try {
-    await waitFor(() => expect(page.client.isFetching()).toBe(0));
-    await user.click(writeField());
-    await user.keyboard("Sent at rest{Enter}");
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    page.follow(presetPath(KEY, "plan"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Sent at rest");
+  await waitFor(() => expect(page.client.isFetching()).toBe(0));
+  await user.click(writeField());
+  await user.keyboard("Sent at rest{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  page.follow(presetPath(KEY, "plan"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Sent at rest");
 
-    await act(async () =>
-      pending.reject(
-        new ApiError(400, { code: "INVALID_INPUT", error: "The comment was refused." })
-      )
-    );
-    await waitFor(() =>
-      expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
-    );
-    page.follow(presetPath(KEY, "spec"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Sent at rest");
-    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
-    await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
-    expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
-    await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
-  } finally {
-    cleanup();
-  }
+  await act(async () =>
+    pending.reject(new ApiError(400, { code: "INVALID_INPUT", error: "The comment was refused." }))
+  );
+  await waitFor(() =>
+    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
+  );
+  page.follow(presetPath(KEY, "spec"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Sent at rest");
+  expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
+  await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
+  await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
 });
 
 // R2: with no target the box writes one of two kinds, Comment on at first and Question, drawn
@@ -1678,12 +1684,112 @@ test("the box's picker names the image of a session nobody titled by the page's 
     drawn: row?.textContent ?? "",
     named: image?.getAttribute("aria-label"),
   }).toEqual({
-    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role} ${BOX_PICKER_NAMES.kinds.role}`,
+    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role_kept} ${BOX_PICKER_NAMES.kinds.role}`,
     named: CONTROL_LABELS.unnamed_author,
   });
   // What a screen reader reads the row by, which takes the image's name in place of its words.
   expect(row).not.toHaveAccessibleName(new RegExp(UNTITLED_ROLE.short, "u"));
 });
+
+/** The page `renderPage` draws: the box's page and its query client. */
+interface DrawnBoxPage extends BoxPage {
+  readonly client: QueryClient;
+}
+
+/** What a case does to aim the box's line before its picker is opened. */
+type BoxAim = (page: DrawnBoxPage, user: UserEvent) => Promise<void>;
+
+/** The detail the box's picker draws on the stopped reviewer's row (`STOPPED_REVIEWER`, whose
+ *  role no live agent holds), opened at the end of the line once `aim` has aimed it, on a page
+ *  whose outline holds bob's message after its other rows (`messageOutline`). */
+async function boxStoppedReviewerDetail(aim: BoxAim): Promise<string> {
+  const user = userEvent.setup();
+  (
+    api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
+  ).mockResolvedValue(issueCollaborators({ agents: [STOPPED_REVIEWER] }));
+  const page = renderPage({}, messageOutline());
+  act(() => page.client.setQueryData(["agents"], [plannerAgent()]));
+  await aim(page, user);
+  await user.click(writeField());
+  await user.keyboard("{End}");
+  await user.paste(" @");
+  const parties = await within(composerBox()).findByRole("listbox", {
+    name: BOX_PICKER_NAMES.label,
+  });
+  const row = await within(parties).findByRole("option", {
+    name: new RegExp(STOPPED_ROLE.token, "u"),
+  });
+  return row.textContent ?? "";
+}
+
+// The box says of a role nobody holds what the line's write does with its mention, as the
+// issue's other composer does. A comment of the issue, a reply to a comment among them, keeps its
+// mention of the issue's own role for the role's next session within the listener's hour
+// (`keptForIssueRole` in the Go API): `stopped_role_kept`. A reply to a message is a message,
+// which reaches its one target alone, in a thread aimed at a session or at nobody, and a question
+// keeps its mentions as references and delivers to nobody: `stopped_role`, not told.
+for (const [write, aim, words] of [
+  ["a comment of the issue", async () => {}, "kept"],
+  [
+    "a reply to bob's comment",
+    async (page) => {
+      await act(async () => page.writer().replyTo(BOBS_COMMENT));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
+    },
+    "kept",
+  ],
+  [
+    "a reply to bob's message in a thread aimed at the planner",
+    async (page, user) => {
+      act(() => {
+        page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
+      });
+      await page.press(user, "message-1", "r");
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+    },
+    "not told",
+  ],
+  [
+    "a reply to bob's message in a thread aimed at nobody",
+    async (page, user) => {
+      act(() => {
+        page.client.setQueryData(
+          ["issue-messages", KEY],
+          [{ ...plannerThread(), message: { ...plannerThread().message, target: null } }]
+        );
+      });
+      await page.press(user, "message-1", "r");
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+    },
+    "not told",
+  ],
+  [
+    "a question",
+    async (_page, user) => {
+      await user.click(
+        within(composerBox()).getByRole("button", { name: CONTROL_LABELS.composer_question })
+      );
+      expect(kinds().map((chip) => chip.pressed)).toEqual(["false", "true"]);
+    },
+    "not told",
+  ],
+] satisfies readonly (readonly [string, BoxAim, "kept" | "not told"])[]) {
+  test(`the box's picker, writing ${write}, says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+    const detail = await boxStoppedReviewerDetail(aim);
+    // The words are read for what they say as well as by the page's line, so a line that says
+    // the other thing fails here whatever its name.
+    if (words === "kept") {
+      expect(detail).toContain(
+        `${STOPPED_ROLE.role} · not running: a mention waits an hour for it`
+      );
+      expect(detail).not.toContain("not told");
+    } else {
+      expect(detail).toContain(`${STOPPED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role}`);
+      expect(detail).toContain("not told");
+      expect(detail).not.toContain("waits");
+    }
+  });
+}
 
 // The Design's "focused row": the box publishes how far up from the screen's foot it reaches
 // (`FOOT_HEIGHT_PROPERTY`) while it is drawn, keeps it as the box changes size, and takes it
@@ -2425,18 +2531,18 @@ test("the target line names an agent's state mark in the page's words, in each s
     ["unresponsive", [plannerAgent({ state: "unresponsive" })]],
     ["not-running", []],
   ] as const) {
-    act(() => page.client.setQueryData(["agents"], agents));
+    await listen(page.client, agents);
     named[state] = await markIn(state);
   }
-  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockRejectedValue(
+  (api.listAgentStates as unknown as Mock<typeof api.listAgentStates>).mockRejectedValue(
     new ApiError(502, { code: "ENVOY_UNREACHABLE", error: "Envoy listener unreachable" })
   );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  await act(() => page.client.refetchQueries({ queryKey: ["agent-states"] }));
   named.unknown = await markIn("unknown");
   const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
   expect(named).toEqual({
     "not-running": CONTROL_LABELS.not_running,
-    running: `${agent_running}${agent_seen}${JUST_NOW}`,
+    running: agent_running,
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
   });
@@ -3184,7 +3290,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   };
   await user.click(writeField());
   await opened("@");
-  await drawn(BOX_PICKER_LINES.stopped_role);
+  await drawn(BOX_PICKER_LINES.stopped_role_kept);
   // `@` lists agents, roles and people and searches nothing, so it says nothing of what typing
   // searches.
   expect(composerBox().textContent ?? "").not.toContain(BOX_PICKER_LINES.instruction);
@@ -3288,7 +3394,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const { delivery } = COMPOSER_ANSWER_WORDS;
   page = renderPage();
   const advertises = (capabilities: string[]) =>
-    act(() => page.client.setQueryData(["agents"], [plannerAgent({ capabilities })]));
+    listen(page.client, [plannerAgent({ capabilities })]);
   await advertises(["aside"]);
   await user.click(writeField());
   await user.paste(`${PLANNER_SEED} status please`);
@@ -3318,12 +3424,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // knows; and one of each, a cause of each kind.
   page = renderPage();
   const bothAdvertise = (planner: string[], builder: string[]) =>
-    act(() =>
-      page.client.setQueryData(
-        ["agents"],
-        [plannerAgent({ capabilities: planner }), builderAgent(builder)]
-      )
-    );
+    listen(page.client, [plannerAgent({ capabilities: planner }), builderAgent(builder)]);
   const both = `Planner${COMPOSER_ANSWER_WORDS.titles_joiner}Builder`;
   await bothAdvertise(["aside"], ["aside"]);
   await user.click(writeField());
@@ -3647,8 +3748,8 @@ async function offeredModeWarnings(): Promise<string[]> {
     const page = renderPage({}, messageOutline());
     act(() => {
       page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
-      page.client.setQueryData(["agents"], agents);
     });
+    await listen(page.client, agents);
     if (reply) {
       await page.press(user, "message-1", "r");
       await waitFor(() => expect(writeField()).toHaveFocus());

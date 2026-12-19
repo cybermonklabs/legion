@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A search of a small project counts its total many times faster. The capped count tests each
+  row's own project label before the row's owner and visibility probes, as the BM25 read already
+  does, so a row of another project that holds a word of the query costs it one comparison. A
+  search of the present that names a project, or several, also sets `work_mem` to 16 MB in its
+  transaction, so the count's bitmap of the word index stays exact instead of going lossy at the
+  server's default of 4 MB; a search of every project keeps the default. The count
+  answers the same totals. On production on 2026-12-17, where the count was 97 to 99% of each
+  slow meaning statement, it took 5.2 to 7.5 s for eight searches of two small projects; with the
+  label first it took 1.6 to 2.4 s at 4 MB, and 0.17 to 0.31 s at 16 MB in a separate
+  measurement.
+time: 2026-12-17T15:15:50Z
+custom:
+  Issue: INFRA-8556

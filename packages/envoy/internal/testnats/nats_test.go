@@ -51,8 +51,9 @@ import (
 //
 // A child-only test calls t.Parallel. It takes testwait's clock only after the child's environment
 // check, in the child binary its parent starts, where it is the only test that runs. The tests
-// behind the natslive tag, which envoy-go-natslive runs on their own, do not call t.Parallel. A
-// test that needs a server has an account of its own on the shared one (URL) or a server of its own.
+// behind the natslive tag, which testnats_natslive_test (BUILD.bazel) runs on their own, do not
+// call t.Parallel. A test that needs a server has an account of its own on the shared one (URL) or
+// a server of its own.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const testnatsTestParallelism = 16
@@ -913,21 +914,13 @@ const reloadRequestStep = time.Minute
 // (dispatch://INFRA-3904: CI run 45724862942 lost two answers, this test ran 1,111 s, and the
 // package's last tests failed for want of time).
 //
-// Before the requesters start, one request is sent until it is answered, each send bounded by
-// readWait, cut to what is left of the same end, and sent again until that end (until), as main
-// sent it on the bound it read before the connects. That works around a race in nats-server, not a
-// defect of this test: v2.15.1 (and 2.15.3) makes an exporting account's prefix for the replies of
-// its service imports on the first request through one, releases the account's lock, and only then
-// subscribes to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1, the lock
-// released at 2516 and the subscribe at 2521). A request another connection's read loop handles in
-// between takes the prefix, and its answer is published before the subscription exists, matches
-// nothing and is dropped; nothing sends it again. The global account's $JS.API.INFO requests go
-// through the system account's $JS.API.> export, and the requesters start 32 first requests from
-// four connections at once, so without that one answer, which reaches the client only through the
-// subscription, a run could lose a connection's first answers: in a build Job at GOMAXPROCS=2 under
-// load, one run in 3,200 lost all eight of a connection's first requests, sent before the first
-// reload, and the system account still held their eight response mappings. The awaited request can
-// go once nats-server subscribes to the prefix before it hands the prefix out.
+// The requesters start 32 first requests from four connections at once. nats-server before 2.15.4
+// could drop the answer to one of them: it made the exporting account's prefix for the replies of
+// its service imports on the first request through one, released the account's lock, and only
+// then subscribed to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1), so a
+// request handled in between had its answer published before the subscription existed. v2.15.4,
+// the server this module links, makes every first request wait until that subscription exists
+// (server/accounts.go:2702-2711, nats-io/nats-server#8929), so the requesters start at once.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)
@@ -945,13 +938,6 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 		t.Cleanup(conn.Close)
 		conns[c] = conn
 	}
-	until(t, end, "the first request, whose answer shows nats-server subscribed to the replies of its JetStream API", func() (error, bool) {
-		_, err := conns[0].Request("$JS.API.INFO", nil, min(readWait, end.left()))
-		if err != nil && !errors.Is(err, natsgo.ErrTimeout) {
-			t.Fatalf("the first request, whose answer shows nats-server subscribed to the replies of its JetStream API: %v", err)
-		}
-		return err, err == nil
-	})
 	pastEnd := func() bool { return end.bounded && !time.Now().Before(end.end) }
 	stop := make(chan struct{})
 	var answered atomic.Int64

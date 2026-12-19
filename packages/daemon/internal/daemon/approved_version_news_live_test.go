@@ -24,8 +24,9 @@
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
 // is booted with: each repository with default branch main, as the package's repositoriesGitHub
-// answers it, the pull request of each member seeded in testing or reviewing at its head on a
-// base tip of its own, which a reviewer's launch reads, and every other request answered 404.
+// answers it, the ref of main, which each launch of a role reads before its repository role
+// file, the pull request of each member seeded in testing or reviewing at its head on a base tip
+// of its own, which a reviewer's launch reads, and every other request answered 404.
 // Envoy's listener is the package's noticeListener, the two
 // Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
 // by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
@@ -43,8 +44,9 @@
 // (Engine.StartPromotedWorker, which raises that role's entry). No claim is written by hand: the
 // booted daemon's outbox runs each start, creates the claim and queues its task at the entry the
 // start carries. The boot checks the result in SETUP (standAtTheirEntries): a claim that does not
-// stand at an entry of 1 or more of its role's phases row, given that entry, fails the run, and
-// the FAIL line names the claim and both numbers.
+// stand at an entry of 1 or more of its role (claimEntries: a phase worker's run's, the
+// architect's row's), given that entry, fails the run, and the FAIL line names the claim and both
+// numbers.
 //
 // One state the start path cannot reach here is the holder row of the told record (the
 // design_news_told table), where the schema holds it. The start's raise writes that row from its
@@ -367,8 +369,10 @@ type versionNewsPull struct {
 
 // versionNewsGitHub is GitHub's REST API as a daemon of the proof reads it, part one's and part
 // two's: each repository with default branch main, as the package's repositoriesGitHub answers
-// it, and each pull request of pulls, by its number, open at its head on its issue's base tip
-// (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
+// it; the ref of main, at versionNewsCommit("main"), which each launch of a built-in role reads
+// before its repository role file (repositoryRole), and which fails the launch when it is
+// answered 404; and each pull request of pulls, by its number, open at its head on its issue's
+// base tip (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
 // (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it.
 func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	t.Helper()
@@ -387,6 +391,8 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 			repo := parts[0] + "/" + parts[1]
 			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
 				number, "legion/"+pull.key, pull.head, repo, versionNewsBase(pull.key), repo)
+		case req.Method == http.MethodGet && isRepository && strings.HasSuffix(rest, "/git/ref/heads/main"):
+			_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, versionNewsCommit("main"))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -667,7 +673,7 @@ type versionNewsPrompt struct {
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := replyContext(d.t)
 	defer cancel()
 	reader := c.sh.lines
 	for {
@@ -840,7 +846,10 @@ func (c *versionNewsClaimant) startTurn() {
 // waits for the daemon to record the claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	if err := c.reportActivity(context.Background(), c.r.d); err != nil {
+	replies, cancel := replyContext(c.r.t)
+	err := c.reportActivity(replies, c.r.d)
+	cancel()
+	if err != nil {
 		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
 	}
 	c.mu.Lock()

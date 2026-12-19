@@ -17,6 +17,8 @@ const GUIDES = [
   "docs/testing.md",
 ];
 const TESTING = "docs/testing";
+const KUBERNETES = "docs/kubernetes";
+const DISPATCH_GUIDES = "docs/site/src/content/docs/dispatch/server";
 /** The directory of the E2E documents, one per script, with the helper documents nested under lib/. */
 const E2E_DOCS = "scripts/e2e/docs";
 
@@ -41,6 +43,13 @@ function testingGuideFiles() {
   return files;
 }
 
+/** Every Kubernetes section lives in its own Markdown file beside the compatibility index. */
+function kubernetesGuideFiles() {
+  const files = markdownFiles(KUBERNETES);
+  if (files.length === 0) throw new Error(`${KUBERNETES} has no Markdown guides`);
+  return files;
+}
+
 /** Every script and helper document lives in its own Markdown file under the E2E index. */
 function e2eDocFiles() {
   const files = markdownFiles(E2E_DOCS);
@@ -48,8 +57,21 @@ function e2eDocFiles() {
   return files;
 }
 
+/** Every Dispatch server page is checked, including pages added after this test was written. */
+function dispatchGuideFiles() {
+  const files = markdownFiles(DISPATCH_GUIDES);
+  if (files.length === 0) throw new Error(`${DISPATCH_GUIDES} has no Markdown guides`);
+  return files;
+}
+
 function guideFiles() {
-  return [...GUIDES, ...testingGuideFiles(), ...e2eDocFiles()];
+  return [
+    ...GUIDES,
+    ...testingGuideFiles(),
+    ...kubernetesGuideFiles(),
+    ...e2eDocFiles(),
+    ...dispatchGuideFiles(),
+  ];
 }
 
 /** The rollback directory holds supplemental instructions and section-only procedure pages. */
@@ -93,7 +115,9 @@ test("the repository guides keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-});
+  // One run of the checker over every guide can outlast Bun's 5 s default on a loaded runner, and
+  // Bun then kills the child, whose exitCode reads null.
+}, 60_000);
 
 test("the rollback files keep the layout", () => {
   // The files are read from the directory, so a new one is checked with no edit here; a directory
@@ -164,8 +188,8 @@ function readKubernetesDoc(): MarkdownDoc {
 }
 
 /**
- * The file, from the repository root, and the anchor that `url`, a link of the Kubernetes doc,
- * names: its path read from the doc's directory, and the doc itself for an anchor alone.
+ * The file, from the repository root, and the anchor that `url`, a link of the Kubernetes guide,
+ * names: its path read from the guide's directory, and the guide itself for an anchor alone.
  */
 function linkTarget(url: string): { file: string; anchor: string } {
   const hash = url.includes("#") ? url.indexOf("#") : url.length;
@@ -193,7 +217,11 @@ interface GuideSection {
   links: { file: string; anchor: string }[];
 }
 
-/** Read headings and destinations from Markdown, independent of the link's surrounding prose. */
+/**
+ * Read historical headings and rollback destinations from Markdown, independent of the link's
+ * surrounding prose. Each section ends before the next heading of depth 4 or less, and each link
+ * is read from the Kubernetes guide's directory.
+ */
 function sectionsOf({ text, tree }: MarkdownDoc): GuideSection[] {
   const children = tree.children ?? [];
   return children.flatMap((node, i): GuideSection[] => {
@@ -202,6 +230,7 @@ function sectionsOf({ text, tree }: MarkdownDoc): GuideSection[] {
       node.children?.[0]?.position?.start.offset ?? 0,
       node.children?.at(-1)?.position?.end.offset ?? 0
     );
+    if (!HISTORICAL_HEADINGS.includes(heading)) return [];
     const next = children.findIndex(
       (other, n) => n > i && other.type === "heading" && (other.depth ?? 0) <= 4
     );
@@ -284,9 +313,7 @@ const HISTORICAL_HEADINGS = [
 ];
 
 test("historical guide anchors retain their checked-in procedure destinations", () => {
-  const sections = sectionsOf(readKubernetesDoc()).filter(({ heading }) =>
-    HISTORICAL_HEADINGS.includes(heading)
-  );
+  const sections = sectionsOf(readKubernetesDoc());
   expect(sections.map(({ heading }) => heading).sort()).toEqual([...HISTORICAL_HEADINGS].sort());
   for (const heading of HISTORICAL_HEADINGS) {
     const section = sections.find((section) => section.heading === heading);

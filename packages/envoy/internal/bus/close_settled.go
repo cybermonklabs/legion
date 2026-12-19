@@ -101,7 +101,7 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 		select {
 		case <-watch.handled:
 		case <-bound.C:
-			slog.Warn("envoy nats a failed start's connection close was not handled in time; the start goes on",
+			c.log().Warn("envoy nats a failed start's connection close was not handled in time; the start goes on",
 				slog.String("name", c.name), slog.Duration("bound", limit))
 			return
 		}
@@ -116,7 +116,7 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 	select {
 	case <-settled:
 	case <-bound.C:
-		slog.Warn("envoy nats a failed start's recovery did not end in time; the start goes on",
+		c.log().Warn("envoy nats a failed start's recovery did not end in time; the start goes on",
 			slog.String("name", c.name), slog.Duration("bound", limit))
 		return
 	}
@@ -126,7 +126,7 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 		select {
 		case <-watch.written:
 		case <-bound.C:
-			slog.Warn("envoy nats a failed start's connection lines were not written in time; the start goes on",
+			c.log().Warn("envoy nats a failed start's connection lines were not written in time; the start goes on",
 				slog.String("name", c.name), slog.Duration("bound", limit))
 		}
 	}

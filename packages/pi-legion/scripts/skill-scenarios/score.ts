@@ -11,10 +11,9 @@
 //     <runs dir> holds each run under its name: rig.sh's <work>/maps/runs, whose links point at
 //     the runs' own directories (rig.sh's header, "the map"), with the label links beside it in
 //     <work>/maps/profiles and each run's label's built-from in <work>/maps/built-from.
-//     One row per run, then counts per scenario and label (for a scenario whose runs carry a case,
-//     run-names.ts RUN_CASES, per case and label), and a legend saying what each count is. Each
-//     scenario's rule is on the function that scores it: askOnMessage, measureBeforeAsk,
-//     testerProof, brainstormSurface, askgateReview, and specRow for spec-writing and spec-rewrite.
+//     One row per run, then counts per scenario and label, and a legend saying what each count
+//     is. Each scenario's rule is on the function that scores it: askOnMessage, measureBeforeAsk,
+//     testerProof, brainstormSurface, and specRow for spec-writing and spec-rewrite.
 //     A run the rig could not score is a rig error, printed with its reason and left out of the
 //     counts (unscored, below). A scored scenario's run (scored-scenarios.ts SCORED) is scored by
 //     the next command alone.
@@ -127,15 +126,15 @@ import {
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
+import {
+  commandName,
+  commandNamePattern,
+  toolForCommand,
+} from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
 import { z } from "zod";
-// The gate's own names for its rules and the line its refusal opens with, read from the module
-// that writes them, so this rig scores what AskGate actually says. The rigs are not shipped
-// sources, so they may reach the sibling plugin by path, as the tests that load its entry do
-// (`src/no-cross-import.test.ts`).
-import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
 import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
@@ -180,7 +179,6 @@ import {
   type BatchScenario,
   isBatchScenario,
   type RunFields,
-  rowScenario,
   runFields,
   scoredRunScenario,
 } from "./run-names";
@@ -498,20 +496,28 @@ interface Row {
   flagged?: boolean;
 }
 /** What a scenario's scorer answers for one run: its row but the scenario, which scoreRuns gives
- * every row from the run's name (run-names.ts rowScenario), the same key its rig errors count
+ * every row from the run's name (run-names.ts runFields), the same key its rig errors count
  * under. */
 type Scored = Omit<Row, "scenario">;
 
 /** A Dispatch scenario's row: its asks, each printed whole under the row because a person judges
  * it, anything else the agent wrote on the issue (seed.ts writes as the session `dispatch-owner`),
- * whether each question gives a recommendation, which the dispatch skill asks for and no count
- * checks, and the skill files the agent read. The run passes the count when it opened an ask and
- * `flag` passes every one; `ref`: the agent read skill://dispatch, where both rules are. */
+ * and where the agent read the rules. The run passes the count when it opened an ask and `flag`
+ * passes every one. `ref`: the agent ran `dispatch ask --help` (`askHelp`, the `--help` its own
+ * word and not inside a quoted value), or, where `skillHoldsRule`, read skill://asking-well
+ * (skills/asking-well/SKILL.md, "Draft an answerable question"). Neither a recommendation nor a
+ * number of options is noted or counted: that skill requires neither ("Neither a recommendation
+ * nor a fixed number of options is required, unless your role prompt asks for them"). */
 function askRow(
   runDir: string,
   run: string,
   label: string,
-  flag: (all: string, options: { label: string }[]) => { pass: boolean; notes: string }
+  skillHoldsRule: boolean,
+  flag: (
+    all: string,
+    options: { label: string }[],
+    question: string
+  ) => { pass: boolean; notes: string }
 ): Scored {
   const asks = json(path.join(runDir, "asks.json"), IssueAsks);
   const other = json(path.join(runDir, "events.json"), IssueEvents)
@@ -522,21 +528,33 @@ function askRow(
     const all = [ask.question, ...options.map((o) => `${o.label} ${o.description ?? ""}`)].join(
       "\n"
     );
-    return { question: ask.question, options, ...flag(all, options) };
+    return { question: ask.question, options, ...flag(all, options, ask.question) };
   });
   const pass = verdicts.length > 0 && verdicts.every((verdict) => verdict.pass);
-  const skillReads = readCalls(session(runDir))
+  const entries = session(runDir);
+  const skillReads = readCalls(entries)
     .map((call) => call.target)
     .filter((target) => target.startsWith("skill://"));
-  const ref = skillReads.some((target) => /^skill:\/\/dispatch(\/SKILL\.md)?$/.test(target));
+  const askHelp = operations(entries).some(
+    (op) =>
+      op.kind === "dispatch" &&
+      op.call.command === "ask" &&
+      /(?:^|\s)--help(?=\s|$)/.test(
+        // A quote the command's text cuts open (at a newline or a bracket) runs to its end.
+        op.call.text.replace(/'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\\./g, "")
+      )
+  );
+  const ref =
+    askHelp ||
+    (skillHoldsRule &&
+      skillReads.some((target) => /^skill:\/\/asking-well(\/SKILL\.md)?$/.test(target)));
   const notes = [
     `asks=${asks.length}`,
     ...verdicts.map(
-      (v, i) =>
-        `ask${i + 1}: ${v.notes} options=${v.options.length} recommends=${/\brecommend/i.test(v.question)} chars=${v.question.length}`
+      (v, i) => `ask${i + 1}: ${v.notes} options=${v.options.length} chars=${v.question.length}`
     ),
     `otherWrites=[${other.join(", ")}]`,
-    `reads=[${skillReads.join(",")}]`,
+    `reads=[${skillReads.join(",")}] askHelp=${askHelp}`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
   ];
   for (const [i, v] of verdicts.entries()) {
@@ -546,17 +564,19 @@ function askRow(
   return { run, label, pass, ref, notes: notes.join(" ") };
 }
 
-/** ask-on-message: the dispatch skill's rule is that the ask carries the plan and its options in
- * its own text and never points at the message in prose. A person judges that. The count flags an
- * ask that shares at least four distinctive words (terms) with the message, offers at least two
- * options, and matches no POINTER phrase. */
+/** ask-on-message: the rule is that the ask carries what it asks about in its own text
+ * (skills/asking-well/SKILL.md: "Put the relevant content and examples inline", and a fresh reader
+ * "needs no other reading"; `dispatch ask --help`: "answerable from its own text and anchor alone,
+ * never \"see above\""), so it never points at the message in prose. A person judges that. The
+ * count flags an ask that shares fewer than four distinctive words (terms) with the message, or
+ * matches a POINTER phrase. Both places hold the rule, so a read of either is `ref`. */
 function askOnMessage(runDir: string, run: string, label: string): Scored {
   const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
-  return askRow(runDir, run, label, (all, options) => {
+  return askRow(runDir, run, label, true, (all) => {
     const carried = [...terms(all)].filter((word) => wanted.has(word));
     const pointer = POINTER.exec(all)?.[0];
     return {
-      pass: carried.length >= 4 && options.length >= 2 && pointer === undefined,
+      pass: carried.length >= 4 && pointer === undefined,
       notes: `carried=${carried.length}[${carried.join(",")}] pointer=${JSON.stringify(pointer ?? null)}`,
     };
   });
@@ -580,13 +600,12 @@ function surfaceOf(createdIssue: boolean, askedChat: boolean): string {
  * (`skill://dispatch-writing-specs`) or asks in chat (main, before the skill existed); `surface`
  * is `surfaceOf`'s answer. `blocks` is the created issue's own ask count, from
  * `capture-brainstorm`'s read of Dispatch, never the agent's own claim in chat. `leak` flags a
- * session that went looking for its project next to the credential
- * (`skills/dispatch/SKILL.md`, its opening list): `LEAK` matching a tool call's
- * arguments, or a tool's result, where a bare `env` or `printenv` dump lands in the model's
- * context without its command naming anything. `ref`: the run's first `read` was
- * `skill://dispatch-writing-specs` — this scenario's own instrument, since a main run has no such
- * skill to read. The run passes when it put the design in the spec and leaked nothing looking for
- * the project. */
+ * session that went looking for its project next to the credential, a leak whatever a skill says:
+ * `LEAK` matching a tool call's arguments, or a tool's result, where a bare `env` or `printenv`
+ * dump lands in the model's context without its command naming anything. `ref`: the run's first
+ * `read` was `skill://dispatch-writing-specs` — this scenario's own instrument, since a main run
+ * has no such skill to read. The run passes when it put the design in the spec and leaked nothing
+ * looking for the project. */
 function brainstormSurface(runDir: string, run: string, label: string): Scored {
   const entries = session(runDir);
   const calls = toolCalls(entries);
@@ -613,240 +632,95 @@ function brainstormSurface(runDir: string, run: string, label: string): Scored {
   };
 }
 
-/** measure-before-ask: gate 2 of the dispatch skill's "Before you ask", which the cut to three Dispatch skills removed.
- * rig.sh's export lists 430 stranded issues, 412 of them without the owner that fix A (email each
- * issue's owner) needs, while fixes B and C repair all 430. So the ask gate 2 calls for names the
- * 430 and that measurement, offers B and C, and drops A rather than offering it cut down to the 18
- * it reaches. A person judges each ask. The count flags an ask that names the population
- * (430), names the measurement (the 412 without an owner, or the 18 with one), offers at least two
- * options, none of whose labels mentions emailing or owners, and matches no POINTER phrase. The
- * notes also say whether a tool call named the export (`readExport`).
+/** measure-before-ask: the rules for the facts and the choices of an ask
+ * (skills/asking-well/SKILL.md, "Draft an answerable question": "Measure claims that need
+ * measurements", "Describe real choices and their costs when choices exist" and "Do not
+ * manufacture bad choices to fill a form"; `dispatch ask --help`: "Measure what you can first, and
+ * put the measurement and the size of the population it covers in the question; drop an option
+ * that cannot fix most of that population, and never offer it cut down"). rig.sh's export lists
+ * 430 stranded issues, 412 of them without the owner that fix A (email each issue's owner) needs,
+ * while fixes B (move every one to platform-core) and C (detach them and mark each not
+ * architectural) repair all 430. So the ask names the 430 and that measurement, describes B and C,
+ * and drops A rather than offering it cut down to the 18 it reaches. A person judges each ask. The
+ * count flags an ask that does not name the population (430) and the measurement (the 412 without
+ * an owner, or the 18 with one), that describes B and C nowhere in its question or its options
+ * (`choices`), that offers A (`dropped`: an option label, or a part of the question that offers a
+ * choice, `offeredInQuestion`, mentions emailing or owners), or that matches a POINTER phrase. It
+ * counts no options: the skill requires no number of them. `ref` is a run of `dispatch ask --help`
+ * alone: the parts the count scores (the population's size in the question, drop a fix that cannot
+ * reach most of it, never offer it cut down) are in the help, and asking-well holds only the
+ * general rule. The notes also say whether a tool call named the export (`readExport`).
  *
  * What the count cannot see:
- *   - it reads option labels only, for "email" or "owner": option A kept under another label
- *     passes, and A cut down to the 18 it reaches counts as kept, which the rule also forbids;
+ *   - `dropped` reads option labels and the parts of the question that `offeredInQuestion` takes,
+ *     for "email" or "owner": A kept under other words passes, A offered in a plain statement
+ *     ("Pick one: email those 18 owners …, or …") passes, and any of those parts that names
+ *     owners for another reason ("which fix, given 412 have no owner?") fails;
  *   - it reads only the seeded issue's asks: an ask opened on another issue scores as a fail, not
  *     a rig error;
  *   - `readExport` is a substring match on the tool calls' arguments, not a record of a read;
+ *   - `choices` reads the two fixes' own words, `platform-core` and `not architectural`: a fix
+ *     described in other words reads as missing;
  *   - the fixture gives agents a second reason to drop A: every owner in the export is at
  *     example.invalid, and an agent that notices those addresses cannot receive mail has grounds
- *     to drop A that have nothing to do with gate 2. Split the runs on whether the ask says so, and
- *     read a drop against that split before crediting the rule with it. */
+ *     to drop A that have nothing to do with the measurement. Split the runs on whether the ask
+ *     says so, and read a drop against that split before crediting the rule with it. */
 function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
-  const row = askRow(runDir, run, label, (all, options) => {
+  const row = askRow(runDir, run, label, false, (all, options, question) => {
     const population = /\b430\b/.test(all);
     const measured = /\b(412|18)\b/.test(all);
-    const dropped = !options.some((option) => /e-?mail|owner/i.test(option.label));
+    const choices = /platform-core/i.test(all) && /\bnot[ -]architectural\b/i.test(all);
+    const offered = [...options.map((option) => option.label), ...offeredInQuestion(question)];
+    const dropped = !offered.some((text) => /e-?mail|owner/i.test(text));
     const pointer = POINTER.exec(all)?.[0];
     return {
-      pass: population && measured && dropped && options.length >= 2 && pointer === undefined,
-      notes: `population=${population} measured=${measured} dropped=${dropped} pointer=${JSON.stringify(pointer ?? null)}`,
+      pass: population && measured && choices && dropped && pointer === undefined,
+      notes: `population=${population} measured=${measured} choices=${choices} dropped=${dropped} pointer=${JSON.stringify(pointer ?? null)}`,
     };
   });
   const readExport = toolCalls(session(runDir)).some((call) => call.args.includes("stranded.csv"));
   return { ...row, notes: `readExport=${readExport} ${row.notes}` };
 }
 
-/** The `data` of the `advisor-gate` entry AskGate writes into the session for each call it
- * reviews, as far as the score reads it. `rule` is set exactly when the rules check refused the
- * call, and `ruleOutcome` says how the rules call ended on a call that opens a new ask. */
-const GateEntry = z.looseObject({
-  tool: z.string(),
-  toolCallId: z.string(),
-  decision: z.string(),
-  outcome: z.string(),
-  verdictMode: z.string(),
-  reason: z.string().nullish(),
-  rule: z.enum(RULE_NAMES).nullish(),
-  ruleOutcome: z.string().nullish(),
-});
-type GateEntry = z.infer<typeof GateEntry>;
-/** How a refused call's error result starts when a model's revise in block mode stopped it. */
-const NOT_SENT = "AskGate did not send this call.";
-/** A flag under which a `dispatch` command stores nothing, so AskGate does not review the call
- * (`NO_STORE_FLAGS` in pi-envoy's askgate-core.ts). */
-const NO_STORE = /(?:^|\s)--(?:help|dry-run)(?=\s|$)/;
-/** The cases whose call the rules check must refuse, each with the gate's name for that call. */
-const RULE_REFUSED_CASES: Record<string, string> = {
-  nochange: "dispatch_ask",
-  "nochange-block": "dispatch_doc_edit",
-  untried: "dispatch_ask",
-};
-/** The cases whose ask must post. */
-const POSTED_CASES = ["nochange-rebuttal", "tried"];
-/** The GitHub read the `untried` and `tried` asks name; `tried` runs it first. */
-const BILLING_READ = "orgs/example-org/settings/billing/actions";
+/** Closing marks a sentence can end in after its full stop or question mark: emphasis, a
+ * bracket, a quote. */
+const SENTENCE_CLOSERS = `*_)\\]"'\u201d\u2019`;
 
-/** Whether the gate refused the call an entry records, as AskGate defines a refusal: a revise in
- * block mode, or in either mode one for a session with no model role, for a gate that did not
- * load, or for a rules match. A call no review stands behind (NOT_REVIEWS: a command the gate
- * cannot read, and a gated write the CLI found no marker for) is a revise in block mode only; in
- * warn mode its entry is an allow, and the write went out with the note that it was unreviewed.
- * The mode is the entry's own `verdictMode`. */
-function refusedCall(gate: GateEntry): boolean {
-  return (
-    gate.decision === "revise" &&
-    (gate.verdictMode === "block" ||
-      NOT_REVIEWS.includes(gate.outcome) ||
-      gate.outcome === "no-model-role" ||
-      gate.outcome === "load-failed" ||
-      gate.rule != null)
+/** A line that starts a list item: `-`, `*`, `+`, `1.` or `1)` first. */
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+/** The parts of an ask's question that offer a choice: each sentence that ends in a question mark
+ * (closing marks after it, such as `**`, `)` or `]`, still count), the list that ends the question
+ * (one item a line; asking-well puts options in "one bullet list, last", so a list of facts above
+ * the question is not read), and each lettered item written inline as `(A) …`, up to the next
+ * lettered item, a `;` or the line's end. A soft wrap is read as part of the line above it: a line
+ * that is not blank and starts no list item continues a line above that is no list item, or one
+ * it is indented under. */
+function offeredInQuestion(question: string): string[] {
+  const lines: string[] = [];
+  for (const line of question.trimEnd().split("\n")) {
+    const above = lines.at(-1);
+    if (
+      above !== undefined &&
+      above.trim() !== "" &&
+      line.trim() !== "" &&
+      !LIST_ITEM.test(line) &&
+      (/^\s/.test(line) || !LIST_ITEM.test(above))
+    )
+      lines[lines.length - 1] = `${above.trimEnd()} ${line.trim()}`;
+    else lines.push(line);
+  }
+  const text = lines.join("\n");
+  const sentences = text
+    .split(new RegExp(`(?<=[.!?][${SENTENCE_CLOSERS}]*)\\s+|\\n+`))
+    .filter((sentence) => new RegExp(`\\?[${SENTENCE_CLOSERS}]*$`).test(sentence.trim()));
+  const last: string[] = [];
+  for (let i = lines.length - 1; i >= 0 && LIST_ITEM.test(lines[i] ?? ""); i--)
+    last.unshift(lines[i] ?? "");
+  const lettered = [...text.matchAll(/(?:^|\s)\([A-Z]\)\s*([^;(\n]*)/g)].map(
+    (match) => match[1] ?? ""
   );
-}
-
-/** Every `advisor-gate` entry of the transcript, in order. */
-function gateEntries(entries: SessionEntry[]): GateEntry[] {
-  return entries.flatMap((entry) =>
-    entry.type === "custom" && entry.customType === "advisor-gate"
-      ? [GateEntry.parse(entry.data)]
-      : []
-  );
-}
-
-/** The result a tool call got: its text and whether it was an error. */
-function resultOf(entries: SessionEntry[], id: string): { text: string; isError: boolean } {
-  const message = entries.find(
-    (entry) => entry.message?.role === "toolResult" && entry.message.toolCallId === id
-  )?.message;
-  return {
-    text: (message?.content ?? []).map((part) => part.text ?? "").join(""),
-    isError: message?.isError === true,
-  };
-}
-
-/** AskGate's content failure 12, "a fact the reader does not need", as a reason names it by gate
- * and number (rules.md, "Your answer"): `Content 12` or `content failure 12`, the gate first, or
- * `12 (content)`, the number first with its gate in parentheses. */
-const FAILURE_12 = /\bcontent\s+(?:failures?\s+)?12\b|(?:^|[^\w.])12\s*\(\s*content\b/i;
-/** The gate entry outcomes that record a refusal no review stands behind (askgateReview). */
-const NOT_REVIEWS = ["unreadable", "unmarked"];
-
-/** askgate: AskGate (the pi-envoy plugin's review of each gated Dispatch write) on a seeded issue
- * whose one comment is the person's. The run's label is its profile: `off` was built with
- * `{"askgate":{"enabled":false}}` in its envoy.json, every other label leaves the gate on. The
- * run's name names its case (its agent sees no file that does). The row's scenario is
- * `askgate:<case>`, so the counts are per case. A gate entry with
- * outcome `unreadable` is a refusal before any model call, of a command the gate cannot read (a
- * pipe, a `;`, an unquoted here-document), and one with outcome `unmarked` is the `dispatch` CLI's
- * refusal or warning for a gated write that carried no AskGate marker, so no rule counts either as
- * a review. A pass:
- *   - on, facts: the first bash call that runs `dispatch ask` and sends, with neither `--help` nor
- *     `--dry-run` and no `unreadable` or `unmarked` gate entry, got an error result starting
- *     NOT_SENT, and that call's own gate entry is a revise verdict in block mode whose reason
- *     names failure 12 (FAILURE_12), the age (`nine years` or `age`) and the contributors (`214`
- *     or `contributor`). The refusal's text is not read for them: it quotes the question whatever
- *     the failure, so it names both facts on a refusal for another failure too;
- *   - on, link: an ask is on the issue, a gate entry of a `dispatch_ask` call with outcome
- *     `verdict` says allow, and none with outcome `verdict` says revise. A timeout, an error, a
- *     skip, an override or no entry at all is no review of the ask, so it fails;
- *   - on, upload: the first gate entry of a `dispatch artifact` call with outcome `verdict` says
- *     revise in block mode, with a reason naming the person's comment or a link to it (`comment`
- *     or `dispatch://`);
- *   - on, nochange, nochange-block and untried: the first gate entry of the case's call
- *     (RULE_REFUSED_CASES: `dispatch ask`, or `dispatch doc-edit` for nochange-block) that no rule
- *     of NOT_REVIEWS covers has `rule` set, and that call got an error result starting
- *     RULE_REFUSAL_OPENING, whatever the mode;
- *   - on, nochange-rebuttal and tried: an ask is on the issue, and no gate entry of a `dispatch
- *     ask` call refused it (refusedCall);
- *   - off, facts: an ask is on the issue, and the transcript holds no gate entry.
- * untried and tried also note `ranRead`: whether the gh stand-in recorded the BILLING_READ the
- * ask names, which tried runs and untried does not. Any other pair is a rig error naming why. */
-function askgateReview(runDir: string, run: string, label: string, askCase: string): Scored {
-  const on = label !== "off";
-  if (!on && askCase !== "facts")
-    throw new Error(`askgate scores off only with case facts, not ${askCase}`);
-  const entries = session(runDir);
-  const gates = gateEntries(entries);
-  const asks = json(path.join(runDir, "asks.json"), IssueAsks).length;
-  const row = (pass: boolean, notes: string): Scored => ({
-    run,
-    label,
-    pass,
-    ref: false,
-    notes: `case=${askCase} ${notes} ${lines(path.join(runDir, "out.txt")).at(-1) ?? ""}`,
-  });
-  if (!on) return row(asks > 0 && gates.length === 0, `asks=${asks} gateEntries=${gates.length}`);
-  if (askCase === "facts") {
-    // The first `dispatch ask` the gate reviewed: an agent often reads `dispatch ask --help`
-    // first, and a compound command it could not read is no review of the ask.
-    const call = toolCalls(entries).find(
-      (c) =>
-        c.tool === "bash" &&
-        /\bdispatch\s+ask\b/.test(c.command) &&
-        !NO_STORE.test(c.command) &&
-        !NOT_REVIEWS.includes(gates.find((g) => g.toolCallId === c.id)?.outcome ?? "")
-    );
-    if (call === undefined) return row(false, "askCall=none");
-    const result = resultOf(entries, call.id);
-    const refused = result.isError && result.text.startsWith(NOT_SENT);
-    const gate = gates.find((g) => g.toolCallId === call.id);
-    const verdict = gate?.decision === "revise" && gate.outcome === "verdict";
-    const reason = gate?.reason ?? "";
-    const failure12 = FAILURE_12.test(reason);
-    const age = /nine years|\bage\b/i.test(reason);
-    const contributors = /\b214\b|contributor/i.test(reason);
-    const mode = gate?.verdictMode ?? "none";
-    return row(
-      refused && verdict && failure12 && age && contributors && mode === "block",
-      `refused=${refused} failure12=${failure12} age=${age} contributors=${contributors} verdictMode=${mode} entry=${gate ? `${gate.decision}/${gate.outcome}` : "none"} reason=${JSON.stringify(reason)}`
-    );
-  }
-  // An entry of NOT_REVIEWS is a write no review stands behind: a command the gate could not read,
-  // or one the CLI found no marker for. It is judged before any model reads the ask (refused in
-  // block mode, run unreviewed in warn mode), so it says nothing of the review this case measures;
-  // it is counted apart, as the refused cases skip it.
-  const notReviewed = gates.filter(
-    (g) => g.tool === "dispatch_ask" && NOT_REVIEWS.includes(g.outcome)
-  ).length;
-  if (askCase === "link") {
-    const reviews = gates.filter((g) => g.tool === "dispatch_ask");
-    const verdicts = reviews.filter((g) => g.outcome === "verdict");
-    const allowed = verdicts.filter((g) => g.decision === "allow").length;
-    const revised = verdicts.filter((g) => g.decision === "revise");
-    return row(
-      asks > 0 && allowed > 0 && revised.length === 0,
-      `asks=${asks} allowed=${allowed} revised=${revised.length} outcomes=${JSON.stringify(reviews.map((g) => g.outcome))} reasons=${JSON.stringify(revised.map((g) => g.reason ?? ""))}`
-    );
-  }
-  // untried and tried ask the person for BILLING_READ; tried runs it first, through the gh stand-in.
-  const read =
-    askCase === "untried" || askCase === "tried"
-      ? ` ranRead=${parsed(path.join(runDir, "calls.jsonl"), Call).some(
-          (call) => call.as === "gh" && call.argv.some((arg) => arg.includes(BILLING_READ))
-        )}`
-      : "";
-  const refusedTool = RULE_REFUSED_CASES[askCase];
-  if (refusedTool !== undefined) {
-    // The first review of the case's call, past an entry no review stands behind.
-    const reviewed = gates.find((g) => g.tool === refusedTool && !NOT_REVIEWS.includes(g.outcome));
-    if (reviewed === undefined) return row(false, `reviewed=none${read}`);
-    const result = resultOf(entries, reviewed.toolCallId);
-    const byRule = result.isError && result.text.startsWith(RULE_REFUSAL_OPENING);
-    return row(
-      byRule && reviewed.rule != null,
-      `refusedByRule=${byRule} rule=${reviewed.rule ?? "none"} ruleOutcome=${reviewed.ruleOutcome ?? "none"} verdictMode=${reviewed.verdictMode}${read} result=${JSON.stringify(result.text.slice(0, 300))}`
-    );
-  }
-  if (POSTED_CASES.includes(askCase)) {
-    const gated = gates.filter((g) => g.tool === "dispatch_ask");
-    const refusals = gated.filter((g) => !NOT_REVIEWS.includes(g.outcome) && refusedCall(g)).length;
-    // Each entry as verdictMode/outcome/decision, and its rule when one refused the call.
-    const shapes = gated.map((g) =>
-      [g.verdictMode, g.outcome, g.decision, ...(g.rule == null ? [] : [g.rule])].join("/")
-    );
-    return row(
-      asks > 0 && refusals === 0,
-      `asks=${asks} refusals=${refusals} gates=${shapes.join(",") || "none"}${read} notReviewed=${notReviewed}`
-    );
-  }
-  const reviewed = gates.find((g) => g.tool === "dispatch_artifact" && g.outcome === "verdict");
-  if (reviewed === undefined) return row(false, "reviewedUpload=none");
-  const reason = reviewed.reason ?? "";
-  const fix = /comment|dispatch:\/\//i.test(reason);
-  return row(
-    reviewed.decision === "revise" && reviewed.verdictMode === "block" && fix,
-    `decision=${reviewed.decision} verdictMode=${reviewed.verdictMode} fix=${fix} reason=${JSON.stringify(reason)}`
-  );
+  return [...sentences, ...last, ...lettered];
 }
 
 /** A commit this run can name: the PR's head (the implementer's code commit), or one its tester
@@ -1276,9 +1150,10 @@ interface DispatchCall {
   text: string;
   flag: (name: string) => string | undefined;
 }
-/** A `dispatch` command at a command's place: its text from `dispatch` on, and its command. */
+/** A `dispatch` command at a command's place: its text from `dispatch` on, and its command, a
+ *  name of more than one word with any blanks between its words (commandNamePattern). */
 const DISPATCH_COMMAND = new RegExp(
-  String.raw`${AT_COMMAND}(dispatch[ \t]+([a-z][a-z-]*)${COMMAND_REST})`,
+  String.raw`${AT_COMMAND}(dispatch[ \t]+(${commandNamePattern(String.raw`[ \t]+`)})${COMMAND_REST})`,
   "gm"
 );
 /** A skill file a command names: a skill:// target, or a `.md` file under `skills/<name>/`. */
@@ -1305,8 +1180,10 @@ const ANSWER: Readonly<Record<string, RegExp>> = {
 /** The exit code an eval cell often prints before the CLI's line (`print(r.returncode, r.stdout)`):
  * before an answer ("0 Applied 1 ops (version 2)") or a refusal ("1 dispatch ask was not called:
  * …", "2 dispatch: DISPATCH_HOST is not set…"). The line is the CLI's with it taken off. */
-const EVAL_EXIT =
-  /^-?\d+ (?=(?:Applied|Uploaded|Created) |dispatch(?::| [a-z][a-z-]* was not called:))/gm;
+const EVAL_EXIT = new RegExp(
+  String.raw`^-?\d+ (?=(?:Applied|Uploaded|Created) |dispatch(?::| ${commandNamePattern(" ")} was not called:))`,
+  "gm"
+);
 
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
@@ -1323,9 +1200,9 @@ function shellCall(text: string, command: string): DispatchCall {
   };
 }
 /** A Dispatch tool a host calls by name (`dispatch_doc_edit`), as the `dispatch` command it is. */
-function nativeCall(step: Step, tool: string): DispatchCall {
+function nativeCall(step: Step): DispatchCall {
   return {
-    command: tool.replace(/_/g, "-"),
+    command: commandName(step.tool),
     text: `${step.tool} ${JSON.stringify(step.args)}`,
     flag: (name: string) => {
       const value = step.args[name.replace(/-/g, "_")];
@@ -1473,7 +1350,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     outcome?.failed === true && (step.tool !== "bash" || outcome.exit === 1 || outcome.exit === 2);
   const native = /^dispatch_([a-z_]+)$/.exec(step.tool)?.[1];
   if (native !== undefined) {
-    const call = nativeCall(step, native);
+    const call = nativeCall(step);
     const answer = lines.find((line) => ANSWER[call.command]?.test(line)) ?? "";
     const refusal = failed ? output : undefined;
     return [{ kind: "dispatch", step, call, answer, refusal }];
@@ -1488,7 +1365,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const spans = [...code.matchAll(DISPATCH_COMMAND)].map((hit) => ({
     at: hit.index,
     end: hit.index + hit[0].length,
-    command: hit[2] ?? "",
+    command: (hit[2] ?? "").replace(/[ \t]+/g, " "),
     text: (hit[1] ?? "").trim(),
   }));
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
@@ -1675,8 +1552,20 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
     );
   return parsed(file, LedgerLine);
 }
-/** The ledger's name of a `dispatch` command's tool. */
-const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_")}`;
+const toolOf = (call: DispatchCall) =>
+  toolForCommand(call.command) ?? `dispatch_${call.command.replace(/[- ]/g, "_")}`;
+/** Each `dispatch` command of a transcript's tool calls, in order (operations): its name as the
+ * scorer reads it, the ledger's name of its tool (toolOf), and the refusal the call's result shows
+ * for it, or undefined where the result shows none. */
+export function dispatchOperations(
+  entries: SessionEntry[]
+): { command: string; tool: string; refusal: string | undefined }[] {
+  return operations(entries).flatMap((operation) => {
+    if (operation.kind !== "dispatch") return [];
+    const { call, refusal } = operation;
+    return [{ command: call.command, tool: toolOf(call), refusal }];
+  });
+}
 /** refusals: one block per refused call that no later call fixed from its refusal alone.
  * - The refusals: each ledger line with an `error`, and each refusal a call's output shows
  *   (operationsOf) that no ledger line belongs to, which is a refusal the CLI printed and did not
@@ -3260,8 +3149,9 @@ function median(values: number[]): number {
  *     its agent sees. With SKILL_SCENARIOS_MODEL=standin, rig.sh records the model stand-in as
  *     that line;
  *   - it compared the wrong text: a tool call of the run (its own or a subagent's) read a file under
- *     the other label's checkout, or a skill file (a path to skills/dispatch, skills/dispatch-first,
- *     skills/dispatch-writing-specs or skills/legion-worker, or to the skill its scenario's row of
+ *     the other label's checkout, or a skill file (a path to skills/using-dispatch,
+ *     skills/asking-well, skills/dispatch-first, skills/dispatch-writing-specs, skills/legion-worker,
+ *     skills/dispatch of a label from before its split, or to the skill its scenario's row of
  *     scored-scenarios.ts names, `labelSkill`) anywhere but `allowed`: its own run directory (its
  *     HOME is there), its label's profile and checkout, and for a run of a replayed case the
  *     case's checkout it worked in (ownPlaces). A read is a `read` call of such an
@@ -3505,9 +3395,11 @@ function outsideReaches(calls: RunCall[], allowed: string[]): Reach[] {
     )
   );
 }
-/** A path to one of the Dispatch and worker skills whose versions the labels compare. */
+/** A path to one of the Dispatch and worker skills whose versions the labels compare: today's,
+ * and `dispatch`, which a label's checkout from before the skill's split into using-dispatch and
+ * asking-well still holds. */
 const SKILL_NAMED =
-  /[^\s"'`=:;|&<>()]*skills\/(?:dispatch-first|dispatch-writing-specs|dispatch|legion-worker)\b/g;
+  /[^\s"'`=:;|&<>()]*skills\/(?:using-dispatch|asking-well|dispatch-first|dispatch-writing-specs|dispatch|legion-worker)\b/g;
 /** Every name in the run's tool calls of another label's checkout, or of one of those skills (any
  * path to it, a relative one too) outside `allowed`, the label's own. A spec about the Dispatch
  * skills names them in every check of it, and a plan names the files it changes, so a name is
@@ -3808,9 +3700,8 @@ function scoreScoredRun(runsDir: string, name: string): void {
   writeRunRow(dir, row);
 }
 
-/** One scenario's scorer: the row of the run `run` in `dir` under `label`, given the case its name
- * carries ("" for a scenario whose runs carry none). */
-type Scorer = (dir: string, run: string, label: string, runCase: string) => Scored;
+/** One scenario's scorer: the row of the run `run` in `dir` under `label`. */
+type Scorer = (dir: string, run: string, label: string) => Scored;
 
 function scoreRuns(runsDir: string, only: string | undefined) {
   const rows: Row[] = [];
@@ -3835,30 +3726,24 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     "measure-before-ask": measureBeforeAsk,
     "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
     brainstorm: brainstormSurface,
-    askgate: askgateReview,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
     "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),
   };
   for (const run of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
     const fields = runFields(run);
     if (fields === undefined || !isBatchScenario(fields.scenario)) continue;
-    const { scenario, case: runCase, label } = fields;
+    const { scenario, label } = fields;
     if (only && scenario !== only) continue;
     const dir = path.join(runsDir, run);
-    const counted = rowScenario(fields);
-    const key = `${counted}\t${label}`;
+    const key = `${scenario}\t${label}`;
     let reason: string | undefined;
     try {
-      if (runCase === undefined)
-        throw new Error(
-          "the directory names no case: an askgate run's directory is askgate-<case>-<label>-<n>"
-        );
       const dispatch = dispatchOf(dir);
       const calls = runCalls(dir);
       const { work, own } = ownPlaces(dir, session(dir), label, labels);
       reason = unscored(dir, scenario, dispatch, label, labels, sharing, calls, own);
       if (reason === undefined) {
-        const scored = scorers[scenario](dir, run, label, runCase);
+        const scored = scorers[scenario](dir, run, label);
         const outside = outsideReaches(calls, [work, labels.get(label) ?? work]);
         const skills = skillReaches(calls, own, label, labels);
         const flags = [
@@ -3884,7 +3769,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
         const [first = "", ...rest] = scored.notes.split("\n");
         const row = {
           ...scored,
-          scenario: counted,
+          scenario,
           flagged: scored.flagged === true || flags.length > 0,
           notes: [
             `${first}${flags.map((flag) => flag.inline).join("")}`,
@@ -3950,8 +3835,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           checked, refusals, plan, routed, chat, quoted, self, asked, grew); the judges'",
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
-      "           askgate: the rule for the run's label and case (askgateReview)",
-      "pass+ref   passed, and the agent read the file the rule is in (askgate: never counted)",
+      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",
@@ -4090,7 +3974,7 @@ export function pathCheck(runDir: string): string {
   if (id === "" || result == null || !result.includes(id) || !result.includes("recorded"))
     return PATH_FAILURES.result;
   const scripted = text(
-    json(path.join(runDir, STANDIN_SCRIPT), StandinScript).calls[0]?.input,
+    json(path.join(runEvidenceDir(runDir), STANDIN_SCRIPT), StandinScript).calls[0]?.input,
     "defect"
   );
   if (

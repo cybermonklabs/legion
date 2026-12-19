@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,9 +26,10 @@ const strandedReportTimeout = 5 * time.Second
 // (store.UnfinishedPodResumesTx, read up to now so the ten-minute bound stays workflow's alone,
 // of each pod's newest release that suspended a role alone and the wakes a pause held, and the
 // rows a stuck pass has already marked included, since those are exactly the pods a wake never
-// brought back), each measured from its stuck clock and none of a project paused now (decision
-// 14 of dispatch://INFRA-3759). It is read only when the project holds a released claim, so a
-// deployment that releases no pod makes no query for one.
+// brought back), each by the claim its wake brought back (store.PodResume.Claim) and measured from
+// its stuck clock, and none of a project paused now. It is
+// read only when the project holds a released claim, so a deployment that releases no pod makes no
+// query for one.
 //
 // It reads through tx, the transaction its caller is already in, which is also the snapshot the
 // claims it is judged against were read in: both callers wanted the wakes and the claims from
@@ -55,7 +57,7 @@ func strandedReleaseWakes(ctx context.Context, st *store.Store, tx pgx.Tx, proje
 	}
 	wakes := make([]workflow.ReleasedWake, 0, len(resumes))
 	for _, resume := range resumes {
-		wakes = append(wakes, workflow.ReleasedWake{Issue: resume.Issue, Role: resume.Role, ClockAt: resume.ClockAt, Stuck: resume.Stuck})
+		wakes = append(wakes, workflow.ReleasedWake{Claim: claim.Token(resume.Claim), ClockAt: resume.ClockAt, Stuck: resume.Stuck})
 	}
 	return wakes, nil
 }
@@ -71,24 +73,12 @@ func strandedReleaseWakes(ctx context.Context, st *store.Store, tx pgx.Tx, proje
 // the boot's account of its claims, and no step after it depends on it. A read the daemon's stop
 // cancels is not a failure and logs nothing; one that outlives strandedReportTimeout is. project is
 // the configured project the line names, as `legion daemon started` does; projectToken selects the
-// project's claims (store.Store.EveryClaimOfProjectTx); steps are the design-gate steps the
+// project's claims; steps are the design-gate steps the
 // deployment gates; clock is the daemon's one clock, which the wakes' stuck clocks are judged
 // against.
 func reportStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, steps []record.DesignStep, clock func() time.Time, log *slog.Logger) {
-	var stranded []supervise.Claim
-	if err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		claims, err := st.EveryClaimOfProjectTx(ctx, tx, projectToken)
-		if err != nil {
-			return err
-		}
-		now := clock().UTC()
-		resumes, err := strandedReleaseWakes(ctx, st, tx, projectToken, claims, now)
-		if err != nil {
-			return err
-		}
-		stranded, err = workflow.Stranded(ctx, tx, records, project, steps, claims, resumes, now)
-		return err
-	}); err != nil {
+	stranded, err := readStranded(ctx, st, records, project, projectToken, steps, clock)
+	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return
 		}
@@ -104,4 +94,27 @@ func reportStranded(ctx context.Context, st *store.Store, records record.Store, 
 		attrs = append(attrs, string(move), grouped[move])
 	}
 	log.Error("legion daemon started with claims nothing will wake", attrs...)
+}
+
+// readStranded is the claims nothing will wake (workflow.Stranded), judged as the state route
+// judges them (its strandedClaims): the shown claims of projectToken and the released pods' wakes
+// (strandedReleaseWakes), read in one repeatable-read snapshot of their own, at clock's now. The
+// arguments are reportStranded's. The pause rig's checks read it in place of the whole state when
+// stranded claims are all they need (pauseDaemonRig.strandedClaims).
+func readStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, steps []record.DesignStep, clock func() time.Time) ([]supervise.Claim, error) {
+	var stranded []supervise.Claim
+	err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		now := clock().UTC()
+		claims, err := st.ShownClaimsTx(ctx, tx, projectToken, project, now)
+		if err != nil {
+			return err
+		}
+		resumes, err := strandedReleaseWakes(ctx, st, tx, projectToken, claims, now)
+		if err != nil {
+			return err
+		}
+		stranded, err = workflow.Stranded(ctx, tx, records, project, steps, claims, resumes, now)
+		return err
+	})
+	return stranded, err
 }

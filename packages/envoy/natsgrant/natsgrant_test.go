@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,8 +151,8 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 }
 
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
-// Dispatch gained after the merge base: the Legion state intake's durable legion-state-events
-// (dispatch://INFRA-3931), which DispatchDurables names after the two the fixture holds, so its
+// Dispatch gained after the merge base: the Legion state intake's durable legion-state-events,
+// which DispatchDurables names after the two the fixture holds, so its
 // four calls follow delivery-jobs' in the publish list. Nothing else of the set moves here: the
 // listener state and last-seen buckets' subjects and the known-session purge are
 // withStateBuckets's and sinceMergeBase's.
@@ -273,7 +274,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 			_, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
 			adminConn := testnats.Connect(t, uri)
 			t.Cleanup(adminConn.Close)
-			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
+			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, bus.ConnRequester{Conn: adminConn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
 			require.NoError(t, err)
 			_, err = adminStore.Write(ctx, "ses-measured", consumernames.Record{Current: "session~N", Start: 7}, 0)
 			require.NoError(t, err)
@@ -300,7 +301,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 
 			readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			record, _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).Read(readCtx, "ses-measured")
+			record, _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: conn}).Read(readCtx, "ses-measured")
 			if !tc.reads {
 				require.Error(t, err, "the grant without the leader read read the record")
 				refused(leaderRead)
@@ -332,12 +333,13 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 }
 
 // subscribes reports whether grant lets a client hold a plain subscription, one with no queue
-// group, to subject, as nats-server 2.15.1 decides it (server/client.go, canSubscribeInternal and
-// loadMsgDenyFilterIfNeeded): an allow entry covers it, and no deny entry overlaps it. A deny entry
-// that matches the subscription refuses it, and one that only overlaps it drops the deliveries it
-// covers; this helper reads any overlap as a refusal, the stricter answer. An entry with a queue
-// group admits or denies that group alone, which this helper does not model, so it fails the test
-// on one rather than answer for it.
+// group, to subject, as nats-server 2.15.4 decides it (server/client.go, canSubscribeInternal,
+// which checks the subscription against each list as a filter, :3474-3507, and
+// loadMsgDenyFilterIfNeeded, :3525-3545): an allow entry covers it, and no deny entry overlaps it.
+// A deny entry that covers the subscription refuses it, and one that only overlaps it drops the
+// deliveries it names (checkDenySub, :3688-3703); this helper reads any overlap as a refusal, the
+// stricter answer. An entry with a queue group admits or denies that group alone, which this
+// helper does not model, so it fails the test on one rather than answer for it.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
@@ -433,6 +435,44 @@ func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
 	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
 		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
 	})
+}
+
+func TestProofFrontierGrantNamesOnlyTheConfiguredDispatchDurablesAndItsInbox(t *testing.T) {
+	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE", "SECOND"})
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.>",
+		},
+		Subscribe: []string{"_INBOX_proof_frontier.>"},
+	}, grant)
+}
+
+func TestProofFrontierGrantRefusesInvalidProjectLists(t *testing.T) {
+	for name, projects := range map[string][]string{
+		"nil list":       nil,
+		"empty list":     {},
+		"empty key":      {""},
+		"exchange scope": {"-"},
+		"wildcard":       {"*"},
+		"wildcard mixed": {"EXAMPLE", "*"},
+		"lowercase":      {"example"},
+		"repeated":       {"EXAMPLE", "EXAMPLE"},
+		"dotted":         {"EXAMPLE.SECOND"},
+		"unsorted":       {"SECOND", "EXAMPLE"},
+		"too many":       strings.Split("AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ", ","),
+	} {
+		t.Run(name, func(t *testing.T) {
+			grant, err := natsgrant.ProofFrontier(projects)
+			require.Error(t, err)
+			require.Equal(t, natsgrant.Permissions{}, grant)
+		})
+	}
 }
 
 // collisions is each publish entry of grant that collides with a subject of forbidden, by
@@ -755,18 +795,20 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
 // the edge listener's own machine's prefix, the measurement job's prefix before its move,
-// the JetStream reader's prefix (JSReadInbox), the leader step-down service's prefix
-// (StepDownInbox), the OSS Verify find-index runner's prefix (OSSVFindInbox) and the prefix of the
-// Job that makes its durable (OSSVFindConsumersInbox). For each row, every reply inbox of the
-// grant is under the root or one the row names; each one the row names is one the grant subscribes
-// and one the root's export does not reach; and a prefix under the root is reached by the root's
-// export and admitted by the grant. So a kind that subscribes any other inbox outside the root
-// fails, naming it. The control is the edge row's grant checked without its listing, which names
-// the edge's prefix.
+// the JetStream reader's prefix (JSReadInbox), the proof frontier service's prefix
+// (ProofFrontierInbox), the leader step-down service's prefix (StepDownInbox), the OSS Verify
+// find-index runner's prefix (OSSVFindInbox) and the prefix of the Job that makes its durable
+// (OSSVFindConsumersInbox). For each row, every reply inbox of the grant is under the root or one
+// the row names; each one the row names is one the grant subscribes and one the root's export does
+// not reach; and a prefix under the root is reached by the root's export and admitted by the
+// grant. So a kind that subscribes any other inbox outside the root fails, naming it. The control
+// is the edge row's grant checked without its listing, which names the edge's prefix.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
 	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	frontier, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
 	rows := []struct {
 		name  string
@@ -790,6 +832,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// root. The reader only sends requests, and a request's reply comes back through the
 		// service import's response mapping, which needs no export (ReplyRoot).
 		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
+		{"proof-frontier", frontier, "", []string{"_INBOX_proof_frontier.>"}},
 		// The leader step-down service's prefix is the one the deployment's static user names; it
 		// shares the root's characters but not its token, so the root's export does not reach it.
 		// The service only sends requests, and a request's reply comes back through the service
@@ -806,6 +849,11 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+		// The consumer-age job's prefix is under the root from its start.
+		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
+		// subscribes nats.go's default root, as the listener does.
+		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -874,8 +922,7 @@ func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissi
 }
 
 // The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane and GitHub's lane (check l5 of dispatch://INFRA-3589), and it has
-// no subscribe deny.
+// the listener's, Dispatch's lane, GitHub's lane and the CI lane, and it has no subscribe deny.
 func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	var golden edgeGolden
 	readJSON(t, "testdata/edge.golden.json", &golden)
@@ -883,7 +930,7 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, golden.Projects)
 	grant := edge(t, golden.MachineID, golden.Projects...)
 	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, golden.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, golden.PublishDeny)
 	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
 }
@@ -930,7 +977,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) for the edge: Edge takes a dotted machine id, such as a
+// For the edge: Edge takes a dotted machine id, such as a
 // fully qualified host name, and spells it in its inbox prefix and its receipt family as the
 // listener spells it in its durable (bus.ListenerSpelling): each dot as %2E, so each name is one
 // subject token. An id that holds none of the characters the spelling escapes keeps its prefix
@@ -1188,16 +1235,21 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	frontier, err := natsgrant.ProofFrontier([]string{"EX"})
+	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
 		"SessionPattern()":    natsgrant.SessionPattern(),
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
 		"JSRead()":            natsgrant.JSRead(),
+		"ProofFrontier(EX)":   frontier,
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
 		"Topology()":          natsgrant.Topology(),
+		"ClickHouse()":        natsgrant.ClickHouse(),
+		"ConsumerAge()":       natsgrant.ConsumerAge(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
@@ -1220,13 +1272,14 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 // added to the package, in natsgrant.go or in a file beside it such as lanes.go, is walked by every
 // test that reads the table, or this test names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
+	// its package (bazel/go/defs.bzl, test_files).
+	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	files := token.NewFileSet()
 	declared := map[string]string{}
-	for _, entry := range entries {
-		path := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
 		file, err := parser.ParseFile(files, path, nil, 0)

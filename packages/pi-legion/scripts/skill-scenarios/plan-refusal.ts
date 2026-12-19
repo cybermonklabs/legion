@@ -24,7 +24,9 @@
  * The step grammar has its one home here: STEP_WORD and parseSteps read a task's `steps` for
  * `malformed-steps`, both scorers' role credit (owner-walk.ts planTaskBlocks) and attestRule's
  * keys. Each caller passes one recorded joinedSteps value to both credit and refusal accounting.
- * The shared table holds only the unjoined grammar of current Go.
+ * The shared table holds the grammar of current Go, whose FromBlocks parses a `+`-joined word
+ * (plan.Supported, not FromBlocks, refuses the join at registration), so its test reads the
+ * table with joinedSteps true; the unjoined grammar is held by that test's own cases.
  */
 import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { StoredText } from "./plan-tasks";
@@ -192,8 +194,8 @@ export function planRefusal(
 /** The cause for which FromBlocks refuses `plan`, a document's stored state (StoredText), read
  * from its task blocks (`planTasks`) against its `reference` (planRefusal); undefined for a plan it
  * takes. The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served
- * by creates a `plan_role` block (pmdoc/schema/blocks.json creates it from block schema version 15,
- * above every such build's), so the case's parser stores no text that holds one. */
+ * by creates a `plan_role` block (pmdoc/schema/blocks.json creates it only from its `creatable_since`,
+ * above every such build's version), so the case's parser stores no text that holds one. */
 export function storedPlanRefusal(
   plan: StoredText,
   joinedSteps: boolean

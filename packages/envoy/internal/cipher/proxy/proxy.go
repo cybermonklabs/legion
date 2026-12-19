@@ -591,7 +591,9 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	defer endReads()
 	grant, err := s.grants.AirlockConnection(reads, placeholder)
 	if err != nil {
-		s.refuseRead(reads, w, r, call{host: requestHost(r)}, "connection", err)
+		// No grant to name, so the refusal names the password by the start of its hash
+		// (presentedPlaceholder).
+		s.refuseRead(reads, w, r, call{host: requestHost(r), presented: s.presentedPlaceholder(placeholder)}, "connection", err)
 		return
 	}
 	// The person the grant's session acts for, asked of the hold before anything else of the

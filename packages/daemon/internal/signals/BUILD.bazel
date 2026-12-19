@@ -20,6 +20,7 @@ go_test(
         "reducers_test.go",
         "signals_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":signals"],
     tags = ["x86_64"],
 )

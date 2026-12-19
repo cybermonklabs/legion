@@ -13,6 +13,7 @@ import "testing"
 // that named the task still waiting to be read would give a reader pairing the two an end for a
 // turn that never started, and a task read as run when it is not.
 func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -35,10 +36,11 @@ func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
 	wantTurnLine(t, h, endedLine, h.generation(), "")
 }
 
-// The pair holds for every turn, not for the unconfirmed case alone: the end line names what its
-// own start line named (Machine.turnsDelivery, startTurn, endTurn), never what the claim holds
-// pending when the turn ends, because the claim can hold a confirmed delivery while a turn that is
-// not that delivery's runs.
+// The pair holds for every turn whose task nothing took back, not for the unconfirmed case alone:
+// the end line names what its own start line named (Machine.turnsDelivery, startTurn, endTurn),
+// or no delivery where an answer took back the confirmation the start took (disownTurn), never
+// what the claim holds pending when the turn ends, because the claim can hold a confirmed delivery
+// while a turn that is not that delivery's runs.
 //
 // The window is the daemon's own: a turn of the task's ends before Oh My Pi says which turn the
 // prompt's was, so settle retires nothing, the claim goes idle holding that task confirmed, and
@@ -48,6 +50,7 @@ func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
 // line names no delivery. An end line read from the claim would name the task that is waiting
 // for its result, and a reader pairing the two would read that task's turn as having run twice.
 func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})

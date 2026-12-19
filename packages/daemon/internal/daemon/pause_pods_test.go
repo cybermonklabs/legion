@@ -176,9 +176,8 @@ func (c closeAuthorizingTrees) IssueSuspension(context.Context, string, store.Is
 	return c.act, nil
 }
 
-// Decision 13 of dispatch://INFRA-3759: a close, a park, a linger or a production check's look
-// that deletes the pod ends the pause's hold of it, as deleted; a suspension the store does not
-// authorize deletes nothing and leaves the hold standing.
+// A store-authorized issue suspension that deletes the pod ends the pause's hold as deleted.
+// A suspension the store does not authorize deletes nothing and leaves the hold standing.
 func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -26,7 +26,7 @@ func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 func knownBucket(t *testing.T, config natsgo.KeyValueConfig) (*knownBucketStore, *session.KnownSessions) {
 	t.Helper()
 	client := bustest.HeldClient(t, testnats.URL(t))
-	conn := client.Connection()
+	conn := bustest.Fixture(client.Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)

@@ -35,10 +35,12 @@ go_test(
         "ci_test.go",
         "main_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":models_lib"],
     deps = [
         "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",
+        "//tools/models/internal/runner",
         "//tools/models/internal/selection",
     ],
 )

@@ -20,7 +20,7 @@
 #   those packages embed and the sources of every package of this repository they import. A step
 #   that type-checks or walks the directory's packages reads these files.
 # A package added under such a directory is missing from its lists until this script runs again,
-# and .github/scripts/ci-bazel-jobs.test.sh's tree-aggregates-complete case fails until it does.
+# and bazel/test-inventory.sh's tree-aggregates check fails until it does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two
 # queries.
 #
@@ -76,7 +76,7 @@ TREES=(
 )
 
 # The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
-# packages/envoy, for lint's boundary step (//.github/ci/jobs:lint_boundary_steps), the docs site's
+# packages/envoy, for the boundary check (//.github/scripts:dispatch_boundary), the docs site's
 # build (//docs/site:build), and the tests of internal/dispatch/api.
 GO_TREES=(
   packages/envoy

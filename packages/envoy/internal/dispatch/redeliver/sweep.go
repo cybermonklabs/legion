@@ -1,65 +1,3 @@
-// Package redeliver asks GitHub to redeliver the App webhook's failed deliveries.
-//
-// GitHub does not redeliver a webhook delivery the receiver failed: a delivery the Envoy
-// listener did not answer 2xx (starting up, a CI-store write that ran out of retries, a publish
-// NATS refused) or that GitHub could not complete (the listener down, a reply slower than ten
-// seconds) is lost to every consumer unless someone asks for it again. The sweep is GitHub's
-// documented remedy: list the App webhook's failed attempts, and redeliver each delivery that has
-// no answered attempt, through `POST /app/hook/deliveries/{id}/attempts`. A redelivery carries the
-// original X-GitHub-Delivery GUID, and the listener publishes GitHub envelopes under a JetStream
-// MsgId of that GUID's dedupe key, so asking again for a delivery that did reach the stream adds
-// nothing to it.
-//
-// A delivery is asked for again, on a doubling backoff, whatever status code its failed attempts
-// carry, until GitHub records an OK attempt for it or 72 hours have passed since the first failed
-// attempt the sweep saw: GitHub keeps a delivery 72 hours, and a 404 to the request says it no
-// longer has it.
-//
-// The listing takes every attempt and judges each GUID as GitHub's own redelivery script does: a
-// GUID with an OK attempt is delivered, whatever its failures, and every attempt whose status is
-// not OK is a failure. GitHub's status=failure filter takes only status codes from 400 to 599, and
-// nothing shows that GitHub gives an attempt that got no HTTP answer (a timeout, a refused or reset
-// connection) a code in that range.
-//
-// GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
-// answer to any request stops the sweep, which then sends GitHub nothing until the time GitHub
-// gave, at least a minute doubled for every limit since a sweep last finished clear. That backoff
-// is the sweep's own scope (redeliveryScope) in the GitHub rate limits every Dispatch process
-// shares (githubapp/ratelimit), judged by the database's clock.
-//
-// The running sweep reads the deliveries it must decide from an index of its records, keyed by the
-// minute each next needs a sweep (index.go), rather than from every record the bucket holds, so
-// what one sweep costs follows what is due and not what three days of deliveries left behind. The
-// summary line's deliveries= counts the listing's deliveries and the ones the index says are due,
-// so a delivery waiting out its backoff outside the listing's window is not among them; waiting is
-// counted for a delivery the listing does return before its next request is due, for one whose
-// index entry is keyed to the sweep's own minute with its request later in that minute, since an
-// entry is keyed by the minute and a sweep's window reaches to its own (openDue), and for one
-// whose entry the sweep adopts because a build without the index rewrote its record: the sweep
-// gives that record an entry of its own and then waits out a request still ahead, from whatever
-// minute the adopted entry was keyed to (decide). A listed delivery whose GUID the bucket cannot
-// key is not among them either: it is left out of the sweep with a WARN line (keyRefusal).
-//
-// A delivery's GUID, event and action are GitHub's text, and so is every key that holds a GUID, so
-// each line and error of this package shows them as githubapp.ShownBody shows GitHub's text: whole
-// up to 512 runes, and past that its first 512 runes and its size. An error the bucket answered
-// quotes the key it refused. githubapp.ShownErr cuts such an error whole, as it cuts any other
-// error that quotes GitHub's text, with the size of the error's text (bucketErr). GitHub's
-// text in the errors of the GitHub calls (Sweeper.GitHub) reaches the sweep already cut by the
-// githubapp client, so the sweep shows those errors as they are:
-//
-//   - A refusal's body is cut alone, with the body's size.
-//   - A value an answer could not decode, in a time parse error or a JSON type error, is cut
-//     alone, with the value's size. The error still names the layout, or the field and the type.
-//     The reason of a time parse error quotes the text after a valid time, and it is cut alone
-//     too, with the reason's size.
-//   - A transport error cuts its URL, with the URL's size, and its cause. A line the cause quotes
-//     is cut with the cause's text, with the size of the cause's text.
-//   - githubapp.ShownErr answers no error longer than 4,414 bytes. An error whose text is still
-//     longer after the cuts above is cut whole, with the size of that text.
-//
-// Dispatch runs the sweep because it holds the App's private key, which the list and redeliver
-// endpoints require (they take only an App JWT).
 package redeliver
 
 import (
@@ -68,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -82,20 +21,13 @@ import (
 
 const (
 	Interval = 2 * time.Minute
-	// Lookback is how far back every continuous sweep with a cursor lists. Failures older than
-	// it are decided from their records, which the index brings back when they are due (openDue).
-	// A first sweep, with no cursor, lists the 72 hours GitHub keeps, so the first failed attempt
-	// of every delivery GitHub still has is in its listing.
+	// Lookback is the age past which the index's marker sends a sweep back to read every record
+	// of its hook (indexFresh, backfillIndex), and the age past which a running sweep's cursor
+	// less cursorOverlap makes it warn that it is resuming after a gap (Sweep). It does not bound
+	// the listing: a running sweep lists back to its cursor less cursorOverlap.
 	//
-	// A record must be read while GitHub's answer to its last request is still in the listing's
-	// window, or a delivery GitHub did deliver is asked for again and again until it expires: the
-	// index brings a record back when it is due and not before, and a sweep whose listing no
-	// longer carries that OK attempt reads the delivery as one still failing. So the window has to
-	// outlast the longest there is between a request and the sweep that judges it. That is
-	// maxBackoff, the longest a record ever waits between requests, plus the sweeps it takes for a
-	// due entry to be read: an entry is keyed to its minute, the loop waits at most Interval after
-	// a sweep before the next, and a sweep that reaches a record a moment early leaves it to the
-	// next one. Three intervals cover those.
+	// Its value, the longest backoff and three sweep intervals, holds the whole-bucket read to one
+	// sweep in a little over an hour for as long as the back-fills land (indexKey).
 	Lookback = maxBackoff + 3*Interval
 
 	// retention is the bucket's TTL, GitHub's own horizon: past three days GitHub neither lists
@@ -112,25 +44,26 @@ const (
 	// delivery GitHub keeps failing, doubling from the first to the longest (requestBackoff).
 	// firstBackoff is one Interval, so a failed redelivery is asked for again at the next sweep.
 	// maxBackoff bounds what a delivery that never succeeds costs, about one request an hour, so
-	// fewer than a hundred across the 72 hours GitHub keeps it, and it sets Lookback, the window
-	// every continuous sweep lists. Each is a whole number of Interval (decide).
+	// fewer than a hundred across the 72 hours GitHub keeps it. Each is a whole number of Interval
+	// (decide).
 	firstBackoff    = 2 * time.Minute
 	maxBackoff      = time.Hour
 	defaultRequests = 300
 	cursorKey       = "cursor"
 	recordPrefix    = "guid."
 
-	// redeliveryScope is the sweep's own scope in the shared GitHub rate limits: its doubling
-	// backoff after a rate-limited answer. A sweep checks it together with githubapp.AppScope, the
-	// App's own budget, which holds GitHub's wait as given; the doubling stays under this scope, so
-	// a secondary limit met on redelivery requests never holds the App's token mints and
-	// installation lookups past the wait GitHub gave.
+	// redeliveryScope is the App hook's sweep's own scope in the shared GitHub rate limits: its
+	// doubling backoff after a rate-limited answer (backoffScope). A sweep checks it together with
+	// its App's own scope (appScope), which holds GitHub's wait as given; the doubling stays under
+	// this scope, so a secondary limit met on redelivery requests never holds the App's token mints
+	// and installation lookups past the wait GitHub gave.
 	redeliveryScope = "redelivery"
 )
 
 type GitHub interface {
-	// Deliveries calls before ahead of each page's request and stops at its error.
-	Deliveries(ctx context.Context, since time.Time, before func() error) ([]githubapp.Delivery, error)
+	// DeliveryPage reads one page of the hook's attempts, newest first: the first page when link
+	// is empty, else the page link names (githubapp.Client.DeliveryPage).
+	DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error)
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
 
@@ -193,24 +126,66 @@ type Decision struct {
 	Outcome      Outcome
 }
 
-// Report is one sweep's listing and decisions: the listed deliveries newest first, then the open
-// deliveries the listing no longer returned and the index says are due: still owed a request, or
+// Report is one sweep's listing and decisions: the deliveries the listing named, newest first,
+// then the open deliveries it did not name that the index says are due: still owed a request, or
 // claimed by a sweeper that never recorded GitHub's answer.
 type Report struct {
+	// Since is where the oldest stretch the sweep listed ends.
 	Since time.Time
 	// Listed counts the failed attempts the listing returned.
 	Listed int
+	// ListingRequests counts the listing requests the sweep sent GitHub, one for each page of up
+	// to 100 attempts, which is what the listing cost the App's rate limit. A request a recorded
+	// limit held back was never sent, and is not counted.
+	ListingRequests int
+	// DeliveriesInWindow counts the attempts of every status the listing returned at or after the
+	// end of the stretch it was reading: the cursor less cursorOverlap, the 72 hours GitHub keeps
+	// with no cursor, Options.Since for a sweep given a window of its own, and the end an earlier
+	// sweep set for a stretch this one took up.
+	DeliveriesInWindow int
+	// Resumed is a running sweep that took up a listing an earlier sweep left unfinished.
+	Resumed bool
+	// AppCalls counts the requests the sweep's client sent GitHub, every one signed with the
+	// App's JWT: its listing requests, its redelivery requests and any the client sent again.
+	AppCalls int
+	// AppRate is the App's budget as the last of those answers named it, Resource, Limit and
+	// Remaining among them; every Has field is false when no answer named a remaining count.
+	AppRate githubapp.RateHeaders
+	// BudgetStop is a sweep that stopped at the floor of the App's budget (appBudgetReserve).
+	BudgetStop bool
 	// IndexEntries counts the entries the running sweep's index watch delivered, which is the work
 	// that window cost it; a sweep given a window of its own (Options.Since) reads no index and
 	// counts none.
 	IndexEntries int
 	Decisions    []Decision
 	// Complete is false when the sweep stopped before deciding every delivery: at its request
-	// cap, or at a rate limit.
+	// cap, at its decision cap, at the floor of the App's budget or at a rate limit; or when it
+	// left a delivery to the next sweep.
 	Complete bool
 	// RateLimitedUntil is set when GitHub rate-limited the App: the sweep stopped, and no sweep
 	// sends GitHub anything before it.
 	RateLimitedUntil time.Time
+}
+
+// costAttrs are the attributes that say what one sweep cost: its listing requests and the
+// attempts they read, every request it signed with the App's JWT, and the App's budget as the
+// last answer named it, each budget attribute only when that answer named it.
+func (r Report) costAttrs() []any {
+	attrs := []any{
+		"listing_requests", r.ListingRequests,
+		"deliveries_in_window", r.DeliveriesInWindow,
+		"app_calls", r.AppCalls,
+	}
+	if r.AppRate.HasResource {
+		attrs = append(attrs, "rate_resource", r.AppRate.Resource)
+	}
+	if r.AppRate.HasLimit {
+		attrs = append(attrs, "rate_limit", r.AppRate.Limit)
+	}
+	if r.AppRate.HasRemaining {
+		attrs = append(attrs, "rate_remaining", r.AppRate.Remaining)
+	}
+	return append(attrs, "budget_stop", r.BudgetStop)
 }
 
 func (r Report) Count(outcome Outcome) int {
@@ -224,10 +199,12 @@ func (r Report) Count(outcome Outcome) int {
 }
 
 type Options struct {
-	// Since lists failures delivered at or after it. Zero is the running sweep's window: the last
-	// Lookback, reaching back to the stored cursor after a gap, or the last 72 hours with no
-	// cursor, and a complete sweep advances the cursor. A sweep with Since set leaves the cursor
-	// alone.
+	// Since lists the attempts delivered at or after it. Zero is the running sweep's window: its
+	// newest attempts back to its stored cursor less cursorOverlap, or the last 72 hours with no
+	// cursor, then the rest of any listing an earlier sweep left unfinished; a complete sweep
+	// advances the cursor. A sweep with Since set lists back to it, then takes up where an earlier
+	// sweep with Since set stopped at its cap (sinceProgressKey), and leaves the cursor and the
+	// running sweep's progress alone.
 	Since time.Time
 	// DryRun decides every delivery and requests nothing, writes nothing and logs no alarm line.
 	DryRun bool
@@ -235,17 +212,29 @@ type Options struct {
 
 type Sweeper struct {
 	GitHub GitHub
+	// Hook names the webhook GitHub lists to this sweeper (GitHub), and keeps that hook's state
+	// apart in the bucket under keys that start with it (key): its cursor, its listing's progress,
+	// its back-fill marker, and the records and index entries of its deliveries, which this
+	// sweeper alone reads and decides. Empty is the App hook, whose state the bucket's unprefixed
+	// keys hold: whichever App's sweep ran with no hook before, so a deployment that changes the
+	// App the client signs as gives the new App a hook and leaves the old one's sweep without.
+	// Any other name is one ValidHook takes.
+	Hook string
 	// Open opens the sweep's state bucket (OpenState) under the sweep's context. A sweep calls it
 	// until it has once succeeded, and every later sweep uses that bucket: a sweep it fails for
 	// returns its error and asks GitHub nothing, so a sweeper made while NATS is down opens its
 	// bucket on the first sweep that finds NATS connected.
 	Open func(ctx context.Context) (bus.KeyValue, error)
 	// Limits is the GitHub rate limits every process shares (github_rate_limits): a sweep reads
-	// its own backoff (redeliveryScope) and the App's limit before every request, and strikes its
+	// its own backoff (backoffScope) and its App's limit before every request, and strikes its
 	// backoff at a rate-limited answer. Nil shares none: the sweep stops at GitHub's answer and
 	// nothing holds the next sweep (tests that are not about limits).
 	Limits *ratelimit.Store
-	Logger *slog.Logger
+	// AppScope is the scope in Limits the App's own limit is held and recorded under, the scope of
+	// the GitHub client's App (githubapp.WithAppIDScope); empty is githubapp.AppScope, the
+	// process's primary App.
+	AppScope string
+	Logger   *slog.Logger
 	// Clock supplies the sweep's times, the pause between its requests (Pace) and the running
 	// loop's schedule. Nil uses clock.Real().
 	Clock clock.Clock
@@ -255,31 +244,33 @@ type Sweeper struct {
 	Pace time.Duration
 	// MaxRequests caps redelivery requests per sweep; zero is 300.
 	MaxRequests int
-	GitHubReads githubreads.Recorder
+	// MaxDecisions caps the deliveries a running sweep decides before it stops at the end of a
+	// page and leaves the rest of its listing to the next sweep; zero is 10,000 (defaultDecisions).
+	MaxDecisions int
+	GitHubReads  githubreads.Recorder
 
 	// state is the bucket Open opened, the zero KeyValue until a sweep has opened it (openState).
 	// Every read and write of the sweep's state goes to it.
 	state bus.KeyValue
+	// budgetUnknownSaid is whether the sweeper has said an answer named no App budget
+	// (sweepRun.observe), which it says once.
+	budgetUnknownSaid atomic.Bool
 }
 
 // webhookRedeliveryLease names the lease one sweep of Run's loop runs under. It is not what makes
 // the sweep safe to run twice: every redelivery is already claimed by a compare-and-set on the
 // delivery's record in the sweep's NATS KV bucket, so two processes sweeping at once ask GitHub
-// for no delivery twice. It is the GitHub rate limit: each sweep lists every failed attempt in
-// its window, page by page, against one installation's limit, and N processes sweeping is N
-// times those list calls for one result.
+// for no delivery twice. It is the GitHub rate limit: each sweep lists every attempt since its
+// cursor, page by page, against the App's limit, and N processes sweeping is N times those list
+// calls for one result.
 const webhookRedeliveryLease = "webhook-redelivery"
 
 // jittered is the wait Run leaves after each sweep (duty.JitteredWithin). It is a variable only so
 // a test can fix the draw.
 var jittered = duty.JitteredWithin
 
-// Run sweeps now and then about every interval until ctx ends, logging each sweep's counts: the
-// failed attempts listed, the deliveries they belong to, and how many deliveries had each outcome.
-// After each sweep it waits on the sweeper's clock for the interval less up to a tenth of it
-// (duty.JitteredWithin), drawn afresh every time, so no wait is longer than the interval and two
-// processes started together drift apart rather than reaching the lease in step every interval
-// for the life of both. The first sweep is not delayed: a process that starts sweeps at once.
+// Run requests failed webhook redeliveries at startup and then waits duty.JitteredWithin
+// after each sweep. Each sweep logs the counts of failed attempts, deliveries and outcomes.
 //
 // Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
 // of the interval, so one sweep's listings are what the installation's rate limit pays for that
@@ -322,24 +313,25 @@ func (s *Sweeper) run(ctx context.Context, interval time.Duration, leases duty.L
 // sweep notes the failures only it can tell, a listing or a redelivery request GitHub refused
 // (Sweep, decide) and a rate limit that stopped the sweep (below). ctx is the context the lease
 // handed the pass, so a sweep this process's shutdown cut short records nothing. Begin also names
-// the read as the caller kind of the sweep's calls, which the rate reading would count them under
-// were any made with an installation token; the sweep's are the App's JWT's alone, which no
-// installation pays for.
+// the read as the caller kind of the sweep's calls, webhook_redelivery. The App's JWT signs every
+// one of them, so each counts under the App (githubrate.WithApp), in the process's App-JWT counts
+// and its GitHub series, and none in an installation's window of the rate reading's own counts.
 func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.WebhookRedelivery)
 	defer githubreads.Finish(caller, attempt, s.GitHubReads, s.Logger)
 	report, err := s.Sweep(ctx, Options{})
 	if err != nil {
-		s.Logger.Warn("webhook redelivery sweep failed", "error", err)
+		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...), report.costAttrs()...)...)
 		return
 	}
-	attrs := []any{
+	attrs := append([]any{
 		"since", report.Since.Format(time.RFC3339),
 		"failed_attempts", report.Listed,
 		"deliveries", len(report.Decisions),
 		"index_entries", report.IndexEntries,
-	}
+		"resumed", report.Resumed,
+	}, report.costAttrs()...)
 	for _, outcome := range Outcomes {
 		attrs = append(attrs, outcome.logKey(), report.Count(outcome))
 	}
@@ -351,18 +343,22 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 		// request, the sweep's own backoff among them, is noted here alone.
 		githubreads.NoteFailure(ctx, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339)))
 	}
-	s.Logger.Info("webhook redelivery sweep", attrs...)
+	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
 }
 
+// Sweep lists the hook's newest attempts page by page and decides each page's deliveries before it
+// reads the next; then the open deliveries its listing did not name: those the index says are due
+// for a running sweep, every open one of the hook for a sweep given a window of its own; and then,
+// for a running sweep, the older stretch an earlier sweep left unfinished.
 func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
 	}
-	now := s.now()
-	continuous := opts.Since.IsZero()
-	since := opts.Since
-	// floor is where the running sweep's index read starts (openDue), clamped to the oldest the
-	// bucket holds: nothing older than retention is worth reading, and a wider window would cost
+	run := s.newRun(ctx, opts)
+	now := run.now
+	// floor is where the running sweep's index read starts (openDue), and where its listing ends
+	// when no listing is left unfinished: its cursor less cursorOverlap, clamped to the oldest the
+	// bucket holds. GitHub lists nothing older than retention, and a wider index window would cost
 	// more filters than maxPendingFilters.
 	floor := now.Add(-retention)
 	var cursorRevision uint64
@@ -371,139 +367,126 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	// marker says (backfillIndex). A bucket with no cursor at all is a first sweep and not a
 	// rollback.
 	olderBuild := false
-	if continuous {
-		since = now.Add(-Lookback)
+	head := segment{bound: opts.Since, head: true}
+	if run.continuous {
 		cursor, revision, err := s.readCursor()
 		if err != nil {
 			return Report{}, err
 		}
 		cursorRevision = revision
-		if revision == 0 {
-			since = now.Add(-retention)
-		} else {
+		if revision != 0 {
 			olderBuild = !cursor.Indexed
 			if resume := cursor.At.Add(-cursorOverlap); resume.After(floor) {
 				floor = resume
 			}
-			if floor.Before(since) {
-				s.Logger.Warn("webhook redelivery sweep resuming after a gap", "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))
-				since = floor
-			}
 		}
+		held, err := s.readProgress(progressKey)
+		if err != nil {
+			return Report{}, err
+		}
+		// The listing ends at the cursor less the overlap, which leaves no answer to a request
+		// unread: GitHub's redelivery is a new attempt, newer than the cursor of the sweep that
+		// asked for it, so the sweep after that one lists it, and an OK attempt closes the record
+		// there and then (openRedelivered), however far off its index entry is. Once a sweep has
+		// read the newest attempts and not finished, the next one reads them back to where that
+		// one started.
+		bound := floor
+		if held.held() {
+			bound = later(held.At.Add(-cursorOverlap), now.Add(-retention))
+		}
+		head = run.resume(held, bound)
+		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
+			s.Logger.Warn("webhook redelivery sweep resuming after a gap", append(s.hookAttrs(), "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))...)
+		}
+	} else {
+		// A sweep given a window reads that window first, then takes up where an earlier sweep
+		// given a window stopped at its cap, down to that one's bound, which its own window may
+		// have moved past.
+		held, err := s.readProgress(sinceProgressKey)
+		if err != nil {
+			return Report{}, err
+		}
+		head = run.resume(held, opts.Since)
 	}
-	report := Report{Since: since, Complete: true}
+	run.report.Since = head.bound
+	if run.backlog != nil && run.backlog.bound.Before(head.bound) {
+		run.report.Since = run.backlog.bound
+	}
 	read, recorded, err := s.readBackoff(ctx)
 	if err != nil {
 		return Report{}, err
 	}
-	// The limits are read again ahead of every request, the listing's first page included, so a
-	// limit in force now stops the sweep before it asks GitHub anything.
-	listed, err := s.GitHub.Deliveries(ctx, since, func() error { return s.limitHeld(ctx) })
-	if s.stoppedAtLimit(ctx, &report, err, opts.DryRun) {
-		return report, nil
-	}
-	if err != nil {
-		err = fmt.Errorf("list webhook deliveries since %s: %w", since.Format(time.RFC3339), err)
-		githubreads.NoteFailure(ctx, err)
-		return Report{}, err
-	}
-	byGUID := map[string][]githubapp.Delivery{}
-	delivered := map[string]bool{}
-	var order []string
-	for _, delivery := range listed {
-		if delivery.Status == "OK" {
-			delivered[delivery.GUID] = true
-			continue
-		}
-		report.Listed++
-		if _, seen := byGUID[delivery.GUID]; !seen {
-			order = append(order, delivery.GUID)
-		}
-		byGUID[delivery.GUID] = append(byGUID[delivery.GUID], delivery)
-	}
-	// The running sweep reads the records the index says are due in its window; a sweep given a
-	// window of its own reads every record, as it always has, since an operator asking what the
-	// sweep would do with a delivery must be answered for one not due for an hour too.
-	var unlisted []openRecord
-	if continuous {
-		filled, err := s.backfillIndex(byGUID, now, opts.DryRun, olderBuild)
+	// The back-fill runs ahead of the listing, so a sweep that dies part way through its listing
+	// still leaves the records it indexed, and the listing decides each such record with its entry
+	// in place.
+	if run.continuous {
+		filled, err := s.backfillIndex(now, opts.DryRun, olderBuild)
 		if err != nil {
 			return Report{}, err
 		}
 		if !filled {
-			report.Complete = false
+			run.report.Complete = false
 		}
-		due, entries, err := s.openDue(byGUID, floor, now, opts.DryRun)
-		if err != nil {
-			return Report{}, err
-		}
-		unlisted = due
-		report.IndexEntries = entries
+	}
+	// The deliveries the listing may not name are read before it, so the read that finds them
+	// comes before the head's writes; decide reads each of their records again when it acts on it
+	// after the head. Deciding reads (decide, openRedelivered), in the head, for each due delivery
+	// and in the backlog: a write lost with its connection leaves the sweep incomplete when it is
+	// the sweep's last decision, and otherwise the next read through the dropped connection fails
+	// the sweep. A write lost before its request loses no request: a later sweep asks for the
+	// delivery once, after a landed claim ends (claimDeadline). One lost after its request leaves
+	// the claim standing, and the delivery may be asked for a second time once it ends
+	// (outcomeNotRecorded). The running sweep reads the records the index says are due in its
+	// window; a sweep given a window of its own reads every record of its hook, since an operator
+	// asking what the sweep would do with a delivery must be answered for one not due for an hour
+	// too. They are acted on after the head, which decides the newest deliveries first, less those
+	// it decided.
+	var unlisted []openRecord
+	if run.continuous {
+		unlisted, run.report.IndexEntries, err = s.openDue(floor, now, opts.DryRun)
 	} else {
-		scanned, err := s.scanOpenRecords(byGUID)
-		if err != nil {
-			return Report{}, err
-		}
-		unlisted = scanned
+		unlisted, err = s.scanOpenRecords()
+	}
+	if err != nil {
+		run.keepProgress()
+		return run.report, err
+	}
+	if limited, err := run.read(head); limited || err != nil {
+		run.keepProgress()
+		return run.report, err
 	}
 	for _, open := range unlisted {
-		order = append(order, open.guid)
-		byGUID[open.guid] = []githubapp.Delivery{open.record.Delivery}
-	}
-
-	maxRequests := s.MaxRequests
-	if maxRequests <= 0 {
-		maxRequests = defaultRequests
-	}
-	requests := 0
-	for _, guid := range order {
-		if requests >= maxRequests {
-			report.Complete = false
-			break
-		}
-		if refused := s.keyRefusal(guid, now); refused != nil {
-			s.Logger.Warn("webhook redelivery left out a delivery whose GUID the bucket cannot key",
-				"guid", githubapp.ShownBody(guid), "error", refused)
+		if run.decided[open.guid] {
 			continue
 		}
-		decision, requested, err := s.decide(ctx, guid, byGUID[guid], delivered[guid], now, opts.DryRun)
-		if s.stoppedAtLimit(ctx, &report, err, opts.DryRun) {
-			report.Decisions = append(report.Decisions, decision)
-			return report, nil
+		if run.halted() || run.atDecisionCap() {
+			run.report.Complete = false
+			break
 		}
-		switch {
-		case errors.Is(err, errNotWritten):
-			// The delivery's last write did not land, so it is decided again: the cursor stays
-			// where it was, and the rest of the window is still worth deciding now. A decision
-			// that carries an outcome reached that outcome before the write failed -- GitHub's
-			// answer to a request, or a delivery past the 72 hours -- so it is reported; one
-			// that carries none settled nothing, and is left out rather than counted as a
-			// delivery no outcome accounts for.
-			report.Complete = false
-			if decision.Outcome != "" {
-				report.Decisions = append(report.Decisions, decision)
-			}
-		case err != nil:
-			return report, err
-		default:
-			report.Decisions = append(report.Decisions, decision)
+		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid]); limited || err != nil {
+			run.keepProgress()
+			return run.report, err
 		}
-		if requested {
-			requests++
-			if s.Pace > 0 {
-				if err := s.clock().Sleep(ctx, s.Pace); err != nil {
-					return report, err
-				}
-			}
+	}
+	if run.backlog != nil {
+		if limited, err := run.read(*run.backlog); limited || err != nil {
+			run.keepProgress()
+			return run.report, err
 		}
 	}
 	if recorded && !opts.DryRun {
 		s.clearBackoff(ctx, read)
 	}
-	if continuous && report.Complete && !opts.DryRun {
+	switch {
+	case run.continuous && run.report.Complete && !opts.DryRun:
 		s.writeCursor(now, cursorRevision)
+		run.dropProgress()
+	case !run.continuous && run.headAdvanced && len(run.progress.Owed) == 0:
+		run.dropProgress()
+	default:
+		run.keepProgress()
 	}
-	return report, nil
+	return run.report, nil
 }
 
 func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error, dryRun bool) bool {
@@ -534,7 +517,7 @@ func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *gith
 		if dryRun {
 			strike = s.Limits.PreviewStrike
 		}
-		struck, err := strike(ctx, redeliveryScope, limited.Wait)
+		struck, err := strike(ctx, s.backoffScope(), limited.Wait)
 		if err != nil {
 			s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes", "until", next.Until.Format(time.RFC3339), "error", err)
 		} else {
@@ -542,7 +525,7 @@ func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *gith
 		}
 	}
 	report.Complete, report.RateLimitedUntil = false, next.Until
-	s.Logger.Warn("webhook redelivery rate-limited by GitHub", "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())
+	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
 }
 
 // decide settles one delivery from its failed attempts (newest first), whether GitHub recorded an
@@ -630,8 +613,9 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	if !dryRun && revision != 0 && current.Pending == "" {
 		// A record an older build wrote names no index entry, so nothing but a listing would
 		// bring its delivery back once its failed attempts leave the window. Writing it here
-		// indexes every record of that kind GitHub still lists, which is every one an older build
-		// is still writing, within Lookback of a deploy. The write moves the record's revision,
+		// indexes every record of that kind this sweep decides: those whose failed attempts the
+		// listing, back to the cursor, still returns, and those whose entry it adopts (openDue).
+		// The back-fill indexes the rest (backfillIndex). The write moves the record's revision,
 		// and the claim below is made against that one.
 		indexed, written, err := s.writeRecord(guid, &current, revision, now)
 		if err != nil {
@@ -677,16 +661,19 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		return decision, true, err
 	}
 	answered := current
-	answered.LastAttemptAt = now
-	// The next request is due nine tenths of the backoff after this sweep (duty.LeasePeriod), not
-	// the whole of it. The backoffs are whole numbers of Interval - the first is one, so that a
-	// failed redelivery is asked for again at the next sweep - and the running sweep waits more than
-	// nine tenths of an interval and at most one between two sweeps (Run, duty.JitteredWithin), so
-	// k sweeps take more than nine tenths of k intervals and the k-th sweep after this one always
-	// finds a backoff of k intervals passed. Due at the whole backoff, it would wait for the sweep
-	// after that one whenever the k waits came to less than the backoff, which they nearly always
-	// do: the first retry about four minutes on rather than two.
-	answered.NextAttemptAt = now.Add(duty.LeasePeriod(backoff(requests + 1)))
+	answered.LastAttemptAt = claim.ClaimedAt
+	// The next request is due nine tenths of the backoff after this request (duty.LeasePeriod), not
+	// the whole of it, and not after the sweep began: a sweep paces its requests, up to five minutes
+	// for its cap, and a due time taken from its start would already be past for its last requests,
+	// which a sweep overlapping it would ask for again at once. The backoffs are whole numbers of
+	// Interval - the first is one, so that a failed redelivery is asked for again at the next sweep
+	// - and the running sweep waits more than nine tenths of an interval and at most one between
+	// two sweeps (Run, duty.JitteredWithin), so k sweeps take more than nine tenths of k intervals
+	// and the k-th sweep after one that asked at its start always finds a backoff of k intervals
+	// passed. Due at the whole backoff, it would wait for the sweep after that one whenever the k
+	// waits came to less than the backoff, which they nearly always do: the first retry about four
+	// minutes on rather than two.
+	answered.NextAttemptAt = claim.ClaimedAt.Add(duty.LeasePeriod(backoff(requests + 1)))
 	answered.FirstDeliveredAt = first
 	answered.Delivery = newest
 	// The claim's write moved the delivery's index entry to the claim's own key, so that entry,
@@ -779,15 +766,17 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 		append(s.attrs(decision), "outcome", string(decision.Outcome), "claim_expires_at", claimEndsAt(claimedAt).Format(time.RFC3339))...)
 }
 
-// undoClaim puts a delivery's record back as it was before this sweep claimed it, when the
-// request was never taken: nothing counts against the delivery.
+// undoClaim puts back the record this sweep read before it claimed the delivery, when the request
+// was never taken: nothing counts against the delivery. Where the claim was the delivery's first
+// write, that record is the zero record (readState), whose zero delivery leaves it not open.
 //
 // It is the one record write that leaves the index alone. The claim's write moved the delivery's
 // entry to the claim's own key and deleted the entry before it, so the record put back here keeps
-// the claim's key and this deletes nothing: the restored record is due now, and the claim's entry,
-// a claimDeadline after the claim, is what the sweep after this one finds it by. Deleting it here
-// would leave a delivery nothing looks at again until its failed attempt is listed, which for an
-// attempt already older than the window never happens.
+// the claim's key and this deletes nothing: a restored open record is due now, and the claim's
+// entry, a claimDeadline after the claim, is what the sweep after this one finds it by; the record
+// a first claim puts back is not open, so a sweep reads its entry as a stray (openDue). Deleting
+// the entry here would leave an open record nothing looks at again until its failed attempt is
+// listed, which for an attempt already older than the window never happens.
 func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevision uint64, decision Decision) {
 	before.Pending = claim.Pending
 	_, written, err := s.putRecord(guid, before, claimRevision)
@@ -807,15 +796,36 @@ func (e *heldLimit) Error() string {
 	return "GitHub rate-limited the App until " + e.until.Format(time.RFC3339)
 }
 
+// backoffScope is this sweeper's own backoff in the shared limits: redeliveryScope for the App
+// hook, and that and the hook for any other, so one App's limit neither holds another App's sweep
+// nor is cleared by its clean sweep.
+func (s *Sweeper) backoffScope() string {
+	if s.Hook == "" {
+		return redeliveryScope
+	}
+	return redeliveryScope + "." + s.Hook
+}
+
+// appScope is the scope its App's own limit is held and recorded under (Sweeper.AppScope).
+func (s *Sweeper) appScope() string {
+	if s.AppScope == "" {
+		return githubapp.AppScope
+	}
+	return s.AppScope
+}
+
 // limitHeld reads the shared limits right before a request to GitHub, since another sweep or
 // process may have recorded one after this sweep started. It is a *heldLimit while the sweep's
-// backoff or the App's limit is in force by the database's clock. A request already sent when
-// another process records a limit is not recalled.
+// backoff, its App's limit or the primary App's limit is in force by the database's clock. The
+// last holds a sweep under an App's own scope too: redeliver-webhooks run in Dispatch's own pod
+// signs as the server's App, which GitHub limits as one App whatever scope the server recorded it
+// under, and the cost when the App is another is only that job's delay. A request already sent
+// when another process records a limit is not recalled.
 func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if s.Limits == nil {
 		return nil
 	}
-	limit, found, err := s.Limits.InForce(ctx, redeliveryScope, githubapp.AppScope)
+	limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope(), githubapp.AppScope)
 	if err != nil {
 		return err
 	}
@@ -829,7 +839,7 @@ func (s *Sweeper) readBackoff(ctx context.Context) (backoff ratelimit.Limit, rec
 	if s.Limits == nil {
 		return ratelimit.Limit{}, false, nil
 	}
-	return s.Limits.Get(ctx, redeliveryScope)
+	return s.Limits.Get(ctx, s.backoffScope())
 }
 
 // clearBackoff forgets the backoff a sweep read once the sweep has finished clear of it, so the
@@ -858,13 +868,25 @@ func (s *Sweeper) clearBackoff(ctx context.Context, backoff ratelimit.Limit) {
 // delete (Delete's bound is looser still). The refusal quotes the key, so it is shown through
 // bucketErr.
 func (s *Sweeper) keyRefusal(guid string, now time.Time) error {
-	return bucketErr(s.state.RefusesWrite(pendingKey(now, guid)))
+	return bucketErr(s.state.RefusesWrite(pendingKey(s.pendingPrefix(), now, guid)))
 }
 
-// attrs are the attributes every line about one delivery carries. The GUID, the event and the
-// action are GitHub's text, so each is shown as githubapp.ShownBody shows it.
+// hookAttrs is the hook a named hook's lines carry, and nothing for the App hook, whose lines keep
+// the attributes their readers know.
+func (s *Sweeper) hookAttrs() []any {
+	if s.Hook == "" {
+		return nil
+	}
+	return []any{"hook", s.Hook}
+}
+
+// attrs are the attributes every line about one delivery carries, after the hook's. The GUID is
+// the sender's id GitHub gave the delivery (X-GitHub-Delivery), the one intake keys its receipts
+// on, so with the hook and delivered_at it is what the line of a delivery given up names. The
+// GUID, the event and the action are GitHub's text, so each is shown as githubapp.ShownBody shows
+// it.
 func (s *Sweeper) attrs(decision Decision) []any {
-	return []any{
+	return append(s.hookAttrs(),
 		"guid", githubapp.ShownBody(decision.GUID),
 		"delivery_id", decision.DeliveryID,
 		"event", githubapp.ShownBody(decision.Event),
@@ -872,7 +894,7 @@ func (s *Sweeper) attrs(decision Decision) []any {
 		"repository_id", decision.RepositoryID,
 		"status_code", decision.StatusCode,
 		"delivered_at", decision.DeliveredAt.Format(time.RFC3339),
-	}
+	)
 }
 
 // requestBackoff is the schedule of pauses between redelivery requests for one delivery, read by

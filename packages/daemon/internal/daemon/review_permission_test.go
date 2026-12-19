@@ -155,6 +155,40 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	}
 }
 
+// Under github_apps.one_app_for_both_roles a review decides a round only from a person's account:
+// beside write access, GitHub's answer must give the author the type User, since an account of any
+// other type is an App whose tokens agents can hold, and the one App's own reviews are no person's
+// (the review App's row above). With two Apps the type is not read.
+func TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides(t *testing.T) {
+	t.Parallel()
+	pool := reviewPermissionPool(t)
+	for _, tc := range []struct {
+		name, login, kind string
+		oneApp, want      bool
+	}{
+		{name: "a person, one App", login: "a-writer", kind: "User", oneApp: true, want: true},
+		{name: "another App's bot, one App", login: "other-app[bot]", kind: "Bot", oneApp: true},
+		{name: "an answer that names no type, one App", login: "a-writer", oneApp: true},
+		{name: "another App's bot, two Apps", login: "other-app[bot]", kind: "Bot", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got, want := r.URL.Path, "/repos/acme/widgets/collaborators/"+tc.login+"/permission"; got != want {
+					t.Errorf("GitHub was asked %s, want %s", got, want)
+				}
+				fmt.Fprintf(w, `{"permission":"write","user":{"login":%q,"type":%q}}`, tc.login, tc.kind)
+			}))
+			defer server.Close()
+			w := reviewPermissionRuntime(pool, server.URL, quietLogger())
+			w.oneApp = tc.oneApp
+			got, err := w.reviewerCanWrite(context.Background(), intake.PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: tc.login})
+			if err != nil || got != tc.want {
+				t.Errorf("%s (type %q) can write = %v, %v; want %v", tc.login, tc.kind, got, err, tc.want)
+			}
+		})
+	}
+}
+
 // GitHub answers 401 for a review App token it has not yet accepted (a token minted moments
 // before) as for one whose installation was removed since. Neither says anything about the
 // author, so a 401 decides nothing and keeps nothing, and GitHub's rate limit is not held for it.
@@ -217,8 +251,8 @@ type forgettingTokens struct {
 	forgot string
 }
 
-func (t *forgettingTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := t.outboxTokens.Token(ctx, role, owner)
+func (t *forgettingTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := t.outboxTokens.Token(ctx, role, owner, []string{"legion"})
 	lease.Minted = t.minted
 	return lease, err
 }
@@ -469,12 +503,12 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 // appauth refuses one (appauth.ErrNotInstalled), counted.
 type notInstalledTokens struct{ calls int }
 
-func (t *notInstalledTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t *notInstalledTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	t.calls++
 	return appauth.Lease{}, fmt.Errorf("%w: %s not installed on %s", appauth.ErrNotInstalled, role, owner)
 }
 
-func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	t.calls++
 	return appauth.Lease{}, fmt.Errorf("%w: %s not installed on %s", appauth.ErrNotInstalled, role, owner)
 }
@@ -483,7 +517,7 @@ func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, 
 // a lease, so a test can tell a retried mint from one the hold should have skipped.
 type transientOnceTokens struct{ calls int }
 
-func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	t.calls++
 	if t.calls == 1 {
 		return appauth.Lease{}, &appauth.TransientError{Err: errors.New("mint refused: GitHub's rate limit")}
@@ -491,8 +525,8 @@ func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string) (a
 	return appauth.Lease{Token: "token", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t *transientOnceTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
-	lease, err := t.Token(ctx, role, "")
+func (t *transientOnceTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
+	lease, err := t.Token(ctx, role, "", []string{"legion"})
 	lease.Token += "-read"
 	return lease, err
 }

@@ -28,7 +28,7 @@ func sourceRegistrations(source *listenerSource) map[string]session.Registration
 func TestTheCensusSourceSnapshotsRegistrationsBeforeFollowingChanges(t *testing.T) {
 	t.Parallel()
 	client := bustest.HeldClient(t, testnats.URL(t))
-	registry, err := session.OpenSessionRegistry(t.Context(), client.Connection(), session.WithSessionReplicas(1))
+	registry, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Connection()), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 			t.Parallel()
 			clock := &movingClock{at: time.Now()}
 			client := bustest.HeldClient(t, testnats.URL(t))
-			known, err := session.OpenKnownSessions(t.Context(), client.Connection(), session.WithKnownSessionReplicas(1),
+			known, err := session.OpenKnownSessions(t.Context(), bustest.Fixture(client.Connection()), session.WithKnownSessionReplicas(1),
 				session.WithKnownSessionClock(clock.Now), session.WithKnownSessionTimers(clocktest.New(clock.Now())),
 				session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(ctx context.Context) error {
 					<-ctx.Done()

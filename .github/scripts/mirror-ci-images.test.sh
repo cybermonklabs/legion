@@ -19,14 +19,14 @@
 # the file CI runs: it resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
 # the symlink puts at the fixture root.
 #
-# The last case is the ordering ci.yaml's ci-images job keeps: the package mode of
+# The last case is the ordering a copy and the gate keep: the package mode of
 # check-ci-images.sh reads which rows the package holds, so the copy for this change must run
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
 # CI_IMAGES_MANIFEST_HEAD seam.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -109,15 +109,21 @@ SH
 chmod +x "$work/bin/crane"
 
 # The stand-in for check-ci-images.sh's package reads: 200 for a digest the stand-in package
-# holds, 404 for one it does not, and after a 200 the legion.browser-image.source-sha256 label
-# `labels` pairs with that digest. The label is not decoration: the gate's rule 10 reads it
-# back out of a `built` row's image, and refuses a built row this stand-in answered a status
-# alone for, since a status alone answers for the manifest and not for the label.
+# holds, and after it the legion.browser-image.source-sha256 label `labels` pairs with that
+# digest; 404 for the one row `missing` names until a copy lands it; and 200 for any other digest,
+# a pin no row holds, which the real package keeps after its row moves. The label is not
+# decoration: the gate's rule 10 reads it back out of a `built` row's image, and refuses a built
+# row this stand-in answered a status alone for, since a status alone answers for the manifest
+# and not for the label.
 head_script="$work/head.sh"
 cat > "$head_script" <<'SH'
 #!/usr/bin/env bash
 if ! grep -qxF -- "$1" "${CRANE_STATE:?}/package"; then
-  echo 404
+  if grep -qxF -- "$1" "$CRANE_STATE/missing"; then
+    echo 404
+  else
+    echo 200
+  fi
   exit 0
 fi
 label=$(awk -F'\t' -v digest="$1" '$1 == digest { print $2 }' "$CRANE_STATE/labels")
@@ -346,7 +352,7 @@ check "names the reference it copied" "$(contains "$out" "This copy read docker.
 check "and says what to do" "$(contains "$out" 're-run the ci-images job')"
 
 echo "case: the gate's rule 9 before the copy, and after it"
-# ci.yaml's ci-images job runs this script and then the gate's package mode, in that order,
+# The copy (image-publish.yaml's ci-images job) runs before the gate's package mode reads the package,
 # because that mode reads which rows the package holds. Here the stand-in package holds every
 # row of .github/ci-images.yaml but the last one this script copies.
 state="$work/ordering"
@@ -394,6 +400,8 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
         if "built" not in row:
             tags.write(f"{registry}:{row['tag']}\t{row['digest']}\n")
         package.write(f"{row['digest']}\n")
+with open(f"{state}/missing", "w") as missing:
+    missing.write(f"{held_back['digest']}\n")
 # The label the image of a `built` row carries: the sha256 of the build recipe that row's
 # Dockerfile belongs to — every file of its context directory and the workflow that builds it
 # — which that workflow stamps into the image it pushes and the gate's rule 10 reads back out

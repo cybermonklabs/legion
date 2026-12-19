@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -269,12 +268,20 @@ func captureAllOffline(t *testing.T, name string) {
 // consumerListOnStream makes, on the stream as its owner makes it on the package's shared server
 // (sessionConsumersOnStream), a session consumer through SessionConsumers.Ensure and a listener's
 // durable, and returns a connection of the test's own to that account with the two names in the
-// order the list answers them: the list is sorted by name, and `listener-` sorts before `s-`.
+// order the list answers them: the list is sorted by name, and `listener-` sorts before `s-`. The
+// Ensure is made under the shared wait's context (testwait.Context), not under the bound the code
+// under it arms for a caller with no deadline, and an Ensure that sent nothing because the session
+// consumers' client read its connection down (connForRequest), which a loaded runner can read for
+// a connection that is up, is made again once the connection is back (madeAgainOnceBack).
 func consumerListOnStream(t *testing.T) (*nats.Conn, []string) {
 	t.Helper()
 	owner, consumers := sessionConsumersOnStream(t)
 	const session = "ses_consumer_list"
-	if _, err := consumers.Ensure(context.Background(), session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
+	ctx := testwait.Context(t)
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("ensure the session consumer: %v", err)
 	}
 	listener := ListenerDurable("capture-machine")
