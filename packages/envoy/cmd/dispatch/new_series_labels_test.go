@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -142,7 +143,27 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 			t.Fatalf("session %d's comment on %s: %s", i, key, commented)
 		}
 	}
+	awaitDatabaseSample(t, process)
 	return scrapeNewSeries(t, ctx, process.url("/metrics"))
+}
+
+// awaitDatabaseSample waits until process's /metrics serves the database sampler's group, which it
+// serves from the sampler's first read on (store.DBSampler): that read runs once at the start and
+// then each minute, and under load it can land after the scenario has ended, which would leave the
+// group out of one run's label sets and not the other's.
+func awaitDatabaseSample(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	sample := "\n" + store.DBSampledAtMetric + " "
+	testwait.Until(t, "the database sampler's first read on /metrics", func() (string, bool) {
+		answer, err := process.trySend(http.MethodGet, "/metrics", "", nil)
+		if err != nil {
+			return err.Error(), false
+		}
+		if answer.status != http.StatusOK {
+			return fmt.Sprintf("GET /metrics answered %d", answer.status), false
+		}
+		return "no " + store.DBSampledAtMetric + " sample", strings.Contains("\n"+string(answer.body), sample)
+	})
 }
 
 // labelsPerson is the email of the scenario's i-th person.
