@@ -9,7 +9,7 @@
 # files), //scripts/e2e/lib:gofmt (the e2e libraries' standalone Go file) and
 # //.github/actions/setup-bazel:gofmt (the action's Go test files, which their scripts run outside
 # every module). The
-# gofmt is the one on PATH, setup-go's, at go.work's version, which each target holds in its data
+# gofmt is the one on PATH, at go.work's version, which each target holds in its data
 # (//:go_work), so a new Go release runs them again.
 #
 # Exits 1 naming each file gofmt would change, and 2 when no gofmt is on PATH, a path is missing,
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 [ "$#" -gt 0 ] || { echo "usage: gofmt-check.sh <path>..." >&2; exit 2; }
-command -v gofmt > /dev/null || { echo "::error::gofmt-check: no gofmt on PATH; the job's setup-go puts the one of go.work's version there" >&2; exit 2; }
+command -v gofmt > /dev/null || { echo "::error::gofmt-check: no gofmt on PATH" >&2; exit 2; }
 for path in "$@"; do
   [ -e "$path" ] || { echo "::error::gofmt-check: $path does not exist under $PWD" >&2; exit 2; }
 done
