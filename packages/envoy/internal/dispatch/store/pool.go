@@ -1282,8 +1282,21 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 
 // BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
 // that transaction, so what it writes commits with the request's own write or not at all. An
-// error from it rolls the transaction back, and Commit returns that error.
+// error from it rolls the transaction back, and Commit returns that error as a *BeforeCommitError.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
+
+// BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
+// back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
+// which errors.Is and errors.As reach and whose message it keeps. A caller that must tell a write
+// that may have landed from one that did not reads it: a step the caller's deadline ended is
+// still a COMMIT that never ran, though pgx reports the step's statement as sent.
+type BeforeCommitError struct {
+	Err error
+}
+
+func (e *BeforeCommitError) Error() string { return e.Err.Error() }
+
+func (e *BeforeCommitError) Unwrap() error { return e.Err }
 
 type beforeCommitKey struct{}
 
@@ -1323,7 +1336,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
 			_ = t.Tx.Rollback(ctx)
-			return err
+			return &BeforeCommitError{Err: err}
 		}
 	}
 	return t.Tx.Commit(ctx)

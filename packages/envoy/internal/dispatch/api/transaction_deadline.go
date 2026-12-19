@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // serverTransactionBound is how long one transaction of Dispatch's server may stay open
@@ -94,10 +95,13 @@ func (e *commitPastBoundError) Unwrap() error { return e.err }
 // commitUnderBound commits tx, begun under the boundedTransaction context ctx. A COMMIT that pgx
 // sent and whose answer the bound cut off fails with *commitPastBoundError, which writeHandlerError
 // answers 503 TRANSACTION_OUTCOME_UNKNOWN. A COMMIT that pgx never sent, as at a context already
-// ended (pgconn.SafeToRetry), and one that Postgres answered with an error, rolled back.
+// ended (pgconn.SafeToRetry) or after the transaction's commit step failed
+// (*store.BeforeCommitError: the bound can end that step while its statement waits for its
+// answer), and one that Postgres answered with an error, rolled back.
 func commitUnderBound(ctx context.Context, tx committer) error {
 	err := tx.Commit(ctx)
-	if err == nil || pgconn.SafeToRetry(err) || !endedAtBound(ctx, err) {
+	var stepFailed *store.BeforeCommitError
+	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) || !endedAtBound(ctx, err) {
 		return err
 	}
 	return &commitPastBoundError{err: err}
