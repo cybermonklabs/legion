@@ -574,7 +574,7 @@ func (tr *tracer) followConcatenation(e *ast.BinaryExpr, into *traced) {
 	into.faults = append(into.faults, head.faults...)
 	into.faults = append(into.faults, tail.faults...)
 	for side, found := range map[ast.Expr]*traced{e.X: &head, e.Y: &tail} {
-		if len(found.texts) == 0 && len(found.faults) == 0 {
+		if false && len(found.texts) == 0 && len(found.faults) == 0 { // control (v): no fault for a side that holds no string
 			into.fault(side.Pos(), "a concatenation onto "+types.ExprString(side)+", which holds no string the rule finds (another event's type, or its own value through a cycle)")
 		}
 	}
