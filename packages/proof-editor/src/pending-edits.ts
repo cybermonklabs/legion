@@ -297,6 +297,24 @@ function parkRows(store: IDBObjectStore, keys: readonly PendingKey[]): void {
   });
 }
 
+/** Asks `store` to delete the row of each edit `keys` names, in either form: a park moves a row of
+ *  the old form to the new form, maybe after the key was read, so an old-form key that holds no
+ *  row deletes the new-form row of its edit. */
+function deleteEdits(store: IDBObjectStore, keys: readonly PendingKey[]): void {
+  for (const key of keys) {
+    const [storedId, clientId, seq] = key;
+    if (!storedId.startsWith(NEW_FORM)) {
+      const held = store.getKey(key);
+      held.onsuccess = () => {
+        if (held.result === undefined) {
+          store.delete(newFormKey(storedId, clientId, seq));
+        }
+      };
+    }
+    store.delete(key);
+  }
+}
+
 /** Every row of one document, both forms, in one read-only transaction, in key order. */
 async function readDocumentRows(database: IDBDatabase, artifactId: string): Promise<PendingRow[]> {
   const store = database.transaction(STORE, "readonly").objectStore(STORE);
@@ -635,12 +653,13 @@ export function keepInMemory(
   const kept = memoryRows.get(artifactId) ?? [];
   const held = new Set(kept.map((row) => editText([row.artifactId, row.clientId, row.seq])));
   for (const { key, update, kind, mayBeStored } of rows) {
-    if (held.has(editText(key))) {
+    const edit = editText(key);
+    if (held.has(edit)) {
       continue;
     }
-    held.add(editText(key));
+    held.add(edit);
     if (mayBeStored) {
-      copiesOfStored.add(editText(key));
+      copiesOfStored.add(edit);
     }
     kept.push({ ...newRow(key, update, kind, deleteCount, writer), parked: true });
   }
@@ -907,34 +926,21 @@ export async function readKeptRows(
   return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow);
 }
 
-/** Deletes the row of each edit `keys` names in IndexedDB, and the row this tab keeps in memory of
- *  it, in either form: the person's Discard, the only removal of a kept row. A park moves a row of
- *  the old form to the new form, maybe after the key was read, so an old-form key that holds no
- *  row deletes the new-form row of its edit. A copy a refusal kept of an edit IndexedDB may hold
- *  (`copiesOfStored`) goes only once IndexedDB has deleted the rows: while its stored row may stay,
- *  the copy is what keeps the next admission of this tab from sending it, so a Discard of such an
- *  edit whose delete or open the browser refuses removes nothing and rejects. A Discard whose open
- *  the browser refuses deletes nothing in IndexedDB, so it removes the rows of this tab's memory
- *  and resolves only where this tab's memory holds every edit it names in a row IndexedDB cannot
- *  hold; otherwise it removes nothing and rejects. */
+/** Deletes the row of each edit `keys` names in IndexedDB, in one transaction (`deleteEdits`), and
+ *  the row this tab keeps in memory of it, in either form: the person's Discard, the only removal
+ *  of a kept row. A copy a refusal kept of an edit IndexedDB may hold (`copiesOfStored`) goes only
+ *  once IndexedDB has deleted the rows: while its stored row may stay, the copy is what keeps the
+ *  next admission of this tab from sending it, so a Discard of such an edit whose delete or open
+ *  the browser refuses removes nothing and rejects. A Discard whose open the browser refuses
+ *  deletes nothing in IndexedDB, so it removes the rows of this tab's memory and resolves only
+ *  where this tab's memory holds every edit it names in a row IndexedDB cannot hold; otherwise it
+ *  removes nothing and rejects. */
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
   const named = new Set(keys.map(editText));
   const done = withDatabase(false, async (database) => {
     const transaction = database.transaction(STORE, "readwrite");
-    const store = transaction.objectStore(STORE);
-    for (const key of keys) {
-      const [storedId, clientId, seq] = key;
-      if (!storedId.startsWith(NEW_FORM)) {
-        const held = store.getKey(key);
-        held.onsuccess = () => {
-          if (held.result === undefined) {
-            store.delete(newFormKey(storedId, clientId, seq));
-          }
-        };
-      }
-      store.delete(key);
-    }
+    deleteEdits(transaction.objectStore(STORE), keys);
     await committed(transaction);
     return true;
   }).then((deleted) => {
