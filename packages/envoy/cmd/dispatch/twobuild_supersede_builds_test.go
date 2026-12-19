@@ -126,7 +126,10 @@ func selectedSupersedeScenario(t *testing.T, selection *supersedeSelection, page
 // ordinarySupersedeScenario selects the synthetic pair over the base DISPATCH_MIGRATION_BASE names
 // and this tree, and builds each of its variants: the base's migration-only program and its two
 // servers in the base's extracted tree, this tree's migration-only program, and this tree's head,
-// each with the fixture's files its variant holds added by an overlay. This tree is the checkout's
+// each with the fixture's files its variant holds added by an overlay. Each variant but this
+// tree's migration-only program must be the base's code: the commit its source tree records (the
+// extracted archive's COMMIT, SupersedeFixture.Build), not the variable that named the base, is
+// the recorded base, or the row fails naming the variant. This tree is the checkout's
 // packages/envoy (testcheckout): under Bazel the test runs in its runfiles tree, whose links hold
 // only the target's files, and where neither a go build nor an overlay of a migration finds them.
 func ordinarySupersedeScenario(t *testing.T, page string) supersedeScenario {
@@ -172,6 +175,9 @@ func ordinarySupersedeScenario(t *testing.T, page string) supersedeScenario {
 		plan, err := f.Build(variant, tree, t.TempDir())
 		if err != nil {
 			t.Fatalf("the %s build: %v", variant, err)
+		}
+		if variant != pgmigratetest.SupersedeHeadDriver && plan.Commit != f.Base.Commit {
+			t.Fatalf("the %s build is the code of %s, and the recorded base is %s: every variant but %s is the base's own code", variant, plan.Commit, f.Base.Commit, pgmigratetest.SupersedeHeadDriver)
 		}
 		binaries[variant] = timed("the "+variant+" build of "+plan.Commit, func() string {
 			return cmdtest.BuildCommand(t, cmdtest.Command{
