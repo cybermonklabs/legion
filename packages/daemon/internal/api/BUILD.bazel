@@ -103,6 +103,7 @@ go_library(
         "contract_20261217042417_failed-inputs-on-main.go",
         "contract_20261218054114_child-routes-removed.go",
         "contract_20261218054115_linger-and-promotion-deleted.go",
+        "contract_20261218203636_parked-tree-adoption.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
