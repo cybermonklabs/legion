@@ -981,8 +981,8 @@ func sessionReadDenied() string {
 // report: a row freezes the server's replies at the report (freezeRepliesAtWakeReport), never
 // before it. The second client's bus bound runs on a
 // clock nothing moves, so the hold measures the handler's own bound on the report's one attempt
-// (wakeReportAttempt) and nothing else. Both clients' JetStream requests wait to the shared
-// give-up (answeredRequests), and each one's own timers, its start's hang guard
+// (wakeReportAttempt) and nothing else. Both clients' JetStream requests take answeredRequests'
+// capped wait, and each one's own timers, its start's hang guard
 // (startGuardAtGiveUp) among them, are held to the give-up (bus.WithClock(heldToTheGiveUp(t))),
 // as is the harness client's bound on an acknowledgement: no bucket call, read or publish the
 // rows need answered, the run's control exception among them (startEnvelopeDeliveryThrough), ends

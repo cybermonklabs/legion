@@ -32,10 +32,10 @@ const (
 // way (holdRigDeliveryBounds) before the relays take their copy of it, and the relays' own bounds
 // on a clock whose Now stands still (newRelayBounds), so a claim's takeover record, its pass and
 // its handover, and a relay's copy and its receipts, are answered by the bus and never by a bound
-// a loaded machine outlasted. Its bus client waits for each request a row needs answered until the
-// test's give-up, with its own bounds held (heldClient). It returns once the registry's caches are
-// ready (store.Registry.WaitForCacheReady), the gate the listener's own start runs, with the test
-// binary's deadline as that wait's only bound (testwait.Context).
+// a loaded machine outlasted. Its bus client waits for each request a row needs answered for
+// answeredRequests' capped wait, with its own bounds held (heldClient). It returns once the
+// registry's caches are ready (store.Registry.WaitForCacheReady), the gate the listener's own start
+// runs, with the test binary's deadline as that wait's only bound (testwait.Context).
 func newLostLaneRig(t *testing.T) *relayRig {
 	t.Helper()
 	url := testnats.URL(t)

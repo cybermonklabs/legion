@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -65,6 +66,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			client.AddDrainHook(watcher.End)
 
 			admin := testnats.Connect(t, uri)
+			t.Cleanup(admin.Close)
 			var hold *testnats.ConsumerHold
 			if consumers := consumerNames(t, admin, "KV_drain_kv_watcher"); len(consumers) != 1 {
 				t.Fatalf("consumers before the drain = %v, want the watcher's one", consumers)
@@ -78,9 +80,9 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			if err := client.Drain(10 * time.Second); err != nil {
 				t.Fatalf("drain: %v", err)
 			}
-			// nats.go runs an async error report after the drain's close only if it queued it before
-			// closing its callback queue; the wait gives one queued in time the moment to log.
-			time.Sleep(200 * time.Millisecond)
+			if !client.CloseAndWait() {
+				t.Fatal("the drained connection's callback logs did not finish before the close-settlement bound")
+			}
 			want, replaced := test.want, hold != nil && hold.Replaced(t)
 			if replaced {
 				// A stall past a whole heartbeat check let nats.go replace the lost consumer, which
@@ -118,12 +120,16 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	started := make(chan struct{})
+	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(let)
 	var delivered atomic.Bool
-	if _, err := client.SubscribeCore("notifications.role.drain-hook", func(*natsgo.Msg) {
+	sub, err := client.SubscribeCore("notifications.role.drain-hook", func(*natsgo.Msg) {
 		close(started)
-		time.Sleep(300 * time.Millisecond)
+		<-release
 		delivered.Store(true)
-	}, "drain-hook"); err != nil {
+	}, "drain-hook")
+	if err != nil {
 		t.Fatalf("subscribe the role lane: %v", err)
 	}
 	if err := client.Conn.Publish("notifications.role.drain-hook", nil); err != nil {
@@ -144,7 +150,12 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 			flush:     client.Conn.FlushWithContext(ctx),
 		}
 	})
-	if err := client.Drain(5 * time.Second); err != nil {
+	draining := sub.StatusChanged(natsgo.SubscriptionDraining)
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(5 * time.Second) }()
+	testwait.Receive(t, "the native subscription to begin draining while the handler is held", draining)
+	let()
+	if err := testwait.Receive(t, "the delivery and drain hooks to finish", drained); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	close(ran)

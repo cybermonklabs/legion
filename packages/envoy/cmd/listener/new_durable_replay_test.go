@@ -44,7 +44,7 @@ type replayRig struct {
 // startReplayRig starts the rig with no listener running. The publisher owns the stream, so a
 // message can be stored before the first listener starts, and the answer reader starts before any
 // listener does, so it reads every answer the listener's durable sends. The publisher's JetStream
-// requests wait to the shared give-up (answeredRequests), and its own timers, its start's hang
+// requests take answeredRequests' capped wait, and its own timers, its start's hang
 // guard (startGuardAtGiveUp) among them, and its bound on an acknowledgement are held to the
 // give-up (heldToTheGiveUp): its markers, its stored messages and its core publishes are answered
 // when the server answers them, not at a bound of the bus's on the machine's clock. The routes and

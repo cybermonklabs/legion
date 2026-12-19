@@ -595,14 +595,14 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 //
 // It is the one rule for every read of a connection's state that a caller's ctx bounds: Bounded's
 // and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
-// (ensureConnWithContext), a core publish's reads before and after its send (publishConfirmed,
-// confirmPublished), a window request's read before its send, which its own deadline bounds
-// (window.observeToSend), a request's read of the connection it watches for a loss and its
-// registration of that connection's status listener (watchConnectionWithin: requestConfirmed,
-// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), and the read
-// of the connection's advertised max payload (advertisedMaxPayload) by a publish before its send
-// (checkEnvelopePayload) and by the early check of an envelope past the cached limit
-// (TooLargeToPublish).
+// (ensureConnWithContext), a generic core publish's reads before and after its send
+// (publishConfirmed, confirmPublished), a window request's read before its send, which its own
+// deadline bounds (window.observeToSend), a request's read of the connection it watches for a loss
+// and its registration of that connection's status listener (watchConnectionWithin:
+// requestConfirmed, RequestCore, RequestOnConnection), the read that names a request's error
+// (namedOn), and the read of the connection's advertised max payload (advertisedMaxPayload) by a
+// publish before its send (checkEnvelopePayload) and by the early check of an envelope past the
+// cached limit (TooLargeToPublish).
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after
@@ -622,12 +622,13 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 //   - a core publish and its flush (publishConfirmed, confirmFlushed), a window's request publish
 //     (window.request) and its probe's flush (window.Probe). A send left running could still go out
 //     after its caller was told it did not;
-//   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request,
-//     StartRequestStoredTo), a legacy JetStream Subscribe, and the unsubscribe of an inbox a reply
-//     answered (endReplies);
+//   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request),
+//     a legacy JetStream Subscribe, and the unsubscribe of an inbox a reply answered
+//     (endReplies). Stored-forward startup instead owns its watch, subscribe and publish in one
+//     bounded worker (forwardStartup), whose state reads use observe directly;
 //   - an unwatched legacy JetStream call with no context that can end, including its read of the
 //     connection's state (namedOn). Owned requests otherwise wait beside their connection's watch
-//     (watchedRequest), and a forward takes its watch within ctx (watchConnectionWithin);
+//     (watchedRequest);
 //   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's
 //     across the read (connOpen). Connected reads no state of nats.go's at all
 //     (Client.ConnectedConn).

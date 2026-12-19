@@ -32,7 +32,7 @@ import (
 // (newNotDeployedRigReading), beside the reads a judgement makes, on a ticker of its own and within
 // a wait of nats.go's, neither of which a clock of the module reaches, and the rig waits for each
 // such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
-// requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
+// requests and each read of the subjects take answeredRequests' capped wait; its own
 // timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
 // and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
 // message holds the delivery configuration's clock there too, so the keep's window

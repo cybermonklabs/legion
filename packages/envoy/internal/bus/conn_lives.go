@@ -125,11 +125,11 @@ var connLives struct {
 // status listener can wait for nats.go's connection lock, so a caller that must not wait for that
 // lock makes it inside a bound (Bounded), as window.pinFirst does. A request's watch registers it
 // as it reads the connection (watchConnection), within the bound its caller gives the request
-// (watchConnectionWithin); a forward does the same before subscribing to its reply inbox
-// (startStoredForward); and a client follows the connection it installs (followStatus).
-// connLives' lock is not held across that registration. A life followed from here knows no status
-// of its connection's until a report is taken from its own listener or a read with the lock
-// answers (observed).
+// (watchConnectionWithin); a stored forward does the same in its bounded startup worker, before
+// subscribing to its reply inbox (forwardStartup); and a client follows the connection it installs
+// (followStatus). connLives' lock is not held across that registration. A life followed from here
+// knows no status of its connection's until a report is taken from its own listener or a read
+// with the lock answers (observed).
 func lifeOf(conn *nats.Conn) *connLife {
 	connLives.mu.Lock()
 	life := connLives.of[conn]
