@@ -56,18 +56,23 @@ theorem sub_of_mem {rows rows' : List Row} (h : ∀ w ∈ rows', w ∈ rows) :
     ∀ w ∈ rows', ∃ v ∈ rows, v.task = w.task ∧ v.place = w.place ∧ v.role = w.role ∧ v.completed = w.completed :=
   fun w hw => ⟨w, h w hw, rfl, rfl, rfl, rfl⟩
 
+/-- No row of a list holds a key: `rowOf` finds none. -/
+theorem rowOf_none_of {task : String} {p : Int64} {role : String} : ∀ {l : List Row},
+    (∀ w ∈ l, (w.task == task && w.place == p && w.role == role) = false) → (rowOf l task p role).2 = false
+  | [], _ => rfl
+  | x :: l, h => by
+    rw [rowOf_cons, ite_eq_right (by rw [h x List.mem_cons_self]; decide)]
+    exact rowOf_none_of fun w hw => h w (List.mem_cons_of_mem _ hw)
+
 /-- The rows a filter leaves of no key hold no row of a key it drops. -/
 theorem rowAt_filterOut_completed (rows : List Row) (task : String) (p : Int64) (role : String) :
     (rowAt (rows.filter fun w => !(w.task == task && w.place == p && w.role == role)) task p role).completed = 0 := by
   apply rowAt_completed_of_not_found
-  rw [Progress.rowOf_filter_key, List.filter_filter]
-  have he : (rows.filter fun w => (!(w.task == task && w.place == p && w.role == role)) &&
-      (w.task == task && w.place == p && w.role == role)) = [] := by
-    rw [List.filter_eq_nil_iff]
-    intro w _
-    simp
-  rw [he]
-  rfl
+  refine rowOf_none_of fun w hw => ?_
+  have h := (List.mem_filter.1 hw).2
+  revert h
+  generalize (w.task == task && w.place == p && w.role == role) = b
+  cases b <;> decide
 
 /-- A fresh row of no completion leaves its key with none. -/
 theorem rowAt_putFresh_self {rows : List Row} {w : Row} (hw : w.completed = 0) :
@@ -136,16 +141,24 @@ theorem clearHandoff_self {s : State} {i : Nat} (h1 : (stepAt (taskAt s i) (task
       (stepAt (taskAt s i) (taskAt s i).«at»).1.role).completed = 0 := by
   unfold clearHandoff
   dsimp only
-  rw [ite_eq_right (by simp [h1, h2])]
+  have hc : ((stepAt (taskAt s i) (taskAt s i).«at»).1.role == "" ||
+      (stepAt (taskAt s i) (taskAt s i).«at»).1.role == Architect) = false := by
+    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
+    exact ⟨h1, h2⟩
+  rw [hc]
+  simp only [Bool.false_eq_true, ↓reduceIte]
   split
   · rename_i hh
-    by_contra hc
-    have hheld : handoffHeld (rowAt s.rows (taskAt s i).id (taskAt s i).«at»
-        (stepAt (taskAt s i) (taskAt s i).«at»).1.role) = true := by
-      unfold handoffHeld
-      simp [hc]
-    rw [hheld] at hh
-    exact absurd hh (by decide)
+    by_cases hc0 : (rowAt s.rows (taskAt s i).id (taskAt s i).«at»
+        (stepAt (taskAt s i) (taskAt s i).«at»).1.role).completed = 0
+    · exact hc0
+    · exfalso
+      have hheld : handoffHeld (rowAt s.rows (taskAt s i).id (taskAt s i).«at»
+          (stepAt (taskAt s i) (taskAt s i).«at»).1.role) = true := by
+        unfold handoffHeld
+        simp [hc0]
+      rw [hheld] at hh
+      exact absurd hh (by decide)
   · exact rowAt_putFresh_self rfl
 
 /-! ## Tasks -/
@@ -167,7 +180,7 @@ theorem phaseAt_one {t : Task} (hl : (t.line.getD 0 default).phase ≠ Merging) 
 
 /-- A task whose step at its place is a merge steps there. -/
 theorem stepAt_ok_of_merging {t : Task} (h : phaseAt t = Merging) : (stepAt t t.«at»).2 = true :=
-  PullKeptReport.stepAt_ok_of_merging h
+  Workflow.stepAt_ok_of_merging h
 
 theorem mergerKept_congr {s s' : State} (ht : s.tasks = s'.tasks) (hr : s.rows = s'.rows)
     (hp : s.pullRequest.state = s'.pullRequest.state) (h : MergerKept s') : MergerKept s := by
@@ -251,9 +264,10 @@ theorem replan_phase {t u : Task} (heq : u = { t with line := u.line }) (hpre : 
     · have hle' := hle hl
       have hcond : (t.«at» < 1 || t.«at» > Int64.ofNat t.line.length) = true := by
         unfold stepAt at hok
-        by_contra hcn
-        rw [ite_eq_right hcn] at hok
-        exact hok rfl
+        by_cases hcn : (t.«at» < 1 || t.«at» > Int64.ofNat t.line.length) = true
+        · exact hcn
+        · rw [ite_eq_right hcn] at hok
+          exact absurd rfl hok
       have hlt : t.«at» < 1 := by
         simp only [Bool.or_eq_true, decide_eq_true_eq] at hcond
         rcases hcond with h1 | h1
@@ -286,9 +300,9 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
   have hnone : ∀ {s'' : State}, (∀ u ∈ s''.tasks, u.state = TaskRunning → phaseAt u ≠ Merging) → MergerKept s'' :=
     fun h u hu hd => absurd hd.2.1 (h u hu hd.1)
   cases hw with
-  | readAnswer s i inputs => exact hwith rfl rfl rfl rfl
-  | joinAnswer s i head inputs blocked => exact hwith rfl rfl rfl rfl
-  | startRun s r run rows =>
+  | readAnswer i inputs => exact hwith rfl rfl rfl rfl
+  | joinAnswer i head inputs blocked => exact hwith rfl rfl rfl rfl
+  | startRun r run rows =>
     have hrows : StartRows s r rows := by assumption
     refine mk_of hK.merger rfl (fun task p h => ?_) (fun u hu _ _ => ⟨u, hu, rfl, rfl, rfl, rfl⟩)
     have hsub : ∀ x ∈ withoutSignOffAt s r.task r.place, x ∈ s.rows := fun x hx => (List.mem_filter.1 hx).1
@@ -296,8 +310,8 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     · exact completed_of_sub hK.sorted (sub_of_mem hsub) h
     · exact completed_of_sub hK.sorted (sub_of_mem hsub) (completed_putFresh
         (List.Pairwise.sublist (List.filter_sublist _) hK.sorted) rfl h)
-  | runEnd s r => exact hsame rfl rfl rfl
-  | gitHub s s' hB hW hO =>
+  | runEnd r => exact hsame rfl rfl rfl
+  | gitHub s' hB hW hO =>
     obtain ⟨-, hrows, hlen, htk, -⟩ := hW
     have hT := tasks_pointwise (l := s.tasks) (l' := s'.tasks) hlen fun k hk => by
       obtain ⟨he, -⟩ := htk k hk
@@ -315,14 +329,14 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       rw [e1, e2]
       exact h3
     exact hO.2 ⟨v, hv, hv'.1, hv'.2.1⟩ (hK.merger v hv hv')
-  | snapshot s ra => exact hsame rfl rfl rfl
-  | ancestry s tasks hA =>
+  | snapshot ra => exact hsame rfl rfl rfl
+  | ancestry tasks hA =>
     refine mk_of hK.merger rfl (fun _ _ h => h) (tasks_pointwise hA.1 fun k hk => ?_)
     have h2 := hA.2 k (by rw [hA.1]; exact hk)
     dsimp only at h2
     rw [h2.1]
     exact ⟨rfl, rfl, rfl, rfl⟩
-  | engineMove s i t merger ra hi heq =>
+  | engineMove i t merger ra hi heq =>
     have hl : t.line = (taskAt s i).line := by rw [heq]
     have hroles := hK.roles _ (Rows.getD_mem hi)
     refine mergerKept_congr (s' := moveWrite s i t merger) rfl rfl rfl ?_
@@ -361,8 +375,8 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     unfold moveWrite
     dsimp only
     exact hS _ (by split <;> rfl) (by split <;> rfl) (by split <;> rfl)
-  | wanted s => exact hsame rfl rfl rfl
-  | endTasks s ts leave hlen hts =>
+  | wanted => exact hsame rfl rfl rfl
+  | endTasks ts leave hlen hts =>
     refine hnone fun u hu hr => absurd hr ?_
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.1 hu
     have hg : ts.getD k default = ts[k] := by
@@ -370,16 +384,16 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     rw [← hg, hts k (hlen ▸ hk)]
     dsimp only
     split <;> decide
-  | reviewHandler s at_ v => exact PullKeptEngine.reviewHandler_mergerKept s at_ v hK hN
-  | roundSettle s at_ task before said answered =>
+  | reviewHandler at_ v => exact PullKeptEngine.reviewHandler_mergerKept s at_ v hK hN
+  | roundSettle at_ task before said answered =>
     exact PullKeptEngine.roundSettle_mergerKept s at_ task before said answered hK hN
-  | moved s m => exact hsame rfl rfl rfl
-  | closeHeldWrite s held => exact hsame rfl rfl rfl
-  | tell s m => exact hsame rfl rfl rfl
-  | waitAttest s i ra => exact mergerKept_congr rfl rfl rfl (hwith rfl rfl rfl rfl)
-  | passHead s i head passed => exact hwith rfl rfl rfl rfl
-  | joinAgain s i => exact hwith rfl rfl rfl rfl
-  | readyJoin s i =>
+  | moved m => exact hsame rfl rfl rfl
+  | closeHeldWrite held => exact hsame rfl rfl rfl
+  | tell m => exact hsame rfl rfl rfl
+  | waitAttest i ra => exact mergerKept_congr rfl rfl rfl (hwith rfl rfl rfl rfl)
+  | passHead i head passed => exact hwith rfl rfl rfl rfl
+  | joinAgain i => exact hwith rfl rfl rfl rfl
+  | readyJoin i =>
     rintro u hu ⟨h1, h2, h3⟩
     have hu' : u ∈ (joinStart s i).tasks := hu
     unfold joinStart at hu h3 ⊢
@@ -388,7 +402,7 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     rcases List.mem_or_eq_of_mem_set hu with hu | rfl
     · exact hK.merger u hu ⟨h1, h2, clearHandoff_rows (s := withTask s i _) hK.sorted h3⟩
     · exact absurd h2 (phaseAt_one (hM' _ hu').2.1 rfl)
-  | runStarted s tasks hatt hlen htk hst =>
+  | runStarted tasks hatt hlen htk hst =>
     refine hnone fun u hu hr => ?_
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.1 hu
     have hks : k < s.tasks.length := hlen ▸ hk
@@ -399,7 +413,7 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     rcases hst _ (Rows.getD_mem hks) with hU | ⟨h1, -⟩
     · exact phaseAt_zero (by rw [he]; exact hU.2.2)
     · exact phaseAt_one (hM' _ hu).2.1 (by rw [he]; exact h1)
-  | signedOff s i c hi hc hrun hacc =>
+  | signedOff i c hi hc hrun hacc =>
     rintro u hu ⟨h1, h2, h3⟩
     change (rowAt (putRow s.rows (signOffRow s i c)) u.id u.«at» Merger).completed ≠ 0 at h3
     rcases rowAt_putRow_cases s.rows (signOffRow s i c) u.id u.«at» Merger with he | he
@@ -410,15 +424,15 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       exact absurd h2 (by decide)
     · rw [he] at h3
       exact hK.merger u hu ⟨h1, h2, h3⟩
-  | signOffTaken s i =>
+  | signOffTaken i =>
     exact hfresh fun _ _ h => completed_of_sub hK.sorted (sub_of_mem fun x hx => (List.mem_filter.1 hx).1) h
-  | retroOpens s g b rs => exact hsame rfl rfl rfl
-  | rowWrite s rows h =>
+  | retroOpens g b rs => exact hsame rfl rfl rfl
+  | rowWrite rows h =>
     refine hfresh fun _ _ hc => ?_
     rcases h with h | ⟨task, place, role, reviews, rfl⟩
     · exact completed_of_sub hK.sorted (sub_of_mem fun x hx => h.1.subset hx) hc
     · exact completed_putFresh hK.sorted rfl hc
-  | replan s tasks rows planRoles h1 h2 h3 h4 h5 =>
+  | replan tasks rows planRoles h1 h2 h3 h4 h5 =>
     have h7 : ∀ w ∈ rows, w ∈ s.rows := by assumption
     have h8 : ∀ t ∈ s.tasks, ¬ Unstarted t → ∀ t' ∈ tasks, t'.id = t.id → t'.line ≠ t.line →
         t.«at» ≤ Int64.ofNat t.line.length := by assumption
@@ -439,14 +453,21 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     · have hU : Unstarted u := h4 u hu fun t ht htid =>
         Classical.byContradiction fun hnu => hex ⟨t, ht, htid, hnu⟩
       exact phaseAt_zero hU.2.2 hph
-  | newRun s s' st at_ line rs h1 h2 h3 =>
-    refine hnone fun u hu hr => ?_
-    rw [h2, List.mem_singleton] at hu
-    subst hu
-    rcases h3 with ⟨rfl, rfl, -⟩ | ⟨rfl, -⟩
-    · exact phaseAt_zero rfl
-    · exact absurd hr (by decide)
-  | readmitCarried s s' rs hl hg hlen htk hrc hrr hmv heq =>
+  | versionChange v =>
+    intro u _ hd
+    exact hd.2.2 (rowAt_completed_of_not_found (by unfold VersionRules.openChange; rfl))
+  | versionKept v =>
+    refine mk_of hK.merger rfl (fun _ _ h => h) fun u hu _ hph => ?_
+    rcases Progress.written_mem_or_unstarted hu with hm | hU
+    · exact ⟨u, hm, rfl, rfl, rfl, rfl⟩
+    · exact absurd hph (phaseAt_zero hU.2.2)
+  | keptChange =>
+    intro u _ hd
+    exact hd.2.2 (rowAt_completed_of_not_found (by unfold VersionRules.openChange; rfl))
+  | newRun s' st at_ line rs h1 h2 h3 hcr =>
+    intro u _ hd
+    exact absurd (rowAt_cleared hcr _ _ _) hd.2.2
+  | readmitCarried s' rs hl hg hlen htk hrc hrr hmv heq =>
     have hp : s'.pullRequest.state = s.pullRequest.state := by rw [heq]
     refine mk_of hK.merger hp (fun _ _ h => ?_) (tasks_pointwise hlen fun k hk => ?_)
     · refine completed_of_sub hK.sorted (fun w hw => ?_) h
@@ -456,19 +477,19 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       change s'.tasks.getD k default = _ at he
       rw [he]
       exact ⟨rfl, rfl, rfl, rfl⟩
-  | treeClear s s' hcr =>
+  | treeClear s' hcr =>
     intro u _ hd
     exact absurd (rowAt_cleared hcr _ _ _) hd.2.2
-  | owner s o => exact hsame rfl rfl rfl
-  | tree s tr o => exact hsame rfl rfl rfl
-  | treeWaits s b => exact hsame rfl rfl rfl
-  | childrenWaitEnd s => exact hsame rfl rfl rfl
-  | defaultPlanAtClose s st at_ old line =>
+  | owner o => exact hsame rfl rfl rfl
+  | tree tr o => exact hsame rfl rfl rfl
+  | treeWaits b => exact hsame rfl rfl rfl
+  | childrenWaitEnd => exact hsame rfl rfl rfl
+  | defaultPlanAtClose st at_ old line =>
     refine hnone fun u hu _ => ?_
     rw [List.mem_singleton] at hu
     subst hu
     exact phaseAt_zero rfl
-  | joinUnqueue s i => exact hwith rfl rfl rfl rfl
+  | joinUnqueue i => exact hwith rfl rfl rfl rfl
 
 end PullKeptWrite
 

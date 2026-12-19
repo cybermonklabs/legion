@@ -933,7 +933,7 @@ theorem KeepsPQ.line_of (h : KeepsPQ a x ex) {u : Task} (hu : u ∈ x.s.tasks) :
   have hs : shape u ∈ x.s.tasks.map shape := List.mem_map_of_mem hu
   rw [h.pn.shapes] at hs
   obtain ⟨v, hv, he⟩ := List.mem_map.1 hs
-  exact ⟨v, hv, by simp only [shape, Prod.mk.injEq] at he; exact he.2.2⟩
+  exact ⟨v, hv, by simp only [shape, Prod.mk.injEq] at he; exact he.2.2.1⟩
 
 /-- A task of a stepping the walk reaches, or the default task, holds the line facts `MergeRoles` reads. -/
 theorem KeepsPQ.lineFacts (h : KeepsPQ a x ex) (i : Nat) :
@@ -1069,7 +1069,7 @@ theorem KeepsPQ.passAttested {ti : Nat} (h : KeepsPQ a x ex) : KeepsPQP a ex (pa
   intro hp hid
   rw [hsh.1] at hid
   exact nmd_congr (h.nmd_getD ti hp hid) rfl hsh.1 (SettleAttest.passRecorded_at x ti)
-    (SettleFrame.passRecorded_state x ti) hsh.2.2
+    (SettleFrame.passRecorded_state x ti) hsh.2.2.1
 
 end
 

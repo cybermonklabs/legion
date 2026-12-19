@@ -55,12 +55,15 @@ theorem factOf_pullKept {s : State} {acts : List Act} {at_ : Core.Time} {mid : L
     PullKept (factOf step s acts at_ mid) := by
   obtain ⟨hW, hC⟩ := writesOK_of_actsOK s [] acts hF
   obtain ⟨hK1, hN1⟩ := acts_pullKept s acts hK hN hW hH hP
-  have hK2 := PullKeptStep.step_pullKept _ (NewSettle at_) hK1 hN1 (fun h => absurd h (by decide))
-    (fun h => absurd h (by decide))
+  have hK2 := PullKeptStep.step_pullKept _ (NewSettle at_) hK1 hN1
+    (fun h => absurd h (show EventSettle ≠ EventReport by decide))
+    (fun h => absurd h (show EventSettle ≠ EventPullRequest by decide))
   have hN2 := Heads.step_nodup _ (NewSettle at_) hN1
   obtain ⟨hWc, -⟩ := writesOK_of_actsOK _ [] mid hC.2
   obtain ⟨hK3, hN3⟩ := acts_pullKept _ mid hK2 hN2 hWc hHc hPc
-  exact PullKeptStep.step_pullKept _ _ hK3 hN3 (fun h => absurd h (by decide)) (fun h => absurd h (by decide))
+  exact PullKeptStep.step_pullKept _ (NewAgentAvailable at_ _) hK3 hN3
+    (fun h => absurd h (show EventAgentAvailable ≠ EventReport by decide))
+    (fun h => absurd h (show EventAgentAvailable ≠ EventPullRequest by decide))
 
 end PullKeptFact
 

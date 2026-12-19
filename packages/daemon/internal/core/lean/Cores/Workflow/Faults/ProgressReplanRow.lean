@@ -56,12 +56,14 @@ instance (s : State) (t : Task) : Decidable (Close.MergeAtClosedPull s t) := by
 /-- **refutes**: every premise of `replan` but the one on its rows holds of the version; `before` keeps `PullKept`,
 `after` is loaded as `PullLoaded` reads with its rows sorted, breaks `MergerKept` and stands at `MergeAtClosedPull`. -/
 theorem refutes :
-    (before.lingers = false ∧ ¬ VersionOverEnded before ∧
+    (before.lingers = false ∧ VersionAtWork before [mergeTask] ∧
       (∀ t ∈ before.tasks, ¬ Unstarted t → ∃ t' ∈ [mergeTask], t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
         (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) ∧
       (∀ t' ∈ [mergeTask], (∀ t ∈ before.tasks, t.id = t'.id → Unstarted t) → Unstarted t') ∧
       ([mergeTask].map (·.id)).Nodup ∧ RowsOnLines before [mergeTask] [writtenRow] ∧
+      (∀ t' ∈ [mergeTask], implements t' = false → t'.needs ≠ []) ∧
+      (∀ t' ∈ [mergeTask], (∀ t ∈ before.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ before.runs, r.task ≠ t'.id) ∧
       (∀ t ∈ before.tasks, ¬ Unstarted t → ∀ t' ∈ [mergeTask], t'.id = t.id → t'.line ≠ t.line →
         t.«at» ≤ Int64.ofNat t.line.length)) ∧
     PullKept before ∧ PullLoaded after ∧ Heads.RowsSorted after.rows ∧ ¬ MergerKept after ∧

@@ -254,7 +254,7 @@ def restarted : State := startWrite treeCleared newOpen newRun (withoutSignOffAt
 theorem restart_write : EngineWrite treeCleared restarted [] [("m", 2)] :=
   EngineWrite.startRun treeCleared newOpen newRun _ (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)
-    (by unfold StartsStep; decide +kernel)
+    (by unfold StartsStep; decide +kernel) (by decide +kernel)
 
 def restartActs : List Act := [.write treeCleared, .write restarted]
 
