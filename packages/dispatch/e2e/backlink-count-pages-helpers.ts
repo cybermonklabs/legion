@@ -4,6 +4,7 @@
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { baseUrl, userHeaders } from "./api";
 import type { IssuePageKind } from "./awaited-saves";
@@ -287,10 +288,67 @@ export async function countWorkQuiet(step: string): Promise<number> {
 }
 
 /** Whether each head run reads what its save's mark functions spent (`DISPATCH_E2E_MARK_STATS=1`,
- *  on the head only, since `main` has no such functions): their calls and own time, which the
- *  run's line prints beside its writes' `db_ms`. The Job turns `track_functions` on for the head's
- *  database itself; without it, Postgres counts no function. */
+ *  on the head only, since `main` has no such functions): their calls and total and own time,
+ *  which the run's line prints beside its writes' `db_ms`. The Job turns `track_functions` on for
+ *  the head's database itself; without it, Postgres counts no function. The mark functions are the
+ *  catalog difference's (`catalogDifference`), which reads the base's listing from the file
+ *  `DISPATCH_E2E_BASE_CATALOG` names. */
 export const AWAITED_MARK_STATS = process.env.DISPATCH_E2E_MARK_STATS === "1" && !AWAITED_ON_MAIN;
+
+/** The one file that holds the issue backlink count's catalog difference, which the c-write Job
+ *  scripts run too. */
+const CATALOG_DIFFERENCE_SQL = fileURLToPath(
+  new URL("./backlink-count-catalog-difference.sql", import.meta.url)
+);
+
+/** What the head's catalog adds or changes over the base's (`backlink-count-catalog-difference.sql`):
+ *  the count's triggers, the distinct functions they run, whose `total_time` is the mark functions'
+ *  time, what those call at any depth, and each failure. */
+export interface CatalogDifference {
+  readonly triggers: readonly {
+    readonly relation: string;
+    readonly name: string;
+    readonly function: string;
+    readonly why: string;
+  }[];
+  readonly functions: readonly { readonly signature: string; readonly oid: number }[];
+  readonly calls: readonly string[];
+  readonly failures: readonly unknown[];
+}
+
+/** A psql meta-command's single-quoted argument: psql reads a doubled quote and a doubled
+ *  backslash in one as one. */
+function psqlArgument(text: string): string {
+  return `'${text.replaceAll("\\", "\\\\").replaceAll("'", "''")}'`;
+}
+
+let difference: Promise<CatalogDifference> | undefined;
+
+/** The catalog difference of this run's database over the base's listing, read once per process
+ *  and printed once as its record. It rejects, naming them, where the difference fails, an empty
+ *  difference among the failures, so no read of the mark functions times nothing. */
+export function catalogDifference(): Promise<CatalogDifference> {
+  difference ??= (async () => {
+    const listing = process.env.DISPATCH_E2E_BASE_CATALOG;
+    if (listing === undefined || listing === "") {
+      throw new Error(
+        "DISPATCH_E2E_BASE_CATALOG must name the base's catalog listing, which backlink-count-catalog-difference.sql writes on the base's database"
+      );
+    }
+    const read = JSON.parse(
+      await sql(
+        `\\set base_listing_file ${psqlArgument(listing)}`,
+        `\\i ${psqlArgument(CATALOG_DIFFERENCE_SQL)}`
+      )
+    ) as CatalogDifference;
+    console.log(JSON.stringify({ check: "c-page:catalog-difference", ...read }));
+    if (read.failures.length > 0) {
+      throw new Error(`the catalog difference fails: ${JSON.stringify(read.failures)}`);
+    }
+    return read;
+  })();
+  return difference;
+}
 
 /** How long a read of the function counts waits first: a backend keeps its function counts until
  *  it flushes them into the shared statistics, at a transaction's end 1 s or more after its last
@@ -298,31 +356,43 @@ export const AWAITED_MARK_STATS = process.env.DISPATCH_E2E_MARK_STATS === "1" &&
  *  `PGSTAT_IDLE_INTERVAL`), so a read is whole only once every backend has idled past 10 s. */
 const MARK_STATS_FLUSH_MS = 11_000;
 
-/** The calls and own time in ms (`self_time`) of each mark function the shared statistics count,
- *  as one JSON object keyed by the function's signature, since two functions share the name
- *  `issue_backlink_mark_issues` and a key by name alone would keep one of them. */
-const MARK_STATS_SQL = `select coalesce(json_object_agg(funcid::regprocedure::text, json_build_array(calls, self_time)), '{}')
-  from pg_stat_user_functions where funcname like 'issue\\_backlink\\_mark\\_%'`;
+/** The calls, total time and own time in ms of each function the catalog difference lists, as the
+ *  shared statistics count them, as one JSON object keyed by the function's signature. The total
+ *  time holds the time of each function a mark function calls, which its own time leaves out. */
+function markStatsSql(functions: CatalogDifference["functions"]): string {
+  return `select coalesce(json_object_agg(funcid::regprocedure::text, json_build_array(calls, total_time, self_time)), '{}')
+  from pg_stat_user_functions where funcid = any ('{${functions.map(({ oid }) => oid).join(",")}}'::oid[])`;
+}
 
-/** One read of `MARK_STATS_SQL`: each mark function's calls and own time in ms so far. */
-export type MarkStats = Readonly<Record<string, readonly [calls: number, selfMs: number]>>;
+/** One read of the mark functions' counts: the signatures it timed, and each one's calls, total
+ *  time and own time in ms so far. */
+export interface MarkStats {
+  readonly timed: readonly string[];
+  readonly counts: Readonly<
+    Record<string, readonly [calls: number, totalMs: number, selfMs: number]>
+  >;
+}
 
-/** Reads `MARK_STATS_SQL` once every backend has flushed the function counts it held. */
+/** Reads the mark functions' counts once every backend has flushed the function counts it held. */
 export async function flushedMarkStats(): Promise<MarkStats> {
+  const { functions } = await catalogDifference();
   // Nothing announces a backend's flush of its function counts, so the read waits out the 10 s
   // idle flush of a backend that ran a mark function less than 1 s after its last flush.
   await sleep(MARK_STATS_FLUSH_MS);
-  return JSON.parse(await sql(MARK_STATS_SQL)) as MarkStats;
+  return {
+    counts: JSON.parse(await sql(markStatsSql(functions))) as MarkStats["counts"],
+    timed: functions.map(({ signature }) => signature),
+  };
 }
 
 /** How long the read before a save waits for the mark functions to fall quiet. */
 const MARK_STATS_QUIET_MS = 5 * 60_000;
 
-/** Reads `MARK_STATS_SQL` once no mark function has run for a whole flush interval: two flushed
- *  reads in a row that are equal. The server's own duties write counted relations after earlier
- *  writes (the reference excerpts' reconciliation updates `refs` in batches, and each update
- *  statement calls `issue_backlink_mark_refs`), and a read taken while they run would charge their
- *  calls to the next save. */
+/** Reads the mark functions' counts once no mark function has run for a whole flush interval: two
+ *  flushed reads in a row that are equal. The server's own duties write counted relations after
+ *  earlier writes (the reference excerpts' reconciliation updates `refs` in batches, and each
+ *  update statement calls `issue_backlink_mark_refs`), and a read taken while they run would charge
+ *  their calls to the next save. */
 export async function quietMarkStats(step: string): Promise<MarkStats> {
   const started = performance.now();
   let before = await flushedMarkStats();
@@ -346,27 +416,45 @@ export function hundredths(ms: number | null): number | null {
   return ms === null ? null : Math.round(ms * 100) / 100;
 }
 
-/** Summary of what the mark functions spent between two reads (`marksSpent`). */
+/** Summary of what the mark functions spent between two reads (`marksSpent`): the signatures it
+ *  timed, and the calls, total time and own time of them all and of each one whose counts changed.
+ *  The mark functions' time is `total_ms`; `self_ms` is beside it, so a record tells a call of a
+ *  slow helper from a slow mark function. */
 export interface MarksSpent {
-  readonly by_function: Record<string, [calls: number, selfMs: number]>;
+  readonly by_function: Record<string, [calls: number, totalMs: number, selfMs: number]>;
   readonly calls: number;
   readonly self_ms: number;
+  readonly timed: readonly string[];
+  readonly total_ms: number;
 }
 
-/** What the mark functions spent from the read `before` to the read `after`: the calls and own
- *  time in ms of them all, and of each function whose counts changed, each time rounded to
+/** What the mark functions spent from the read `before` to the read `after`, each time rounded to
  *  0.01 ms. */
 export function marksSpent(before: MarkStats, after: MarkStats): MarksSpent {
-  const byFunction: Record<string, [calls: number, selfMs: number]> = {};
+  const byFunction: Record<string, [calls: number, totalMs: number, selfMs: number]> = {};
   let calls = 0;
+  let totalMs = 0;
   let selfMs = 0;
-  for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    const [callsBefore, msBefore] = before[name] ?? [0, 0];
-    const [callsAfter, msAfter] = after[name] ?? [0, 0];
-    if (callsAfter === callsBefore && msAfter === msBefore) continue;
-    byFunction[name] = [callsAfter - callsBefore, hundredths(msAfter - msBefore)];
+  for (const name of new Set([...Object.keys(before.counts), ...Object.keys(after.counts)])) {
+    const [callsBefore, totalBefore, selfBefore] = before.counts[name] ?? [0, 0, 0];
+    const [callsAfter, totalAfter, selfAfter] = after.counts[name] ?? [0, 0, 0];
+    if (callsAfter === callsBefore && totalAfter === totalBefore && selfAfter === selfBefore) {
+      continue;
+    }
+    byFunction[name] = [
+      callsAfter - callsBefore,
+      hundredths(totalAfter - totalBefore),
+      hundredths(selfAfter - selfBefore),
+    ];
     calls += callsAfter - callsBefore;
-    selfMs += msAfter - msBefore;
+    totalMs += totalAfter - totalBefore;
+    selfMs += selfAfter - selfBefore;
   }
-  return { by_function: byFunction, calls, self_ms: hundredths(selfMs) };
+  return {
+    by_function: byFunction,
+    calls,
+    self_ms: hundredths(selfMs),
+    timed: after.timed,
+    total_ms: hundredths(totalMs),
+  };
 }
