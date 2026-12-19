@@ -4756,6 +4756,28 @@ func r4NativeSameJSON(left, right json.RawMessage) bool {
 	return jsonEqualExact(l, r)
 }
 
+// r4AwaitTextTreeFill waits until the display tree fill's pass that s's process, started at or after
+// started, runs or skips at its start is over (r4TextTreeFillPending): a period from started's on
+// served and the fill's lease free. A build that starts on a database whose comments hold no tree
+// at its version, in a period no pass has served, fills every one of them in that pass, which lasts
+// seconds over tens of thousands of comments and starts before the process serves, so a window
+// opened at the process's ready catches it. The windows on s's database are held to the same
+// reading until release.
+func r4AwaitTextTreeFill(t *testing.T, s *identifierRoleStack, started time.Time) (release func()) {
+	t.Helper()
+	pending := func(ctx context.Context) (string, error) {
+		return r4TextTreeFillPending(ctx, s.Pool, s.Health.Commit, started)
+	}
+	r4PreparedPoll(t, s.Role+" display tree fill's pass at start", r4PreparedWait, func() (string, bool) {
+		reading, err := pending(context.Background())
+		if err != nil {
+			t.Fatalf("%s: %v", s.Role, err)
+		}
+		return reading, reading == ""
+	})
+	return r4RequireAtWindows(t, s.Pool, "the display tree fill's pass at start ends", pending)
+}
+
 func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		leftTok    = "AMBDELAA"
@@ -4982,15 +5004,21 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		r4OutputsObserveRequestLogs(&out.obs, out.reqLogs)
 		return out
 	}
+	restarted := time.Now()
 	restartWriter("the compared read")
+	release := r4AwaitTextTreeFill(t, ws, restarted)
 	writerOut := observe(ws)
+	release()
 	t.Logf("App entry group r4/d38-ambiguous role=%s elapsed=%s window=%s next=stop", ws.Role, time.Since(ws.githubWindowStart).Round(time.Millisecond), appWindow)
 	writer.stop(t)
 	readOn := func(role string, input identifierRoleInput) ambiguousOut {
+		started := time.Now()
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role: role + "-d38-ambiguous", Input: input, Rig: h.Rig, DatabaseURL: db, SkipSeedProject: true,
 		})
 		defer eph.stop(t)
+		release := r4AwaitTextTreeFill(t, eph.Stack, started)
+		defer release()
 		return observe(eph.Stack)
 	}
 	var bOut *ambiguousOut

@@ -833,6 +833,12 @@ func r4PreparedSeedCIProject(t *testing.T, s *r4PreparedStack, entry string) {
 		r4PreparedCIProject, r4PreparedCIFull); err != nil {
 		t.Fatalf("%s seed CI project: %v", s.Role, err)
 	}
+	// The project's project_rank_orders row is the one every release's create inserts
+	// (r4PreparedSeedArchSource).
+	if _, err := s.Pool.Exec(context.Background(), `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, r4PreparedCIProject); err != nil {
+		t.Fatalf("%s seed project_rank_orders: %v", s.Role, err)
+	}
+	r4PreparedAwaitRankCutover(t, s)
 	if entry == "leased" {
 		makeCIStateBucket(t, s.NATSURL)
 	}

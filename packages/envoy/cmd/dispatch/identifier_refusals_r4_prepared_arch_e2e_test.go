@@ -205,6 +205,11 @@ func r4PreparedSeedArchSource(t *testing.T, s *r4PreparedStack, project, repo st
 	if _, err := s.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'ada@example.test') on conflict (key) do nothing`, project); err != nil {
 		t.Fatal(err)
 	}
+	// Every release's project create inserts the project's row naming project_key alone, so the
+	// row takes the delivery rank cutover's default and the cutover stays made.
+	if _, err := s.Pool.Exec(ctx, `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, project); err != nil {
+		t.Fatalf("%s seed project_rank_orders: %v", s.Role, err)
+	}
 	if _, err := s.Pool.Exec(ctx, `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_error)
 		values ($1, $2, 'main', 1, '{"kind":"session","id":"0195d1a0-3242-7000-8000-00000000e2e1"}', $3)
@@ -1066,6 +1071,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 				t.Fatalf("seed component_facts: %v", err)
 			}
 		}
+		r4PreparedAwaitRankCutover(t, s)
 		s.quiesce(t, role.Name+" before the first sync")
 		lastEvent := r4PreparedLastEventID(t, s)
 		answerEvents := map[string][]int64{}
