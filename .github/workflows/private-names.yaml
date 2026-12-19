@@ -2,6 +2,8 @@ name: Private names
 
 # pull_request_target runs main's copy of this file whatever the pull request changes, so the
 # private-names Environment, which admits main alone, admits the run.
+# GitHub blocks pull_request_target in a public repository unless an Actions event policy that
+# targets this file allows it: renamed, or without that policy, the file starts no run.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]

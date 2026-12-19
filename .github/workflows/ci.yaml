@@ -72,6 +72,8 @@ on:
 
 # A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
 # ref, job and release cancels the one before; groups, the bot, schedule and main never cancel.
+# GitHub replaces a pending run when another joins its group, even with cancel-in-progress false, so
+# a schedule, the merge bot's dispatch and another label's run each key on their own run id.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
@@ -259,8 +261,8 @@ jobs:
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # The name is an expression, so a skipped run of a dispatch, which can run on a pull request's
-  # head, posts no plain pr-title check, which would count as a pass.
+  # The name is an expression, so a skipped run, of a dispatch (which can run on a pull request's
+  # head) or of another label's event, posts no plain pr-title check, which would count as a pass.
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: github.event_name != 'workflow_dispatch' && !(github.event.label.name && github.event.label.name != 'merge-window:held')

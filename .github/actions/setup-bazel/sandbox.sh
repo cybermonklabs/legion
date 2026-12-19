@@ -10,10 +10,9 @@
 # where linux-sandbox is not registered. Bazel registers it only where the job gets unprivileged
 # user namespaces, which Ubuntu 24.04's AppArmor refuses until the sysctl below (a container job
 # reaches the host's sysctl only when its container is privileged), so the step fails first, and
-# says why, where it cannot get one, and
-# adds the lines only once it has one. sandbox-rc.sh adds LEGION_TEST_SANDBOX beside them, a
-# digest of the option lines, so a result made under other options is never served to this
-# job's tests.
+# says why, where it cannot get one, and adds the lines only once it has one. sandbox-rc.sh adds
+# LEGION_TEST_SANDBOX beside them, a digest of the option lines, so a result made under other
+# options is never served to this job's tests.
 #
 # In a job whose `test-docker` input is 'true' (a job that runs requires-docker tests), it also
 # starts the Docker those tests get, with the network around it closed (test-docker.sh), and

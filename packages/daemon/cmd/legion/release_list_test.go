@@ -21,9 +21,8 @@ import (
 // release finds no commit in the listed paths when one it misses alone changes (release-push.sh
 // version), so no legion carries that change, and an envoy package it names that no target links
 // releases a legion for nothing. A package one target alone links, by a file with a build
-// constraint, counts
-// as linked. The list is written by hand, so this row names each package found on one side only,
-// and each module file the build reads that no listed path covers.
+// constraint, counts as linked. The list is written by hand, so this row names each package found
+// on one side only, and each module file the build reads that no listed path covers.
 func TestTheReleaseListNamesWhatLegionIsBuiltFrom(t *testing.T) {
 	t.Parallel()
 	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))

@@ -14,8 +14,8 @@
 # and the tags. The shallow checkout is unshallowed, and `--filter=blob:none` leaves every file of
 # an older commit out: the fetch makes the checkout a partial clone of origin, and git fetches such
 # a file from origin as a reader reads it. Measured from a development machine on 2026-12-16, this
-# fetch took 4.4 s and 33 MB, and the
-# fetch of every branch and tag that actions/checkout's fetch-depth: 0 makes took 52.8 s and 403 MB.
+# fetch took 4.4 s and 33 MB, and the fetch of every branch and tag that actions/checkout's
+# fetch-depth: 0 makes took 52.8 s and 403 MB.
 #
 # Each of three attempts gets 30 s and a 5 s kill grace. An attempt that does not finish leaves
 # its git and its remote helper running, and a lock file behind it in .git, so before the next one
