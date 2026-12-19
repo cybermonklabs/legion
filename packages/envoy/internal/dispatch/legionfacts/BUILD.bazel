@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags farm
+
 go_library(
     name = "legionfacts",
     srcs = [
@@ -35,6 +37,7 @@ go_library(
 
 go_test(
     name = "legionfacts_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 172.5 s
     srcs = [
         "admission_block_test.go",
         "admission_page_timing_farm_test.go",

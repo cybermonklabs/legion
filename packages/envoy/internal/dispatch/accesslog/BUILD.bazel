@@ -4,6 +4,7 @@ go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "metrics.go",
         "shares.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
@@ -20,9 +21,11 @@ go_library(
 
 go_test(
     name = "accesslog_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "accesslog_test.go",
         "github_calls_test.go",
+        "metrics_test.go",
         "shares_test.go",
     ],
     embed = [":accesslog"],

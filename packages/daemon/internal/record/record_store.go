@@ -82,6 +82,12 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
+	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
+	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
+	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
+	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
+	// write that queued no row.
+	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (string, error)
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.
@@ -417,11 +423,6 @@ type Store interface {
 	// what it remembers of its settled heads with it; a pull request the record holds no row of
 	// deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-	// state and repository, and keeps each one's clock as a clear does (clearPullRequests); a branch
-	// the record holds no row on deletes nothing. It removes the pull requests of a task a later
-	// version of the plan removed.
-	DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error
 	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
 	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
 	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
@@ -1147,6 +1148,9 @@ type Store interface {
 	// generation recorded it added (PlanVersion.Added), [] where it added none or the store holds
 	// no such version: what register_plan answers once the fact of a give of it is taken.
 	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
+	// TasksAdded is, for each task id a version of the plan of issue at generation added, the
+	// highest such version (Postgres.TasksAdded).
+	TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error)
 	// CarryPlan copies each version with its givers, added-task records and defined roles.
 	// With carried, tasks retain their places, holds, counts, branches, joins and waiting starts,
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
@@ -1213,10 +1217,6 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
-	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
-	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
-	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
-	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
@@ -1538,7 +1538,8 @@ type Store interface {
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// EnqueueID enqueues row as Enqueue does and returns its id, for a row that claims what it names
-	// (ClaimKeptDecisions). It refuses a ready_merge row, whose insert may update another.
+	// (ClaimKeptDecisions). A gateway_class row that Enqueue folds into the unfinished row of the
+	// same issue and payload answers that row's id.
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 	// EnqueueStart writes a phase worker's start as a row of its own, taking out the issue's
 	// oldest pending start of a phase worker — the supervise start that names a phase and
@@ -1600,12 +1601,13 @@ type Store interface {
 	// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
 	// notice and row except, the outbox still holds, and whether it holds one.
 	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
-	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
-	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
-	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this
-	// finds none. A row a lane runs now is not waiting, so a fact its run applies can queue the
-	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
-	// claims it before the change that relies on it commits.
+	// OutboxWaiting is the row of kind for issue that no runner has claimed since its last attempt
+	// settled, and whether it found one: a row still to run, which reads the record when it runs.
+	// A kind of which one row waits for an issue at a time, as close_read and close_wait_publish
+	// do, is queued only where this finds none. A row a run holds is not waiting, its lease live or
+	// lapsed, so a fact its run applies can queue the next. The earliest waiting row is the one
+	// answered, and it is held until tx ends, so no lane claims it before the change that relies on
+	// it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
@@ -1666,6 +1668,11 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	// FoldCloseReads deletes, while row's lease holds it, every other read of row's issue's checks
+	// that no live lease holds, raises row's failed attempts to the greatest among them, and answers
+	// the rows it deleted and that count; a lease no longer row's is ErrOutboxLeaseLost and folds
+	// nothing.
+	FoldCloseReads(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]FoldedRead, int, error)
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -1769,6 +1776,8 @@ type Store interface {
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
 	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
+	// OutboxRowsGone is each of ids that names no row of the outbox.
+	OutboxRowsGone(ctx context.Context, tx pgx.Tx, ids []int64) ([]int64, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest

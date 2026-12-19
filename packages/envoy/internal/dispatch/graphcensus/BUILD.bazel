@@ -53,7 +53,7 @@ go_library(
 
 go_test(
     name = "graphcensus_test",
-    timeout = "long",  # keep
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 390.1 s
     srcs = [
         "backfill_address_bound_test.go",
         "backfill_analyze_bound_test.go",
@@ -168,6 +168,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

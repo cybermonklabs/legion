@@ -140,6 +140,10 @@ type bootConfig struct {
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
 	RouteRosterTTL time.Duration
+	// CredentialCheck is how often a document socket and a live socket resolve their caller
+	// again, zero for the server's own one second; only DISPATCH_TEST_CREDENTIAL_CHECK, under the
+	// test hooks, sets it, so a test can show what a longer check leaves open.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
 	// the test hooks, sets it.
@@ -172,6 +176,12 @@ type bootConfig struct {
 	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
 	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
 	CIReconcilePassDeadline clock.Deadline
+	// IntakeTakeDeadline replaces the bounds of each try the delivery and Legion state intakes make
+	// to take their durables, the hold's read and take (intakeHoldRenew) and the step before a
+	// take-over (takeOverCallTimeout), each from the try's start, with a test's give-up moment
+	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
+	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, under the test hooks, sets it.
+	IntakeTakeDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -369,6 +379,10 @@ type bootConfig struct {
 	// gs://<bucket> for Cloud Storage or an S3 bucket's name (files.Open). Empty keeps them in
 	// Postgres.
 	FileStoreBucket string
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE: where the deployment keeps a file larger
+	// than an upload may be, which the refusal of such an upload names (api.Deps.LargeFileStorage).
+	// Empty names none.
+	LargeFileStorage string
 	// ListenAddr is the address the server serves on: the inherited socket's own address with
 	// DISPATCH_LISTEN_FD, else the one main binds, from DISPATCH_LISTEN_HOST and DISPATCH_PORT
 	// (listenAddress). The dev sign-in fence checks this value, so what it checks is what serves.

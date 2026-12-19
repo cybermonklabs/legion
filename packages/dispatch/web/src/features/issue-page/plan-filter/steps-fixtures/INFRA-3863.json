@@ -1,0 +1,103 @@
+{
+  "issue": "INFRA-3863",
+  "tasks": [
+    {
+      "task": "a",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "passed"
+        }
+      ],
+      "steps": [
+        {
+          "id": "d32f4929-2a51-54b4-9e48-511251171280",
+          "issue": "INFRA-3863",
+          "task": "a",
+          "step": 1,
+          "kind": "step",
+          "role": "implementer",
+          "type": "implementation",
+          "agent": "legion-infra-infra-3863-implementer",
+          "session": "01a22bfa-2393-7401-b665-01ae95a5933b",
+          "model": "anthropic/claude-opus-5-5",
+          "set_model": "anthropic/claude-opus-5-5",
+          "answers": [
+            {
+              "model": "anthropic/claude-opus-5-5",
+              "calls": 16
+            }
+          ],
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-30T08:28:32.751759Z",
+          "ended_at": "2026-11-30T10:26:55.945201899Z",
+          "result": "passed",
+          "returned_to": null,
+          "report": "b31f58d3-2407-44f6-9e1c-026620fc54e1",
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        },
+        {
+          "id": "26d6cc68-4ff3-5da4-bb1a-3215c0a4fc9d",
+          "issue": "INFRA-3863",
+          "task": "a",
+          "step": 0,
+          "kind": "retro",
+          "role": "implementer",
+          "type": "",
+          "agent": "legion-infra-infra-3863-implementer",
+          "session": "01a22bfa-2393-7401-b665-01ae95a5933b",
+          "model": "anthropic/claude-opus-5-5",
+          "set_model": "anthropic/claude-opus-5-5",
+          "answers": [
+            {
+              "model": "anthropic/claude-opus-5-5",
+              "calls": 28
+            }
+          ],
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-30T10:26:55.951673Z",
+          "ended_at": "2026-11-30T10:35:08.437899363Z",
+          "result": "passed",
+          "returned_to": null,
+          "report": null,
+          "rating": 4,
+          "rating_reason": "One implementer step with no new code fit work that had already merged and passed review, but the task named the merged PR head 93d873f8 for the handoff, which handoff_complete cannot take because admission re-created legion/INFRA-3863 at main's tip 688a733b, so the step needed a departure comment and the architect's answer.",
+          "experiment": null,
+          "variant": null
+        },
+        {
+          "id": "f4cf1d1a-94ba-56a8-80f6-6c86fffa1f2c",
+          "issue": "INFRA-3863",
+          "task": "a",
+          "step": 0,
+          "kind": "merge",
+          "role": "merger",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-30T10:35:08.447825Z",
+          "ended_at": "2026-11-30T10:35:09.068040274Z",
+          "result": "passed",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    }
+  ]
+}

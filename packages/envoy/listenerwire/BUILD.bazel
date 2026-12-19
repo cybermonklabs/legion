@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "envelope_generated.go",
         "expects_reply.go",
+        "legion_project_token_generated.go",
         "listenerwire.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -15,6 +16,7 @@ go_library(
 
 go_test(
     name = "listenerwire_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 179.7 s
     srcs = [
         "clients_test.go",
         "deps_test.go",
@@ -53,7 +55,10 @@ go_test(
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = ["envelope_generated.go"],
+    srcs = [
+        "envelope_generated.go",
+        "legion_project_token_generated.go",
+    ],
     visibility = ["//packages/contracts:__pkg__"],
 )
 

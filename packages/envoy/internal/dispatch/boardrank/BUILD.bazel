@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "boardrank_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = [
         "boardrank_test.go",
         "lock_waits_test.go",

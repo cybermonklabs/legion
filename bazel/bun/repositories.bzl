@@ -157,8 +157,61 @@ def _bun_install_impl(rctx):
     # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's workspaces.txt,
     # and each workspace's own node_modules under the directories this file lists.
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("BUILD.bazel", """exports_files(["package.json", "workspaces.txt"], visibility = ["//visibility:public"])
-""")
+
+    # :install declares every byte of the install a test reads: each file of the node_modules
+    # trees, and each link in them as a link of the same relative target (bun_install_files), so
+    # the hermetic sandbox, which shows a test its declared inputs alone, holds the install's own
+    # layout. Bun's isolated store links each package's dependencies to their entries in
+    # node_modules/.bun, so a link must stay a link: copied, the store would repeat every
+    # dependency closure under each dependent.
+    members = ["node_modules"] + [
+        workspace + "/node_modules"
+        for workspace in workspaces
+        if rctx.path(workspace + "/node_modules").exists
+    ]
+    # Each entry is three NUL-ended fields (kind, path, link target): a package's author names its
+    # files, and a name may hold a tab or a newline, never a NUL.
+    listing = rctx.execute(
+        ["find"] + members + ["(", "-type", "f", "-o", "-type", "l", ")", "-printf", "%y\\0%p\\0%l\\0"],
+        timeout = 300,
+        quiet = True,
+    )
+    if listing.return_code != 0:
+        fail("bun install: cannot list the install's files and links:\n" + listing.stderr)
+    fields = listing.stdout.split("\0")
+    if len(fields) % 3 != 1 or fields[-1] != "":
+        fail("bun install: the listing of the install's files and links is not whole NUL-ended entries")
+    files, links = [], {}
+    for i in range(0, len(fields) - 1, 3):
+        kind, path, target = fields[i], fields[i + 1], fields[i + 2]
+        if kind == "f":
+            files.append(path)
+        elif target.startswith("/"):
+            fail("bun install: %s links to the absolute path %s, which no sandbox holds" % (path, target))
+        else:
+            links[path] = target
+    files = sorted(files)
+    rctx.file("BUILD.bazel", _INSTALL_BUILD.format(
+        install_bzl = repr(str(Label("//bazel/bun:install.bzl"))),
+        files = "".join(["        %s,\n" % repr(path) for path in files]),
+        links = "".join(["        %s: %s,\n" % (repr(path), repr(target)) for path, target in sorted(links.items())]),
+    ))
+
+_INSTALL_BUILD = """load({install_bzl}, "bun_install_files")
+
+exports_files(["package.json", "workspaces.txt"], visibility = ["//visibility:public"])
+
+bun_install_files(
+    name = "install",
+    srcs = [
+        "package.json",
+        "workspaces.txt",
+{files}    ],
+    links = {{
+{links}    }},
+    visibility = ["//visibility:public"],
+)
+"""
 
 def _normalize(path):
     parts = []

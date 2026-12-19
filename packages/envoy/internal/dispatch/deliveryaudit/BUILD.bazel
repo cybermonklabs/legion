@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "deliveryaudit_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 59.4 s
     srcs = [
         "deliveryaudit_test.go",
         "statement_timeout_test.go",
@@ -29,6 +30,7 @@ go_test(
     deps = [
         ":deliveryaudit",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
@@ -44,7 +46,7 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

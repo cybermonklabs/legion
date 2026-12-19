@@ -50,7 +50,6 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
@@ -75,9 +74,10 @@ go_library(
 
 go_test(
     name = "outbox_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "answer_parties_test.go",
+        "ask_answer_cases_test.go",
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
@@ -158,6 +158,9 @@ go_test(
         "-test.skip",
         anchored(ALONE + EXPECTS_REPLY),
     ],  # keep
+    data = [
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
+    ],
     deadline = 3600,  # keep
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -182,6 +185,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
@@ -205,6 +209,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -216,6 +221,7 @@ go_test(
 # keep
 go_test_part(
     name = "outbox_alone_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "outbox_test",
     args = [
         "-test.run",
