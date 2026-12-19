@@ -175,14 +175,14 @@ func (b *fenceBarrier) arm(t *testing.T) (<-chan struct{}, func()) {
 	return hold.reached, release
 }
 
-// fenceRig is the fence's tests' server: the broker-token rig with DISPATCH_LEGION_STATUS_SCOPE on,
-// FENCEA and FENCEB, each with one issue and its own daemon's broker token (fenceDaemonToken,
-// fenceDaemonTokenOf), the fence's counters on a registry of the rig's own, and the server's three
-// barriers: check in afterFenceCheck, which holds a daemon's write once it has passed the first
-// check, before its handler and so before its first transaction asks for the gate; step in
-// afterFenceGate, which holds a daemon write's transaction once its step holds the gate shared and
-// has passed, before its COMMIT; and raise in afterRaiseGate, which holds a raise once it holds the
-// gate exclusively, before it writes the fence and commits.
+// fenceRig is the fence's tests' server: the broker-token rig, FENCEA and FENCEB, each with one
+// issue and its own daemon's broker token (fenceDaemonToken, fenceDaemonTokenOf), the fence's
+// counters on a registry of the rig's own, and the server's three barriers: check in
+// afterFenceCheck, which holds a daemon's write once it has passed the first check, before its
+// handler and so before its first transaction asks for the gate; step in afterFenceGate, which
+// holds a daemon write's transaction once its step holds the gate shared and has passed, before its
+// COMMIT; and raise in afterRaiseGate, which holds a raise once it holds the gate exclusively,
+// before it writes the fence and commits.
 type fenceRig struct {
 	*brokerTokenRig
 	caller             *brokerCaller
@@ -1479,7 +1479,8 @@ type fenceRouteWrite struct {
 	// also describes an extra fixture; empty for a primary fixture in the route census.
 	also string
 	// before stores what the write needs to store something beyond the rig's issue (the claim a
-	// release gives up), before the counters are read; nil for a write that needs nothing more.
+	// release gives up, the delivery or the thread a reply answers), before the counters are read;
+	// nil for a write that needs nothing more.
 	before  func(t *testing.T)
 	request func(t *testing.T) *http.Request
 	// key is the Idempotency-Key to set on the request, or empty to keep the request's own header.
@@ -1498,7 +1499,8 @@ type fenceRouteWrite struct {
 // is held there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is
 // raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
 // of the database is as it stood once the raise had answered (databaseFingerprint). The extra
-// scenarios retain the per-role publication at /api/v1, send an acceptance PATCH at /api/v1, the
+// scenarios retain the per-role publication at /api/v1, reply in a comment's thread (reply_to)
+// beside the primary's reply on an ask (ask_id), send an acceptance PATCH at /api/v1, the
 // by-session publication and a message POST at /api/v2 under keys whose rows hold the 409 without a
 // commit mark, and upload a file, which leaves at most its object in the file store, which no row
 // names. The marked status write at /api/v2 also runs under a key, with a fresh write_id and the
@@ -1529,6 +1531,8 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		"actor": daemon,
 	})
 	file := []byte("the bytes a deposed daemon uploads\n")
+	var message, mention, ask, root string
+	daemonTarget := "session:" + fenceTestDaemon
 	writes := []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
 		{route: "PATCH /api/v1/issues/{key}", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-acceptance-status",
@@ -1572,6 +1576,42 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			map[string]any{"body": "A notice of a deposed daemon.", "actor": daemon})},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
+		// Each reply names the daemon's own session, the one its seeded delivery went to: a broker
+		// token's body actor must be the session the token proves (bearerSessionActor).
+		{route: "POST /api/v1/messages/{id}/reply", before: func(t *testing.T) {
+			message = createIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, brokerTestPerson).ID
+			seedExec(t, rig.database, "the message's attempt to the daemon's session", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+				values ($1, 1, 'steer', $2, 'pending')`, message, fenceTestDaemon)
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", 2,
+				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: "POST /api/v1/comments/{id}/reply", before: func(t *testing.T) {
+			mention = createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "A mention of the daemon's session."}, brokerTestPerson).ID
+			seedExec(t, rig.database, "the comment's mention of the daemon's session and its attempt", `
+				with mention as (
+					insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+					values ($1, $2, 'steer', $3)
+				)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+				values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v1/comments/"+mention+"/reply", 2,
+				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: "POST /api/v1/issues/{key}/comments", before: func(t *testing.T) {
+			ask = createSessionAsk(t, rig.handler, issue.Key, "Which branch does the work land on?")
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
+				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon on the ask.", "ask_id": ask})
+		}},
+		{route: "POST /api/v1/issues/{key}/comments", also: "a reply in a comment's thread", before: func(t *testing.T) {
+			root = createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "Who owns the rollback?"}, brokerTestPerson).ID
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
+				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
+		}},
 		{route: "POST /api/v1/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v1/projects/"+fenceTestProject+"/delivery-rank",
 			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
 		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",

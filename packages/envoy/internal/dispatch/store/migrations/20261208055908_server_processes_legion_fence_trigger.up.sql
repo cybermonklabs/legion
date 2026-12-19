@@ -3,9 +3,9 @@
 -- public.legion_fence_activation() (20261202165325) before each row an insert makes, also an
 -- `insert ... on conflict ... do update` whose row exists. The function lets through at once a row
 -- whose process registered its fence protocol in server_process_fence_protocols, and refuses any
--- other at an isolation level other than read committed (LF001) or while a fence stands (LF002),
--- after it takes the fence's activation lock exclusively; 20261202165325's header gives the whole
--- reason.
+-- other at an isolation level other than read committed (LF001), and, once it has taken the
+-- fence's activation lock exclusively, while a fence stands (LF002); 20261202165325's header gives
+-- the whole reason.
 --
 -- The trigger is a migration of its own, after 20261202165325, so the statement that locks
 -- server_processes, which Dispatch reads on every page and every process writes on its heartbeat,

@@ -1159,9 +1159,7 @@ func (b *builder) recordStores() {
 		}
 		key := b.varKey(variable.Origin())
 		if _, held := stored[key]; !held {
-			if _, held := calls[key]; !held {
-				keys = append(keys, key)
-			}
+			keys = append(keys, key)
 		}
 		stored[key] = append(stored[key], values...)
 		calls[key] = append(calls[key], called...)

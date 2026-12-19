@@ -25,6 +25,7 @@ func names(query func(string, ...any)) {
 	query(`delete from legion_fences where project_key = $1`)                             // want `^fencewriter: a write of legion_fences outside`
 	query(`truncate legion_fences`)                                                       // want `^fencewriter: a write of legion_fences outside`
 	query(`truncate table request_keys, legion_fences`)                                   // want `^fencewriter: a write of legion_fences outside`
+	query(`truncate request_keys, only legion_fences`)                                    // want `^fencewriter: a write of legion_fences outside`
 	query(`insert into legion_fences_archive (project_key) values ($1)`)                  // allowed: another table whose name starts the same way
 	query(`select coalesce((select epoch from legion_fences where project_key = $1), 0)`) // allowed: a read
 	query("insert into " + fenceTable() + " (project_key) values ($1)")                   // allowed: a table name built at run time is beyond the rule

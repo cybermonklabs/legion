@@ -113,13 +113,15 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 
 // A write route the Legion daemon's client calls that the walk does not reach (the raise, and a
 // route whose OAuth scopes a daemon lacks) is reported at its declaration, naming the route and
-// the client's call; one the walk reaches, and a GET, are not.
+// the client's call, in any non-test file of the client and through any receiver; one the walk
+// reaches, a GET, and a call in a test file of the client are not.
 func TestAClientWriteRouteTheWalkDoesNotReachIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), client)
 	want := []string{
 		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:30), which the rule does not walk",
 		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:35), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:10), which the rule does not walk",
 	}
 	linttest.Expect(t, got, want...)
 }
@@ -140,7 +142,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		return api(3, "the rule finds no function "+name+", which a census of fencewrite names")
 	}
 	want := []string{
-		api(3, "the rule cannot read the Legion daemon's client packages/daemon/internal/dispatch/client.go"),
+		api(3, "the rule cannot read the Legion daemon's client packages/daemon/internal/dispatch, so cannot tell the write routes it calls"),
 		gone("api.mentionSender.serve"),
 		gone("api.server.claimQueuedMention"),
 		gone("api.server.claimRequestKey"),

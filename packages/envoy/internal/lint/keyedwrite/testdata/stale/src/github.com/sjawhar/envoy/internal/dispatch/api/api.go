@@ -1,10 +1,10 @@
 // Package api holds stale entries of keyedwrite's censuses: writeComment renamed (the plant),
-// mentionSender.serve gone, deliverResolvedCommentMention no longer reached, messageDeliveryRoute
-// reading through no pool statement, loadMessage sending nothing through an interface,
-// writeNearCopyCheck handed the pool, lockInboxReadOwners calling no lock it is handed,
-// writeMarksIn handing its lock in place rather than in a variable, resolveBroadcastSessions
-// starting no goroutine, and route declarations whose method, pattern, handler, test-hook mark,
-// versions or INFRA-979 mark the route reader cannot read.
+// mentionSender.serve and releaseMentionClaims gone, deliverResolvedCommentMention no longer
+// reached, messageDeliveryRoute reading through no pool statement, loadMessage sending nothing
+// through an interface, writeNearCopyCheck handed the pool, lockInboxReadOwners calling no lock it
+// is handed, writeMarksIn handing its lock in place rather than in a variable,
+// resolveBroadcastSessions starting no goroutine, and route declarations whose method, pattern,
+// handler, test-hook mark, versions or INFRA-979 mark the route reader cannot read.
 package api
 
 import (

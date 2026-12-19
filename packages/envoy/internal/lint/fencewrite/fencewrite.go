@@ -40,13 +40,15 @@
 // whose writes, and the contexts made in them, it leaves; it stops at keyedwrite.PoolStops too,
 // the shared pool's own statement methods, which it judges at their calls.
 //
-// It reads the write routes the Legion daemon's client calls from its source, ClientSource, read
-// from disk relative to the repository root, as api's daemonClientWriteRoutes does, and reports
-// each the walk does not reach, at its route's declaration. The rule is held to what it must see,
+// It reads the write routes the Legion daemon's client calls from the source of every non-test file
+// of its package, ClientDir, read from disk relative to the repository root (ReadClient, which
+// api's daemonClientWriteRoutes reads them with too), and reports each the walk does not reach, at
+// its route's declaration. The rule is held to what it must see,
 // so it cannot pass by seeing nothing: the functions of Reached are reached, a bare pool statement
 // is seen, each stop of Stops is met and each function of Allowed reached. An entry whose function
-// is gone is reported at its package's clause, and so is a route declaration whose method,
-// pattern, handler, mounts, scopes, write class, fence mark or Replay the route reader cannot read.
+// is gone is reported at its package's clause, and a route declaration whose method, pattern,
+// handler, mounts, scopes, write class, fence mark or Replay the route reader cannot read at that
+// declaration or field.
 //
 // Its known limits, through none of which anyone has shown a write:
 //
@@ -60,13 +62,12 @@
 //     or another variable fills is not followed (in f := m.release; run(f) the walk reaches run but
 //     not what f holds); a field written from another field, or from a variable that is no
 //     parameter of a declared function, holds nothing; a multi-value assignment (acquired, err :=
-//     ...) fills nothing with functions; a function returned through a variable is lost; and a
-//     parameter handed a field, or a variable that is no parameter of a declared function, fills
-//     nothing.
+//     ...) fills nothing with functions; and a function returned through a variable is lost.
 //   - A parameter stored in a field is filled only by a declared function called by name, not by
 //     one called through a function value, and for an interface method by the interface's own
 //     parameters, not an implementation's.
-//   - A function returned more than three calls deep (program.Program.Returned).
+//   - A function returned through a longer chain of returned calls than program.Program.Returned
+//     follows.
 //   - A Replay is followed only where a route's declaration names one. A Replay function the keyed
 //     layer's own tables hand replayRecovered for a /api/v1 route file is followed only where a
 //     declaration names the same function, and no Reread is followed.

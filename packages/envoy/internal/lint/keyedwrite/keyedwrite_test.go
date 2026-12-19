@@ -130,6 +130,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(63, "the route reader cannot read the Versions of a route of package api"),
 		api(67, "the route reader cannot read the OfINFRA979 of a route of package api"),
 		api(8, "the rule finds no function api.mentionSender.serve, which a census of keyedwrite names"),
+		api(8, "the rule finds no function api.server.releaseMentionClaims, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.writeComment, which a census of keyedwrite names"),
 		api(105, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
 		api(113, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),

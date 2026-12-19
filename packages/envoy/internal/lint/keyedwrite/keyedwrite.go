@@ -390,9 +390,10 @@ func resolve(p *program.Program, entries []Exception) map[*program.Func]bool {
 }
 
 // Guard is the rule's walk of the program and its judgments of what the walk reaches: every
-// function the keyed handlers run while their commit step may be live, and each bare write among
-// them. fencewrite walks a Legion daemon's write routes with it too, through the work they hand
-// the server's background tracker.
+// function the walked functions run, and each bare write among them. For this rule they are the
+// keyed handlers, and the walk follows what runs while their commit step may be live; fencewrite
+// walks a Legion daemon's write routes with it too, and follows besides the work they hand the
+// server's background tracker, which runs after that step has ended (followDetached).
 type Guard struct {
 	program        *program.Program
 	stops, allowed map[*program.Func]bool
@@ -430,9 +431,9 @@ func NewGuard(p *program.Program, stops, allowed []Exception, followDetached boo
 	}
 }
 
-// Walk marks fn and everything it runs while its request's commit step is live reached: its own
-// calls, a go statement's and a deferred one's, and every function it hands any call, written in
-// place or stored in a variable it is handed.
+// Walk marks fn and everything it runs reached: its own calls, a go statement's and a deferred
+// one's, and every function it hands any call, written in place or stored in a variable it is
+// handed; with followDetached, the work it hands the server's background tracker too.
 func (g *Guard) Walk(fn *program.Func) {
 	if g.reached[fn] {
 		return

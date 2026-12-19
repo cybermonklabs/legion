@@ -59,8 +59,8 @@ const servedFenceBucket = "example-fence-files"
 
 // servedFenceWriteTables is every table the daemon writes of TestTheServedFenceRefusesADeposedDaemonsWrites
 // store their own rows in, as a diff of every table of the database around each of them at
-// FENCEA/2 reads: the issue and its events, the role-holder set with its revision and its
-// project's mark, the project's gated steps, a document and its versions with what its settlement
+// FENCEA/2 reads: the issue and its events, the role-holder set by role and by session with its
+// revision and its project's mark, the project's gated steps, a document and its versions with what its settlement
 // owes and records, a message and its blocks, an Idempotency-Key's row, and the fence itself. It
 // leaves out the indexes and cursors the process's background passes keep (search_*, the
 // document blocks and their search, text_trees, the node and tuple store, embeddings,
@@ -70,7 +70,7 @@ const servedFenceBucket = "example-fence-files"
 // bookkeeping and not the write's.
 var servedFenceWriteTables = []string{
 	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
-	"events", "issue_role_holder_revisions", "issue_role_holders", "issues", "legion_fences", "message_block_state",
+	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
 	"message_blocks", "messages", "project_role_holder_marks", "projects", "request_keys",
 }
 

@@ -2082,10 +2082,11 @@ go_test(
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
-        # daemonClientWriteRoutes parses the daemon's client (daemonClientSource) for the write
-        # routes it calls: TestARaiseRefusesEachDaemonRouteBeforeItCommits runs here
-        # (api_group1_test and api_group2_test inherit this data).
-        "//packages/daemon/internal/dispatch:client.go",  # keep
+        # daemonClientWriteRoutes reads the daemon's client, every non-test Go file of its
+        # package (fencewrite.ReadClient), for the write routes it calls:
+        # TestARaiseRefusesEachDaemonRouteBeforeItCommits runs here (api_group1_test and
+        # api_group2_test inherit this data).
+        "//packages/daemon/internal/dispatch:go_files",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The Go source the tests read: the cipher-refgen below parses the broker's packages,
@@ -2272,6 +2273,7 @@ go_test(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/approvalreaders",
         "//packages/envoy/internal/lint/askedofexpr",
+        "//packages/envoy/internal/lint/fencewrite",
         "//packages/envoy/internal/lint/gatenames",
         "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",

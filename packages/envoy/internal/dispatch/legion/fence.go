@@ -54,7 +54,7 @@ const (
 	// take shared through priority_members_lock_shared() (migration
 	// 20261206010100_priority_members_fields), or exclusive in a transaction that also queued an
 	// exclusive recompute; each batch of the background fills takes it exclusive too. The trigger
-	// projects_made_private_reached takes store.SessionOwnerLock locks and writes
+	// projects_made_private_reached takes accessrule.SessionOwnerLock locks and writes
 	// session_reached_projects as request statements do, but it fires only on a project made private
 	// (access.SetVisibility), which no route writes. A writer waiting at the gate and a raise hold
 	// none of them, nor any lock that conflicts with one, so a raise waits for none of them, and no

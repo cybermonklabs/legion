@@ -1,6 +1,7 @@
 // Package program summarises the programs of the module for the code rules that are about the
 // Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
-// route reaches, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
+// route reaches, the writes and transactions a Legion daemon's write route reaches outside the
+// fence's step, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
 // the projected tables a store write covers, and the fixture writers the server
 // imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
 // method and function literal of the module's packages in the root's closure, read from their
@@ -16,8 +17,10 @@
 // package of the module exports a Summary of its own non-test files and of every package the
 // facts of its imports carry. A package fact reaches only the direct importers of its package, so
 // each package carries its whole closure forward. A summary keeps a function only where it holds
-// an effect a rule reads, calls a function a summary keeps, calls an interface method or a
-// function value, or serves a route, so it grows with what the rules read rather than with the
+// an effect a rule reads or a flow a rule follows (the functions it returns, the parameters it
+// stores in a field, and where each context it passes, returns or begins a transaction on comes
+// from), calls or returns a function a summary keeps, calls an interface method or a function
+// value, or serves a route, so it grows with what the rules read rather than with the
 // package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
 // a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
 // names the literal. A file whose name ends _test.go adds nothing to a

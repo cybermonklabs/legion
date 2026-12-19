@@ -20,9 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// ClientSource is the Legion daemon's Dispatch client, relative to the repository root, whose
-// directory packages/envoy is the module's.
-const ClientSource = "packages/daemon/internal/dispatch/client.go"
+// ClientDir is the Legion daemon's Dispatch client package, relative to the repository root, whose
+// directory packages/envoy is the module's: each write the daemon sends Dispatch is a call in one
+// of its non-test files.
+const ClientDir = "packages/daemon/internal/dispatch"
 
 // clientTransports are the *HTTPClient methods through which the daemon's client sends a request,
 // whose bodies forward their callers' method and path.
@@ -32,34 +33,61 @@ var clientTransports = []string{"request", "requestKeyed", "call", "callKeyed"}
 // written `{}`.
 var wildcard = regexp.MustCompile(`\{[^}]*\}`)
 
-// clientWrite is one call of the client's that writes through a route of the table.
-type clientWrite struct {
-	route routes.Route
-	line  int
+// ClientCall is one write call of the Legion daemon's client: the file of ClientDir that makes it,
+// relative to the repository root, and its line there; the transport method it calls (request,
+// requestKeyed, call or callKeyed); its HTTP method as net/http spells it, never GET; and the
+// pattern its path builds, each wildcard written {} as Shape writes a route's.
+type ClientCall struct {
+	File      string
+	Line      int
+	Transport string
+	Method    string
+	Pattern   string
+}
+
+// Shape is a route's method and pattern as a ClientCall spells the route it calls,
+// "<method> <pattern>" with each wildcard of the pattern written {}: a call serves the routes whose
+// Shape is its Method, a space and its Pattern.
+func Shape(method, pattern string) string {
+	return method + " " + wildcard.ReplaceAllString(pattern, "{}")
 }
 
 // reportClient reports each write route the daemon's client calls that the walk does not reach
 // (walked holds each it does, by name), at the route's declaration, and each call of the client it
-// cannot read, at api's package clause.
+// cannot read or match to one route of table, at api's package clause.
 func reportClient(pass *analysis.Pass, api *program.Package, table []routes.Route, walked map[string]bool) {
 	root, ok := repositoryRoot(pass)
 	if !ok {
-		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s: the pass names no file of the module", ClientSource)
+		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s: the pass names no file of the module", ClientDir)
 		return
 	}
-	writes, problems, err := clientWrites(filepath.Join(root, filepath.FromSlash(ClientSource)), table)
+	calls, problems, err := ReadClient(root)
 	if err != nil {
-		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s, so cannot tell the write routes it calls: %v", ClientSource, err)
+		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s, so cannot tell the write routes it calls: %v", ClientDir, err)
 		return
+	}
+	mounted := map[string][]routes.Route{}
+	for _, route := range table {
+		shape := Shape(route.Method, route.Pattern)
+		mounted[shape] = append(mounted[shape], route)
+	}
+	for _, call := range calls {
+		fitting := mounted[call.Method+" "+call.Pattern]
+		if len(fitting) != 1 {
+			var names []string
+			for _, route := range fitting {
+				names = append(names, route.Name())
+			}
+			problems = append(problems, fmt.Sprintf("%s:%d: %s's %s %s is served by the mounted routes %v, want one", call.File, call.Line, call.Transport, call.Method, call.Pattern, names))
+			continue
+		}
+		if route := fitting[0]; !walked[route.Name()] {
+			program.Report(pass, route.Declaration.Site, "the Legion daemon's client writes through %s (%s:%d), which the rule does not walk: "+
+				"a write route the daemon calls must be one its credential reaches the fence's wrapper on, its handler a method of package api", route.Name(), call.File, call.Line)
+		}
 	}
 	for _, problem := range problems {
 		program.Report(pass, api.Site(api.Clause), "the rule cannot read a write of the Legion daemon's client: %s", problem)
-	}
-	for _, write := range writes {
-		if !walked[write.route.Name()] {
-			program.Report(pass, write.route.Declaration.Site, "the Legion daemon's client writes through %s (%s:%d), which the rule does not walk: "+
-				"a write route the daemon calls must be one its credential reaches the fence's wrapper on, its handler a method of package api", write.route.Name(), ClientSource, write.line)
-		}
 	}
 }
 
@@ -81,31 +109,53 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 	return "", false
 }
 
-// clientWrites is every write the daemon's client at path makes, read from its source as api's
-// daemonClientWriteRoutes reads it: each call to c.request, c.requestKeyed, c.call or c.callKeyed
-// with (ctx, http.Method<X>, <path>, …) whose X is not Get, but in the bodies of those four, which
+// ReadClient is every write call the daemon's client makes, read from the source of each non-test
+// Go file of ClientDir under root, the repository root, in the order of their names: each call
+// <receiver>.<transport>(ctx, http.Method<X>, <path>, …) of a transport method (request,
+// requestKeyed, call or callKeyed) whose X is not Get, but in the bodies of those four, which
 // forward their callers' method and path; its pattern built from the path's string literals, each
-// other operand of the path standing for one wildcard, a query dropped, and matched to the one
-// route of table whose pattern it fits. A call whose method is no http.Method* name, whose path it
-// cannot read, or whose pattern no route or two fit is a problem, named by its line.
-func clientWrites(path string, table []routes.Route) ([]clientWrite, []string, error) {
-	source, err := os.ReadFile(path)
+// other operand of the path standing for one wildcard, a query dropped. A transport call whose
+// method is no http.Method* name or whose path it cannot read is a problem, named by its file and
+// line. It reads no route: a caller matches each call to the route whose Shape is the call's method
+// and pattern.
+func ReadClient(root string) ([]ClientCall, []string, error) {
+	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	var calls []ClientCall
+	var problems []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		read, unread, err := readClientFile(filepath.Join(dir, name), ClientDir+"/"+name)
+		if err != nil {
+			return nil, nil, err
+		}
+		calls = append(calls, read...)
+		problems = append(problems, unread...)
+	}
+	return calls, problems, nil
+}
+
+// readClientFile is ReadClient's reading of the one file at path, which its calls and problems
+// name as source.
+func readClientFile(path, source string) ([]ClientCall, []string, error) {
+	contents, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	fset := token.NewFileSet()
 	// Object resolution ties a path held in a local variable to the statement that declares it
 	// (pathExpression).
-	file, err := parser.ParseFile(fset, path, source, 0)
+	file, err := parser.ParseFile(fset, path, contents, 0)
 	if err != nil {
 		return nil, nil, err
 	}
-	mounted := map[string][]routes.Route{}
-	for _, route := range table {
-		shape := route.Method + " " + wildcard.ReplaceAllString(route.Pattern, "{}")
-		mounted[shape] = append(mounted[shape], route)
-	}
-	var writes []clientWrite
+	var calls []ClientCall
 	var problems []string
 	ast.Inspect(file, func(node ast.Node) bool {
 		if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil && slices.Contains(clientTransports, function.Name.Name) {
@@ -119,11 +169,12 @@ func clientWrites(path string, table []routes.Route) ([]clientWrite, []string, e
 		if !ok || !slices.Contains(clientTransports, selector.Sel.Name) {
 			return true
 		}
-		if receiver, ok := selector.X.(*ast.Ident); !ok || receiver.Name != "c" {
+		receiver, ok := selector.X.(*ast.Ident)
+		if !ok {
 			return true
 		}
 		line := fset.Position(call.Pos()).Line
-		where := fmt.Sprintf("%s:%d: c.%s", ClientSource, line, selector.Sel.Name)
+		where := fmt.Sprintf("%s:%d: %s.%s", source, line, receiver.Name, selector.Sel.Name)
 		if len(call.Args) < 3 {
 			problems = append(problems, fmt.Sprintf("%s with %d arguments, want ctx, a method and a path", where, len(call.Args)))
 			return true
@@ -146,19 +197,10 @@ func clientWrites(path string, table []routes.Route) ([]clientWrite, []string, e
 			problems = append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal", where, method))
 			return true
 		}
-		fitting := mounted[method+" "+pattern]
-		if len(fitting) != 1 {
-			var names []string
-			for _, route := range fitting {
-				names = append(names, route.Name())
-			}
-			problems = append(problems, fmt.Sprintf("%s's %s %s is served by the mounted routes %v, want one", where, method, pattern, names))
-			return true
-		}
-		writes = append(writes, clientWrite{route: fitting[0], line: line})
+		calls = append(calls, ClientCall{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern})
 		return true
 	})
-	return writes, problems, nil
+	return calls, problems, nil
 }
 
 // methodName is the method an http.Method<X> selector names, upper-cased as net/http spells it,
