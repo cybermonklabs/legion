@@ -160,7 +160,8 @@ func messagesOf(logged []map[string]any, message string) []map[string]any {
 //
 // Mutants: no installation test (row 8's guard read, a second WARN); a plain update over a row the
 // parent holds (row 10, the primary key); a memo of every repository looked up (row 11 stays); no
-// guard read (row 12 moves); no memo of the rows the guard refused (row 12 read again).
+// guard read (row 12 moves); no memo of the rows the guard refused (row 12 read again); a write to
+// a row of an installed repository (row 8's read time).
 func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -248,9 +249,16 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 9); !held || row.state != "merged" || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 9) = %+v (held %v), want merged, read via %s", parentRepo, row, held, forkRepo)
 	}
-	for _, number := range []int{5, 6, 7, 8, 12} {
-		if row, held := readParentRow(t, ctx, pool, forkRepo, number); !held || row.readVia != nil || creditedTo(row.issueKey) != moved {
-			t.Errorf("(%s, %d) = %+v (held %v), want it as stored", forkRepo, number, row, held)
+	// The four controls and the refused row 12 stay as storeForkKeyedRow wrote them: key, url, state,
+	// read time, no read_via and the issue.
+	for number, url := range map[int]string{
+		5: "https://github.com/acme/widgets/pull/5", 6: "", 7: "https://github.com/ACME/Widgets/pull/7",
+		8: "https://github.com/acme/renamed/pull/8", 12: "https://github.com/elsewhere/widgets/pull/12",
+	} {
+		row, held := readParentRow(t, ctx, pool, forkRepo, number)
+		if !held || row.url != url || row.state != "open" || row.checkedAt == nil || !row.checkedAt.Equal(readAt) ||
+			row.readVia != nil || creditedTo(row.issueKey) != moved {
+			t.Errorf("(%s, %d) = %+v (held %v), want it as stored: url %q, open, read at %s, no read_via, %s", forkRepo, number, row, held, url, readAt, moved)
 		}
 	}
 	if _, held := readParentRow(t, ctx, pool, forkRepo, 10); held {
@@ -299,7 +307,8 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 // head moved takes the new head. The step's line counts what it read.
 //
 // Mutants: the refresh mints for the row's own repository (the parent's installation lookup answers
-// 404, so the row is stamped and stays open); runOnce does not call the step.
+// 404, so the row is stamped and stays open); runOnce does not call the step; the step reads at a
+// moment other than the pass's (22415's read time); a head write clears ci_read_sha (19126's).
 func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -321,6 +330,10 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 			t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
 		}
 	}
+	// The CI reconcile took up 19126's head before it moved; no head write touches ci_read_sha.
+	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_sha = $3 where repo = $1 and number = $2`, parentRepo, 19126, was19126); err != nil {
+		t.Fatalf("seed the CI read of (%s, 19126): %v", parentRepo, err)
+	}
 	fake := newFakeGitHub(t)
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
 	reads := &parentReads{}
@@ -334,12 +347,15 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	var buffer lockedBuffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	passBefore := time.Now().Truncate(time.Microsecond)
 	reconcile.runOnce(ctx)
+	passAfter := time.Now()
 
 	closed, held := readParentRow(t, ctx, pool, parentRepo, 22415)
 	if !held || closed.state != "merged" || closed.mergeCommit != merge || closed.mergedAt == nil || creditedTo(closed.issueKey) != issue ||
-		closed.readViaText() != forkRepo || closed.checkedAt == nil || closed.checkedAt.Before(readAgo.Add(time.Hour)) {
-		t.Fatalf("(%s, 22415) = %+v (held %v), want merged as %s, %s, read via %s, read by the pass", parentRepo, closed, held, merge, issue, forkRepo)
+		closed.readViaText() != forkRepo || closed.checkedAt == nil || closed.checkedAt.Before(passBefore) || closed.checkedAt.After(passAfter) {
+		t.Fatalf("(%s, 22415) = %+v (held %v), want merged as %s, %s, read via %s, read at the pass's moment, between %s and %s",
+			parentRepo, closed, held, merge, issue, forkRepo, passBefore, passAfter)
 	}
 	var onBranch bool
 	if err := pool.QueryRow(ctx, `select on_branch from branch_commits where repo = $1 and branch = 'main' and sha = $2`,
@@ -351,8 +367,8 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 		parentRepo).Scan(new(string), &ciRead); err != nil {
 		t.Fatal(err)
 	}
-	if moved, _ := readParentRow(t, ctx, pool, parentRepo, 19126); moved.headSHA != movedHead || ciRead != nil {
-		t.Fatalf("(%s, 19126) is at %s with ci_read_sha %v, want the moved head and no CI read", parentRepo, moved.headSHA, ciRead)
+	if moved, _ := readParentRow(t, ctx, pool, parentRepo, 19126); moved.headSHA != movedHead || ciRead == nil || *ciRead != was19126 {
+		t.Fatalf("(%s, 19126) is at %s with ci_read_sha %v, want the moved head %s and ci_read_sha unchanged, %s", parentRepo, moved.headSHA, ciRead, movedHead, was19126)
 	}
 	for _, number := range []int{22415, 19126} {
 		if got := reads.of(fmt.Sprintf("%s#%d", parentRepo, number)); len(got) != 1 || got[0] != 1 {
@@ -474,6 +490,49 @@ func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 	}
 	if _, held := readParentRow(t, ctx, pool, parentRepo, 15); held {
 		t.Fatalf("(%s, 15) moved to %s, though its url names its own repository", forkRepo, parentRepo)
+	}
+}
+
+// A fork's row that the move drops onto a parent row already stored marks the check states of the
+// issue the surviving row holds (moveParentRow's call of check_states_owe_pull_request): no trigger
+// marks that issue for the read_via the move gives the row. Control: the dropped row's issue is
+// marked either way.
+//
+// Mutant: the move onto a stored parent row marks no issue (the surviving row's issue is marked 0
+// times).
+func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	forkIssue, parentIssue := seedHeadIssue(t, ctx, pool, 61), seedHeadIssue(t, ctx, pool, 62)
+	readAt := time.Now().Add(-48 * time.Hour)
+	storeForkKeyedRow(t, ctx, pool, 93, parentURL(93), "open", forkIssue, readAt)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule)
+		values ($1, 93, $2, 'legion/work', 'main', 'open', $3, 'branch', 'the work', $4, $5, $5, $6)
+	`, parentRepo, fmt.Sprintf("%040x", 93), parentIssue, parentURL(93), readAt, AttributionRuleVersion); err != nil {
+		t.Fatalf("store (%s, 93): %v", parentRepo, err)
+	}
+	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatalf("clear the marks: %v", err)
+	}
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}); err != nil || !moved {
+		t.Fatalf("move (%s, 93) onto (%s, 93) = %v, %v; want a move", forkRepo, parentRepo, moved, err)
+	}
+	marks := func(issue string) int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+			t.Fatalf("count the marks of %s: %v", issue, err)
+		}
+		return count
+	}
+	if got := marks(forkIssue); got == 0 {
+		t.Fatalf("control: the move marked %s, the dropped row's issue, 0 times; want at least once", forkIssue)
+	}
+	if got := marks(parentIssue); got == 0 {
+		t.Errorf("the move onto (%s, 93) marked %s, the issue the surviving row holds, 0 times; want at least once", parentRepo, parentIssue)
 	}
 }
 

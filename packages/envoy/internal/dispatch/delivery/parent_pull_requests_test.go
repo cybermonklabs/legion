@@ -414,7 +414,8 @@ func storeParentRow(t *testing.T, ctx context.Context, pool *store.Pool, number 
 // it takes the issue a body citation names, and the row keeps the issue its branch names. The
 // control is the fork's own pull request with the same title and body, which the citation credits.
 //
-// Mutant: the parent's attribution reads its title and body (the citation credits the cited issue).
+// Mutants: the parent's attribution reads its title and body (the citation credits the cited issue);
+// a cited issue is credited under another source (the control's source).
 func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -452,8 +453,8 @@ func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 			t.Fatalf("read through the fork's commit %s: %v", commit, err)
 		}
 	}
-	if row, held := readParentRow(t, ctx, pool, forkRepo, 41); !held || creditedTo(row.issueKey) != cited {
-		t.Fatalf("control: the fork's own (%s, 41) = %+v (held %v), want %s by the body's citation", forkRepo, row, held, cited)
+	if row, held := readParentRow(t, ctx, pool, forkRepo, 41); !held || creditedTo(row.issueKey) != cited || row.source != string(sourceGitHubIssueLink) {
+		t.Fatalf("control: the fork's own (%s, 41) = %+v (held %v), want %s by the body's citation (%s)", forkRepo, row, held, cited, sourceGitHubIssueLink)
 	}
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 40); !held || creditedTo(row.issueKey) != branched || row.source != string(sourceBranch) {
 		t.Fatalf("the read-through stored (%s, 40) = %+v (held %v), want %s by its branch", parentRepo, row, held, branched)

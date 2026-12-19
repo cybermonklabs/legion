@@ -3187,8 +3187,9 @@ func (r *ciSettlementRig) wantFallbackOnly(t *testing.T, number int, sha string)
 //     subject is the commit of the fork, carrying the row's key beside its number.
 //
 // Mutants: the expiry's update reads the subject's repository (no deadline, no mark); the former
-// heads' statement reads the subject's repository (no subject at the former head); the settlement's
-// mark reads no read_via (no settle).
+// heads' statement reads the subject's repository (no subject at the former head); a former head's
+// subject counts as current (b, its current flag); the settlement's mark reads no read_via (no
+// settle).
 func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"
@@ -3226,18 +3227,27 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the subjects of %s#70: %v", parent, err)
 		}
-		want := map[string]checkStatePullRequest{
-			formerH5:  {number: 70, isFormer: true, rowRepo: parent},
-			settledH6: {number: 70, isFormer: false, rowRepo: parent},
+		// Each wanted subject, by its head: the one pull request it holds, and whether an open pull
+		// request is at it now (current).
+		want := map[string]struct {
+			pull    checkStatePullRequest
+			current bool
+		}{
+			formerH5:  {checkStatePullRequest{number: 70, isFormer: true, rowRepo: parent}, false},
+			settledH6: {checkStatePullRequest{number: 70, isFormer: false, rowRepo: parent}, true},
 		}
-		if len(subjects) != len(want) {
-			t.Fatalf("the subjects of %s#70 = %+v, want one at its head and one at its former head", parent, subjects)
-		}
+		seen := map[string]bool{}
 		for _, subject := range subjects {
-			pull, held := want[subject.head]
-			if !held || subject.repo != ciJobRepository || len(subject.pullRequests) != 1 || subject.pullRequests[0] != pull {
-				t.Errorf("a subject of %s#70 = %+v, want the commit of %s holding %+v", parent, subject, ciJobRepository, pull)
+			wanted, held := want[subject.head]
+			if !held || seen[subject.head] || subject.repo != ciJobRepository || subject.current != wanted.current ||
+				len(subject.pullRequests) != 1 || subject.pullRequests[0] != wanted.pull {
+				t.Errorf("a subject of %s#70 = %+v, want one subject at each of %s (current) and %s (former), the commit of %s holding %+v, current %v",
+					parent, subject, settledH6, formerH5, ciJobRepository, wanted.pull, wanted.current)
 			}
+			seen[subject.head] = true
+		}
+		if len(seen) != len(want) {
+			t.Errorf("the subjects of %s#70 = %+v, want one at its head %s and one at its former head %s", parent, subjects, settledH6, formerH5)
 		}
 	})
 }
