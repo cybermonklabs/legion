@@ -160,6 +160,11 @@ type ciChecksMapWrite struct {
 // breaks a rule of cichecks.Parse, its size among them, is logged and skipped, so the rest of the
 // sync goes on, and the blob this process refused last for the repository is skipped again with no
 // read and no log (Importer.refusedMaps). A failed GitHub read is returned, to fail the sync.
+//
+// The file's checks member maps an old check-run name to the check runs that prove it now. An
+// entry names only check runs that each prove the old name, never a roll-up of other jobs and
+// never a packed leg whose tests move from run to run: Parse cannot tell either from a name, so
+// the rule is the file's writer's.
 func (i *Importer) readCIChecksMap(
 	ctx context.Context,
 	token, owner, name, mapRepo, commit string,

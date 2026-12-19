@@ -20,7 +20,7 @@
 --
 -- A nullable text column with no default and no constraint is a catalog change that rewrites no
 -- row. The release before this one neither reads nor writes it and serves beside this one
--- unchanged (cmd/dispatch/README.md, "Database migrations"): its settler asks for no whole read,
+-- unchanged (internal/pgmigrate/doc.go): its settler asks for no whole read,
 -- and a request this release set waits for this release's reconcile. No trigger of
 -- pull_request_heads reads it, so a write of it alone marks no issue owed. An image rollback
 -- leaves the column in place; no down migration is needed. The reconcile's read of the heads it

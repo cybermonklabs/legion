@@ -221,7 +221,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	// sync can refresh the head, so a source of another branch retires it (retirement) in the
 	// transaction that ends its sync, whatever that sync then fails at, as a rename of its own
 	// branch makes its head lookup fail; it writes its read into a head that is retired already or
-	// absent too, so no older read writes a version after it.
+	// absent too, so no older read writes a version after it. A repository whose map counts so
+	// needs an enabled source on its default branch, also after that branch is renamed.
 	mapRepo := refs.RepoKey(source.Repo)
 	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
 	orphaned := false
