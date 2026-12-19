@@ -11,11 +11,20 @@ import {
   type TargetToken,
   WILDCARD,
 } from "./structural-carry-alignment";
+import type { UnitCharacter } from "./structural-carry-read";
 import type { Member } from "./structural-carry-types";
 
 /** The name of the inline node whose key is `key`, `<name attributes>`. */
 function nodeName(key: string): string {
   return key.slice(1, key.indexOf(" "));
+}
+
+/**
+ * Whether `token`, a unit's, is one `absentNodes` may read absent, which the planner then leaves
+ * out of the alignment: an inline node of the page's own.
+ */
+export function absentCandidate({ node, own }: UnitCharacter): boolean {
+  return own && node.kind === "element";
 }
 
 /**

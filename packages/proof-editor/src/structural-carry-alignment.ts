@@ -84,11 +84,21 @@ function pairingLook(token: TargetToken): string | undefined {
 }
 
 /**
- * Whether `token` is of the replacer's copy: one she inserted in this transaction and did not
- * write into the copy after it (`later`).
+ * Whether a token of `client` is of `replacer`'s copy: one she inserted in this transaction
+ * (`fresh`) and did not write into the copy after it (`later`).
  */
+export function ofCopy(
+  fresh: boolean,
+  client: number,
+  later: boolean,
+  replacer: number | undefined
+): boolean {
+  return fresh && client === replacer && !later;
+}
+
+/** Whether `token` is of the replacer's copy (`ofCopy`). */
 export function inCopy(token: TargetToken, replacer: number | undefined): boolean {
-  return token.fresh && token.client === replacer && token.later !== true;
+  return ofCopy(token.fresh, token.client, token.later === true, replacer);
 }
 
 /**
@@ -117,7 +127,7 @@ export interface TargetToken {
   readonly later?: boolean;
   /**
    * Whether the page proves the replacing frame wrote it, its writer's, in one copy run of the
-   * element that holds it (`copyRunProof` in ./structural-carry-read.ts). Only such a token of
+   * element that holds it (`copyRunProof` in ./structural-carry-target.ts). Only such a token of
    * the copy is held to the replaced element's members (`absentNodes`): one she typed after her
    * copy, and one in an element y-prosemirror reuses, which may follow another writer's item or
    * a tombstone, stand free, which can withdraw an absence but never show one.
@@ -757,14 +767,11 @@ export function alignTokensBanded(
 ): Int32Array | undefined {
   const { length: m } = unit;
   const { length: n } = target;
-  const skew = n - m;
   let computed = 0;
   // Read once a band is computed: a pair past the cell limit takes the fallback reading nothing.
   let marks: MarkIds | undefined;
-  for (let width = Math.max(FIRST_BAND, Math.abs(skew)); ; width *= 2) {
-    const low = Math.ceil((skew - width) / 2);
-    const high = Math.floor((skew + width) / 2);
-    const cells = bandCells(m, n, low, high);
+  for (let band = bandOf(m, n); ; band = bandOf(m, n, band.width * 2)) {
+    const { cells, high, low, width } = band;
     if (computed + cells > limit) return undefined;
     computed += cells;
     marks ??= marksOf(unit, target);
@@ -783,11 +790,18 @@ export function alignTokensBanded(
  */
 export function fallsBackBySize(m: number, n: number): boolean {
   if (m === 0 || n === 0 || (m + 1) * (n + 1) <= ALIGNMENT_BOUND) return false;
+  return bandOf(m, n).cells > ALIGNMENT_BOUND;
+}
+
+/**
+ * The band of width `width` over `m` unit tokens and `n` target tokens (`alignTokensBanded`), by
+ * default its first: its diagonals j - i from `low` to `high`, and the cells they hold.
+ */
+function bandOf(m: number, n: number, width = Math.max(FIRST_BAND, Math.abs(n - m))) {
   const skew = n - m;
-  const width = Math.max(FIRST_BAND, Math.abs(skew));
   const low = Math.ceil((skew - width) / 2);
   const high = Math.floor((skew + width) / 2);
-  return bandCells(m, n, low, high) > ALIGNMENT_BOUND;
+  return { cells: bandCells(m, n, low, high), high, low, width };
 }
 
 /** The cells (i, j), 1 <= i <= m and 1 <= j <= n, on the diagonals j - i from `low` to `high`. */

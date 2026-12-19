@@ -1,19 +1,21 @@
 /**
  * What the suites of the structural carry and the promotion yield share: the readers of a
  * ProseMirror document and of a Yjs document, the write of a change as the editor's binding
- * writes it, the capture of what a room emits while it applies an update, and the texts of the
- * items above the alignment's size bound. Each suite keeps its own writers, rooms and delivery
- * schedules.
+ * writes it, the capture of what a room emits while it applies an update, the texts of the
+ * items above the alignment's size bound, and the watch of the alignments a run calls. Each suite
+ * keeps its own writers, rooms and delivery schedules.
  */
 
+import { spyOn } from "bun:test";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { withBlockIds } from "../src/lib-headless";
+import * as alignment from "../src/structural-carry-alignment";
 
 // ---------------------------------------------------------------------------------------------
-// The items above the alignment's size bound.
+// The items above the alignment's size bound, and the alignments a run calls.
 
 const SENTENCES = "Each change keeps the build green, ".repeat(33);
 
@@ -22,6 +24,41 @@ export const UNIT_TESTS_ITEM = `${SENTENCES}and so every release rechecks the un
 
 /** A list item of 1,193 characters, which ends "…the docs.". */
 export const DOCS_ITEM = `${SENTENCES}and so every release rereads the docs.`;
+
+/**
+ * Runs `run` with both alignments watched, and answers the lengths, the unit's and the target's,
+ * each was called with: the whole table (`alignTokens`) and the band (`alignTokensBanded`), in
+ * order. An element whose band's first width alone passes the bound (`fallsBackBySize`) counts as
+ * the band's: the planner then takes the fallback the band would answer, without running it.
+ */
+export function alignmentsOf(run: () => void): { band: number[][]; whole: number[][] } {
+  const whole = spyOn(alignment, "alignTokens");
+  const banded = alignment.alignTokensBanded;
+  const bySize = alignment.fallsBackBySize;
+  const band: number[][] = [];
+  const bandSpy = spyOn(alignment, "alignTokensBanded").mockImplementation(
+    (unit, target, ...rest) => {
+      band.push([unit.length, target.length]);
+      return banded(unit, target, ...rest);
+    }
+  );
+  const sizeSpy = spyOn(alignment, "fallsBackBySize").mockImplementation((m, n) => {
+    const fallsBack = bySize(m, n);
+    if (fallsBack) band.push([m, n]);
+    return fallsBack;
+  });
+  try {
+    run();
+    return {
+      band,
+      whole: whole.mock.calls.map(([unit, target]) => [unit.length, target.length]),
+    };
+  } finally {
+    whole.mockRestore();
+    bandSpy.mockRestore();
+    sizeSpy.mockRestore();
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 // A ProseMirror document.

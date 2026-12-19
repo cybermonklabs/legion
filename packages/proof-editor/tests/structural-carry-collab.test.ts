@@ -68,6 +68,7 @@ import {
   tableItemTransaction,
 } from "../src/table-commands";
 import {
+  alignmentsOf,
   applyInRoom,
   contentOf,
   DOCS_ITEM,
@@ -11458,41 +11459,16 @@ describe("an element above the alignment's size bound keeps the page's typed tex
   }
 
   /**
-   * Runs `deliver` as `warned` does, and answers the lines Bob's page warned and the lengths, the
-   * unit's and the target's, each alignment was called with: the whole table (`alignTokens`) and
-   * the band (`alignTokensBanded`), in order. An element whose band's first width alone passes the
-   * bound (`fallsBackBySize`) counts as the band's: the planner then takes the fallback the band
-   * would answer, without running it.
+   * Runs `deliver` as `warned` does, and answers the lines Bob's page warned and the lengths each
+   * alignment was called with (`alignmentsOf`).
    */
   function observe(deliver: () => void) {
     resetCarryWork();
-    const whole = spyOn(alignment, "alignTokens");
-    const banded = alignment.alignTokensBanded;
-    const bySize = alignment.fallsBackBySize;
-    const band: number[][] = [];
-    const bandSpy = spyOn(alignment, "alignTokensBanded").mockImplementation(
-      (unit, target, ...rest) => {
-        band.push([unit.length, target.length]);
-        return banded(unit, target, ...rest);
-      }
-    );
-    const sizeSpy = spyOn(alignment, "fallsBackBySize").mockImplementation((m, n) => {
-      const fallsBack = bySize(m, n);
-      if (fallsBack) band.push([m, n]);
-      return fallsBack;
+    let warnings: string[] = [];
+    const { band, whole } = alignmentsOf(() => {
+      warnings = warned(deliver);
     });
-    try {
-      const warnings = warned(deliver);
-      return {
-        band,
-        warnings,
-        whole: whole.mock.calls.map(([unit, target]) => [unit.length, target.length]),
-      };
-    } finally {
-      whole.mockRestore();
-      bandSpy.mockRestore();
-      sizeSpy.mockRestore();
-    }
+    return { band, warnings, whole };
   }
 
   /**

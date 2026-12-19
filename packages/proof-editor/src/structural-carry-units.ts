@@ -8,6 +8,7 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { absentCandidate } from "./structural-carry-absent";
 import { fallsBackBySize, type TargetToken } from "./structural-carry-alignment";
 import {
   addedBy,
@@ -23,13 +24,12 @@ import {
   rootOf,
   scanNewStructs,
   shownBefore,
-  targetLength,
-  targetTokens,
   typeBefore,
   type UnitCharacter,
   unitTokens,
   writtenBlockId,
 } from "./structural-carry-read";
+import { targetLength, targetTokens } from "./structural-carry-target";
 import {
   type CarryDelete,
   type CharacterMove,
@@ -360,9 +360,7 @@ export class ReplacedUnits {
     const replacer = this.replacer(target);
     const length = targetLength(this.reading, target);
     // A page's own inline node can leave the alignment (`absentNodes`), which changes its size.
-    const fallsBack =
-      !tokens.some(({ node, own }) => own && node.kind === "element") &&
-      fallsBackBySize(tokens.length, length);
+    const fallsBack = !tokens.some(absentCandidate) && fallsBackBySize(tokens.length, length);
     return {
       element,
       fallsBack,

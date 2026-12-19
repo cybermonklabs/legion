@@ -19,8 +19,8 @@
  * and ./structural-carry-pending.ts, the pending records of a move in two transactions. What the
  * transaction replaced, and the live element that holds each replaced element's block id after
  * it, is read by ./structural-carry-units.ts, through the Yjs reads of
- * ./structural-carry-read.ts; the token alignment it runs on what it read is
- * ./structural-carry-alignment.ts, and the spare letters of a copy are counted by
+ * ./structural-carry-read.ts and ./structural-carry-target.ts; the token alignment it runs on what
+ * it read is ./structural-carry-alignment.ts, and the spare letters of a copy are counted by
  * ./structural-carry-spare.ts. The data these modules share, and the work the tests count, are
  * in ./structural-carry-types.ts.
  */
@@ -28,7 +28,7 @@
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
-import { absentNodes } from "./structural-carry-absent";
+import { absentCandidate, absentNodes } from "./structural-carry-absent";
 import {
   ALIGNMENT_BOUND,
   alignTokens,
@@ -315,11 +315,10 @@ class Carry {
     if (replacer === undefined) return NONE_ABSENT;
     const asked: number[] = [];
     let copied: Set<string> | undefined;
-    // By index, reading a token's content only for the page's own inline nodes: an element of a
-    // million letters has none, and a callback per token costs a call and a read of each.
+    // By index, reading a token's content only for the page's own inline nodes, of which an
+    // element of a million letters has none.
     for (let at = 0; at < tokens.length; at++) {
-      const { node, own } = tokens[at];
-      if (!own || node.kind !== "element") continue;
+      if (!absentCandidate(tokens[at])) continue;
       copied ??= new Set(
         targetTokens.flatMap((token) => (inCopy(token, replacer) ? [token.key] : []))
       );

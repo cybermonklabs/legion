@@ -41,8 +41,8 @@ import * as absent from "../src/structural-carry-absent";
 import * as alignment from "../src/structural-carry-alignment";
 import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
 import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
-import * as carryRead from "../src/structural-carry-read";
 import { sparePool, UnlikePool } from "../src/structural-carry-spare";
+import * as carryTarget from "../src/structural-carry-target";
 import {
   type CarriedNode,
   type CarryPlan,
@@ -55,6 +55,7 @@ import {
 import type { AlignedUnit } from "../src/structural-carry-units";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
 import {
+  alignmentsOf,
   applyInRoom,
   type Change,
   contentOf,
@@ -773,41 +774,6 @@ function expectCleanApply(run: () => void): void {
     lines = warnings(run);
   }).not.toThrow();
   expect(lines).toEqual([]);
-}
-
-/**
- * Runs `run` with both alignments watched, and answers the lengths, the unit's and the target's,
- * each was called with: the whole table (`alignTokens`) and the band (`alignTokensBanded`), in
- * order. An element whose band's first width alone passes the bound (`fallsBackBySize`) counts as
- * the band's: the planner then takes the fallback the band would answer, without running it.
- */
-function alignmentsOf(run: () => void): { band: number[][]; whole: number[][] } {
-  const whole = spyOn(alignment, "alignTokens");
-  const banded = alignment.alignTokensBanded;
-  const bySize = alignment.fallsBackBySize;
-  const band: number[][] = [];
-  const bandSpy = spyOn(alignment, "alignTokensBanded").mockImplementation(
-    (unit, target, ...rest) => {
-      band.push([unit.length, target.length]);
-      return banded(unit, target, ...rest);
-    }
-  );
-  const sizeSpy = spyOn(alignment, "fallsBackBySize").mockImplementation((m, n) => {
-    const fallsBack = bySize(m, n);
-    if (fallsBack) band.push([m, n]);
-    return fallsBack;
-  });
-  try {
-    run();
-    return {
-      band,
-      whole: whole.mock.calls.map(([unit, target]) => [unit.length, target.length]),
-    };
-  } finally {
-    whole.mockRestore();
-    bandSpy.mockRestore();
-    sizeSpy.mockRestore();
-  }
 }
 
 /** A page of `client` with its books, watched as the binding watches it. */
@@ -3621,6 +3587,34 @@ describe("an element above the alignment's size bound: the band, or the fallback
     ]);
     expect(watch.plans).toEqual([]);
   });
+
+  test("the page types an authored y into 1,000 a's; a writer who did not see it types 1,001 b's at the end, Tabs the item and, after her copy, types a y in the page's look into it, in one merged frame: the element takes the fallback by its sizes alone, her y is no copy of the page's, so the page's y is carried, at the copy's start, and reads once", () => {
+    const text = "a".repeat(1_000);
+    const list = seed(`- A\n- ${text}\n`);
+    const v = textblockId(list.doc, text);
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    // Her y equals the page's in content and marks, authorship included.
+    const typesAuthoredY =
+      (offset: number): Change =>
+      (state) => {
+        const authored = schema.marks.proofAuthored.create({ by: "human:bob" });
+        const y = schema.text("y", [authored]);
+        return state.tr.insert(positionIn(state.doc, v, offset), y).doc;
+      };
+    page.write(typesAuthoredY(500));
+    alice
+      .write(typing(v, "b".repeat(1_001)))
+      .write(tab(v))
+      .write(typesAuthoredY(250));
+    expectCleanApply(() => page.receiveMerged(alice.flush()));
+    expect(alignment.fallsBackBySize(1_001, 2_002)).toBe(true);
+    expect(watch.fallbacks).toEqual([[1_001, 2_002]]);
+    expect(resultText(page, watch, v)).toBe(
+      `y${"a".repeat(250)}y${"a".repeat(750)}${"b".repeat(1_001)}`
+    );
+  });
 });
 
 describe("the unlike pool", () => {
@@ -3767,6 +3761,134 @@ describe("the spare pool's counts by run", () => {
   });
 });
 
+describe("the reads of a target that build no tokens, against its tokens", () => {
+  /** An empty document of `client`. */
+  function emptyDoc(client: number): Y.Doc {
+    const doc = new Y.Doc();
+    doc.clientID = client;
+    return doc;
+  }
+
+  /** A text that reads `content`, to write into a copy. */
+  function yText(content: string): Y.XmlText {
+    const text = new Y.XmlText();
+    text.insert(0, content);
+    return text;
+  }
+
+  /** Writes Alice's copy into `alice`, in one transaction: a paragraph `twin` of `children`. */
+  function writeCopy(alice: Y.Doc, children: (Y.XmlText | Y.XmlElement)[]): Y.XmlElement {
+    const twin = new Y.XmlElement("paragraph");
+    twin.insert(0, children);
+    twin.setAttribute("blockId", "twin");
+    alice.getXmlFragment("prosemirror").insert(0, [twin]);
+    return twin;
+  }
+
+  /**
+   * Applies what `writer` holds to an empty page and reads Alice's copy there inside the page's
+   * transaction, as the planner does. Expects the reads a unit that falls back by its sizes makes
+   * without building tokens to answer as the copy's tokens do: `targetLength` their count, and
+   * `forEachCopyToken` the key and marks of each live token of her copy (`inCopy`), in order.
+   * Answers the tokens.
+   */
+  function mirrored(writer: Y.Doc): alignment.TargetToken[] {
+    const page = emptyDoc(PAGE);
+    let read:
+      | { copy: (string | undefined)[][]; length: number; tokens: alignment.TargetToken[] }
+      | undefined;
+    const reads = (transaction: Y.Transaction) => {
+      if (transaction.local) return;
+      const reading = { transaction, unwritten: new ItemRangeSet([]) };
+      const twin = elementById(page, "twin");
+      const copy: (string | undefined)[][] = [];
+      carryTarget.forEachCopyToken(reading, twin, ALICE, (key, marks) => copy.push([key, marks]));
+      const length = carryTarget.targetLength(reading, twin);
+      read = { copy, length, tokens: carryTarget.targetTokens(reading, twin, ALICE) };
+    };
+    page.on("afterTransaction", reads);
+    Y.applyUpdate(page, Y.encodeStateAsUpdate(writer));
+    page.off("afterTransaction", reads);
+    if (read === undefined) throw new Error("the page read no transaction");
+    const { copy, length, tokens } = read;
+    expect(length).toBe(tokens.length);
+    expect(copy).toEqual(
+      tokens
+        .filter((token) => token.live && alignment.inCopy(token, ALICE))
+        .map(({ key, marks }) => [key, marks])
+    );
+    return tokens;
+  }
+
+  test("a surrogate pair is one token", () => {
+    const alice = emptyDoc(ALICE);
+    writeCopy(alice, [yText("a\u{1F600}b")]);
+    expect(mirrored(alice).map(({ key }) => key)).toEqual(["a", "\u{1F600}", "b"]);
+  });
+
+  test("a letter Yjs collected before it reached the page is a wildcard, not live", () => {
+    const alice = emptyDoc(ALICE);
+    const twin = writeCopy(alice, [yText("abc")]);
+    (twin.get(0) as Y.XmlText).delete(1, 1);
+    expect(mirrored(alice).map(({ key, live }) => [key, live])).toEqual([
+      ["a", true],
+      [alignment.WILDCARD, false],
+      ["c", true],
+    ]);
+  });
+
+  test("a text the frame wrote and deleted, its content kept, reads as tokens that are not live", () => {
+    const alice = emptyDoc(ALICE);
+    alice.gc = false;
+    const twin = writeCopy(alice, [yText("ab")]);
+    twin.insert(1, [yText("cd")]);
+    twin.delete(1, 1);
+    expect(mirrored(alice).map(({ key, live }) => [key, live])).toEqual([
+      ["a", true],
+      ["b", true],
+      ["c", false],
+      ["d", false],
+    ]);
+  });
+
+  test("another writer's format item in the copy gives its letters its look", () => {
+    const alice = emptyDoc(ALICE);
+    writeCopy(alice, [yText("abcd")]);
+    const carol = emptyDoc(CAROL);
+    Y.applyUpdate(carol, Y.encodeStateAsUpdate(alice));
+    (elementById(carol, "twin").get(0) as Y.XmlText).format(1, 2, { strong: true });
+    expect(mirrored(carol).map(({ key, marks }) => [key, marks])).toEqual([
+      ["a", "{}"],
+      ["b", '{"strong":true}'],
+      ["c", '{"strong":true}'],
+      ["d", "{}"],
+    ]);
+  });
+
+  test("a letter she typed into her copy after it, and a text she wrote after it, are no copy", () => {
+    const alice = emptyDoc(ALICE);
+    const twin = writeCopy(alice, [rawBreak(), yText("abc")]);
+    (twin.get(1) as Y.XmlText).insert(1, "x");
+    twin.insert(0, [yText("yz")]);
+    const tokens = mirrored(alice);
+    expect(tokens.filter(({ later }) => later === true).map(({ key }) => key)).toEqual([
+      "y",
+      "z",
+      "x",
+    ]);
+  });
+
+  test("her inline node is of the copy, and another writer's is not", () => {
+    const alice = emptyDoc(ALICE);
+    writeCopy(alice, [yText("ab"), rawBreak(), yText("c")]);
+    const carol = emptyDoc(CAROL);
+    Y.applyUpdate(carol, Y.encodeStateAsUpdate(alice));
+    elementById(carol, "twin").insert(3, [rawBreak()]);
+    const breaks = mirrored(carol).filter(({ key }) => alignment.isInlineKey(key));
+    expect(breaks.map(({ client }) => client)).toEqual([ALICE, CAROL]);
+  });
+});
+
 /** A hard break, written straight through Yjs with the attributes the binding gives one. */
 function rawBreak(): Y.XmlElement {
   const hardbreak = new Y.XmlElement("hardbreak");
@@ -3858,8 +3980,8 @@ function targetTokensReading(
   run: () => void,
   seen: (tokens: readonly alignment.TargetToken[]) => void = () => {}
 ): void {
-  const read = carryRead.targetTokens;
-  const spy = spyOn(carryRead, "targetTokens").mockImplementation((source, twin, replacer) => {
+  const read = carryTarget.targetTokens;
+  const spy = spyOn(carryTarget, "targetTokens").mockImplementation((source, twin, replacer) => {
     const tokens = reading(twin, replacer, () => read(source, twin, replacer));
     seen(tokens);
     return tokens;

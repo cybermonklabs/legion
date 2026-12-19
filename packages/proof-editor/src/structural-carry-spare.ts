@@ -11,11 +11,12 @@ import { inCopy } from "./structural-carry-alignment";
 import {
   addedBy,
   characterAt,
-  forEachCopyToken,
+  formatted,
   marksKey,
   type Reading,
   shownBefore,
 } from "./structural-carry-read";
+import { forEachCopyToken } from "./structural-carry-target";
 import { carryWork, type DeletionLog, type RemovedFormat } from "./structural-carry-types";
 import type { AlignedUnit } from "./structural-carry-units";
 
@@ -318,10 +319,7 @@ function takeDeleted(
     if (addedBy(reading.transaction, item)) continue;
     const { client, clock } = item.id;
     if (content instanceof Y.ContentFormat) {
-      const value: unknown = content.value;
-      if (value === null) current.delete(content.key);
-      else current.set(content.key, value);
-      marks = marksKey(Object.fromEntries(current));
+      marks = formatted(current, content);
     } else if (content instanceof Y.ContentString) {
       const visible = shownBefore(reading, item);
       const { str } = content;
