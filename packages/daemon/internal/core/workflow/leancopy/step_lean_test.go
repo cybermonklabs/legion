@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
@@ -46,14 +45,10 @@ func requireLean(tb testing.TB) {
 	tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
 }
 
-// goCore is the Go side of a comparison: workflow.Step and workflow.Recorded, or a planted fault
-// around one of them.
-type goCore struct {
-	step     func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
-	recorded func(workflow.State, workflow.Report) bool
-}
+// goCore is the Go side of a comparison: workflow.Step, or a planted fault around it.
+type goCore func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
 
-var goWorkflow = goCore{workflow.Step, workflow.Recorded}
+var goWorkflow goCore = workflow.Step
 
 // disagreement is the first event after which Go and the copy answer differently, and the first field
 // of the next state, or else of an effect, where they do.
@@ -71,9 +66,8 @@ func (d *disagreement) String() string {
 }
 
 // compareWithLean applies events from start to Go and to lean, and answers the first event at which
-// they differ, or nil: first Recorded of its report against the state before it (the runner asks it
-// before it steps; leancopy.Recorded answers the copy's), then the encodings of the next state and
-// the effects. answered, where not nil, is given each event both agree on with Go's answer.
+// they differ, or nil: the encodings of the next state and the effects. answered, where not nil, is
+// given each event both agree on with Go's answer.
 func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
 	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
 	h, err := lean.Load(leancopy.EncodeState(start))
@@ -81,29 +75,11 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 		return nil, err
 	}
 	defer h.Close()
-	rh, err := leancopy.Recorded.Load(leancopy.EncodeState(start))
-	if err != nil {
-		return nil, err
-	}
-	defer rh.Close()
 	s := start
 	for i, e := range events {
 		event := leancopy.EncodeEvent(e)
-		got, err := rh.Step(event)
-		if err != nil {
-			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
-		}
-		r := leancodec.NewReader(got)
-		leanRecorded := r.Bool()
-		if err := r.Done(); err != nil {
-			return nil, fmt.Errorf("events[%d] (%s): the copy's Recorded: %w", i, e.Kind, err)
-		}
-		if goRecorded := e.Kind == workflow.EventReport && core.recorded(s, e.Report); goRecorded != leanRecorded {
-			return &disagreement{event: i, kind: e.Kind, field: "Recorded", goValue: strconv.FormatBool(goRecorded),
-				leanValue: strconv.FormatBool(leanRecorded)}, nil
-		}
-		next, effects := core.step(s, e)
-		got, err = h.Step(event)
+		next, effects := core(s, e)
+		got, err := h.Step(event)
 		if err != nil {
 			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
 		}
@@ -1806,14 +1782,10 @@ func (g *stepGen) event() workflow.Event {
 	switch k := r.IntN(100); {
 	case k < 7:
 		return workflow.NewDelivered(g.at, g.effect())
-	case k < 9:
-		return workflow.NewRestart(g.at)
 	case k < 12:
 		return g.workPoint()
 	case k < pulls:
 		return g.pullRequestEvent()
-	case k < pulls+7 && len(g.s.Applied) > 0:
-		return workflow.NewReport(g.at, g.retry())
 	case k < pulls+11 || g.merger && k < pulls+20:
 		return workflow.NewReport(g.at, g.noRun())
 	}
@@ -1887,16 +1859,6 @@ func (g *stepGen) pullRequestEvent() workflow.Event {
 		workflow.PullRequestClosed)
 	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
 	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: t.ID, PullRequest: pr, Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0})
-}
-
-func (g *stepGen) retry() workflow.Report {
-	a := g.s.Applied[g.r.IntN(len(g.s.Applied))]
-	rep := g.report()
-	rep.Key, rep.Body = a.Key, a.Report
-	if g.r.IntN(3) == 0 {
-		rep.Body += " "
-	}
-	return rep
 }
 
 // noRun is a report from a claim that serves no run: mostly the merger's completion sent again at a
@@ -2159,59 +2121,55 @@ func (g *stepGen) written(rep *workflow.Report) {
 // mutate breaks one field of rep, each case aimed at a rule of doc.go.
 func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 	r := g.r
-	switch r.IntN(17) {
+	switch r.IntN(15) {
 	case 0:
-		rep.Write = workflow.WriteKeyReused
-	case 1:
-		rep.Write = workflow.WriteFailed
-	case 2:
 		if r.IntN(2) == 0 {
 			rep.Serving--
 		} else {
 			rep.Generation++
 		}
-	case 3:
+	case 1:
 		rep.Role, rep.Claim = workflow.Architect, genOwner
-	case 4:
+	case 2:
 		rep.Task = "z"
-	case 5:
+	case 3:
 		rep.Claim += "-2"
-	case 6:
+	case 4:
 		rep.Claim = ""
-	case 7:
+	case 5:
 		rep.Entry++
-	case 8, 9:
+	case 6, 7:
 		rep.Entry = max(rep.Entry-1, 0)
 		if rep.Entry > 1 {
 			rep.Entry = 1 + r.Int64N(rep.Entry)
 		}
-	case 10:
+	case 8:
 		if rep.Body == "" {
 			g.written(rep)
 		} else {
 			rep.Body, rep.Write, rep.Record, rep.Version, rep.Session = "", workflow.WriteNone, "", 0, ""
 		}
-	case 11:
+	case 9:
 		if rep.Rating != 0 {
 			rep.Rating, rep.Reason, rep.MustRate = 0, "", true
 		} else {
 			rep.Rating, rep.Reason = 3, "fit"
 		}
-	case 12:
+	case 10:
 		rep.Commit = ""
-	case 13:
+	case 11:
 		rep.Verdict, rep.ReturnTo = workflow.VerdictFail, 1+r.Int64N(places+1)
 		if r.IntN(3) == 0 {
 			rep.ReturnTo = -1 - r.Int64N(2)
 		}
-	case 14:
+	case 12:
 		rep.Task, rep.OwnClaim = "", r.IntN(2) == 0
 		if r.IntN(2) == 0 {
 			rep.Claim = ""
 		}
-	case 15:
+	case 13:
 		rep.Serving, rep.ClaimHolds = 0, "the task this claim holds is another phase's"
-	case 16:
+	case 14:
 		g.placeless(rep)
 	}
 }
@@ -2244,7 +2202,7 @@ func (g *stepGen) placeless(rep *workflow.Report) {
 // reaches is a rule the copy is not compared on.
 var stepRules = []string{
 	"refuse INVALID_RETURN_TO",
-	"refuse HANDOFF_RETRY_CHANGED", "refuse DISPATCH_WRITE_FAILED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
+	"refuse HANDOFF_ALREADY_RECORDED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
 	"refuse ACCEPTANCE_IS_SIGN_OFF", "refuse HANDOFF_NOT_CURRENT_PHASE", "refuse HANDOFF_NOT_THE_STEPS_WORKER",
 	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse RETURN_REFUSED",
 	"refuse HANDOFF_HEAD_MERGED_FORWARD", "refuse FAILED_TASKS_UNEXPECTED", "refuse FAILED_TASKS_NEED_FAILURE",
@@ -2267,13 +2225,13 @@ var stepRules = []string{
 	"an accepting task moves on after its sign-off",
 	"return to the step the fail names", "a fail with no step to return to runs its step again",
 	"stale entry owed again", "stale entry refused while owed",
-	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
+	"delivered of no owed task", "work point of an owed task",
 	"work point of no owed task",
 	"attestation evidence kept", "pass records its head", "task waits for attestation", "task done by its attestation",
 	"input returned with its failure",
 	"return carries the round's reason", "linked decisions cleared",
 	"review step keeps its reviewed head", "review history filed",
-	"merger receipt kept", "merger repeat recorded by its receipt", "no run, the completion recorded in an earlier generation",
+	"merger receipt kept", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
 	"pull request event at the held completion's commit moves nothing in a lingering tree",
@@ -2287,7 +2245,7 @@ var stepRules = []string{
 	"merged-forward refusal while the head's own ask holds the reporter",
 	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
 	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
-	"Recorded by the receipt of a merger's repeat", "Recorded not by a receipt for a merger's report that serves a run",
+	"a merger's repeat refused already recorded by its receipt", "no receipt refusal of a merger's report that serves a run",
 	"busy entry into a retro with a nonempty told record", "agent available while a child of the waiting task is open",
 	"taken failing report for a task waiting for attestation",
 	"settle moves a task waiting for attestation on", "settle ends a run that is over",
@@ -2630,9 +2588,6 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 		}
 		switch e.Kind {
-		case workflow.EventRestart:
-			seen["restart"] = true
-			return
 		case workflow.EventDelivered:
 			if len(effects) == 0 {
 				seen["delivered of no owed task"] = true
@@ -2688,19 +2643,19 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		if refused == "HANDOFF_HEAD_MERGED_FORWARD" && strings.Contains(refusedWords, "Wait for the daemon's message that this merge landed") {
 			seen["merged-forward refusal while the head's own ask holds the reporter"] = true
 		}
-		if !slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key }) &&
-			rep.Role == workflow.Merger && slices.ContainsFunc(before.Receipts, func(m workflow.MergerReceipt) bool {
+		// Rule 3's receipt: a merger's report that serves no run, whose receipt of this generation holds
+		// its completion, is refused HANDOFF_ALREADY_RECORDED; one that serves a run never is.
+		if rep.Role == workflow.Merger && slices.ContainsFunc(before.Receipts, func(m workflow.MergerReceipt) bool {
 			return m.Claim == rep.Claim && m.Commit == rep.Commit && m.Generation == before.Generation
 		}) {
-			switch recorded := workflow.Recorded(before, rep); {
-			case recorded && rep.Serving == 0:
-				seen["Recorded by the receipt of a merger's repeat"] = true
-			case !recorded && rep.Serving != 0 && rep.Write != workflow.WriteKeyReused && rep.Write != workflow.WriteFailed:
-				seen["Recorded not by a receipt for a merger's report that serves a run"] = true
+			switch {
+			case refused == "HANDOFF_ALREADY_RECORDED" && rep.Serving == 0:
+				seen["a merger's repeat refused already recorded by its receipt"] = true
+			case refused != "HANDOFF_ALREADY_RECORDED" && rep.Serving != 0:
+				seen["no receipt refusal of a merger's report that serves a run"] = true
 			}
 		}
-		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_RETRY_CHANGED", "DISPATCH_WRITE_FAILED",
-			"HANDOFF_STALE_GENERATION", "ACCEPTANCE_IS_SIGN_OFF"}, refused) {
+		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_STALE_GENERATION", "ACCEPTANCE_IS_SIGN_OFF"}, refused) {
 			if t, ok := genTask(before.Tasks, rep.Task); ok {
 				for _, u := range before.Runs {
 					if u.Claim != rep.Claim || u.Role != rep.Role || rep.Entry > 0 && u.Entry != rep.Entry {
@@ -2716,13 +2671,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				}
 			}
 		}
-		recorded := len(effects) == 0 && reflect.DeepEqual(before, after)
-		retried := slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key })
 		switch {
-		case recorded && retried:
-			seen["applied retry with the same body"] = true
-		case recorded && rep.Serving == 0:
-			seen["merger repeat recorded by its receipt"] = true
 		case refused == "HANDOFF_NO_RUN":
 			for _, receipt := range before.Receipts {
 				if receipt.Claim == rep.Claim && receipt.Commit == rep.Commit && receipt.Generation < before.Generation {
@@ -3233,19 +3182,6 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// R9's input "restart while an agent wait is held", which the fixed seeds reached only by
-			// chance and stopped reaching when the generator lost its round draws (INFRA-3570): the
-			// busy agent's wait, then a restart, which leaves the task waiting for its agent.
-			name: "restart_keeps_agent_wait", start: busy,
-			events: []workflow.Event{workflow.NewReport(200, testerPass), workflow.NewRestart(300)},
-			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
-				if states[1].Tasks[0].Wait != workflow.WaitAgent || len(states[1].AgentWaiters) == 0 {
-					t.Fatalf("after the restart task a is %+v with agent waiters %+v; want it still waiting for its agent",
-						states[1].Tasks[0], states[1].AgentWaiters)
-				}
-			},
-		},
-		{
 			name: "recorded_entry_sets_floor", start: highEntry, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "recorded entry", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
@@ -3297,17 +3233,6 @@ func stepCases() []stepCase {
 					}) {
 					t.Fatalf("the fail left task a %+v and answered %+v; want it running again at step 1, "+
 						"its run ended failed returning to 1, and no obligation but a step opened", task, effects[0])
-				}
-			},
-		},
-		{
-			name:   "n3_applied_retry_changes_nothing",
-			start:  caseAt(3, false),
-			events: []workflow.Event{workflow.NewReport(200, testerPass), workflow.NewReport(300, testerPass)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if len(effects[0]) == 0 || effects[1] != nil || !reflect.DeepEqual(states[1], states[0]) {
-					t.Fatalf("the report answered %v and its retry %v, the state changed %v; want the report taken and its retry to change nothing",
-						kinds(effects[0]), kinds(effects[1]), !reflect.DeepEqual(states[1], states[0]))
 				}
 			},
 		},
@@ -3374,9 +3299,15 @@ func stepCases() []stepCase {
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the merger's completion at verifying", effects[0], workflow.EffectClose, workflow.EffectJudgeClose)
 				want := []workflow.MergerReceipt{{Claim: genClaim(workflow.Merger), Commit: "m1", Generation: 3, Entry: 1}}
-				if s := states[0]; s.MergerOwed || !reflect.DeepEqual(s.Receipts, want) || effects[1] != nil || !reflect.DeepEqual(states[1], s) {
-					t.Fatalf("the completion left MergerOwed %v and receipts %+v, and its repeat answered %v; want the merger no longer owed, %+v kept, and the repeat changing nothing",
-						s.MergerOwed, s.Receipts, kinds(effects[1]), want)
+				refused := states[0]
+				refused.LastEffect++
+				words := "this completion of LEG-7 was already received: the daemon recorded it as the merger's completion of generation 3; this call changed nothing"
+				answer := []workflow.Effect{{ID: refused.LastEffect, Kind: workflow.EffectRefuse,
+					Refuse: workflow.Refusal{Status: 409, Code: "HANDOFF_ALREADY_RECORDED", Words: words}}}
+				if s := states[0]; s.MergerOwed || !reflect.DeepEqual(s.Receipts, want) || !reflect.DeepEqual(effects[1], answer) ||
+					!reflect.DeepEqual(states[1], refused) {
+					t.Fatalf("the completion left MergerOwed %v and receipts %+v, and its repeat answered %+v; want the merger no longer owed, %+v kept, and the repeat refused 409 HANDOFF_ALREADY_RECORDED %q, unspent",
+						s.MergerOwed, s.Receipts, effects[1], want, words)
 				}
 			},
 		},
@@ -4408,7 +4339,6 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 		{"free_work_point", nil, point, []workflow.EffectKind{workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen}, ""},
 		{"wrong_work_point", nil, workflow.NewWorkPoint(300, "start", "wrong", 10), nil, ""},
 		{"stale_event", nil, workflow.NewAgentAvailable(300, 2), nil, ""},
-		{"restart", nil, workflow.NewRestart(300), nil, ""},
 		{"removed", func(s *workflow.State) { s.Tasks = nil }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.TaskWithdrawn},
 		{"superseded", func(s *workflow.State) { s.Tasks[0].Wait = "" }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.EntrySuperseded},
 		{"changed_claim", func(s *workflow.State) { s.Tasks[0].Line[3].Claim = "new" }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.NoLongerWanted},
@@ -4585,9 +4515,9 @@ func faultRun() (workflow.State, []workflow.Event) {
 	}
 }
 
-// recordedFaultRun is the planted Recorded fault's events: the merger's completion at verifying,
-// which keeps its receipt, then the same completion under another key, still serving its run.
-func recordedFaultRun() (workflow.State, []workflow.Event) {
+// receiptFaultRun is the planted receipt fault's events: the merger's completion at verifying, which
+// keeps its receipt, then the same completion under another key, still serving its run.
+func receiptFaultRun() (workflow.State, []workflow.Event) {
 	merger := caseReport("merger", workflow.Merger, 1, "", "merged", "")
 	merger.Commit = "m1"
 	again := merger
@@ -4595,11 +4525,19 @@ func recordedFaultRun() (workflow.State, []workflow.Event) {
 	return caseVerifying(), []workflow.Event{workflow.NewReport(200, merger), workflow.NewReport(300, again)}
 }
 
-// servingIgnored is Recorded with the acceptance's mutant M4 in recoversByReceipt: a merger's report
-// that serves a run is taken for the repeat its receipt holds.
-func servingIgnored(s workflow.State, r workflow.Report) bool {
-	r.Serving = 0
-	return workflow.Recorded(s, r)
+// receiptServingIgnored is Step with the acceptance's mutant M4 in recoversByReceipt: a merger's
+// report that serves a run is taken for the repeat its receipt holds, so Step answers it as it
+// answers that repeat, the HANDOFF_ALREADY_RECORDED refusal of the report with Serving 0.
+func receiptServingIgnored(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind == workflow.EventReport && e.Report.Serving != 0 {
+		repeat := e
+		repeat.Report.Serving = 0
+		if next, effects := workflow.Step(s, repeat); len(effects) == 1 && effects[0].Kind == workflow.EffectRefuse &&
+			effects[0].Refuse.Code == "HANDOFF_ALREADY_RECORDED" {
+			return next, effects
+		}
+	}
+	return workflow.Step(s, e)
 }
 
 func passKeptOnReturn(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
@@ -4829,9 +4767,9 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
 		t.Fatalf("the Go step and the copy disagree on the planted faults' events before any fault: %v %v", d, err)
 	}
-	recordedStart, recordedEvents := recordedFaultRun()
-	if d, err := compareWithLean(leancopy.Copy, goWorkflow, recordedStart, recordedEvents, nil); err != nil || d != nil {
-		t.Fatalf("Go and the copy disagree on the planted Recorded fault's events before any fault: %v %v", d, err)
+	receiptStart, receiptEvents := receiptFaultRun()
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, receiptStart, receiptEvents, nil); err != nil || d != nil {
+		t.Fatalf("Go and the copy disagree on the planted receipt fault's events before any fault: %v %v", d, err)
 	}
 	settleStart := []workflow.Event{workflow.NewSettleStartAgain(300, "a", 1, 0, "")}
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, gen0Start(), settleStart, nil); err != nil || d != nil {
@@ -4853,22 +4791,17 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	}{
 		{"lean_moved_at", leancopy.FaultMovedAt, goWorkflow, start, events, 1, "State.MovedAt"},
 		{"lean_moved_back", leancopy.FaultMovedBack, goWorkflow, start, events, 3, "effects[0].Owe.MovedBack"},
-		{"go_state_field", leancopy.Copy, goCore{passKeptOnReturn, workflow.Recorded}, start, events, 3, "State.Tasks[0].Pass"},
-		{"go_effect_field", leancopy.Copy, goCore{bodyDroppedFromOwedTask, workflow.Recorded}, start, events, 1,
-			"effects[0].Owe.Report.Body"},
-		{"go_recorded_serving", leancopy.Copy, goCore{workflow.Step, servingIgnored}, recordedStart, recordedEvents, 1, "Recorded"},
-		{"go_allocator_reset", leancopy.Copy, goCore{allocatorReset, workflow.Recorded}, start, events, 1, "State.LastEffect"},
-		{"go_effect_id", leancopy.Copy, goCore{effectIDShifted, workflow.Recorded}, start, events, 1, "effects[0].ID"},
-		{"go_resent_flag", leancopy.Copy, goCore{resentFlagDropped, workflow.Recorded}, resentCase.start, resentCase.events, 0, "effects[0].Owe.Resent"},
-		{"go_merge_key", leancopy.Copy, goCore{mergeKeyDropped, workflow.Recorded}, mergeCase.start, mergeCase.events, 0, "effects[1].Merge.Repo"},
-		{"go_agent_wait_since", leancopy.Copy, goCore{agentWaitSinceDropped, workflow.Recorded}, busyCase.start, busyCase.events, 0,
-			"effects[0].AgentWait.Since"},
-		{"go_from_agent_wait", leancopy.Copy, goCore{fromAgentWaitDropped, workflow.Recorded}, agentWaitStart(), available, 0,
-			"effects[1].Owe.FromAgentWait"},
-		{"go_started_waiter_kept", leancopy.Copy, goCore{startedWaiterKept, workflow.Recorded}, agentWaitStart(), available, 0,
-			"State.AgentWaiters[0]"},
-		{"go_run_end_skips_second", leancopy.Copy, goCore{runEndSkipsSecond, workflow.Recorded}, gen0Start(), settleStart, 0,
-			"State.LastEffect"},
+		{"go_state_field", leancopy.Copy, passKeptOnReturn, start, events, 3, "State.Tasks[0].Pass"},
+		{"go_effect_field", leancopy.Copy, bodyDroppedFromOwedTask, start, events, 1, "effects[0].Owe.Report.Body"},
+		{"go_receipt_serving", leancopy.Copy, receiptServingIgnored, receiptStart, receiptEvents, 1, "State.Applied[1].Key"},
+		{"go_allocator_reset", leancopy.Copy, allocatorReset, start, events, 1, "State.LastEffect"},
+		{"go_effect_id", leancopy.Copy, effectIDShifted, start, events, 1, "effects[0].ID"},
+		{"go_resent_flag", leancopy.Copy, resentFlagDropped, resentCase.start, resentCase.events, 0, "effects[0].Owe.Resent"},
+		{"go_merge_key", leancopy.Copy, mergeKeyDropped, mergeCase.start, mergeCase.events, 0, "effects[1].Merge.Repo"},
+		{"go_agent_wait_since", leancopy.Copy, agentWaitSinceDropped, busyCase.start, busyCase.events, 0, "effects[0].AgentWait.Since"},
+		{"go_from_agent_wait", leancopy.Copy, fromAgentWaitDropped, agentWaitStart(), available, 0, "effects[1].Owe.FromAgentWait"},
+		{"go_started_waiter_kept", leancopy.Copy, startedWaiterKept, agentWaitStart(), available, 0, "State.AgentWaiters[0]"},
+		{"go_run_end_skips_second", leancopy.Copy, runEndSkipsSecond, gen0Start(), settleStart, 0, "State.LastEffect"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -4894,7 +4827,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			runs = append(runs, stepCase{name: fmt.Sprintf("seed %d", stepSeedBase+i), start: s, events: evs})
 		}
 		for _, c := range runs {
-			d, err := compareWithLean(leancopy.Copy, goCore{emptyForNil, workflow.Recorded}, c.start, c.events, nil)
+			d, err := compareWithLean(leancopy.Copy, emptyForNil, c.start, c.events, nil)
 			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
@@ -4918,7 +4851,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 				if d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, nil); err != nil || d != nil {
 					continue
 				}
-				d, err := compareWithLean(leancopy.Copy, goCore{revokeIgnoresOnMain, workflow.Recorded}, run.start, run.events, nil)
+				d, err := compareWithLean(leancopy.Copy, revokeIgnoresOnMain, run.start, run.events, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

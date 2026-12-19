@@ -84,13 +84,13 @@ func TestLean_message_get_put(t *testing.T)     { codec.Check(t, "Workflow.messa
 func TestLean_failedInput_get_put(t *testing.T) { codec.Check(t, "Workflow.failedInput_get_put") }
 
 var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
-	"Workflow.valid_report_advances_coverage_0", "Workflow.valid_report_advances_coverage_1",
-	"Workflow.valid_report_advances_coverage_2", "Workflow.valid_report_advances_coverage_3",
+	"Workflow.valid_report_advances_coverage_0", "Workflow.valid_report_advances_coverage_3",
+	"Workflow.repeated_receipt_refused",
 	"Workflow.valid_report_advances_coverage_4", "Workflow.valid_report_advances_coverage_5a",
 	"Workflow.valid_report_advances_coverage_5b", "Workflow.valid_report_advances_coverage_6",
 	"Workflow.valid_report_advances_coverage_6b", "Workflow.valid_report_advances_coverage_7",
 	"Workflow.valid_report_advances_coverage_7_holds", "Workflow.valid_report_advances_coverage_8",
-	"Workflow.n3_failed_report_runs_its_step_again", "Workflow.n3_applied_retry_changes_nothing",
+	"Workflow.n3_failed_report_runs_its_step_again",
 	"Workflow.valid_report_advances_coverage_9", "Workflow.valid_report_advances_coverage_9b",
 	"Workflow.valid_report_advances_coverage_10", "Workflow.attesting_pass_waits",
 	"Workflow.valid_report_advances_coverage_11", "Workflow.valid_report_advances_coverage_12",
@@ -172,11 +172,8 @@ func TestLean_Witnesses_row_falls_back_to_latest_run(t *testing.T) {
 func TestLean_valid_report_advances_coverage_0(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_0")
 }
-func TestLean_valid_report_advances_coverage_1(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_1")
-}
-func TestLean_valid_report_advances_coverage_2(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_2")
+func TestLean_repeated_receipt_refused(t *testing.T) {
+	proofs.Check(t, "Workflow.repeated_receipt_refused")
 }
 func TestLean_valid_report_advances_coverage_3(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_3")
@@ -207,9 +204,6 @@ func TestLean_valid_report_advances_coverage_8(t *testing.T) {
 }
 func TestLean_n3_failed_report_runs_its_step_again(t *testing.T) {
 	proofs.Check(t, "Workflow.n3_failed_report_runs_its_step_again")
-}
-func TestLean_n3_applied_retry_changes_nothing(t *testing.T) {
-	proofs.Check(t, "Workflow.n3_applied_retry_changes_nothing")
 }
 func TestLean_valid_report_advances_coverage_9(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_9")
@@ -576,7 +570,6 @@ var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", 
 	"Workflow.open_once_coverage", "Workflow.close_only_at_outcome_coverage",
 	"Workflow.moot_only_at_withdrawal_coverage", "Workflow.work_point_closes_nothing_coverage",
 	"Workflow.refused_again_opens_nothing_coverage",
-	"Workflow.restart_changes_nothing", "Workflow.restart_changes_nothing_coverage",
 	"Workflow.resend_opens_nothing", "Workflow.resend_opens_nothing_coverage",
 	"Workflow.merged_with_owed_counterexample",
 }}
@@ -606,10 +599,6 @@ func TestLean_refused_again_opens_nothing(t *testing.T) {
 }
 func TestLean_refused_again_opens_nothing_coverage(t *testing.T) {
 	c5.Check(t, "Workflow.refused_again_opens_nothing_coverage")
-}
-func TestLean_restart_changes_nothing(t *testing.T) { c5.Check(t, "Workflow.restart_changes_nothing") }
-func TestLean_restart_changes_nothing_coverage(t *testing.T) {
-	c5.Check(t, "Workflow.restart_changes_nothing_coverage")
 }
 
 func TestLean_resend_opens_nothing(t *testing.T) {
@@ -667,15 +656,18 @@ func TestLean_Faults_OweAgain_refutes(t *testing.T) {
 	oweAgain.Check(t, "Workflow.Faults.OweAgain.refutes")
 }
 
-var restartMoots = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.RestartMoots",
-	Names: []string{"Workflow.Faults.RestartMoots.refutes", "Workflow.Faults.RestartMoots.refutes_moot"}}
+var inferredRecorded = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.InferredRecorded",
+	Names: []string{"Workflow.Faults.InferredRecorded.refutes_repeat", "Workflow.Faults.InferredRecorded.refutes_unspent",
+		"Workflow.Faults.InferredRecorded.control"}}
 
-func TestLean_Faults_RestartMoots_refutes(t *testing.T) {
-	restartMoots.Check(t, "Workflow.Faults.RestartMoots.refutes")
+func TestLean_Faults_InferredRecorded_refutes_repeat(t *testing.T) {
+	inferredRecorded.Check(t, "Workflow.Faults.InferredRecorded.refutes_repeat")
 }
-
-func TestLean_Faults_RestartMoots_refutes_moot(t *testing.T) {
-	restartMoots.Check(t, "Workflow.Faults.RestartMoots.refutes_moot")
+func TestLean_Faults_InferredRecorded_refutes_unspent(t *testing.T) {
+	inferredRecorded.Check(t, "Workflow.Faults.InferredRecorded.refutes_unspent")
+}
+func TestLean_Faults_InferredRecorded_control(t *testing.T) {
+	inferredRecorded.Check(t, "Workflow.Faults.InferredRecorded.control")
 }
 
 var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsReturn",

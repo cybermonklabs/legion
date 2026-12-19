@@ -433,13 +433,14 @@ structure State where
   mergeCannotLand : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.EventKind`. -/
+/-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
+deletes the boot's replay of it into every subject the runner holds (`restartCore`,
+`internal/daemon/workflow_boot.go:292-311` at 0d2156a2; LEGION, 2026-12-18 23:32Z). -/
 abbrev EventKind := String
 
 def EventReport : EventKind := "report"
 def EventDelivered : EventKind := "delivered"
 def EventWorkPoint : EventKind := "work_point"
-def EventRestart : EventKind := "restart"
 def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
@@ -456,13 +457,14 @@ structure StartPlace where
   role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Write`. -/
+/-- `workflow.Write`: `WriteNone` or `WriteWritten`, the only values the runner's `ReportOf` gives a report
+(`corerun/workflowcore/report.go:22-24` at 0d2156a2: `WriteWritten` where the fact carries a handoff record). The values
+`key_reused` and `failed` and the rule that refused them are gone: nothing produced them (LEGION, 2026-12-18 23:12Z,
+INFRA-6532 (b)). -/
 abbrev Write := String
 
 def WriteNone : Write := ""
 def WriteWritten : Write := "written"
-def WriteKeyReused : Write := "key_reused"
-def WriteFailed : Write := "failed"
 
 /-- `workflow.AttestationRead` (`attest.go`). -/
 structure AttestationRead where
@@ -542,11 +544,6 @@ def NewDelivered (at_ : Core.Time) (effect : Core.EffectID) : Event :=
 def NewWorkPoint (at_ : Core.Time) (kind subject : String) (episode : Int64) : Event :=
   { kind := EventWorkPoint, «at» := at_, report := default, effect := 0,
     point := { kind := kind, subject := subject, episode := episode }, pullRequest := default }
-
-/-- `workflow.NewRestart`. -/
-def NewRestart (at_ : Core.Time) : Event :=
-  { kind := EventRestart, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default }
 
 def EventPullRequest : EventKind := "pull_request"
 

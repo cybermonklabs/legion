@@ -993,22 +993,14 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
 theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rw [report_appliedSame h]
-    exact keptBy_same rfl
-  · rw [report_changedRetry h]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rw [report_writeFailed h]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      exact keptBy_same rfl
-    · rw [h1]
-      exact keptBy_refuse (KeepsStarts.refl _) rfl
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]
     exact keptBy_refuseSpent (KeepsStarts.refl _) rfl

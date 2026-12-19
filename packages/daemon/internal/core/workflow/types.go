@@ -297,7 +297,6 @@ const (
 	EventReport    EventKind = "report"
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
-	EventRestart   EventKind = "restart"
 	// EventSettle runs the core's settle pass over the issue's own loaded state after a legacy fact
 	// has decided it: the attestation settle, the end of the issue's own runs that are over, the
 	// release of its own retro held for children once nothing holds it, and the join of its own tasks
@@ -355,10 +354,8 @@ type WorkPoint struct {
 type Write string
 
 const (
-	WriteNone      Write = ""
-	WriteWritten   Write = "written"
-	WriteKeyReused Write = "key_reused"
-	WriteFailed    Write = "failed"
+	WriteNone    Write = ""
+	WriteWritten Write = "written"
 )
 
 type Report struct {
@@ -400,10 +397,6 @@ func NewDelivered(at core.Time, effect core.EffectID) Event {
 
 func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
 	return Event{Kind: EventWorkPoint, At: at, Point: WorkPoint{Kind: kind, Subject: subject, Episode: episode}}
-}
-
-func NewRestart(at core.Time) Event {
-	return Event{Kind: EventRestart, At: at}
 }
 
 // NewSettle runs the settle pass over the issue's loaded state after a legacy fact decided it.

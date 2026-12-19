@@ -92,20 +92,16 @@ end StartAgentReport
 
 open StartAgentReport
 
-/-- Every report keeps the invariant: its refusals and repeats write no task and no occupant, a late report behind
-its role's entry owes again only a start already live, and a taken report moves at most its own task, then settles
-the attestations. -/
+/-- Every report keeps the invariant: its refusals write no task and no occupant, a late report behind its role's
+entry owes again only a start already live, and a taken report moves at most its own task, then settles the
+attestations. -/
 theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s) : AgentInv (report s at_ r).1 := by
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc]; exact keeps_refuse _ _ _ _ h
-  · rw [report_appliedSame hc]; exact h
-  · rw [report_changedRetry hc]; exact keeps_refuse _ _ _ _ h
-  · rw [report_writeFailed hc]; exact keeps_refuse _ _ _ _ h
   · rw [report_noRun hc]
-    rcases servesNoRun_shape (s := s) (t := at_) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with he | ⟨code, w, he⟩
-    · rw [he]; exact h
-    · rw [he]; exact keeps_refuse _ _ _ _ h
+    obtain ⟨code, w, he⟩ :=
+      servesNoRun_shape (s := s) (t := at_) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [he]; exact keeps_refuse _ _ _ _ h
   · obtain ⟨w, hw⟩ := report_stale (t := at_) hc
     rw [hw]; exact keeps_refuseSpent _ _ _ _ h
   · obtain ⟨code, w, hw⟩ := report_noTask (t := at_) hc

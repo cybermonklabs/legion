@@ -18,7 +18,7 @@ import (
 func TestAnAwaitAgentStartsOnceFromTheCoresWait(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
-	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+	implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
 	wait := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Report: planned,
 		Reason: "its agent works task b"}
 	r.carry("busy", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].Wait = 2, workflow.WaitAgent },
@@ -42,7 +42,7 @@ func TestAnAwaitAgentStartsOnceFromTheCoresWait(t *testing.T) {
 	if starts != 1 {
 		t.Errorf("the outbox holds %d starts, want one", starts)
 	}
-	if task := r.load(workflow.NewRestart(0)).Tasks[0]; task.At != 2 || task.Wait != "" {
+	if task := r.load(workflow.Event{}).Tasks[0]; task.At != 2 || task.Wait != "" {
 		t.Errorf("the task stands at place %d waiting for %q, want the step its agent was awaited at, place 2, started", task.At, task.Wait)
 	}
 }
