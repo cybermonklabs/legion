@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -163,6 +164,56 @@ func TestGitHubStandServesGitByTheContentsATokenHolds(t *testing.T) {
 		}
 		if refused := recorded(stand, token, http.StatusForbidden, "/acme/widget.git/"); refused != (!c.listed || !c.pushed) {
 			t.Errorf("a token of %s: the stand recorded a 403 under it %v; want %v: %+v", c.holder, refused, !c.listed || !c.pushed, stand.Calls())
+		}
+	}
+}
+
+// TestGitHubStandAsksContentsAtWriteOfEachPushRequest: a push is two requests, GET
+// info/refs?service=git-receive-pack for the refs and POST git-receive-pack for the pack, and
+// GitHub asks contents at write of each one, so a caller that skips the first is refused the
+// second. Real git always sends both, so the push test above still fails its push when the stand
+// checks only one of them; here each request goes alone. A token of contents at read is answered
+// 403 naming contents:write, and a token of contents at write is passed to git's backend.
+func TestGitHubStandAsksContentsAtWriteOfEachPushRequest(t *testing.T) {
+	f := newGitFixture(t)
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme": 7}, GitRoot: f.root, Git: f.git, DistinctTokens: true})
+	service.AnswerWith(stand.Answer)
+	reader := standToken(t, service, map[string]string{"contents": "read"}, "widget")
+	writer := standToken(t, service, map[string]string{"contents": "write"}, "widget")
+
+	for _, r := range []struct {
+		name, method, path, contentType string
+	}{
+		{"the refs a push asks for", http.MethodGet, "/acme/widget.git/info/refs?service=git-receive-pack", ""},
+		{"the pack a push posts", http.MethodPost, "/acme/widget.git/git-receive-pack", "application/x-git-receive-pack-request"},
+	} {
+		for _, c := range []struct {
+			holder, token string
+			refused       bool
+		}{
+			{"contents at read", reader, true},
+			{"contents at write", writer, false},
+		} {
+			request, err := http.NewRequestWithContext(t.Context(), r.method, service.URL()+r.path, strings.NewReader(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.SetBasicAuth("x-access-token", c.token)
+			if r.contentType != "" {
+				request.Header.Set("Content-Type", r.contentType)
+			}
+			answer, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatalf("%s with a token of %s: %v", r.name, c.holder, err)
+			}
+			body, _ := io.ReadAll(answer.Body)
+			answer.Body.Close()
+			refused := answer.StatusCode == http.StatusForbidden && strings.Contains(string(body), "contents:write")
+			if refused != c.refused || answer.StatusCode == http.StatusUnauthorized {
+				t.Errorf("%s (%s %s) alone, with a token of %s: answered %d %s; want refused 403 naming contents:write %v",
+					r.name, r.method, r.path, c.holder, answer.StatusCode, body, c.refused)
+			}
 		}
 	}
 }
