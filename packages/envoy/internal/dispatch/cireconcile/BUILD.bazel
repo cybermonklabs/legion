@@ -50,6 +50,7 @@ go_test(
         "github_test.go",
         "harness_test.go",
         "heads_test.go",
+        "listener_order_test.go",
         "listener_rollback_test.go",
         "main_test.go",
         "older_listener_test.go",
