@@ -187,25 +187,35 @@ func boundEventHead(event queueEvent, events []queueEvent, reads []queueRead) (s
 	return head, nil
 }
 
-// searchPRs checks GitHub's search cap, since a truncated population cannot pass.
+// searchPRs checks GitHub's search cap, since a truncated population cannot pass. Each page carries
+// total_count, so no separate count request spends GitHub's search budget, 30 calls a minute.
 func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
 	query := "repo:" + repo + " is:pr " + qualifiers
-	var count struct {
-		Total      int  `json:"total_count"`
-		Incomplete bool `json:"incomplete_results"`
-	}
 	path := "/search/issues?q=" + url.QueryEscape(query)
-	if err := c.get(ctx, path+"&per_page=1", &count); err != nil {
-		return nil, err
+	var prs []pullRequest
+	for page := 1; ; page++ {
+		var result struct {
+			Total      int           `json:"total_count"`
+			Incomplete bool          `json:"incomplete_results"`
+			Items      []pullRequest `json:"items"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("%s&per_page=100&page=%d", path, page), &result); err != nil {
+			return nil, err
+		}
+		if result.Incomplete || result.Total > 1000 {
+			return nil, fmt.Errorf("pull-request search is incomplete (%d results)", result.Total)
+		}
+		if result.Items == nil {
+			return nil, fmt.Errorf("pull-request search page %d has no items", page)
+		}
+		prs = append(prs, result.Items...)
+		if len(prs) >= result.Total || len(result.Items) == 0 {
+			if len(prs) != result.Total {
+				return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), result.Total)
+			}
+			return prs, nil
+		}
 	}
-	if count.Incomplete || count.Total > 1000 {
-		return nil, fmt.Errorf("pull-request search is incomplete (%d results)", count.Total)
-	}
-	prs, err := pageList[pullRequest](ctx, c, path, "items")
-	if err == nil && len(prs) != count.Total {
-		return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), count.Total)
-	}
-	return prs, err
 }
 
 func (c *apiClient) timeline(ctx context.Context, repo string, number int) ([]queueEvent, error) {
