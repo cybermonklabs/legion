@@ -43,6 +43,7 @@ CONTAINERS = [
 go_test(
     name = "telemetry_test",
     srcs = [
+        "ci_examples_test.go",
         "ci_reader_test.go",
         "export_test.go",
         "store_schema_test.go",
