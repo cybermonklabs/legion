@@ -657,6 +657,15 @@ func TestGitHubDeliveryIdentityCompositeAndMissingFields(t *testing.T) {
 		{name: "check run missing conclusion", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", key: "completed:", body: func() map[string]any {
 			return githubFixture(t, "check-run-first")
 		}, path: []string{"check_run", "conclusion"}},
+		{name: "workflow job missing id", event: "workflow_job", action: "completed", repository: "scrubbed-login-2/Hello-World", key: "completed:success", body: func() map[string]any {
+			return githubFixture(t, "recorded/workflow_job-completed")
+		}, path: []string{"workflow_job", "id"}},
+		{name: "workflow job missing status", event: "workflow_job", action: "completed", repository: "scrubbed-login-2/Hello-World", object: "1000001", body: func() map[string]any {
+			return githubFixture(t, "recorded/workflow_job-completed")
+		}, path: []string{"workflow_job", "status"}},
+		{name: "workflow job conclusion changes", event: "workflow_job", action: "completed", repository: "scrubbed-login-2/Hello-World", object: "1000001", key: "completed:failure", body: func() map[string]any {
+			return githubFixture(t, "recorded/workflow_job-completed")
+		}, path: []string{"workflow_job", "conclusion"}, value: "failure"},
 		{name: "push missing after", event: "push", repository: "example-org/example-repo", object: "refs/heads/main", body: func() map[string]any {
 			return githubFixture(t, "push")
 		}, path: []string{"after"}},
@@ -682,6 +691,31 @@ func TestGitHubDeliveryIdentityCompositeAndMissingFields(t *testing.T) {
 			postDelivery(t, handler, tc.event, "delivery-with-missing-field", raw, appDelivery("101"))
 			want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
 				"delivery-with-missing-field", tc.event, tc.action, tc.repository, tc.object, tc.key, "101")
+			lines := linesStarting(logged.String(), "github delivery identity ")
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], want+" payload_digest=") {
+				t.Errorf("identity lines = %q; want exactly %q", lines, want)
+			}
+		})
+	}
+}
+
+// Each workflow_job delivery of GitHub's documented examples, queued, waiting, in progress and
+// completed, logs the job's id as its object_id and the job's status and conclusion as its
+// change_key, as a check run's delivery does, so each one's identity is complete and the four
+// deliveries of one job have four change keys.
+func TestEachWorkflowJobDeliveryLogsTheJobsIDAndStatus(t *testing.T) {
+	for _, tc := range []struct{ action, repository, key string }{
+		{"queued", "scrubbed-login-2/Hello-World", "queued:"},
+		{"waiting", "scrubbed-login-1/elastic-machines-testing", "waiting:"},
+		{"in_progress", "scrubbed-login-2/Hello-World", "in_progress:"},
+		{"completed", "scrubbed-login-2/Hello-World", "completed:success"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			postDelivery(t, handler, "workflow_job", "job-delivery", recordedJob(t, tc.action), appDelivery("101"))
+			want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
+				"job-delivery", "workflow_job", tc.action, tc.repository, "1000001", tc.key, "101")
 			lines := linesStarting(logged.String(), "github delivery identity ")
 			if len(lines) != 1 || !strings.HasPrefix(lines[0], want+" payload_digest=") {
 				t.Errorf("identity lines = %q; want exactly %q", lines, want)
