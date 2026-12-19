@@ -16,7 +16,8 @@ import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
-import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   versionControlEnvironment,
   versionControlIdentity,

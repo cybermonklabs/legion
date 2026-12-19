@@ -110,7 +110,8 @@ type StackPlace struct {
 // head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
 // strict successes. StackKnown says the stack was read at Head and BaseRef, and Stack nil then
-// means no stack. Unread holds the facts' unread entries.
+// means no stack. Unread holds the facts' unread entries, and UnreadCauses, by the name of an
+// entry, the answer of the read that left it unread, where that read recorded one.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
 // delivery marks UnreadQueue while a queued pull request's QueueHead differs from Head, and a
 // QueueHead that is not "" and differs from Head makes the queue place unread on its own.
@@ -144,6 +145,7 @@ type PullRequest struct {
 	StackKnown                        bool
 	Rank                              DeliveryRank
 	Unread                            []string
+	UnreadCauses                      map[string]string
 	QueueStay                         bool
 	Mergeable                         string
 }
@@ -151,7 +153,8 @@ type PullRequest struct {
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
 // review mode "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for
 // an approval of an earlier head that Head carries; in check mode "approval check <name> passed
-// at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a settled
+// at <sha7>"), or, when a fact Ready needs was not read, which one, and Cause, the answer of the
+// read that left that fact unread where one is recorded. Reason explains a settled
 // refusal: a conflict with the base; in review mode an approval of an earlier head whose base
 // branch's head is not known when no approval makes the pull request ready; in check mode no run
 // of the approval check by its App at the head, or one still running or concluded otherwise than
@@ -162,10 +165,10 @@ type PullRequest struct {
 // completed; zero on the queued basis or where no such time is recorded.
 // Fact identifies an unread fact, and Failed names a required check that did not pass.
 type Readiness struct {
-	Ready                       bool
-	Basis, Unread, Fact, Reason string
-	Failed                      string
-	Since                       time.Time
+	Ready                              bool
+	Basis, Unread, Fact, Cause, Reason string
+	Failed                             string
+	Since                              time.Time
 }
 
 // QueueEntry is one entry of a repository's merge queue as the reconcile's last read of the

@@ -3,8 +3,8 @@ package api
 // project_repositories_test.go holds GET /api/v2/access/projects/{key}/repositories and its
 // /api/v1 path (project_repositories.go) to what it answers and to whom: the repositories every
 // issue of the project resolves to, in the one body the broker's client reads
-// (internal/cipher/projectrepos), and only to a verified service-account token whose subject
-// DISPATCH_PROJECT_REPOSITORY_READERS lists.
+// (internal/cipher/projectrepos), and only to a verified service-account token whose subject and
+// issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names.
 
 import (
 	"errors"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -37,11 +38,15 @@ func (ti *serviceTokenIssuer) mintAs(t *testing.T, subject string) string {
 }
 
 // projectRepositoriesServer is a test server verifying issuer's service-account tokens, which
-// lists readers in DISPATCH_PROJECT_REPOSITORY_READERS, wired to a stub broker for the broker
-// tokens a test presents.
+// lists readers in DISPATCH_PROJECT_REPOSITORY_READERS as entries of its one bare issuer URL, wired
+// to a stub broker for the broker tokens a test presents.
 func projectRepositoriesServer(t *testing.T, issuer *serviceTokenIssuer, readers ...string) *brokerTokenRig {
 	t.Helper()
-	return newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t), projectRepositoryReaders: readers})
+	subjects := make([]ServiceSubject, len(readers))
+	for i, reader := range readers {
+		subjects[i] = ServiceSubject{Subject: reader}
+	}
+	return newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t), projectRepositoryReaders: subjects})
 }
 
 // seedPrivateProjectIssues writes the private project PRIV, owned by alice with the default
@@ -220,6 +225,62 @@ func TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound(t *testi
 		if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
 			t.Errorf("GET %s answered %d %s, want 404 PROJECT_NOT_FOUND", target, response.Code, response.Body.String())
 		}
+	}
+}
+
+// Beside named issuers, an entry binds its subject to its issuer, and the access-log line names a
+// service-account token by its issuer and its subject. The cipher issuer's token of the listed
+// subject reads the route, its line naming cipher/<subject>; the dispatch issuer's token of the
+// same subject is 401 UNAUTHORIZED there, the answer of a bearer Dispatch does not know, its line
+// naming dispatch/<subject>, so the two callers stay apart on the log. The control: a server of
+// one bare issuer URL names the listed subject's token by its subject alone, as before.
+func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
+	t.Parallel()
+	cipher, dispatch := newServiceTokenIssuer(t), newServiceTokenIssuer(t)
+	const target = "/api/v2/access/projects/PRIV/repositories"
+	type tokenOf struct {
+		issuer *serviceTokenIssuer
+		status int
+		caller string
+	}
+	for _, server := range []struct {
+		name    string
+		oidc    ServiceTokenVerifier
+		readers []ServiceSubject
+		tokens  []tokenOf
+	}{
+		{
+			name:    "two named issuers",
+			oidc:    oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "cipher", URL: cipher.URL()}, {Name: "dispatch", URL: dispatch.URL()}}, serviceTokenAudience),
+			readers: []ServiceSubject{{Issuer: "cipher", Subject: projectRepositoryReader}},
+			tokens: []tokenOf{
+				{cipher, http.StatusOK, "cipher/" + projectRepositoryReader},
+				{dispatch, http.StatusUnauthorized, "dispatch/" + projectRepositoryReader},
+			},
+		},
+		{
+			name:    "the control: one bare issuer URL",
+			oidc:    cipher.verifier(t),
+			readers: []ServiceSubject{{Subject: projectRepositoryReader}},
+			tokens:  []tokenOf{{cipher, http.StatusOK, projectRepositoryReader}},
+		},
+	} {
+		t.Run(server.name, func(t *testing.T) {
+			logged, logger := serverLog()
+			handler, database, _ := newTestServer(t, testServerOptions{logger: logger, oidc: server.oidc, projectRepositoryReaders: server.readers})
+			seedPrivateProjectIssues(t, handler, database)
+			for _, token := range server.tokens {
+				before := len(accessLines(t, logged))
+				response := agentRequest(t, handler, http.MethodGet, target, nil, token.issuer.mintAs(t, projectRepositoryReader))
+				if response.Code != token.status {
+					t.Errorf("GET %s with %s's token answered %d %s, want %d", target, token.caller, response.Code, response.Body.String(), token.status)
+				}
+				fields := strings.Fields(oneAccessLogLine(t, logged, before))
+				if !slices.Contains(fields, "caller_kind=service") || !slices.Contains(fields, "caller="+token.caller) {
+					t.Errorf("the access-log line %q does not name caller_kind=service caller=%s", strings.Join(fields, " "), token.caller)
+				}
+			}
+		})
 	}
 }
 

@@ -287,8 +287,9 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
 	t.Helper()
-	var logged cmdtest.LockedBuffer
-	restore := logtest.Swap(t, slog.NewJSONHandler(&logged, nil))
+	logged := &logtest.Recorder{}
+	restore := logtest.Swap(t, logged)
+	slog.Info("unrelated background record")
 	boot, err := resolveBootConfig(env)
 	restore()
 	if err != nil || boot.RUM != nil {
@@ -297,26 +298,53 @@ func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string
 	if rumShell(t, boot) != rumShellHTML {
 		t.Error("the dashboard must serve the original shell with RUM disabled")
 	}
-	output := logged.String()
+	records := logged.Records()
 	for name, value := range values {
-		if value := strings.TrimSpace(value); value != "" && strings.Contains(output, value) {
-			t.Errorf("startup warning exposed the value of %s", name)
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		for _, record := range records {
+			if strings.Contains(record.Message, value) {
+				t.Errorf("startup warning exposed the value of %s", name)
+			}
+			record.Attrs(func(attribute slog.Attr) bool {
+				if strings.Contains(attribute.Key, value) || strings.Contains(attribute.Value.Resolve().String(), value) {
+					t.Errorf("startup warning exposed the value of %s", name)
+				}
+				return true
+			})
 		}
 	}
-	lines := logtest.JSONLines(t, output)
+	var warnings []slog.Record
+	for _, record := range records {
+		if record.Message == "dispatch: browser RUM disabled" {
+			warnings = append(warnings, record)
+		}
+	}
 	if len(missing) == 0 && unsupported == "" {
-		if len(lines) != 0 {
+		if len(warnings) != 0 {
 			t.Error("boot logged a warning with no RUM settings or override")
 		}
 		return
 	}
-	if len(lines) != 1 || lines[0][slog.LevelKey] != slog.LevelWarn.String() {
-		t.Fatalf("boot logged %d lines, want one warning", len(lines))
+	if len(warnings) != 1 || warnings[0].Level != slog.LevelWarn {
+		t.Fatalf("boot logged %d RUM records, want one warning", len(warnings))
 	}
-	if got, _ := lines[0]["missing"].(string); got != strings.Join(missing, ", ") {
+	var loggedMissing, loggedUnsupported string
+	warnings[0].Attrs(func(attribute slog.Attr) bool {
+		switch attribute.Key {
+		case "missing":
+			loggedMissing = attribute.Value.String()
+		case "unsupported":
+			loggedUnsupported = attribute.Value.String()
+		}
+		return true
+	})
+	if loggedMissing != strings.Join(missing, ", ") {
 		t.Errorf("the warning did not list exactly these missing settings: %v", missing)
 	}
-	if got, _ := lines[0]["unsupported"].(string); got != unsupported {
+	if loggedUnsupported != unsupported {
 		t.Errorf("the warning did not identify the unsupported setting %q", unsupported)
 	}
 }

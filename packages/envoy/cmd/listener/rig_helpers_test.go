@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -25,15 +26,30 @@ import (
 // connectPublisher opens a bus client of the test's own, apart from the listener's: a publish
 // through it reaches NATS as one from any session holding its own connection does, core NATS for a
 // topic the stream does not store and JetStream for one it does (bus.Client.Publish). Its JetStream
-// requests wait to the shared give-up (answeredRequests).
+// requests wait to the shared give-up (answeredRequests), and so does each publish
+// (eventPublisherBounds).
 func connectPublisher(t *testing.T, uri string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{uri}, bus.WithName("listener-test-publisher"), answeredRequests(t))
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithName("listener-test-publisher"), answeredRequests(t)}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
+}
+
+// eventPublisherBounds are the options of a bus client that publishes a test's own events, which
+// are the test's setup and not what it measures: each publish waits until the test's give-up
+// (clocktest.TimeoutsAtGiveUp), not the bus's own 5 s bound on the wall clock (publishBound),
+// which a loaded machine's answer can pass. Publish and a core publish arm that bound on the
+// client's clock, a stored publish on the acknowledgement clock
+// (docs/testing/a-product-bound-a-test-does-not-measure.md). The listener's own client never
+// takes them: its bounds are what the tests measure.
+func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
+	return []bus.ConnectOption{
+		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+	}
 }
 
 // newEnvelope is a valid envelope from source on topic carrying message, with ids of its own. Its

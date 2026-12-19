@@ -77,9 +77,10 @@ exports_files(
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
-# manifest installs, the patches, and the Bun version. Every Bun target with the install holds
-# them, so a change to one reaches each of them; bazel/test-inventory.sh holds every Bun test
-# target that installs to the lock inputs of the root manifest.
+# manifest installs, the patches, and the Bun version. A Bun test reaches them through
+# //:bun_install_key; bun_build, bun_output and the bun_checkout tool hold them directly.
+# bazel/test-inventory.sh holds every Bun test target that installs to the lock inputs of the root
+# manifest.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -102,6 +103,24 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The key of the install a Bun test runs on (bazel/bun/install-key.ts): the install's inputs, less
+# the manifest fields no install reads. A Bun test holds it in place of the inputs
+# (bazel/bun/defs.bzl), so an edit to such a field (a script, a version, a note) leaves the key as
+# it was, and reruns only the tests that hold that manifest themselves. Its srcs are the inputs,
+# so bazel-diff still selects the tests when one changes, and bazel/test-inventory.sh finds the
+# lock inputs reaching them through it.
+genrule(
+    name = "bun_install_key",
+    srcs = [":bun_install_inputs"],
+    outs = ["bun-install-key.json"],
+    cmd = "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 DO_NOT_TRACK=1 $(execpath @bun) $(execpath //bazel/bun:install-key.ts) $@ $(SRCS)",
+    tools = [
+        "//bazel/bun:install-key.ts",
+        "@bun",
     ],
     visibility = ["//visibility:public"],
 )
@@ -325,16 +344,14 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# The root manifest: the tests of other packages that read it name it in their data, and a Bun test
+# that runs in the root holds it (bazel/bun/defs.bzl).
 # keep
 exports_files(
     [
         "package.json",
     ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -347,6 +364,8 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/pi-shared:__pkg__",
+        "//packages/proof-editor:__pkg__",
         "//tools/moves/internal/tsbridge:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
     ],
@@ -857,6 +876,8 @@ filegroup(
         "//packages/envoy/internal/cipher/identity/identitytest:all_files",
         "//packages/envoy/internal/cipher/identity/kubernetes:all_files",
         "//packages/envoy/internal/cipher/judge:all_files",
+        "//packages/envoy/internal/cipher/kmssign:all_files",
+        "//packages/envoy/internal/cipher/kmssign/kmssigntest:all_files",
         "//packages/envoy/internal/cipher/leasetime:all_files",
         "//packages/envoy/internal/cipher/logmask:all_files",
         "//packages/envoy/internal/cipher/machine:all_files",
@@ -976,6 +997,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
         "//packages/envoy/internal/dispatch/issuelist:all_files",
+        "//packages/envoy/internal/dispatch/issuerecords:all_files",
         "//packages/envoy/internal/dispatch/itemblocks:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/dispatch/legion/legionbench:all_files",
@@ -1119,6 +1141,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/clickhouserig:all_files",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",

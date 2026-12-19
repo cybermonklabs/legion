@@ -230,6 +230,14 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 // notification stream's target and the Dispatch consumer's position from.
 func bootClaimConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	t.Helper()
+	consumers, _ := bootClaimConsumersOn(t, pool)
+	return consumers
+}
+
+// bootClaimConsumersOn is bootClaimConsumers with the JetStream handle of its NATS server, for a
+// test that puts a message on the notification stream that no consumer has read.
+func bootClaimConsumersOn(t *testing.T, pool *store.Pool) (*intake.Consumers, jetstream.JetStream) {
+	t.Helper()
 	conn := testnats.Connect(t, workflowNATS(t))
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -243,7 +251,7 @@ func bootClaimConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	return consumers
+	return consumers, js
 }
 
 // boot runs the daemon's boot reconcile over the fixtures' listing.
