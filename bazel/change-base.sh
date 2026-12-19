@@ -21,6 +21,14 @@
 # hold writes nothing into it. Each --module=<path> writes <out>/modules/<path>, the bytes the commit
 # holds at that path, for the Go module files go_module_proxy reads (bazel/go/module_proxy.bzl).
 #
+# --go-module=<import path>=<directory> names a Go module of the repository, and each
+# --go-root=<directory> a package of it: the archive then also holds each directory, at any depth
+# below it, of every package of that module the roots import at the commit, transitively, tests
+# included, and the roots' own. An import is any quoted string of a .go file of a package's
+# directory that names a package of the module (git grep at the commit), so the set holds every
+# package a build of the roots reads, and maybe more; a build of a revision then reads only the
+# packages its own code names, and an archive of them changes only where they do.
+#
 # It reads the checkout's own objects. Where the checkout lacks the commit (a clone one commit
 # deep), it fetches the commit alone from the checkout's origin, one commit deep and without the
 # files' bytes, into a scratch repository of its own; git fetches the bytes of each path as it
@@ -31,19 +39,33 @@
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
-usage="usage: change-base.sh [--tree [--scope=<path>]...] [--archive=<path>]... [--module=<path>]... <checkout> <commit> <out> [<path>...]"
+usage="usage: change-base.sh [--tree [--scope=<path>]...] [--archive=<path>]... [--module=<path>]... [--go-module=<import path>=<dir> --go-root=<dir>...] <checkout> <commit> <out> [<path>...]"
 tree=false
-archives=() modules=() scopes=()
+archives=() modules=() scopes=() go_roots=()
+go_module=
 while [ "$#" -gt 0 ]; do
   case $1 in
     --tree) tree=true ;;
     --scope=*) scopes+=("${1#--scope=}") ;;
     --archive=*) archives+=("${1#--archive=}") ;;
     --module=*) modules+=("${1#--module=}") ;;
+    --go-module=*) go_module=${1#--go-module=} ;;
+    --go-root=*) go_roots+=("${1#--go-root=}") ;;
     *) break ;;
   esac
   shift
 done
+if [ -n "$go_module" ] && { [[ $go_module != ?*=?* ]] || [ "${#go_roots[@]}" -eq 0 ]; }; then
+  echo "change-base.sh: --go-module takes <import path>=<directory> and at least one --go-root; $usage" >&2
+  exit 2
+fi
+if [ "${#go_roots[@]}" -gt 0 ] && [ -z "$go_module" ]; then
+  echo "change-base.sh: --go-root takes the --go-module whose packages it reads; $usage" >&2
+  exit 2
+fi
+if [ "${#go_roots[@]}" -gt 0 ]; then
+  archives+=("${go_roots[@]}")
+fi
 if [ "$#" -lt 3 ] || { [ "$#" -eq 3 ] && [ "$tree" = false ] && [ "${#archives[@]}" -eq 0 ]; }; then
   echo "$usage" >&2
   exit 2
@@ -61,7 +83,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
 # A fetch that needs a credential fails by name rather than waiting on a prompt no one answers.
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
-for path in "$@" "${archives[@]}" "${modules[@]}" "${scopes[@]}"; do
+for path in "$@" "${archives[@]}" "${modules[@]}" "${scopes[@]}" ${go_module:+"${go_module#*=}"}; do
   name=${path%/}
   if [[ -z $name || $name == /* || $name == */ || /$name/ == */../* || /$name/ == */./* || /$name/ == *//* ]]; then
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
@@ -157,6 +179,39 @@ if [ "$tree" = true ]; then
     rm -rf -- "$scoped"
   fi
   [ -s "$out/tree.z" ] || fail "$commit lists no file${scopes[*]:+ matching ${scopes[*]}}"
+fi
+
+if [ -n "$go_module" ]; then
+  import_path=${go_module%%=*} module_dir=${go_module#*=}
+  # An import spec of a package below the module's root, as gofmt lays a Go file's imports out:
+  # a line of the quoted path alone, maybe after `import` and a name, maybe before a comment. The
+  # root's own path is left out, since its directory holds no package and would take the module.
+  quoted="\"${import_path//./\\.}(/[A-Za-z0-9_.~+-]+)+\""
+  pattern="^[[:space:]]*(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?${quoted}[[:space:]]*(//.*)?\$"
+  declare -A seen=() root=()
+  for dir in "${go_roots[@]%/}"; do root[$dir]=1; done
+  queue=("${go_roots[@]%/}")
+  while [ "${#queue[@]}" -gt 0 ]; do
+    dir=${queue[0]}
+    queue=("${queue[@]:1}")
+    [ -z "${seen[$dir]:-}" ] || continue
+    seen[$dir]=1
+    # A root's tests build with it; another package's tests do not.
+    files=(":(glob)$dir/*.go")
+    [ -n "${root[$dir]:-}" ] || files+=(":(exclude,glob)$dir/*_test.go")
+    status=0
+    found=$("${store[@]}" grep -h -E "$pattern" "$commit" -- "${files[@]}") || status=$?
+    [ "$status" -le 1 ] || fail "could not read the imports of $dir at $commit"
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      line=${line#*\"} line=${line%%\"*}
+      queue+=("$module_dir${line#"$import_path"}")
+    done <<< "$found"
+  done
+  for dir in "${!seen[@]}"; do
+    archives+=("$dir")
+  done
+  echo "change-base.sh: the archive holds the ${#seen[@]} package directories ${go_roots[*]} import in $import_path" >&2
 fi
 
 if [ "${#archives[@]}" -gt 0 ]; then

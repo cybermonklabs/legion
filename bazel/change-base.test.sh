@@ -247,6 +247,32 @@ check "the same directory as an archive: it exits 0" "$(is "$status" 0)"
 check "the archive holds the package's file and the file below it" \
   "$(is "$(tar -t -f "$out/archive.tar" | grep -v '/$' | sort | paste -sd ' ')" "./api/BUILD.bazel ./api/version.go")"
 
+echo "case: the packages a Go package imports, transitively"
+gomod=$work/gomod
+mkdir -p "$gomod/m/a" "$gomod/m/b" "$gomod/m/c" "$gomod/m/d" "$gomod/m/e" "$gomod/m/f" "$gomod/m/c/embedded"
+printf 'module example.com/m\n' > "$gomod/m/go.mod"
+printf 'package a\n\nimport (\n\t"fmt"\n\n\tb "example.com/m/b"\n)\n' > "$gomod/m/a/a.go"
+printf 'package a\n\nimport "example.com/m/e" // the root test reads it\n' > "$gomod/m/a/a_test.go"
+printf 'package b\n\nimport _ "example.com/m/c"\n\n// "example.com/m/f" is named in a comment, not imported.\nvar s = "example.com/m/f"\n' > "$gomod/m/b/b.go"
+printf 'package b\n\nimport "example.com/m/d"\n' > "$gomod/m/b/b_test.go"
+printf 'package c\n' > "$gomod/m/c/c.go"
+printf 'embedded\n' > "$gomod/m/c/embedded/data.txt"
+for p in d e f; do printf 'package %s\n' "$p" > "$gomod/m/$p/$p.go"; done
+git -C "$gomod" init -q
+git -C "$gomod" add -A
+git -C "$gomod" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m gomod
+gomod_commit=$(git -C "$gomod" rev-parse HEAD)
+out=$work/gomod-out
+run "$out" --go-module=example.com/m=m --go-root=m/a --archive=m/go.mod "$gomod" "$gomod_commit" "$out"
+check "it exits 0" "$(is "$status" 0)"
+check "the archive holds the root, what it and its tests import, transitively, and the module file" \
+  "$(is "$(tar -t -f "$out/archive.tar" | grep -v '/$' | sort | paste -sd ' ')" "./m/a/a.go ./m/a/a_test.go ./m/b/b.go ./m/b/b_test.go ./m/c/c.go ./m/c/embedded/data.txt ./m/e/e.go ./m/go.mod")"
+check "it says how many packages it took" "$(contains "$err" "the archive holds the 4 package directories m/a import in example.com/m")"
+run "$work/gomod-bad" --go-root=m/a "$gomod" "$gomod_commit" "$work/gomod-bad"
+check "a root with no module: it exits 2" "$(is "$status" 2)"
+run "$work/gomod-bad" --go-module=example.com/m "$gomod" "$gomod_commit" "$work/gomod-bad"
+check "a module with no directory: it exits 2" "$(is "$status" 2)"
+
 echo "case: bad arguments"
 out=$work/bad
 run "$out" "$origin" "$first" "$out"

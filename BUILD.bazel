@@ -1,7 +1,5 @@
-load("@gazelle//:def.bzl", "gazelle")
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
@@ -42,37 +40,18 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 # gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
-# The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: the same
-# Gazelle with the same configuration, in diff mode (gazelle_diff), run by bazel/go/gazelle-diff.sh
-# over the tree the test declares, copied out of its runfiles (source_tree), as the workspace it
-# reads, so it runs in the sandbox and Bazel reuses its result until a file of the tree changes.
-# It fails when Gazelle would change a BUILD.bazel. Gazelle reads every Go file and BUILD file of
-# the tree, so the whole tree is in its data and a change to any file reaches it; it ran in 4
-# minutes, within the moderate timeout's 5. It runs in test-arm64.
-gazelle(
-    name = "gazelle_diff",
-    mode = "diff",
-)
-
+# The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
+# 0.54.0's own test rule, which runs the same Gazelle with the same configuration (update, -mode
+# diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
+# BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
+# BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
+# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
 # keep
-sh_binary(
-    name = "gazelle_diff_command",
-    srcs = ["//bazel/go:gazelle-diff.sh"],
-    data = [
-        ":bazel_pins",
-        ":gazelle_diff",
-        ":tree",
-    ],
-)
-
-# keep
-with_tools_test(
+gazelle_test(
     name = "gazelle_test",
     timeout = "moderate",
-    args = ["$(rlocationpath :gazelle_diff)"],
-    data = [":gazelle_diff"],
-    test = ":gazelle_diff_command",
-    tools = ["source_tree"],
+    data = [":tree"],
+    workspace = "//:BUILD.bazel",
 )
 
 # The Bazel version is an input of every test target through its macro.

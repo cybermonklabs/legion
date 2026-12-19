@@ -63,7 +63,13 @@ mkdir -p "$work"
 
 # The index's entries, each the facts' mode, object id and path, as git's own index holds them: no
 # file's bytes are read. A link is made in the copy, its text the object the facts name; a
-# submodule is a directory naming its commit.
+# submodule is a directory naming its commit. With LEGION_GIT_NO_WORKTREE=1, for a check that
+# reads git's index and HEAD's tree alone (git ls-files, git ls-tree HEAD) and no file of them, the
+# copy holds none of the index's files, links or submodules, and the target declares none.
+no_worktree=${LEGION_GIT_NO_WORKTREE:-0}
+case $no_worktree in 0 | 1) ;; *) fail "LEGION_GIT_NO_WORKTREE is '$no_worktree', and it is 0 or 1" ;; esac
+[ "$no_worktree" = 0 ] || [ -z "${LEGION_GIT_HEAD_BLOBS:-}" ] ||
+  fail "LEGION_GIT_HEAD_BLOBS names blobs to write from the declared files, and LEGION_GIT_NO_WORKTREE=1 declares none"
 records=0 files=0
 {
   while IFS= read -r -d '' mode && IFS= read -r -d '' oid && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
@@ -75,21 +81,25 @@ records=0 files=0
     case $mode in
       100644 | 100755)
         [ -z "$extra" ] || fail "the index facts hold the file $path with a fourth field, which only a link has"
-        [ -f "$path" ] && [ ! -L "$path" ] || fail "the index tracks $path, which the test's declared files do not hold as a file: declare it (//:tree holds every package's all_files)"
+        [ "$no_worktree" = 1 ] || { [ -f "$path" ] && [ ! -L "$path" ]; } || fail "the index tracks $path, which the test's declared files do not hold as a file: declare it (//:tree holds every package's all_files)"
         files=$((files + 1))
         ;;
       120000)
         [ -n "$extra" ] || fail "the index facts hold the link $path with no text it points to"
-        rm -rf -- "$path"
-        mkdir -p -- "$(dirname -- "$path")"
-        ln -s -- "$extra" "$path"
+        if [ "$no_worktree" = 0 ]; then
+          rm -rf -- "$path"
+          mkdir -p -- "$(dirname -- "$path")"
+          ln -s -- "$extra" "$path"
+        fi
         written=$(printf '%s' "$extra" | git hash-object -w --stdin) || fail "could not write the link $path"
         [ "$written" = "$oid" ] || fail "the index facts hold the link $path as object $oid, and its text is object $written"
         ;;
       160000)
         [ -z "$extra" ] || fail "the index facts hold the submodule $path with a fourth field, which only a link has"
-        rm -rf -- "$path"
-        mkdir -p -- "$path"
+        if [ "$no_worktree" = 0 ]; then
+          rm -rf -- "$path"
+          mkdir -p -- "$path"
+        fi
         ;;
       *) fail "the index facts hold $path with mode $mode" ;;
     esac

@@ -626,21 +626,11 @@ git_facts(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
-# The checks that ask git about the checkout (bazel/tools/defs.bzl's git_facts_test): the paths the
-# checkout's index holds, which each one's copy makes its own index of, and the change base's whole
-# listing, which the copy of each one that compares the change with its base builds the base's
-# tree from; and the same two of the envoy module's migrations alone (testdata left out), for the
-# checks of the migrations, whose keys then change only where a migration does.
-git_facts(
-    name = "git_index",
-    index = True,
-)
-
-git_facts(
-    name = "git_base_tree",
-    tree = True,
-)
-
+# The checks that ask git about the checkout (bazel/tools/defs.bzl's git_facts_test), each on facts
+# of the paths it reads alone, so its key changes only where they do: the envoy module's migrations
+# (testdata left out), the paths their index holds and their listing at the base, for the Squawk
+# lint and the edited-migrations check; and the changelog fragments of each package, the paths the
+# index holds, for the fold-orphans check.
 git_facts(
     name = "git_migrations",
     index = True,
@@ -651,19 +641,14 @@ git_facts(
     tree = True,
 )
 
-# The files of the base each such check reads beside that listing: the daemon API contract
-# check's (version.go's numbered entries, each entry file and fixture, the frozen records), the
-# edited-migrations check's (each store's migrations, and the broker's under the directory they had
-# before they moved), and ShellCheck's, whose row in .github/ci-tools.yaml decides whether a change
-# moved its pin. The daemon API's directory holds its BUILD.bazel, so its files are an archive.
 git_facts(
-    name = "daemon_api_contract_base",
-    archive = [
-        "packages/contracts/fixtures/daemon-api",
-        "packages/daemon/internal/api",
-    ],
+    name = "git_changes",
+    index = True,
+    scope = [":(glob)packages/*/.changes/**"],
 )
 
+# The files of the base the edited-migrations check reads beside that listing: each store's
+# migrations, and the broker's under the directory they had before they moved.
 git_facts(
     name = "edited_migrations_base",
     paths = [
@@ -673,16 +658,18 @@ git_facts(
     ],
 )
 
-git_facts(
-    name = "shellcheck_pin_base",
-    paths = [".github/ci-tools.yaml"],
-)
-
-# The envoy module at the base, which //packages/envoy/internal/dispatch/pmdoc/gen:differential
-# builds pmdoc from (GOWORK=off), with the modules its go.mod and go.sum name.
+# The envoy module's packages pmdoc imports at the base, transitively, tests included, which
+# //packages/envoy/internal/dispatch/pmdoc/gen:differential builds pmdoc from (GOWORK=off), with the
+# module's go.mod and go.sum and the modules they name: so the archive changes only where pmdoc or
+# a package it imports does.
 git_facts(
     name = "envoy_base",
-    archive = ["packages/envoy"],
+    archive = [
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+    ],
+    go_module = "github.com/sjawhar/envoy=packages/envoy",
+    go_roots = ["packages/envoy/internal/dispatch/pmdoc"],
     modules = [
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",

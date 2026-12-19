@@ -309,7 +309,9 @@ func check(facts rangeFacts, stdout io.Writer, command commandRunner, build bina
 // (GOPROXY as the go tool sets it), and another revision from its tree in the
 // range's facts, trees/<label>.tar, unpacked, with the module tree beside the
 // facts, range_modules_<label>, as GOPROXY. Each builds in the workspace its
-// tree's go.work makes.
+// tree's go.work makes, with -trimpath: a package's compile then does not hang
+// on the directory of its tree, so one revision's build reuses each package the
+// other compiled from the same bytes (the go tool's one build cache).
 func buildDispatchBinaries(rangeDir, root string) binaryBuilder {
 	return func(label, out string) error {
 		tree := root
@@ -333,7 +335,7 @@ func buildDispatchBinaries(rangeDir, root string) binaryBuilder {
 		} else if root == "" {
 			return errors.New("LEGION_TEST_CHECKOUT names no copy of the working tree to build the head from: the target names the source_tree tool")
 		}
-		cmd := exec.Command("go", "build", "-o", out, "./cmd/dispatch")
+		cmd := exec.Command("go", "build", "-trimpath", "-o", out, "./cmd/dispatch")
 		cmd.Dir = filepath.Join(tree, "packages/envoy")
 		cmd.Env = env
 		var stderr bytes.Buffer

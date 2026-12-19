@@ -221,6 +221,23 @@ tree=$(copy copy-head-none)
 make "$tree" LEGION_GIT_HEAD_BLOBS="missing"
 check "head blobs whose pathspecs match no file: it exits 2" "$(is "$status" 2)"
 check "it names them" "$(contains "$err" "the index holds no file of missing")"
+
+echo "case: git-facts-checkout.sh with no worktree"
+tree=$work/copy-no-worktree
+mkdir -p "$tree"
+make "$tree" LEGION_GIT_NO_WORKTREE=1
+check "a copy that declares none of the index's files: it exits 0" "$(is "$status" 0)"
+check "HEAD's tree is the index's" "$(is "$(git -C "$tree" ls-tree -r --name-only HEAD | paste -sd ' ')" "$(git -C "$checkout" ls-files | paste -sd ' ')")"
+check "it makes no file of the index's, no link among them" "$(is "$(find "$tree" -mindepth 1 -maxdepth 1 ! -name .git | wc -l)" 0)"
+tree=$work/copy-no-worktree-blobs
+mkdir -p "$tree"
+make "$tree" LEGION_GIT_NO_WORKTREE=1 LEGION_GIT_HEAD_BLOBS=dir
+check "no worktree and head blobs: it exits 2" "$(is "$status" 2)"
+check "it names both" "$(contains "$err" "LEGION_GIT_NO_WORKTREE=1 declares none")"
+tree=$work/copy-no-worktree-bad
+mkdir -p "$tree"
+make "$tree" LEGION_GIT_NO_WORKTREE=yes
+check "a value of no-worktree that is neither 0 nor 1: it exits 2" "$(is "$status" 2)"
 mkdir -p "$runfiles/no-listing"
 printf 'base\n' > "$runfiles/no-listing/state"
 tree=$(copy copy-no-listing)

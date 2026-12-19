@@ -21,39 +21,13 @@
 # a summary of no file checked, or it printed a size diagnostic that this script cannot match to a
 # file. A run that read nothing is never reported clean.
 #
-# Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh [--outside-cache]
+# Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
 # CI runs it as the test target //.github/scripts:check_biome_tree, and its tests
 # (check-biome-tree.test.sh) as //.github/scripts:check_biome_tree_test, each in a leg of a test
 # job of ci.yaml.
-#
-# --outside-cache checks a copy of the tree, made under /tmp, where the tree's own path holds a
-# directory named .cache: Biome then ignores the nested biome.json files of the tree, since it
-# matches the root .gitignore's `.cache` against their whole path, and checks
-# packages/claude-envoy and packages/test-fixtures with the root configuration instead. The Bazel
-# target's copy of its declared files is below Bazel's output base, ~/.cache/bazel in CI, so it
-# passes the option. The copy keeps node_modules's links, which name the install the copy read.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-
-log=$(mktemp)
-copy=
-trap 'rm -f "$log"; [ -z "$copy" ] || rm -rf -- "$copy"' EXIT
-
-case ${1:-} in
-  '') ;;
-  --outside-cache)
-    if [[ /$PWD/ == */.cache/* ]]; then
-      copy=$(mktemp -d /tmp/check-biome-tree.XXXXXX)
-      cp -a . "$copy/"
-      cd "$copy"
-    fi
-    ;;
-  *)
-    echo "usage: check-biome-tree.sh [--outside-cache]" >&2
-    exit 2
-    ;;
-esac
 
 # The Biome that bun.lock pins, which is what `bunx biome` runs after `bun install`. Without the
 # install, `bunx biome` would fetch whatever npm serves under that name.
@@ -62,6 +36,9 @@ if [ ! -x "$biome" ]; then
   echo "check-biome-tree: $biome is missing, so this check cannot run the Biome bun.lock pins; run bun install first" >&2
   exit 2
 fi
+
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
 
 set +e
 "$biome" check . --colors=off --max-diagnostics=none 2>&1 | tee "$log"

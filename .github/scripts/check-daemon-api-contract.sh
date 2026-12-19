@@ -64,20 +64,17 @@
 # which read HEAD alone, and the read of L run as ever. The check then exits 0 where HEAD passes
 # them and 1 where it does not.
 #
-# Every read is of git objects. Run by hand in a checkout, the checkout holds the history they
-# need where it ran .github/scripts/fetch-main-history.sh after its clone, which leaves HEAD's whole
-# history in it without the files (a partial clone of origin, `--filter=blob:none`): the base
-# commit and its trees are there, and the diff of the two trees needs no blob; a base file's blob
-# git fetches from origin as the rule that reads it reads it. A base commit the checkout does not
-# hold is refused by name, naming that step, rather than fetched: this check makes no fetch of its
-# own. CI's Bazel target runs it in a copy of the tree made a git repository from git facts read
-# before the build (bazel/tools/defs.bzl's git_facts_test): the base is a commit of the base's
-# tree, which holds the bytes of each file of packages/daemon/internal/api and of
-# packages/contracts/fixtures/daemon-api at the base (@daemon_api_contract_base), the files the
-# rules read there (version.go, each entry file, each fixture and frozen record), so a read of any
-# other base file fails. A read that fails refuses the change and names itself: a check that passes
-# when it cannot read proves nothing. So L is read from released-contracts.json at the head, and a
-# head without it, or whose file is not a non-empty JSON array of integers, is refused by name.
+# Every read is of git objects, and the checkout holds the history they need: the job runs
+# .github/scripts/fetch-main-history.sh after actions/checkout, which leaves HEAD's whole history
+# in it without the files (a partial clone of origin, `--filter=blob:none`). So the base commit
+# and its trees are there, and the diff of the two trees needs no blob; a base file's blob git
+# fetches from origin as the rule that reads it reads it (version.go when the change edits it, a
+# frozen file or an entry file when the change edits a fixture or a record). A base commit the
+# checkout does not hold is refused by name, naming that step, rather than fetched: this check
+# makes no fetch of its own. A read that fails refuses the change and names itself: a check that
+# passes when it cannot read proves nothing. So L is read from released-contracts.json at the
+# head, and a head without it, or whose file is not a non-empty JSON array of integers, is
+# refused by name.
 #
 # What it does not check: whether a change owes an entry (the shape gate and the review say so),
 # and whether a row of a frozen table names an entry (`TestNoFrozenRowNamesAnEntry` refuses that).
@@ -268,10 +265,6 @@ if comparison == "none":
     )
 elif override:
     base_is = f"DAEMON_API_CONTRACT_BASE ({one_line(override)})"
-    if override == os.environ.get("LEGION_GIT_BASE"):
-        # The Bazel target's base: a commit its git facts made of the base's tree, whose id is
-        # theirs and not the checkout's (with-legion-base.sh), so the tree names it.
-        base_is = f"the change base LEGION_BASE_SHA (tree {one_line(os.environ.get('LEGION_GIT_BASE_TREE_ID', ''))})"
     base = git(
         ["rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}"],
         f"the base, {base_is}",

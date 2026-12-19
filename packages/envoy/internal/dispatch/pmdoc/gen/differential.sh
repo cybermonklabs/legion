@@ -119,7 +119,9 @@ echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
 # revision of everything but the reading, which is the head's copy (differential_test.go), and
 # with no judgment at all: it runs the dump alone, and a judgment of its own
 # (differential_gate_test.go, once a base carries this commit) would compile against the head's
-# reading and break the base build the first time that reading changes.
+# reading and break the base build the first time that reading changes. Both build with -trimpath,
+# so a package's compile does not hang on the directory of its tree and the second build reuses
+# each package the first compiled from the same bytes (one build cache).
 build() { # <name> <rev, facts for the base facts' archive, or empty for the working tree> <"drop-judgment" to build it without one>
   local tree=$pmdoc proxy=()
   if [ -n "$2" ]; then
@@ -137,7 +139,7 @@ build() { # <name> <rev, facts for the base facts' archive, or empty for the wor
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
   fi
-  (cd "$tree" && env GOWORK=off "${proxy[@]}" go test -c -o "$out/$1.test" .)
+  (cd "$tree" && env GOWORK=off "${proxy[@]}" go test -c -trimpath -o "$out/$1.test" .)
 }
 if [ "$no_base" = 0 ]; then build base "${base:-facts}" drop-judgment; fi
 build head "$head"

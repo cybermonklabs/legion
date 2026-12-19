@@ -35,7 +35,9 @@ A git_facts repository holds, for what its attributes ask:
              as one tar whose bytes are those files' alone, for a check that builds the base or
              reads its files; and with modules, modules/<p>, the base's bytes of those Go module
              files, whose modules the target :archive_modules downloads (go_module_proxy);
-  index.z    with index, the paths the checkout's git index holds (bazel/git-index.sh);
+  index.z    with index, the paths the checkout's git index holds, or those scope matches, each
+             with its mode and object id (bazel/git-index.sh), so a check's copy makes HEAD of
+             them without reading a file;
   range/     with range_file, what dispatch-readme-guard judges (bazel/git-range.sh): whether
              that file differs between the base and the working tree, and where it does, the
              changes to judge, with each revision a change builds as range/trees/<label>.tar and
@@ -59,7 +61,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 """.format(data = json.encode(data))
-    if rctx.attr.archive and rctx.attr.modules:
+    if (rctx.attr.archive or rctx.attr.go_roots) and rctx.attr.modules:
         text += _modules_build("archive_modules", "modules", rctx.attr.modules) if state == "base" else _no_modules_build("archive_modules")
     return text
 
@@ -123,11 +125,13 @@ def _git_facts_impl(rctx):
     else:
         state = "unset"
     build = ""
-    if rctx.attr.paths or rctx.attr.tree or rctx.attr.archive:
+    if rctx.attr.paths or rctx.attr.tree or rctx.attr.archive or rctx.attr.go_roots:
         if state == "base":
             reader = rctx.path(rctx.attr._base_reader)
             rctx.watch(reader)
             options = (["--tree"] + ["--scope=" + path for path in rctx.attr.scope] if rctx.attr.tree else []) + ["--archive=" + path for path in rctx.attr.archive] + ["--module=" + path for path in rctx.attr.modules]
+            if rctx.attr.go_roots:
+                options += ["--go-module=" + rctx.attr.go_module] + ["--go-root=" + path for path in rctx.attr.go_roots]
             _run(rctx, "the change base LEGION_BASE_SHA=%s" % commit, ["bash", reader] + options + [workspace, commit, rctx.path(".")] + rctx.attr.paths)
         rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
         build += _base_build(rctx, state)
@@ -183,6 +187,8 @@ git_facts = repository_rule(
     implementation = _git_facts_impl,
     attrs = {
         "archive": attr.string_list(doc = "Paths below the repository's root whose files at the base the repository holds in archive.tar, links and modes kept."),
+        "go_module": attr.string(doc = "With go_roots, the Go module whose packages they import, as <import path>=<directory>."),
+        "go_roots": attr.string_list(doc = "Package directories of go_module: archive.tar also holds, at the base, the directory of every package of that module they import, transitively (bazel/change-base.sh's --go-root), so the archive changes only where those packages do."),
         "index": attr.bool(doc = "Hold index.z, the paths the checkout's git index holds."),
         "modules": attr.string_list(doc = "The Go workspace and module files of the base, at their paths from the root, held below modules/, which :archive_modules downloads the modules of."),
         "paths": attr.string_list(doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
