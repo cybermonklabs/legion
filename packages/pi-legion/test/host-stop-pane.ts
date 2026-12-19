@@ -20,26 +20,10 @@ import path from "node:path";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
-import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 import { postmortem } from "@oh-my-pi/pi-utils";
-import { plugin } from "bun";
+import { createClaimSession } from "../src/claim-session";
+import { createControllerSession } from "../src/controller-session";
 import { ompHostStop } from "../src/host-stop";
-
-// The two claim modules import `@oh-my-pi/pi-coding-agent` through
-// `@legion/pi-shared/subagent-session`. The host supplies that package at run time, and this
-// workspace does not install it. A Bun runtime plugin stands in for it. A static import is resolved
-// before any line of this file runs, so the two modules are imported after the plugin is in.
-plugin({
-  name: "oh-my-pi-host-stand-in",
-  setup(build) {
-    build.module("@oh-my-pi/pi-coding-agent", () => ({
-      exports: { copyToClipboard: async (): Promise<void> => undefined, ...hostAgentRegistryMock },
-      loader: "object",
-    }));
-  },
-});
-const { createClaimSession } = await import("../src/claim-session");
-const { createControllerSession } = await import("../src/controller-session");
 
 const { HOST_STOP_PANE_KIND = "pane", HOST_STOP_PANE_READY = "at-stop" } = process.env;
 const SESSION = "ses_host_stop_pane";

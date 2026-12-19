@@ -2,8 +2,8 @@
 // own behalf (`extensions/envoy.ts`). The configuration is resolved at each call, so a Dispatch
 // that moved — a new `dispatch.serverUrl` in the session's envoy.json, or a checkout's own
 // `.envoy/envoy.json` under the directory the request is made from — takes effect without a reload.
+import { linkBaseOf } from "@legion/envoy-client/dispatch-commands/links";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { linkBaseOf } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import {
   type SessionConfigFile,

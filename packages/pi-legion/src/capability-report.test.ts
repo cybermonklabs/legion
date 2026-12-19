@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   jest,
+  mock,
   setSystemTime,
   test,
 } from "bun:test";
@@ -1183,6 +1184,29 @@ describe("github", () => {
     };
     const rows = await measure(fakeHost({ run: wrapper }), { cwd: repo });
     expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
+  });
+});
+
+// Bun cannot take a module mock off again, so these stand-ins are registered inside the row.
+// A filtered run that selects no row of this describe never installs them.
+describe("the production host", () => {
+  test("combines skill settings, cwd and disabled extensions in loadSkills options", async () => {
+    const settings = { layer: "merged" };
+    const loadSkills = mock(async (_options: unknown) => ({ skills: [] }));
+    mock.module("@oh-my-pi/pi-coding-agent/config/settings", () => ({ settings }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/settings", () => ({
+      cfgDisabledExtensions: { get: (from: unknown) => (from === settings ? ["off"] : []) },
+      cfgSkills: {
+        get: (from: unknown) => (from === settings ? { enableSkillCommands: true } : {}),
+      },
+    }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/skills", () => ({ loadSkills }));
+    await ompCapabilityHost().loadSkills(workspace);
+    expect(loadSkills).toHaveBeenCalledWith({
+      enableSkillCommands: true,
+      cwd: workspace,
+      disabledExtensions: ["off"],
+    });
   });
 });
 

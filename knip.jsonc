@@ -16,9 +16,9 @@
     ".": {
       "entry": [
         // bun test runs each, in a Bazel target that a test leg of ci.yaml runs: scripts/*.test.ts
-        // in the bun_test_* targets of //scripts, scripts/e2e/lib in //scripts/e2e/lib:bun_test
-        // (package.json's test:e2e-lib) and :bun_test_worker_tar, and scripts/dispatch,
-        // scripts/conflicts and scripts/sessions in each directory's :bun_test.
+        // and scripts/plugin-start-memory in the bun_test_* targets of //scripts, scripts/e2e/lib in
+        // //scripts/e2e/lib:bun_test (package.json's test:e2e-lib) and :bun_test_worker_tar, and
+        // scripts/dispatch, scripts/conflicts and scripts/sessions in each directory's :bun_test.
         "scripts/**/*.test.ts",
         // scripts/conflicts/README.md gives its commands.
         "scripts/conflicts/measure.ts",
@@ -55,6 +55,10 @@
         "scripts/e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "scripts/github-apps/create.ts",
+        // scripts/plugin-start-memory/README.md gives its command.
+        "scripts/plugin-start-memory/plugin-start-memory.ts",
+        // scripts/plugin-start-memory/plugin-start-memory.ts loads it into each omp it starts.
+        "scripts/plugin-start-memory/probe.ts",
         // scripts/semantic-line-breaks.test.ts runs it as a process.
         "scripts/semantic-line-breaks.ts",
         // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
@@ -176,7 +180,6 @@
       "entry": [
         // scripts/role-takeover/clients.sh.
         "scripts/role-takeover/claude-client.ts",
-        "scripts/role-takeover/host-stub.ts",
         "scripts/role-takeover/listener-proxy.ts",
         "scripts/role-takeover/omp-client.ts",
         // scripts/e2e/lib/codex-host.sh, at the repository root.

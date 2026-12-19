@@ -141,6 +141,20 @@ bun_test(
     script = None,
 )
 
+# Job test-arm64: the five-set memory aggregator's CLI tests, with no omp starts.
+bun_test(
+    name = "bun_test_plugin_start_memory_combine_sets",
+    srcs = ["plugin-start-memory/combine-sets.test.ts"],
+    bun_args = ["scripts/plugin-start-memory/combine-sets.test.ts"],
+    data = [
+        "plugin-start-memory/plugin-start-memory.ts",
+        "plugin-start-memory/probe.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
 # Job test-arm64: the comment-only diff checker's test (`bun test scripts/same-code.test.ts` from
 # the root), which also runs the checker on commits of a scratch git repository, with the git that
 # @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data).

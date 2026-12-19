@@ -1,7 +1,21 @@
 declare module "@oh-my-pi/pi-coding-agent" {
-  export function copyToClipboard(text: string): Promise<void>;
+  export interface ExtensionAgent {
+    readonly id: string;
+  }
 
-  /** The host's process-wide roster of agent sessions (`packages/coding-agent/src/registry/agent-registry.ts`). */
+  export interface ExtensionAgentsApi {
+    list(): readonly ExtensionAgent[];
+    get(agentId: string): ExtensionAgent | undefined;
+    ensureLive(
+      agentId: string,
+      options: { readonly parentSessionFile: string }
+    ): Promise<ExtensionAgent>;
+    prompt(agentId: string, content: string): Promise<void>;
+  }
+}
+
+/** The host's process-wide roster of agent sessions (`packages/coding-agent/src/registry/agent-registry.ts`). */
+declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
   export type AgentKind = "main" | "sub" | "advisor";
   export interface AgentRef {
     readonly id: string;
@@ -34,27 +48,21 @@ declare module "@oh-my-pi/pi-coding-agent" {
     static global(): AgentRegistry;
     list(): AgentRef[];
   }
+}
 
-  export interface ExtensionAgent {
-    readonly id: string;
-  }
+declare module "@oh-my-pi/pi-coding-agent/utils/clipboard" {
+  export function copyToClipboard(text: string): Promise<void>;
+}
 
-  export interface ExtensionAgentsApi {
-    list(): readonly ExtensionAgent[];
-    get(agentId: string): ExtensionAgent | undefined;
-    ensureLive(
-      agentId: string,
-      options: { readonly parentSessionFile: string }
-    ): Promise<ExtensionAgent>;
-    prompt(agentId: string, content: string): Promise<void>;
-  }
-
-  /** The task agents the `task` tool resolves for `cwd` (`discoverAgents` in the agents module). */
+declare module "@oh-my-pi/pi-coding-agent/task/discovery" {
+  /** The task agents the `task` tool resolves for `cwd`. */
   export function discoverAgents(
     cwd: string
   ): Promise<{ readonly agents: readonly { readonly name: string }[] }>;
+}
 
-  /** One web search through the configured provider (`runSearchQuery` in `web/search`). */
+declare module "@oh-my-pi/pi-coding-agent/web/search/index" {
+  /** One web search through the configured provider. */
   export function runSearchQuery(
     args: { readonly query: string; readonly limit: number },
     options: { readonly sessionId?: string; readonly signal: AbortSignal }
@@ -62,17 +70,24 @@ declare module "@oh-my-pi/pi-coding-agent" {
     readonly content?: readonly { readonly type: string; readonly text?: string }[];
     readonly details?: unknown;
   }>;
+}
 
-  /** The manager `discoverMCPServers` connects the configured servers through. */
+declare module "@oh-my-pi/pi-coding-agent/mcp/loader" {
+  /** The manager `discoverAndLoadMCPTools` connects the configured servers through. */
   export interface MCPServerManager {
     waitForPendingConnections(): Promise<void>;
     getConnectionStatus(name: string): string;
     disconnectAll(): Promise<void>;
   }
-  export function discoverMCPServers(
+  /** Every configured MCP server for `cwd`, connected through a manager of its own, and the
+   *  errors the connections raised: what the package index's `discoverMCPServers(cwd)` answers,
+   *  since it makes this call. */
+  export function discoverAndLoadMCPTools(
     cwd: string
   ): Promise<{ readonly manager: MCPServerManager; readonly errors: readonly unknown[] }>;
+}
 
+declare module "@oh-my-pi/pi-coding-agent/extensibility/skills" {
   /** Every skill loaded for `cwd` under the skills settings (`cfgSkills.get(settings)`). */
   export function loadSkills(options: {
     readonly cwd: string;

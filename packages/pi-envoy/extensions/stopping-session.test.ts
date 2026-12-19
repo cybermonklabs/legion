@@ -21,7 +21,7 @@ import type { Subprocess } from "bun";
 // stands, and the release that names the process holding it frees it.
 
 const CHILD = join(import.meta.dir, "..", "test", "stopping-session.ts");
-const HOST_STUB = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+const HOST_STUB = Bun.resolveSync("@legion/pi-shared/test/host-stub", import.meta.dir);
 const SESSION = "ses_stopping_session";
 const ROLE = "stopping-session-controller";
 const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;

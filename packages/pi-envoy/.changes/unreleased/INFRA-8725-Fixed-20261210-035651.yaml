@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The plugin holds less memory in each omp process from its start. It no longer imports Oh My
+  Pi's coding-agent package index (the agent registry comes from
+  `@oh-my-pi/pi-coding-agent/registry/agent-registry`, the clipboard from `utils/clipboard` at
+  `/whoami`), which made the host load most of its own package. Its bundle no longer carries
+  zod's unused modules and locales or the Dispatch CLI's command table, and the Dispatch,
+  delivery and transport schemas no start reads are built on their first use.
+time: 2026-12-10T03:56:51Z
+custom:
+    Issue: INFRA-8725
