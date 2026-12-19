@@ -13,6 +13,8 @@ import userEvent from "@testing-library/user-event";
 
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { afterFrameAndTasks } from "./__tests__/frames";
+import { pressHeld } from "./__tests__/held-press";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
@@ -23,6 +25,7 @@ import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
+import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS, stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
@@ -50,6 +53,51 @@ const about = (field: string, login: string) => expect.objectContaining({ [field
 
 /** A change a sign-out would discard, as a tab names it: by its key and label. */
 const change = (label: string, key = `key of ${label}`): UnsentChange => ({ key, label });
+
+test("Sign out keeps the focus while the sign-out runs", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ ok: true }>();
+  const app = renderApp({
+    logout: () => answer.promise,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+  });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    const button = screen.getByRole("button", { name: "Sign out" });
+    await pressHeld(user, button, { name: "Sign out", sent: () => app.logout.mock.calls.length });
+    expect(button).toHaveTextContent("Signing out…");
+  } finally {
+    await act(async () => answer.resolve({ ok: true }));
+    app.teardown();
+  }
+});
+
+test("Retry hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ ok: true }>();
+  const app = renderApp({
+    logout: () => answer.promise,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+  });
+  app.logout.mockRejectedValueOnce(new ApiError(403, { error: "Not now." }));
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    const signOut = screen.getByRole("button", { name: "Sign out" });
+    await user.click(signOut);
+    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(signOut);
+  } finally {
+    await act(async () => answer.resolve({ ok: true }));
+    stopFixup();
+    app.teardown();
+  }
+});
 
 const LIVE_SESSION = planner.session_id;
 const LIVE_DRAFT_PREFIX = "dispatch.draft:live:";

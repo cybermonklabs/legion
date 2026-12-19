@@ -2,9 +2,12 @@ import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
+import { disarm } from "../__tests__/armed-press";
+import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
+import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { QueryError } from "./QueryError";
 
 /** A read drawn as the Artifacts tab draws its references: its answer, or, once a read of it
@@ -52,5 +55,36 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   } finally {
     view.unmount();
     client.clear();
+  }
+});
+
+/** A retry that clears its error at the press, before the request has a new answer. */
+function ClearsOnRetry(): ReactNode {
+  const [failed, setFailed] = useState(true);
+  return (
+    <main>
+      <button type="button">Back</button>
+      {failed ? (
+        <QueryError message="References unavailable" onRetry={() => setFailed(false)} />
+      ) : null}
+    </main>
+  );
+}
+
+test("Retry hands the focus on when its press takes the error away", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(<ClearsOnRetry />);
+  try {
+    const back = screen.getByRole("button", { name: "Back" });
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(back);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
   }
 });

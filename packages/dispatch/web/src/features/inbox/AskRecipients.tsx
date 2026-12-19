@@ -418,7 +418,7 @@ export function AskRecipients({
                 )}
                 type="button"
               >
-                Unfollow
+                {unfollow.isPending ? "Unfollowing…" : "Unfollow"}
               </button>
             </li>
           ))}
@@ -472,7 +472,7 @@ export function AskRecipients({
                     )}
                     type="button"
                   >
-                    Unsubscribe
+                    {unsubscribe.isPending ? "Unsubscribing…" : "Unsubscribe"}
                   </button>
                 ) : (
                   <span

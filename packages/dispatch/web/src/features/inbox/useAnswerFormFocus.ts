@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { focusLost } from "../../components/focus-place";
+import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
 import { useSendFormRef } from "./own-send-landing";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+
+export const InboxItemFocusContext = createContext(false);
 
 /** The form's nearest focusable ancestor outside the ask's card, else null. The card itself - its
  *  article, or the ask body where no card stands around it - takes the focus of a press on its
@@ -70,7 +72,7 @@ interface AnswerFormFocusOptions {
   pending: boolean;
   /** Whether this card gives the focus that the kept refusal owes (`useAskAnswerForm`): true
    *  once, and only while the focus is free for the form given. */
-  takeFormRefusalFocus: (root: Element | null) => boolean;
+  takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
 }
 
 /**
@@ -93,28 +95,30 @@ export function useAnswerFormFocus({
   // The form's callback ref (`useSendFormRef`). When the form leaves while a control inside it
   // has focus - the body swapping to its record once the ask is answered, or resolved elsewhere -
   // its cleanup runs without any event: a form that the reader's own Inbox Send took away hands
-  // off through `useSendFormRef` (`own-send-landing.ts`); any other removal runs the hand-off,
-  // which moves the focus to the ask's own row, or to the reading column's focus stop while the
-  // column still shows the ask, with no scroll, and leaves it on the body anywhere else; a close
-  // of the reader's own (`closedByReader`) keeps the landing on the nearest focusable ancestor
-  // outside the ask's card (`handOffFocus`), read as the form goes from the ref its host wrote in
-  // the render that takes it away.
+  // off through `useSendFormRef` (`own-send-landing.ts`). Inside the Inbox, another removal that
+  // a press inside the form made is the Inbox's to place, from the item (`InboxItemFocusContext`,
+  // `useInboxHandOff`). Any other removal moves the focus to the ask's own row, or to the reading
+  // column's focus stop while it still shows the ask, with no scroll, and leaves it on the body
+  // anywhere else. A close of the reader's own (`closedByReader`) keeps the landing on the nearest
+  // focusable ancestor outside the ask's card (`handOffFocus`), read as the form goes from the ref
+  // its host wrote in the render that takes it away.
   // React detaches a ref before removing its node, so the form is still in the document when this
   // cleanup runs. The form is also kept in `formRef` for the disabled-control hand-off below. The
   // callback is stable across renders: React re-runs a changed callback ref's cleanup on every
   // commit, and that cleanup can move focus.
   // A control that disables itself under the reader's focus - Ask back instead while a picture
   // pasted or dropped into the box is still uploading, the one control the form disables
-  // natively - would have the browser drop focus to the document body (in the
-  // Inbox, out of the row, which then lets the row go) with nothing the body could act on
-  // afterwards; the same hand-off as a vanishing form, from the commit that disables it, before
-  // the browser looks, and none where the form stands in no row and no reading column. While the
-  // form refuses a press (`refusing`, `useAskAnswerForm`), its controls are `aria-disabled`, not
-  // `disabled`, so this moves no focus then. The control it took the focus from is kept for a
-  // refusal of the form, below.
+  // natively - uses the same hand-off, before the browser drops its focus. A control held with
+  // `aria-disabled` keeps focus. Remember which control lost focus so a form refusal can restore
+  // it below.
+  const inboxOwnsItemFocus = useContext(InboxItemFocusContext);
   const [formRef, trackForm] = useSendFormRef({
     onAttach: onFormAttached,
-    onOtherRemoval: (form) => handOffFocus(form, closedByReader.current),
+    onOtherRemoval: (form) => {
+      if (!inboxOwnsItemFocus || !pressMadeIn(form)) {
+        handOffFocus(form, closedByReader.current);
+      }
+    },
   });
   const handedOffFrom = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -145,7 +149,7 @@ export function useAnswerFormFocus({
     if (pending) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
-    if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;
+    if (formRefusal === null || !takeFormRefusalFocus(formRef.current, pressed !== null)) return;
     if (pressed === null && formRef.current?.contains(document.activeElement) === true) return;
     const control =
       pressed?.isConnected === true

@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
+import { heldField, heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { backdrop40, primaryButtonDisabled } from "../../theme/classes";
 import {
@@ -40,6 +41,7 @@ export function NameVersionDialog({
 }: NameVersionDialogProps): ReactNode {
   const [summary, setSummary] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const held = useHeldThroughAnswer(saving);
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open });
 
   if (!open) {
@@ -49,7 +51,7 @@ export function NameVersionDialog({
   const trimmed = summary.trim();
 
   const commit = (): void => {
-    if (trimmed === "" || saving) {
+    if (trimmed === "" || held) {
       return;
     }
     onSave(trimmed);
@@ -79,7 +81,7 @@ export function NameVersionDialog({
             What changed?
             <input
               className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none ${inputClasses(false)}`}
-              disabled={saving}
+              {...heldField(held)}
               onChange={(event) => setSummary(event.target.value)}
               onKeyDown={handleInputKeyDown}
               ref={inputRef}
@@ -108,11 +110,11 @@ export function NameVersionDialog({
             </button>
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={trimmed === "" || saving}
+              {...heldOrDisabled(held, trimmed === "")}
               onClick={commit}
               type="button"
             >
-              {saving ? "Saving…" : "Save"}
+              {held ? "Saving…" : "Save"}
             </button>
           </div>
         </div>

@@ -23,6 +23,7 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
+import { causedByReader, useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
@@ -73,6 +74,7 @@ import {
   groupIssuesByLane,
   groupIssuesByStatus,
   type IssueStatus,
+  isIssueStatus,
   laneColumnId,
   laneDropTarget,
   laneFromKey,
@@ -457,7 +459,12 @@ export function IssueBoard({
     (issue: IssueSummary) => matches(issue, userState.data?.[issue.key]?.last_read_seq ?? 0),
     [matches, userState.data]
   );
-  const { error, moveCard, moveCardToLane, question } = useBoardMoves(project, labels, isVisible);
+  const { error, moveCard, moveCardToLane, question } = useBoardMoves(
+    project,
+    labels,
+    isVisible,
+    planRollbackFocus
+  );
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
@@ -536,18 +543,24 @@ export function IssueBoard({
     if (over === null || current === undefined) {
       return;
     }
+    const key = String(active.id);
+    const pressed = boardNode(`[data-board-card="${key}"]`);
     // Indices count the rendered - visible - cards, so a move sends visible neighbours.
     const visible = current.filter(isVisible);
     if (lanes) {
-      const target = laneDropTarget(visible, String(active.id), String(over.id));
+      const target = laneDropTarget(visible, key, String(over.id));
       if (target !== undefined) {
-        void moveCardToLane(String(active.id), target.status, target.lane, target.insertionIndex);
+        void moveCardToLane(key, target.status, target.lane, target.insertionIndex, () => {
+          planPlacedFocus(pressed, key, target.status, laneKey(target.lane));
+        });
       }
       return;
     }
-    const target = dropTarget(visible, String(active.id), String(over.id));
+    const target = dropTarget(visible, key, String(over.id));
     if (target !== undefined) {
-      void moveCard(String(active.id), target.status, target.insertionIndex);
+      void moveCard(key, target.status, target.insertionIndex, () => {
+        planPlacedFocus(pressed, key, target.status, null);
+      });
     }
   };
   /** Icebox and Done are rails - no cards to focus, still a move target - while the edges are
@@ -594,6 +607,11 @@ export function IssueBoard({
     from: Element | null;
     scrolled: boolean;
   } | null>(null);
+  /** The card's Priority trigger that took the focus last, with its card's key. A pick from its
+   *  list that moves the card to another lane draws another copy of the trigger there, and the
+   *  reader's pick (`causedByReader`, armed at the pick by `MultiSelect`) hands the focus to that
+   *  copy (`readPriorityLoss`). */
+  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
   /** The element the rule's question took the focus from as it opened, while the question is
    *  open, else `null` (`QuestionOpening`). */
   const questionTookFocusFrom = useRef<Element | null>(null);
@@ -604,21 +622,63 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref
-  useEffect(() => {
-    const pending = focusAfterMove.current;
-    if (pending === null) {
+  function planPlacedFocus(
+    pressed: HTMLElement | null | undefined,
+    key: string,
+    status: IssueStatus,
+    laneId: string | null,
+    scrolled = false
+  ): void {
+    // Read before drawing the new column. A choice places the card while the question is still
+    // open, so also check the element that the question took focus from.
+    const active = document.activeElement;
+    const from = pressed?.contains(active) ? active : questionTookFocusFrom.current;
+    if (pressed?.contains(from)) focusAfterMove.current = { from, key, laneId, scrolled, status };
+  }
+  function planRollbackFocus(restored: IssueSummary): void {
+    const { status } = restored;
+    if (!isIssueStatus(status)) return;
+    const from = document.activeElement;
+    const card = cardAround(from);
+    if (card?.dataset.boardCard !== restored.key || !boardRef.current?.contains(card)) return;
+    const laneId = lanes ? laneKey(issuePriority(restored).level) : null;
+    const column = columnAround(card);
+    if (column?.dataset.boardColumn === status && (column.dataset.boardLane ?? null) === laneId)
       return;
-    }
+    focusAfterMove.current = { from, key: restored.key, laneId, scrolled: false, status };
+  }
+  const readPriorityLoss = (): boolean => {
+    const lost = focusedPriority.current;
+    if (lost === null || lost.element.isConnected || !focusOnDocument()) return false;
+    if (!causedByReader(lost.element)) return false;
+    focusedPriority.current = null;
+    const trigger = boardNode(`[data-board-card="${lost.key}"]`)?.querySelector<HTMLElement>(
+      PRIORITY_TRIGGER_SELECTOR
+    );
+    if (trigger == null) return false;
+    trigger.focus();
+    return document.activeElement === trigger;
+  };
+  const readMoveFocusLoss = (): boolean => {
+    const pending = focusAfterMove.current;
+    if (pending === null) return readPriorityLoss();
     focusAfterMove.current = null;
     const { from } = pending;
     const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
-    if (!stands) return;
-    const card =
+    if (!stands) return false;
+    const target =
       boardNode(`[data-board-card="${pending.key}"]`) ??
       boardNode(laneColumnSelector(pending.status, pending.laneId));
-    if (pending.scrolled) card?.focus({ preventScroll: true });
-    else card?.focus();
+    if (target == null) return false;
+    if (pending.scrolled) target.focus({ preventScroll: true });
+    else target.focus();
+    return document.activeElement === target;
+  };
+  useFocusLossOwner(boardRef, readMoveFocusLoss);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` trigger the read; the reader consults refs and the DOM
+  useLayoutEffect(() => {
+    readMoveFocusLoss();
   }, [columns, boardLanes]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns
@@ -709,17 +769,9 @@ export function IssueBoard({
       if (position !== -1) {
         setAnnouncement(announceMove(key, target.status, position + 1, column.length));
       }
-      // Read now, before the query observer notifies the board: the draw that follows takes the
-      // focus off the press's card, so after it a focus on the body cannot tell that draw from a
-      // reader's click. A choice of the question places the card while the question is still
-      // open, so `questionTookFocusFrom` still holds what the question took the focus from.
-      const active = document.activeElement;
-      const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
-      if (pressed.contains(stood)) {
-        const placedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
-        const scrolled = placedAt.some((at, index) => Math.abs(at - (pressedAt[index] ?? at)) > 1);
-        focusAfterMove.current = { from: stood, key, laneId, scrolled, status: target.status };
-      }
+      const placedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
+      const scrolled = placedAt.some((at, index) => Math.abs(at - (pressedAt[index] ?? at)) > 1);
+      planPlacedFocus(pressed, key, target.status, laneId, scrolled);
     };
     if (lanes && lane !== undefined) {
       void moveCardToLane(key, target.status, lane, target.insertionIndex, placed);
@@ -960,7 +1012,18 @@ export function IssueBoard({
   ) : issues.isError ? (
     <p className={textSecondaryOnSurface}>Could not load board.</p>
   ) : (
-    <section aria-label="Project board" className="min-w-0" ref={boardRef}>
+    <section
+      aria-label="Project board"
+      className="min-w-0"
+      onFocusCapture={(event) => {
+        const { target } = event;
+        const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
+          ? cardAround(target)?.dataset.boardCard
+          : undefined;
+        focusedPriority.current = key === undefined ? null : { element: target, key };
+      }}
+      ref={boardRef}
+    >
       {error === undefined ? null : (
         <div
           aria-live="assertive"

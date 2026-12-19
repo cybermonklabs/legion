@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -133,7 +134,6 @@ export function MentionField({
   className,
   describedBy,
   description,
-  disabled = false,
   fieldClassName,
   fieldRef,
   held = false,
@@ -175,9 +175,6 @@ export function MentionField({
   /** The words read out as the box's own description, where a host says in words of its own
    *  what the box's keys do: the issue page's box (`look`), which draws them off screen. */
   readonly description?: string;
-  /** Takes no typing: a draft whose own send is out, which the host shows the reader rather than
-   *  letting them write over what is already on the wire. The picker is shut with it. */
-  readonly disabled?: boolean;
   /** What this host's look asks of the box's colours, in place of the field's own: the new
    *  issue page draws its boxes in its own colours inside `NoTooltips`. */
   readonly fieldClassName?: string;
@@ -238,9 +235,8 @@ export function MentionField({
   /** The project whose components the picker offers, where the box names one of its own; a box
    *  on an issue needs none, the issue's key holding it. */
   readonly project?: string;
-  /** Keeps its focus and its text but takes no typing: inside `NoTooltips`, a box whose write is
-   *  out, which `disabled` would drop the focus from in a browser. The picker is shut with it,
-   *  so a pick writes nothing into the box either. */
+  /** Keeps its focus and text but takes no typing while a kept offer or change stands in for
+   *  the draft or while the host's own write is out. The picker is shut with it. */
   readonly readOnly?: boolean;
   /** How tall the box starts, in lines. */
   readonly rows?: number;
@@ -293,7 +289,7 @@ export function MentionField({
   const picker = useRefPicker({
     caret,
     delivers: delivered,
-    enabled: !disabled && !readOnly && !held && focused,
+    enabled: !readOnly && !held && focused,
     issueKey,
     project,
     text: body,
@@ -471,14 +467,13 @@ export function MentionField({
               " "
             ) || undefined
           }
-          aria-disabled={held || undefined}
+          {...heldField(held)}
           aria-label={label}
           className={
             look === undefined
               ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
-          disabled={disabled}
           maxLength={maxLength}
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}
           onDrop={onDrop}

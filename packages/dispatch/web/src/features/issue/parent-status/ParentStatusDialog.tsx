@@ -1,6 +1,7 @@
 import { type ReactNode, useId, useRef } from "react";
 
 import type { StatusChangeEntry } from "../../../api/types";
+import { heldPress } from "../../../components/held-press";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   backdrop50,
@@ -69,12 +70,10 @@ function ChoiceRow({
       <button
         aria-describedby={sentenceId}
         className={secondaryButton}
-        disabled={
-          check.state !== "ready" ||
-          question.writing !== undefined ||
-          question.refusal !== undefined
-        }
-        onClick={() => question.choose(option)}
+        disabled={check.state !== "ready"}
+        {...heldPress(question.writing !== undefined || question.refusal !== undefined, () =>
+          question.choose(option)
+        )}
         type="button"
       >
         {writing ? "Saving…" : label}

@@ -2,7 +2,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { useReadBound } from "../../api/read-bound";
 import type { DecisionEntry } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
@@ -53,6 +55,7 @@ export function useDecisionWrites({
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+  const [, holdThroughRead] = useReadBound(decisionsKey);
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const blockId = decisionBlockId(decision);
@@ -64,7 +67,18 @@ export function useDecisionWrites({
     method: "POST",
     write: (input: { block: string; document: string }, bounds) =>
       api.keepDecision(input.document, input.block, decision.text_sha256, bounds),
-    onSuccess: (kept) => applyDecisionKeep(queryClient, decisionsKey, kept, decision),
+    onMutate: pressOfWrite,
+    onSuccess: (kept, _input, press: WritePress) => {
+      // Not `applyDecisionKeep` for a Keep that landed with no answer (`null`): it drops the
+      // re-read's promise, which the hold needs.
+      if (kept === null) {
+        return holdThroughRead(
+          queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey }),
+          press
+        );
+      }
+      applyDecisionKeep(queryClient, decisionsKey, kept, decision);
+    },
   });
   const send = useKeyedWrite({
     // Taken up only while the card draws the decision's controls (`DecisionCard`'s `acts`), so

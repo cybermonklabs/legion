@@ -2,6 +2,7 @@ import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/
 
 import type { DisplayTree } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { changeTheBoxRange } from "../doc/readers-place";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -554,8 +555,11 @@ function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
   const under = floor - boxRect.top - below;
   const cap = Math.max(least, Math.min(fits, Math.max(under, fits / 2)));
   // Whole pixels down, so a row that ends on the line the foot's box starts at is not read as
-  // reaching under it by a fraction and scrolled for it.
-  box.style.maxHeight = `${Math.floor(cap)}px`;
+  // reaching under it by a fraction and scrolled for it. A shorter box can clamp its own scroll:
+  // that is the page's, recorded before the correction below reads sight again.
+  changeTheBoxRange(box, () => {
+    box.style.maxHeight = `${Math.floor(cap)}px`;
+  });
   bringOnScreen(cap > fits ? box : row);
 }
 

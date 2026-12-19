@@ -108,7 +108,8 @@ function withStatusChange(
 export function useBoardMoves(
   project: string,
   labels: readonly string[] = [],
-  isVisible: (issue: IssueSummary) => boolean = everyIssue
+  isVisible: (issue: IssueSummary) => boolean = everyIssue,
+  onRollback?: (issue: IssueSummary) => void
 ): {
   error: string | undefined;
   moveCard: (
@@ -196,12 +197,14 @@ export function useBoardMoves(
         setError(undefined);
         return { landed: true };
       } catch (cause) {
+        const restored = previous.find((issue) => issue.key === key);
+        if (restored !== undefined) onRollback?.(restored);
         queryClient.setQueryData(queryKey, previous);
         if (!isParentStatusConflict(cause)) setError(moveFailure(cause, key));
         return { landed: false, refusal: cause };
       }
     },
-    [queryClient, queryKey]
+    [onRollback, queryClient, queryKey]
   );
   /** Once a chosen status change landed: the card's place - its `rank`, and its `priority` for a
    *  lane move - as a PATCH of its own, with the status taken out. The card is placed among each

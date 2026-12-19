@@ -8,7 +8,15 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { firstFocusableIn, focusableIn } from "../../components/focus-place";
+import {
+  armHeldControl,
+  firstFocusableIn,
+  focusableIn,
+  focusLossOwnerOf,
+  focusLost,
+  focusOnPressLandingFrom,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
@@ -130,6 +138,16 @@ export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
  *  `takeOverTargetOfInner`): the marked element goes with the target it stands for. */
 const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
+interface ReturnTarget {
+  readonly element: HTMLElement;
+  readonly fromPlace: () => void;
+  readonly readLoss: (() => boolean) | null;
+}
+
+function returnTarget(element: HTMLElement): ReturnTarget {
+  return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
+}
+
 /** Where an open dialog gives the focus back when it closes; whether the hook made its element
  *  focusable, as it took the focus or for a dialog inside it to give the focus back to it, so that
  *  its frame or its cleanup takes the `tabindex` off again; whether its first frame, which
@@ -138,7 +156,7 @@ const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
  *  opened it, after which its first frame moves only a focus on its element. */
 interface FocusRecord {
   firstFramePending: boolean;
-  giveBackTo: HTMLElement | null;
+  giveBackTo: ReturnTarget | null;
   madeFocusable: boolean;
   namedFieldTookFocus: boolean;
 }
@@ -190,10 +208,10 @@ function takeOverTargetOfInner(
 ): boolean {
   for (const [inner, innerRecord] of focusRecords) {
     const target = innerRecord.giveBackTo;
-    const targetOutside = target === null || !container.contains(target);
+    const targetOutside = target === null || !container.contains(target.element);
     if (container.contains(inner) && dialogOwnsFocus(inner, active) && targetOutside) {
       record.giveBackTo = target;
-      innerRecord.giveBackTo = container;
+      innerRecord.giveBackTo = returnTarget(container);
       return true;
     }
   }
@@ -235,7 +253,7 @@ function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void 
   if (nearest === undefined) return;
   const outerRecord = focusRecords.get(nearest);
   if (outerRecord?.firstFramePending !== true) return;
-  record.giveBackTo = nearest;
+  record.giveBackTo = returnTarget(nearest);
   makeFocusableFor(nearest, outerRecord);
 }
 
@@ -255,8 +273,8 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
  *  instead. */
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
   for (const record of focusRecords.values()) {
-    if (record.giveBackTo === container) {
-      record.giveBackTo = field;
+    if (record.giveBackTo?.element === container) {
+      record.giveBackTo = returnTarget(field);
     }
   }
 }
@@ -274,12 +292,12 @@ function giveBackToField(container: HTMLElement, field: HTMLElement): void {
  *  around it is no holder of that focus, though that panel's anchor is inside it too. A null
  *  return target first invalidates every target inside `container`, even when the focus has
  *  already fallen to the body and no open dialog holds it. */
-function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | null): boolean {
+function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget | null): boolean {
   // A dialog can stay mounted inside a parent that just became hidden. Its focus may already
   // be on the body, so no holder below would visit its now-invalid return target.
   if (giveBackTo === null && container !== null) {
     for (const record of focusRecords.values()) {
-      if (record.giveBackTo !== null && container.contains(record.giveBackTo)) {
+      if (record.giveBackTo !== null && container.contains(record.giveBackTo.element)) {
         record.giveBackTo = null;
       }
     }
@@ -294,7 +312,7 @@ function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | 
       continue;
     }
     held = true;
-    if (record.giveBackTo === null || container?.contains(record.giveBackTo) === true) {
+    if (record.giveBackTo === null || container?.contains(record.giveBackTo.element) === true) {
       record.giveBackTo = giveBackTo;
     }
   }
@@ -342,7 +360,9 @@ export interface DialogHandle<T extends HTMLElement> {
  * inside this dialog that another dialog would inherit; undefined keeps the standard return.
  * An open dialog holding focus keeps it and can take over the permitted target. Otherwise focus
  * goes to that target, or to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is
- * on the page, else to the body.
+ * on the page. The opener's registered owner can answer its loss first. Otherwise walk back
+ * from its recorded place. A live press inside the closing dialog moves to an opener that
+ * stays, so a read after close can still hand focus on if it removes the opener.
  * Before a dialog with an element reads where the focus is as it opens, it tells every open
  * panel (`tellPanelsDialogOpens`): a shared panel or a popover the dialog would open under closes
  * then, and hands the focus it holds to its anchor (`closeUnderDialogs`). The dialog owns a focus
@@ -466,7 +486,8 @@ export function useDialog<T extends HTMLElement>({
     const before = container?.contains(active) === true ? openerRef.current : active;
     const record: FocusRecord = {
       firstFramePending: true,
-      giveBackTo: before instanceof HTMLElement && before !== document.body ? before : null,
+      giveBackTo:
+        before instanceof HTMLElement && before !== document.body ? returnTarget(before) : null,
       madeFocusable: false,
       namedFieldTookFocus: false,
     };
@@ -610,24 +631,50 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const override = restoreFocusToRef.current?.();
-      const giveBackTo = override === undefined ? (record?.giveBackTo ?? null) : override;
+      const giveBackTo =
+        override === undefined
+          ? (record?.giveBackTo ?? null)
+          : override === null
+            ? null
+            : returnTarget(override);
       if (handOverFocus(container, giveBackTo) || override === null) return;
       if (override !== undefined) {
         override.focus({ preventScroll: true });
         return;
       }
-      const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);
+      const opener = giveBackTo?.element;
+      if (opener !== undefined && giveBackTo?.readLoss != null) {
+        if (!opener.isConnected) {
+          if (
+            !focusLost() &&
+            !(container !== null && dialogOwnsFocus(container, document.activeElement))
+          ) {
+            return;
+          }
+          if (giveBackTo.readLoss()) return;
+        } else if (container !== null && focusOnPressLandingFrom(container)) {
+          // Keep the loss owner's landing from a press inside the dialog: in the Inbox at 1024 px,
+          // Request changes on the last approval can move focus a commit before the opener leaves.
+          return;
+        }
+      }
+      const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (
-        giveBackTo !== null &&
-        !document.contains(giveBackTo) &&
+        opener !== undefined &&
+        !document.contains(opener) &&
         returnTo !== undefined &&
         document.contains(returnTo)
       ) {
         returnTo.focus({ preventScroll: true });
         return;
       }
-      if (giveBackTo !== null && document.contains(giveBackTo)) {
-        giveBackTo.focus({ preventScroll: true });
+      if (opener !== undefined && document.contains(opener)) {
+        opener.focus({ preventScroll: true });
+        if (container !== null && document.activeElement === opener) {
+          armHeldControl(opener, container);
+        }
+      } else if (giveBackTo !== null) {
+        giveBackTo.fromPlace();
       } else {
         document.body.focus({ preventScroll: true });
       }

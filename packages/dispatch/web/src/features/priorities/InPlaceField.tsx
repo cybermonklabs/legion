@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { heldPress } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   bgTransparent,
@@ -87,12 +88,12 @@ export function ChangedMeanwhile({
           <span className="flex flex-wrap gap-3">
             <button
               className="font-semibold underline"
-              onClick={() => onUse(mine[0])}
+              {...heldPress(false, () => onUse(mine[0]))}
               type="button"
             >
               Use my text
             </button>
-            <button className="underline" onClick={onKeepTheirs} type="button">
+            <button className="underline" {...heldPress(false, onKeepTheirs)} type="button">
               Keep their text
             </button>
           </span>
@@ -105,12 +106,16 @@ export function ChangedMeanwhile({
           {mine.map((text) => (
             <span className="block space-y-1" key={text}>
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
-              <button className="font-semibold underline" onClick={() => onUse(text)} type="button">
+              <button
+                className="font-semibold underline"
+                {...heldPress(false, () => onUse(text))}
+                type="button"
+              >
                 Use this text
               </button>
             </span>
           ))}
-          <button className="block underline" onClick={onKeepTheirs} type="button">
+          <button className="block underline" {...heldPress(false, onKeepTheirs)} type="button">
             Keep their text
           </button>
         </>
@@ -277,6 +282,7 @@ export function InPlaceField({
   const fieldId = useId();
   // Whether the reader has opened a field drawn `closed`; any other is always open.
   const [opened, setOpened] = useState(false);
+  const returningFocus = useRef(false);
   const box = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   // Where the field stands against the server's text (`FieldStand`): what the reader's text is
   // compared with, and the texts written that the server has not answered with yet, oldest first.
@@ -400,6 +406,16 @@ export function InPlaceField({
     );
   const describedBy = notice === null ? undefined : noticeId;
   const placed = noticeAt ? createPortal(notice, noticeAt) : notice;
+  const saveAndClose = () => {
+    save();
+    setDraft((typed) => heldText(typed, base.current, required));
+    setOpened(false);
+  };
+  const focusClosed = (node: HTMLElement | null) => {
+    if (node === null || !returningFocus.current) return;
+    node.focus();
+    returningFocus.current = false;
+  };
   // What the reader writes, as the box's change writes it and, where the browser makes no native
   // edit, an undo of the box's.
   const took = (text: string) => {
@@ -418,18 +434,18 @@ export function InPlaceField({
     "aria-describedby": describedBy,
     "aria-label": label,
     maxLength,
-    onBlur: () => {
-      save();
-      setDraft((typed) => heldText(typed, base.current, required));
-      setOpened(false);
-    },
+    onBlur: saveAndClose,
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       took(event.target.value),
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
-      save();
-      event.currentTarget.blur();
+      if (closed === undefined) {
+        event.currentTarget.blur();
+      } else {
+        returningFocus.current = true;
+        saveAndClose();
+      }
     },
     placeholder,
     ref: (node: HTMLInputElement | HTMLTextAreaElement | null) => {
@@ -457,12 +473,15 @@ export function InPlaceField({
             aria-describedby={describedBy}
             className={`cursor-text ${HEADING_BOX} ${borderStrongHover}`}
             onClick={() => setOpened(true)}
-            onFocus={() => setOpened(true)}
+            onFocus={() => {
+              if (!returningFocus.current) setOpened(true);
+            }}
             onKeyDown={(event) => {
               if (event.key !== "Enter" && event.key !== " ") return;
               event.preventDefault();
               setOpened(true);
             }}
+            ref={focusClosed}
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the heading is the title's edit control, as the issue title's heading is, and a keyboard reaches it by Tab.
             tabIndex={0}
           >
@@ -505,6 +524,7 @@ export function InPlaceField({
           aria-describedby={describedBy}
           className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} outline-none focus-visible:ring-2 ${focusVisibleRing}`}
           onClick={() => setOpened(true)}
+          ref={focusClosed}
           type="button"
         >
           <span className="font-normal">{label}</span>

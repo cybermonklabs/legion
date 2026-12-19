@@ -5,8 +5,14 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
-import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerAskHandOns,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
@@ -21,8 +27,10 @@ import type {
   LegionIssueResponse,
   MyRepliesResponse,
 } from "../../api/types";
+import { ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -151,7 +159,7 @@ function HeaderCount(): ReactNode {
 /** What the list draws, beside the header's count, and a mismatch on any render. */
 const mismatches: string[] = [];
 
-function Harness({ store }: { store: Store }): ReactNode {
+function Harness({ store, page }: { store: Store; page: "new" | "today" }): ReactNode {
   const { items } = useWaitingItems(KEY);
   // The names Dashboard publishes for what its items cite, asked before any read answers them,
   // so no text reads a reference of its own (R8); no batched read is made here.
@@ -181,14 +189,14 @@ function Harness({ store }: { store: Store }): ReactNode {
         items={items}
         names={names}
         onMore={() => setDrawn((count) => count + WAITING_STEP)}
-        page="new"
+        page={page}
         viewer={READER}
       />
     </PublishedReferenceNames>
   );
 }
 
-function draw(store: Store) {
+function draw(store: Store, page: "new" | "today" = "new") {
   serve(store);
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   spies.push(reload);
@@ -199,9 +207,16 @@ function draw(store: Store) {
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <NoTooltips>
-          <Harness store={store} />
-        </NoTooltips>
+        <main>
+          <button type="button">Dashboard control</button>
+          {page === "new" ? (
+            <NoTooltips>
+              <Harness page={page} store={store} />
+            </NoTooltips>
+          ) : (
+            <Harness page={page} store={store} />
+          )}
+        </main>
       </AppProviders>
     </MemoryRouter>
   );
@@ -346,6 +361,162 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
     view.unmount();
   }
 });
+
+test("Send hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const store = questions(0);
+  const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
+  const comment = store.changes[0];
+  if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
+  store.replies = { ...store.replies, rows: [row] };
+  const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
+  const read = Promise.withResolvers<MyRepliesResponse>();
+  const save = Promise.withResolvers<void>();
+  const { view } = draw(store, "today");
+  spies.push(
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
+    spyOn(api, "createComment").mockImplementation(async (_key, input) => {
+      await save.promise;
+      if (input.body === undefined) throw new Error("Missing reply body");
+      return { ...root, body: input.body, id: "my-reply", reply_to: root.id };
+    }),
+    spyOn(api, "listAgents").mockResolvedValue([])
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const item = await screen.findByTestId(`dashboard-item-thread-${row.thread_id}`);
+    await user.type(await within(item).findByRole("textbox"), "Thanks for checking.");
+    const send = within(item).getByRole("button", { name: "Send" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(api.createComment).toHaveBeenCalledTimes(1));
+    const reread = spyOn(api, "listMyReplies").mockReturnValue(read.promise);
+    await afterFrameAndTasks();
+    await act(async () => save.resolve());
+    await waitFor(() => expect(reread).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(item).toBeInTheDocument();
+    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await expectCount(0);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+  } finally {
+    save.resolve();
+    read.resolve(store.replies);
+    view.unmount();
+    stopFixup();
+  }
+});
+
+test("Hand this question to hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const store = questions(1);
+  const ask = store.asks[0] as IssueAskRow;
+  const read = Promise.withResolvers<IssueAskRow[]>();
+  const save = Promise.withResolvers<void>();
+  const { view } = draw(store, "today");
+  const handOn = answerAskHandOns().mockImplementation(async () => {
+    await save.promise;
+    return undefined as never;
+  });
+  spies.push(spyOn(api, "listUsers").mockResolvedValue([{ login: "bob" }]), handOn);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    // The card hands its ask on from its menu: Hand this question to… opens the people, and a
+    // pick gives the focus back to More actions, which keeps it while the hand-on is out.
+    const picker = await screen.findByRole("button", { name: "More actions" });
+    await user.click(picker);
+    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
+    const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
+    await user.click(await within(people).findByRole("button", { name: /^bob\b/ }));
+    await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));
+    const reread = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
+    await afterFrameAndTasks();
+    await act(async () => save.resolve());
+    await waitFor(() => expect(reread).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(picker).toHaveFocus();
+    const notifications = holdNotifications();
+    try {
+      await act(async () => read.resolve([{ ...ask, waiting_on_person: "bob" }]));
+    } finally {
+      notifications.tell();
+    }
+    await expectCount(0);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+  } finally {
+    save.resolve();
+    read.resolve([]);
+    view.unmount();
+    stopFixup();
+  }
+});
+
+test.each(["Approve v3", "Request changes"] as const)(
+  "%s hands the focus on once its write lands",
+  async (name) => {
+    const user = userEvent.setup();
+    const store = questions(0);
+    const stale = (fixtures().issue.artifacts ?? []).find(
+      ({ approval }) => approval?.state === "stale"
+    );
+    if (stale?.approval === undefined) throw new Error("Missing stale approval");
+    const approval = { ...stale.approval, latest_version: 3, state: "stale" };
+    store.issue = { ...store.issue, artifacts: [{ ...stale, approval }] };
+    const read = Promise.withResolvers<IssueDetails>();
+    const review = Promise.withResolvers<void>();
+    const { view } = draw(store, "today");
+    const create = answerArtifactReviews().mockImplementation(async () => {
+      await review.promise;
+      return {} as never;
+    });
+    spies.push(create);
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const opener = await screen.findByRole("button", { name });
+      let button = opener;
+      if (name === "Request changes") {
+        act(() => opener.focus());
+        await user.keyboard("{Enter}");
+        const dialog = await screen.findByRole("dialog", { name });
+        await user.type(within(dialog).getByLabelText("Reason"), "Please fix the example.");
+        button = within(dialog).getByRole("button", { name });
+      }
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      const reread = spyOn(api, "getIssue").mockReturnValue(read.promise);
+      await afterFrameAndTasks();
+      await act(async () => review.resolve());
+      await waitFor(() => expect(reread).toHaveBeenCalled());
+      await afterFrameAndTasks();
+      expect(opener).toHaveFocus();
+      const state = name === "Approve v3" ? "approved" : "changes_requested";
+      const notifications = holdNotifications();
+      try {
+        await act(async () =>
+          read.resolve({
+            ...store.issue,
+            artifacts: [{ ...stale, approval: { ...approval, state, version: 3 } }],
+          })
+        );
+      } finally {
+        notifications.tell();
+      }
+      await expectCount(0);
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Dashboard control" })
+      );
+    } finally {
+      review.resolve();
+      read.resolve(store.issue);
+      view.unmount();
+      stopFixup();
+    }
+  }
+);
 
 test("K6: a stale approval leaves once the issue read says approved, and holds until then", async () => {
   const store = fixtures();

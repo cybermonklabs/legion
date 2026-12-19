@@ -1,4 +1,10 @@
-import type { KeyboardEvent, SyntheticEvent } from "react";
+import type { KeyboardEvent, RefObject, SyntheticEvent } from "react";
+
+import {
+  armHeldControl,
+  focusOnHeldControlLanding,
+  type WritePress,
+} from "../../components/focus-place";
 
 import { heldFromBrowser, MOVING_KEYS } from "./held-composer";
 import type { HeldSend } from "./held-sends";
@@ -18,6 +24,10 @@ export function heldThroughAnswer(
 
 interface HeldSendInput {
   readonly clearDraft: () => void;
+  /** The press of Retry on a finishing composer, while its send is out: the landing follows
+   *  only it. Reset at every landing. */
+  readonly finishingRetry: RefObject<WritePress | null>;
+  readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
   readonly onClose: () => void;
   readonly onSent: (answer: unknown) => void;
@@ -32,6 +42,8 @@ interface HeldSendInput {
  *  hold on its fields while the send is out. */
 export function createHeldSend({
   clearDraft,
+  finishingRetry,
+  formRef,
   inline,
   onClose,
   onSent,
@@ -44,6 +56,20 @@ export function createHeldSend({
    *  seeds. The host receives Dispatch's answer. The issue page's line stays where it is, and
    *  its host moves the focus to what was sent, so it is not closed. */
   const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
+    // Retry disappears as the write starts and can hand the focus to Send. On a decided
+    // suggestion that Send disappears too. Follow only the automatic landing, not a
+    // control the reader has since focused.
+    const form = formRef.current;
+    const active = document.activeElement;
+    if (
+      form !== null &&
+      active !== null &&
+      form.contains(active) &&
+      focusOnHeldControlLanding(finishingRetry.current, form)
+    ) {
+      armHeldControl(active);
+    }
+    finishingRetry.current = null;
     clearDraft();
     onSent(answer);
     if (!inline && sentEdit === undefined && !outlined) onClose();

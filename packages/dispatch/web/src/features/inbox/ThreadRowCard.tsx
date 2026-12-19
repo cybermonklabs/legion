@@ -76,7 +76,7 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
             redirects to its document, and a comment's thread opens as it lands. */}
         <CardOpenLink to={thread.ref} />
         <button
-          className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
+          className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
           {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
           type="button"
         >

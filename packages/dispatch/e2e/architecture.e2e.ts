@@ -313,11 +313,11 @@ test("the Architecture page keeps its titles inside their links and its Unassign
   }
 });
 
-// A components write draws its row's saving note in place of the row's controls, so the reader's
-// own press drops the focus to the page's body, and the list hands it to the link of the row now
-// at the saved row's index once the write settles. A focus on the body as it settles says only
-// that a control went, not who took it. Here the write's answer is held while the reader moves on
-// to the next row's Attach, and a write made straight to Dispatch attaches that row: the page
+// A components write holds its row's controls while it runs. If its answer removes
+// them, the list hands focus to the link of the row now at its saved index. Focus on the body
+// as it settles says only that a control went, not who took it. Here the write's answer is held
+// while the reader moves on to the next row's Attach, and a write made straight to Dispatch
+// attaches that row: the page
 // reads the tree again through its live feed, the row leaves the list and Attach goes with it, so
 // the focus falls to the body, where the write settling leaves it, scrolling nothing. A list that
 // took any focus on the body as the write settled for the write's own loss would move it to the

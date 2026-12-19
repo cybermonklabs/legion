@@ -173,7 +173,8 @@ interface DrawnThreads {
 }
 
 /** Threads drawn at `path`, signed in as the reader the fixtures were read for, with `published`
- *  the names the page published of what the texts cite. */
+ *  the names the page published of what the texts cite. The shell puts this view in `main`.
+ */
 export function drawThreads(
   path: string,
   {
@@ -191,7 +192,9 @@ export function drawThreads(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <AtAddress held={held} />
+          <main>
+            <AtAddress held={held} />
+          </main>
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
