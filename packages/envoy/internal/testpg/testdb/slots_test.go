@@ -525,8 +525,8 @@ func TestTheSlotDirectoryIsNamedOnlyByASystemIdentifierThatIsANumber(t *testing.
 // line, naming the server's host and port and the dial error, makes no slot directory, and answers
 // that the binary may run its tests, with its processes as asked. Where a server answers the take's
 // connect and refuses it, the binary ends, also where another address of the URL has nothing
-// listening, since a server answered there; and so it does where the dial succeeds and the
-// connection is reset before any server answers.
+// listening, since a server answered there; and so it does where a listener accepts the connection
+// and resets it, whether the reset comes during the dial or after it.
 func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T, server string) (*slotsChild, string) {
@@ -614,6 +614,43 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 		child, root := start(t, "postgres://postgres@"+host+"/postgres")
 		ended(t, child, root, host)
 	})
+}
+
+// refusedOrUnroutedDial takes a connection attempt's error as nothing listening only where it is a
+// dial refused or with no route, also wrapped as pgconn wraps it: a dial reset or timed out, a
+// connection that failed after its dial, with no route among them, and an error of no network call
+// are not.
+func TestOnlyARefusedOrUnroutedDialIsNothingListening(t *testing.T) {
+	t.Parallel()
+	// op is the error of a TCP call to 127.0.0.1:1 that failed with errno: Go names a dial's syscall
+	// connect, and a read's read.
+	op := func(op string, errno syscall.Errno) *net.OpError {
+		call := op
+		if op == "dial" {
+			call = "connect"
+		}
+		return &net.OpError{Op: op, Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+			Err: os.NewSyscallError(call, errno)}
+	}
+	for _, row := range []struct {
+		name    string
+		attempt error
+		nothing bool
+	}{
+		{"a refused dial", op("dial", syscall.ECONNREFUSED), true},
+		{"a dial with no route to the host", op("dial", syscall.EHOSTUNREACH), true},
+		{"a dial with no route to the network", op("dial", syscall.ENETUNREACH), true},
+		{"a refused dial as pgconn wraps it", fmt.Errorf("127.0.0.1:1 (127.0.0.1): dial error: %w", op("dial", syscall.ECONNREFUSED)), true},
+		{"a dial reset", op("dial", syscall.ECONNRESET), false},
+		{"a dial the system's connect timeout ended", op("dial", syscall.ETIMEDOUT), false},
+		{"a read reset", op("read", syscall.ECONNRESET), false},
+		{"a read with no route to the host", op("read", syscall.EHOSTUNREACH), false},
+		{"an error of no network call", errors.New("server refused the connection"), false},
+	} {
+		if got := refusedOrUnroutedDial(row.attempt); (got != nil) != row.nothing {
+			t.Errorf("%s: refusedOrUnroutedDial(%v) = %v, want nothing listening %t", row.name, row.attempt, got, row.nothing)
+		}
+	}
 }
 
 // TakeSlots reads the slot count from the server's max_connections, superuser reserve and

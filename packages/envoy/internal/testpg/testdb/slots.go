@@ -371,8 +371,8 @@ func slotsOverride() (int, error) {
 // reserved_connections. reserved_connections is PostgreSQL 16's; current_setting's missing_ok
 // answers null for it on a server before 16, which reserves none. pg_control_system() needs no
 // superuser. The connect is bounded as a TestMain's are (WithConnectEnd with
-// testwait.MainGiveUpAt), and the read by the same end. Where each attempt of the connect fails at
-// once at its dial, refused or with no route (dialErrors), the error is a *nothingListensError.
+// testwait.MainGiveUpAt), and the read by the same end. Where each attempt of the connect is
+// refused at its dial or finds no route there (dialErrors), the error is a *nothingListensError.
 func serverSlots(server url.URL) (int, string, error) {
 	end, bounded := testwait.MainGiveUpAt()
 	admin, err := WithConnectEnd(DatabaseURL(server, "postgres"), end, bounded)
@@ -407,9 +407,9 @@ func serverSlots(server url.URL) (int, string, error) {
 	return slotCount(connections, superuser, reserved), name, nil
 }
 
-// nothingListensError is serverSlots's error where each attempt of the connect failed at once at
-// its dial: host is the server's host and port, and dials the dial error of each attempt, each of
-// which names its address and no credential.
+// nothingListensError is serverSlots's error where each attempt of the connect was refused at its
+// dial or found no route there: host is the server's host and port, and dials the dial error of
+// each attempt, each of which names its address and no credential.
 type nothingListensError struct {
 	host  string
 	dials []error
@@ -425,13 +425,9 @@ func (e *nothingListensError) Error() string {
 }
 
 // dialErrors answers the dial error of each connection attempt of a failed pgx.Connect, where each
-// of them failed at once at its dial (a *net.OpError whose Op is "dial", such as a refused
-// connection or no route), and nil where any failed another way: a server that answered and
-// refused the connect, a full one (SQLSTATE 53300) among them, a connection that failed after its
-// dial, such as one reset on its first read, or a dial the connect's deadline ended, which pgconn
-// answers as a timeout in place of its *net.OpError. pgconn's ConnectError holds one error for each
-// connection attempt, joined (errors.Join): one for each address, and two where sslmode=prefer
-// tries TLS and then plain.
+// of them was refused at its dial or found no route there (refusedOrUnroutedDial), and nil where
+// any failed another way. pgconn's ConnectError holds one error for each connection attempt, joined
+// (errors.Join): one for each address, and two where sslmode=prefer tries TLS and then plain.
 func dialErrors(err error) []error {
 	var connect *pgconn.ConnectError
 	if !errors.As(err, &connect) {
@@ -443,13 +439,30 @@ func dialErrors(err error) []error {
 	}
 	dials := make([]error, 0, len(tried))
 	for _, attempt := range tried {
-		var dial *net.OpError
-		if !errors.As(attempt, &dial) || dial.Op != "dial" {
+		dial := refusedOrUnroutedDial(attempt)
+		if dial == nil {
 			return nil
 		}
 		dials = append(dials, dial)
 	}
 	return dials
+}
+
+// refusedOrUnroutedDial is the *net.OpError in attempt, one connection attempt's error, where its
+// Op is "dial" and its cause a refusal (ECONNREFUSED) or no route (EHOSTUNREACH, ENETUNREACH), and
+// nil for any other: a server that answered and refused the connect, a full one (SQLSTATE 53300)
+// among them, a dial that timed out, whether the connect's deadline or the system's own connect
+// timeout ended it, as at a server whose listen queue drops connections because it is busy, a dial
+// reset, a connection that failed after its dial, or a name the resolver could not find.
+func refusedOrUnroutedDial(attempt error) *net.OpError {
+	var dial *net.OpError
+	if !errors.As(attempt, &dial) || dial.Op != "dial" {
+		return nil
+	}
+	if !errors.Is(attempt, unix.ECONNREFUSED) && !errors.Is(attempt, unix.EHOSTUNREACH) && !errors.Is(attempt, unix.ENETUNREACH) {
+		return nil
+	}
+	return dial
 }
 
 // slotDirName is the name of the slot directory of a server whose pg_control_system() answered
