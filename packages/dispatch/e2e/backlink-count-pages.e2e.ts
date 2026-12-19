@@ -23,6 +23,7 @@ import {
   countBoxRect,
   issueListReads,
   type LayoutShiftWindow,
+  ON_MAIN_SERVER,
   openIssueOnPage,
   PRIMARY_HOST,
   PRIMARY_ISSUE,
@@ -30,7 +31,14 @@ import {
   serverLogOffset,
   watchFirstShownCount,
 } from "./backlink-count-pages-helpers";
-import { CORPUS_ISSUES, expect, queryQNull, readStoredCounts, test } from "./corpus-test";
+import {
+  CORPUS_ISSUES,
+  expect,
+  type Page,
+  queryQNull,
+  readStoredCounts,
+  test,
+} from "./corpus-test";
 import { inboxPane } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
@@ -635,4 +643,111 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
 
   expect(await measureCls("today")).toBeLessThanOrEqual(0.1);
   expect(await measureCls("new")).toBeLessThanOrEqual(0.1);
+});
+
+// ---------------------------------------------------------------------------
+// 11. Against main's server, each page reads the issue once more after the refusal
+// ---------------------------------------------------------------------------
+
+/** One read of the issue that a page sent, in the order it sent them: the count form it carried,
+ *  or null for none, its status, and the `code` or `referenced_by_count` of its answer. */
+interface IssueRead {
+  readonly code: unknown;
+  readonly count: unknown;
+  readonly form: string | null;
+  readonly status: number;
+}
+
+test.describe("against a server of the base", () => {
+  test.skip(
+    !ON_MAIN_SERVER,
+    "this case runs against main's server serving this tree's web (DISPATCH_E2E_CORPUS_MAIN_SERVER=1)"
+  );
+  test.use({ corpusCountState: "any" });
+
+  // SLOW(>=2s): a cold load of each page of the corpus's large issue, each in a context of its own.
+  test("against a server of the base, each page reads the issue once more and draws what that read answers @corpus @phone", async ({
+    browser,
+    page,
+  }, testInfo) => {
+    const width = await assertProjectViewport(page, testInfo);
+    const path = `/api/v1/issues/${PRIMARY_ISSUE}`;
+
+    // main's server refuses each page's stored form, `ownForm`. A cold load of the page then reads
+    // the issue once more, in `fallback`, and no more: one read in its own form answered 400, then
+    // one answered 200, whose count `expectDrawn` holds the drawing to.
+    const expectOneMoreRead = async (
+      pageKind: IssuePageKind,
+      ownForm: string,
+      fallback: string | null,
+      expectDrawn: (tab: Page, answered: unknown) => Promise<void>
+    ) => {
+      const ctx = await browser.newContext({
+        viewport: { height: width === 390 ? 844 : 900, width },
+      });
+      try {
+        const signInRes = await ctx.request.get("/auth/_dev/signin?login=alice", {
+          maxRedirects: 0,
+        });
+        expect(signInRes.status()).toBe(302);
+        if (pageKind === "new") await withIssuePage(ctx, "alice");
+        const tab = await ctx.newPage();
+        await assertProjectViewport(tab, testInfo);
+        const sent: Promise<IssueRead>[] = [];
+        tab.on("request", (request) => {
+          const url = new URL(request.url());
+          if (request.method() !== "GET" || url.pathname !== path) return;
+          const form = url.searchParams.get("referenced_by_count");
+          sent.push(
+            request.response().then(async (response) => {
+              if (response === null) return { code: null, count: undefined, form, status: 0 };
+              const body = (await response.json()) as {
+                code?: unknown;
+                referenced_by_count?: unknown;
+              };
+              return {
+                code: body.code,
+                count: body.referenced_by_count,
+                form,
+                status: response.status(),
+              };
+            })
+          );
+        });
+        const reads = watchApiRequests(tab);
+        await openIssueOnPage(tab, PRIMARY_ISSUE, pageKind);
+        await expectLoadSettled(reads);
+        const answered = await Promise.all(sent);
+        expect(
+          answered.map((read) => ({
+            code: read.status === 200 ? undefined : read.code,
+            form: read.form,
+            status: read.status,
+          })),
+          `${pageKind} page's reads of ${PRIMARY_ISSUE} against main's server`
+        ).toEqual([
+          { code: "INVALID_QUERY", form: ownForm, status: 400 },
+          { code: undefined, form: fallback, status: 200 },
+        ]);
+        await expectDrawn(tab, answered[1]?.count);
+      } finally {
+        await ctx.close();
+      }
+    };
+
+    await expectOneMoreRead("today", "stored_or_live", null, async (tab, count) => {
+      expect(typeof count, "main's read with no form answers a count").toBe("number");
+      await openIssueDetails(tab);
+      await expect(tab.locator('[data-referenced-by-control="pill"]')).toHaveAccessibleName(
+        `Referenced by (${count})`
+      );
+    });
+    await expectOneMoreRead("new", "stored", "none", async (tab, count) => {
+      expect(count, "main's read with none answers no count").toBeNull();
+      await openDetails(tab);
+      await expect(tab.locator('[data-referenced-by-control="margin"]')).toHaveAccessibleName(
+        "Referenced by"
+      );
+    });
+  });
 });
