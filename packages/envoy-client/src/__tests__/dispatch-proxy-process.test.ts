@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { brokerStandIns } from "./broker-stand-ins";
 
 /** One proxy process a row started, and the files of its standard streams. */
@@ -213,7 +213,7 @@ async function untilMade(path: string, run: Spawned): Promise<void> {
 
 /** The run's exit status, once it exits, and what it wrote. */
 async function exitOf(run: Spawned): Promise<{ code: number; stdout: string; stderr: string }> {
-  const code = await within(run.child.exited, 15_000, "dispatch proxy exited");
+  const code = await settled("dispatch proxy exited", run.child.exited);
   return { code, ...written(run) };
 }
 
@@ -406,6 +406,7 @@ test("opens no TCP listener", async () => {
 }, 30_000);
 
 test("gives its command its own standard input, output and error", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const line = `a line from the test ${randomUUID()}`;
@@ -435,6 +436,7 @@ test("gives its command its own standard input, output and error", async () => {
 }, 30_000);
 
 test("exits with its command's status", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const env = podProxyEnvironment(broker.url, dispatch.url);
@@ -449,6 +451,7 @@ test("exits with its command's status", async () => {
 }, 30_000);
 
 test("answers 127 for a command that does not exist and 126 for one that is not executable", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const env = podProxyEnvironment(broker.url, dispatch.url);
