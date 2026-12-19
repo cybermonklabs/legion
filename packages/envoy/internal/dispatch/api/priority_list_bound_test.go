@@ -173,11 +173,14 @@ func cpuArmStops(t *testing.T) {
 
 // The planted defect of the bound's CPU arm: a plan that reads the same rows the slow way costs
 // more CPU than the bound allows, so the reading can fail, and what it fails on is the plan rather
-// than the machine. The planner of the forced plan's one connection is left no index to use
-// (enable_indexscan, enable_bitmapscan, enable_indexonlyscan off, the planner settings a session
-// may set), which is how R1's own fault read before the indexes it asks for: the list's rows are
-// found by a sequential scan of every issue and sorted. The same reads, measured the same way, must
-// be over the bound at the 90th percentile. It stops where the arm does (cpuArmStops).
+// than the machine. The planner of the forced plan's one connection is left no index and no join
+// but the nested loop (enable_indexscan, enable_bitmapscan, enable_indexonlyscan, enable_hashjoin
+// and enable_mergejoin off, the planner settings a session may set), which is R1's own fault: a
+// loop over every issue for each row it joins, which costs the backend seconds of CPU on any
+// machine. (With the indexes alone off, the plan sorts and hashes, and a fast machine reads it
+// within the bound: 179 to 183 ms at the 90th percentile on n4d.) The same reads, measured the
+// same way, must be over the bound at the 90th percentile. It stops where the arm does
+// (cpuArmStops).
 func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
 	// Not parallel, for the reason the bound's own test is not.
 	cpuArmStops(t)
@@ -187,7 +190,7 @@ func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("take the forced plan's one connection: %v", err)
 	}
-	for _, setting := range []string{"enable_indexscan", "enable_bitmapscan", "enable_indexonlyscan"} {
+	for _, setting := range []string{"enable_indexscan", "enable_bitmapscan", "enable_indexonlyscan", "enable_hashjoin", "enable_mergejoin"} {
 		if _, err := connection.Exec(context.Background(), "set "+setting+" = off"); err != nil {
 			connection.Release()
 			t.Fatalf("set %s off on the forced plan's connection: %v", setting, err)
@@ -197,18 +200,16 @@ func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
 
 	target := "/api/v1/issues?advances=" + corpus.priorities[0]
 	forced.read(t, target)
-	// Ten reads, the warm reads of the bound's own measurement, then as many more as it takes for
-	// the 90th percentile to pass the bound; a plan this slow passes it in the first ten.
+	// As many reads as it takes for the 90th percentile to pass the bound; a plan this slow passes
+	// it in the first.
 	reads := make([]priorityListRead, 0, priorityListReads)
-	for range warmReads {
-		reads = append(reads, forced.timedRead(t, target))
-	}
+	reads = append(reads, forced.timedRead(t, target))
 	for len(reads) < priorityListReads &&
 		priorityListQuantiles(reads, func(read priorityListRead) time.Duration { return read.cpu })[1] <= priorityListBound {
 		reads = append(reads, forced.timedRead(t, target))
 	}
 	cpu := priorityListQuantiles(reads, func(read priorityListRead) time.Duration { return read.cpu })
-	t.Logf("with no index to use, %d reads of %s cost CPU p50 %s, p90 %s", len(reads), target,
+	t.Logf("with no index and no join but the nested loop, %d reads of %s cost CPU p50 %s, p90 %s", len(reads), target,
 		cpu[0].Round(10*time.Microsecond), cpu[1].Round(10*time.Microsecond))
 	if cpu[1] <= priorityListBound {
 		t.Errorf("a plan that scans every issue costs %s of CPU at the 90th percentile, within the bound of %s: the bound's reading cannot fail, so it says nothing about the plan",
