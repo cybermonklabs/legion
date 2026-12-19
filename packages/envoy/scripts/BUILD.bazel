@@ -314,6 +314,16 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
+# and store files; no NATS server, ClickHouse or network).
+harness_test(
+    name = "clickhouse_identity_rig_test",
+    src = "clickhouse-identity-rig.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # The no-database API skip check, exercised against passing, skipped and unreadable reports.
 harness_test(
     name = "api_no_database_skips_test",
