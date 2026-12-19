@@ -6,7 +6,7 @@ Each is a target of //.github/scripts: its BUILD.bazel calls release_targets()."
 load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 # The scripts the release checks below run beside their own, and the files those read: the legion
 # targets release-push.sh prints, and the private-name rules it reads.
@@ -191,22 +191,22 @@ def release_targets():
     )
 
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages
-    # .github/changelog-packages lists). Not a harness: the check, over the fragments each listed
-    # package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
-    # with the changie on PATH (.github/actions/install-changie).
-    harness_test(
+    # .github/changelog-packages lists). The check lists each package's fragments in HEAD's tree with
+    # git, so it runs in source_tree_git's one-commit repository of the declared files: HEAD holds
+    # exactly the .changie.yaml and fragments the changelog filegroups declare, and the pinned
+    # changie renders them.
+    with_tools_test(
         name = "release_push_fold_check",
-        src = "release-push.sh",
+        test = "//bazel/sh:checkout.sh",
         args = [
+            ".github/scripts/release-push.sh",
             "fold-check",
             "@.github/changelog-packages",
         ],
-        checkout = True,
         data = [
-            "ci-tools.sh",
+            "release-push.sh",
             "//:.github/changelog-packages",
-            "//:.github/ci-tools.yaml",
-            "//.github/actions/install-changie:all_files",
+            "//:bazel_pins",
             "//packages/claude-envoy:changelog",
             "//packages/contracts:changelog",
             "//packages/daemon:changelog",
@@ -215,7 +215,10 @@ def release_targets():
             "//packages/pi-envoy:changelog",
             "//packages/pi-legion:changelog",
         ],
-        tags = ["no-sandbox"],
+        tools = [
+            "changie",
+            "source_tree_git",
+        ],
     )
 
     # The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go
