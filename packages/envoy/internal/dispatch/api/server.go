@@ -377,8 +377,7 @@ type Deps struct {
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
 	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
-	// each listener lookup of a comment's route and mentions (resolveMentionTarget's timeout), the
-	// bound on listRouteRoster's read of the listener's session list (routeRosterTimeout, or
+	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
 	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
