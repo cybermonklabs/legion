@@ -30,7 +30,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -155,22 +154,10 @@ func oidcMintTo(args []string, stdout io.Writer) error {
 	return json.NewEncoder(stdout).Encode(key)
 }
 
-// writeTokenFile replaces file with token in one rename, from a file of mode 600 beside it, so a
-// reader sees no part of a token and the token is never readable by another user.
+// writeTokenFile replaces file with token (writePrivateFile), so a reader sees no part of a token
+// and the token is never readable by another user.
 func writeTokenFile(file, token string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+".*")
-	if err != nil {
-		return fmt.Errorf("writing the token for %s: %w", file, err)
-	}
-	_, err = tmp.WriteString(token)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), file)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
+	if err := writePrivateFile(file, []byte(token)); err != nil {
 		return fmt.Errorf("writing the token for %s: %w", file, err)
 	}
 	return nil

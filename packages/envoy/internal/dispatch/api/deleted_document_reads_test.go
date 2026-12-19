@@ -1388,3 +1388,47 @@ func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) 
 	requireDeletedAnswer(t, "PUT "+keep+" once both documents are deleted",
 		dispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": live.TextSHA256}, "alice"))
 }
+
+// TestADeletedDocumentsMarkIsLeftOutOfEveryMarksPage: alice's read mark of a document an earlier
+// build's delete marked is left out of each statement GET /api/v2/me/marks runs for a page that
+// could hold it, every kind, kind=document, and id= with and without kind=, and out of each page's
+// total, while her mark of a live document stays in each.
+func TestADeletedDocumentsMarkIsLeftOutOfEveryMarksPage(t *testing.T) {
+	t.Parallel()
+	f := newDeletedFixture(t, "DELM")
+	gone, live := f.issueDoc.artifact.ID, f.projDoc.artifact.ID
+	for _, id := range []string{gone, live} {
+		if response := dispatchRequest(t, f.handler, http.MethodPut, "/api/v1/me/documents/"+id+"/read", map[string]any{"version": 1}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("mark %s read: status %d %s", id, response.Code, response.Body.String())
+		}
+	}
+	markDeleted(t, f.database, gone, 1)
+	for _, target := range []string{
+		"/api/v2/me/marks",
+		"/api/v2/me/marks?kind=document",
+		"/api/v2/me/marks?id=" + gone + "&id=" + live,
+		"/api/v2/me/marks?kind=document&id=" + gone + "&id=" + live,
+	} {
+		response := dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d %s", target, response.Code, response.Body.String())
+		}
+		var page struct {
+			Items []markV2 `json:"items"`
+			Total int      `json:"total"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatalf("GET %s: decode %s: %v", target, response.Body.String(), err)
+		}
+		var documents []string
+		for _, item := range page.Items {
+			if item.Kind == "document" {
+				documents = append(documents, item.ID)
+			}
+		}
+		if !slices.Equal(documents, []string{live}) || page.Total != len(page.Items) {
+			t.Errorf("GET %s answers documents %v of %d items and total %d, want only the live %s and a total of its %d items",
+				target, documents, len(page.Items), page.Total, live, len(page.Items))
+		}
+	}
+}

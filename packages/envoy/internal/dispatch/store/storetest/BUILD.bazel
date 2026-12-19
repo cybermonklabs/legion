@@ -234,6 +234,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
     ],
     visibility = ["//visibility:public"],

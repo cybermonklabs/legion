@@ -15,6 +15,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -78,19 +80,224 @@ const sessionGroupText = "The Delivery page " +
 
 func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
-// agentsV2Query is GET /api/v2/agents's query: one page.
+// agentsV2Query is GET /api/v2/agents's query: one page, and the positions it is read between.
 type agentsV2Query struct {
 	pageQuery
+	// After keeps the sessions that follow this position in the list's order, and Before the
+	// nearest ones that precede it: each `<RFC3339 time>,<session id>`, read by readAgentPosition
+	// rather than by the decoder, so one that is no position is the log's own refusal,
+	// POSITION_INVALID, naming the field.
+	After  *string `query:"after"`
+	Before *string `query:"before"`
 }
 
-// listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
-// (agentRows).
+// lastSeenPosition is GET /api/v2/agents' position: a session's last_seen, and its id to break a
+// tie between two sessions of one heartbeat, as agent_roster_last_seen_session orders them. A
+// heartbeat moves a session in the list, so its rows move, and the decoder refuses an offset above
+// 0 naming after: a read at one checks the heap for every session before its page
+// (agentsPageStatement).
+var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: positionTimeAndID, Moves: true}
+
+// agentPosition is one position of GET /api/v2/agents: a session's last_seen, in epoch
+// milliseconds as the listener answers it and agent_roster holds it, and its id.
+type agentPosition struct {
+	lastSeen  int64
+	sessionID string
+}
+
+// readAgentPosition reads the position the parameter name gives, raw, `<RFC3339 time>,<session
+// id>`, nil where the parameter gives none: the time a session's last_seen, read to the
+// millisecond, which is all last_seen holds, and the session id all that follows the first comma,
+// which no RFC3339 time holds. One that is not is 400 POSITION_INVALID naming the parameter and
+// the two fields (R5).
+func readAgentPosition(name string, raw *string) (*agentPosition, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	at, id, found := strings.Cut(*raw, ",")
+	when, err := time.Parse(time.RFC3339Nano, at)
+	if !found || err != nil {
+		return nil, errorf(apicode.PositionInvalid,
+			"%s reads the agents' %s, an RFC3339 time and a session id joined by a comma; %q is none", name, lastSeenPosition.Field, *raw)
+	}
+	return &agentPosition{lastSeen: when.UnixMilli(), sessionID: id}, nil
+}
+
+// agentRosterNotStoredRefusal is GET /api/v2/agents' refusal of a page whose request accepted a
+// listener answer the database did not store (listAgentsV2): 503 DATABASE_UNAVAILABLE with a
+// Retry-After, never a page of an older roster.
+var agentRosterNotStoredRefusal = apicode.Refusal{Condition: apicode.AgentRosterNotStored, Code: apicode.DatabaseUnavailable}
+
+// agentRosterNotStoredRetryAfter is that refusal's Retry-After, in whole seconds: the age at which
+// the stored roster goes stale and the next read asks the listener and stores its answer again.
+const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
+
+// agentsPageStatement is one page of GET /api/v2/agents in one statement, which answers one row
+// whatever the page holds: the sent_at of the roster agent_roster holds and the number of its
+// sessions (agent_roster_state, both null before any answer is kept), and each session of the
+// page, at most $1, in the agents list's order, the newest heartbeat first, then the session id
+// byte for byte, with its state and its kept counts (agent_activity, migration 20261218171501);
+// an empty page answers that one row with no session. One statement reads all of it in one
+// snapshot, so the total, the page and the sent_at they are checked against are of one stored
+// roster.
+//
+// The page's ids come from agent_roster_last_seen_session alone, an index-only read within
+// bounds, read in order: the list's, or its reverse for a page that ends at a before alone. Only
+// those ids' rows are read, each by agent_roster's primary key, as is each one's agent_activity
+// row. A store of the roster updates last_seen, an indexed column, so no update is HOT and each
+// clears the all-visible bit of its row's page until a vacuum, and an index-only read checks the
+// heap for each entry it passes on such a page. So the read starts at the page's position, and a
+// page reads its own rows of either table and, of the index, its own entries and the few at its
+// position's last_seen that bounds drops, wherever its position is; an offset would pass, and
+// check in the heap, every entry before the page. Each primary-key read is a lateral subquery
+// fenced with `offset 0`, so the planner probes the key for each id of the page rather than
+// reading either table whole to join it, on the plan made for the binds and on the generic one.
+// The total is read from agent_roster_state's one row, which agent_roster_keep writes in the
+// statement that writes the rows, where a count over agent_roster would read the heap of every
+// row.
+func agentsPageStatement(bounds, order string) string {
+	return `
+	select kept.sent_at, coalesce(kept.sessions, 0), listed.session, coalesce(listed.state, ''),
+	       coalesce(listed.open_asks, 0), listed.last_activity
+	from (values (true)) as one (present)
+	left join agent_roster_state kept on true
+	left join lateral (
+		select page.last_seen, page.session_id, roster.session, roster.state,
+		       activity.open_asks, activity.last_activity
+		from (
+			select r.session_id, r.last_seen
+			from agent_roster r
+			` + bounds + `
+			order by ` + order + `
+			limit $1
+		) page
+		cross join lateral (
+			select k.session, k.state from agent_roster k where k.session_id = page.session_id offset 0
+		) roster
+		left join lateral (
+			select a.open_asks, a.last_activity from agent_activity a where a.session_id = page.session_id offset 0
+		) activity on true
+	) listed on true
+	order by listed.last_seen desc, listed.session_id collate "C"`
+}
+
+// followingPosition and precedingPosition keep the rows that follow, and that precede, the
+// position whose last_seen and session id the binds at and id hold, in the list's order. Each
+// bounds last_seen alone in the condition the index starts its read from, and drops the rows of
+// the position's own last_seen on the far side of its session id in a filter: the pair in one
+// condition joined by `or` would leave the index nothing to start from.
+func followingPosition(at, id string) string {
+	return `r.last_seen <= ` + at + ` and (r.last_seen < ` + at + ` or r.session_id collate "C" > ` + id + `)`
+}
+
+func precedingPosition(at, id string) string {
+	return `r.last_seen >= ` + at + ` and (r.last_seen > ` + at + ` or r.session_id collate "C" < ` + id + `)`
+}
+
+// The orders a page's ids are read in: the list's, and its reverse, which reads the nearest rows
+// before a before alone, ordered again as the list is once read.
+const (
+	agentsListOrder    = `r.last_seen desc, r.session_id collate "C"`
+	agentsReverseOrder = `r.last_seen, r.session_id collate "C" desc`
+)
+
+// The page statements of GET /api/v2/agents, one for each set of positions a request names, so
+// each plan, the generic one among them, starts its read at its position: the first page; after
+// a position ($2 and $3); before one ($2 and $3); and between the two ($2 and $3 after, $4 and $5
+// before).
+var (
+	agentsFirstPage   = agentsPageStatement("", agentsListOrder)
+	agentsPageAfter   = agentsPageStatement("where "+followingPosition("$2::bigint", "$3::text"), agentsListOrder)
+	agentsPageBefore  = agentsPageStatement("where "+precedingPosition("$2::bigint", "$3::text"), agentsReverseOrder)
+	agentsPageBetween = agentsPageStatement("where "+followingPosition("$2::bigint", "$3::text")+
+		" and "+precedingPosition("$4::bigint", "$5::text"), agentsListOrder)
+)
+
+// pageOfAgents is the statement of a page of GET /api/v2/agents of at most limit sessions between
+// after and before, each nil where the request names none, and its binds.
+func pageOfAgents(limit int, after, before *agentPosition) (string, []any) {
+	switch {
+	case after != nil && before != nil:
+		return agentsPageBetween, []any{limit, after.lastSeen, after.sessionID, before.lastSeen, before.sessionID}
+	case after != nil:
+		return agentsPageAfter, []any{limit, after.lastSeen, after.sessionID}
+	case before != nil:
+		return agentsPageBefore, []any{limit, before.lastSeen, before.sessionID}
+	}
+	return agentsFirstPage, []any{limit}
+}
+
+// listAgentsV2 answers GET /api/v2/agents: one page of the sessions GET /api/v1/agents lists
+// whole, in its order and with its rows byte for byte, read from its position in one statement
+// over agent_roster, the rows the roster's store keeps (agentsPageStatement); the decoder has
+// refused an offset above 0 (lastSeenPosition). The request first accepts a
+// roster as /api/v1 does (agentsRoster: 503 for a silence or a refill), which says only whether
+// the listener answered and which answer the request accepted; the page is never cut from it in
+// Go. Each row is the session as the listener answered it, with the state agent_roster holds and
+// host's fallback to machine_id (agentAnswerRow).
+//
+// The page is of the roster agent_roster holds, the newest answered roster stored, which is the
+// one the request accepted or a newer one stored since. Where it is older, the roster the request
+// accepted was not stored, since the database refused its write (storeRouteRoster), and the page
+// is refused 503 DATABASE_UNAVAILABLE with a Retry-After (agentRosterNotStoredRefusal) rather than
+// answered from a roster older than the request accepted, while /api/v1 lists that roster.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	query := v2Query[agentsV2Query](r)
+	after, err := readAgentPosition("after", query.After)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	before, err := readAgentPosition("before", query.Before)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	roster, ok := s.agentsRoster(w, r, true)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
+	statement, binds := pageOfAgents(query.Limit, after, before)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, binds...)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
+		return
+	}
+	defer rows.Close()
+	var kept *time.Time
+	var total int
+	items := make([]agentResponse, 0, query.Limit)
+	for rows.Next() {
+		var session []byte
+		var state string
+		var activity agentActivity
+		if err := rows.Scan(&kept, &total, &session, &state, &activity.openAsks, &activity.lastActivity); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("scan a page of agent_roster: %w", err))
+			return
+		}
+		if session == nil {
+			continue
+		}
+		var listed envoy.Session
+		if err := json.Unmarshal(session, &listed); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("decode a session of agent_roster: %w", err))
+			return
+		}
+		listed.State = state
+		items = append(items, agentAnswerRow(listed, activity))
+	}
+	if err := rows.Err(); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
+		return
+	}
+	if kept == nil || kept.Before(roster.sent) {
+		refusal := errorf(apicode.DatabaseUnavailable,
+			"the agent list the listener answered could not be stored; try again in a moment")
+		refusal.retryAfter = agentRosterNotStoredRetryAfter
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
 
 // sessionAnswersV2Query is GET /api/v2/agents/{session_id}/answers's query: the window on at, the

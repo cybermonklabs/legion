@@ -68,6 +68,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       itemRowNoOwnerLock,
+		"seedPerson": itemRowNoOwnerLock,
+	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
 	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
 	"internal/cipher/natshold/store.go": {
