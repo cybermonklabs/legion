@@ -253,7 +253,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		left join issues i on i.key = a.issue_key
 		where ` + inboxsql.AskRowOpenOf("a") + `
 		  and ` + inboxsql.InboxIssueOpen + `
-		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
 		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
 	),
 	waiting_asks as materialized (
