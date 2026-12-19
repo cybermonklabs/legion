@@ -231,10 +231,8 @@ func (instance *roomInstance) deliveryFailure() error {
 // bindSocketLocked takes admission's socket among the instance's sockets, the ones the close of
 // its failed room closes (closeSocketsForStore) and a delete's close closes
 // (closeSocketsForDelete), and closes a socket that joins the instance once a delete closed it, or
-// once it has failed, at once: it receives none of it. A delete's close comes first, with the
-// socket's own code, since an instance whose append a delete refused has failed too
-// (refuseDeletedDocumentAppend). A nil admission is a socket no admission of this service made.
-// The instance's unstoredMu is held.
+// once it has failed, at once (closeSocketLocked): it receives none of it. A nil admission is a
+// socket no admission of this service made. The instance's unstoredMu is held.
 func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	if admission == nil {
 		return
@@ -248,9 +246,20 @@ func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	}
 	delivery.sockets[admission] = struct{}{}
 	admission.instance.Store(instance)
-	if delivery.deleted {
+	instance.closeSocketLocked(admission)
+}
+
+// closeSocketLocked closes admission's socket for the state of the instance: with the delete's own
+// code where a delete marked the instance (delivery.deleted, deletedRoomClose), else with the store
+// hold's where it has failed (closeForStore), else not at all. A delete's close comes first, since
+// an instance whose append a delete refused has failed too (refuseDeletedDocumentAppend), and a
+// socket's first close stands. The instance's unstoredMu is held.
+func (instance *roomInstance) closeSocketLocked(admission *schemaAdmission) {
+	delivery := &instance.delivery
+	switch {
+	case delivery.deleted:
 		admission.closeFor(deletedRoomClose(admission, delivery.deletedEarlier4410))
-	} else if delivery.failure != nil {
+	case delivery.failure != nil:
 		admission.closeForStore(delivery.failure)
 	}
 }
@@ -344,17 +353,13 @@ func (instance *roomInstance) failDeliveryLocked(cause error) bool {
 // (storeHoldClose): ygo drops what each holds and sends it the close frame from the socket's
 // context watcher. An instance a delete marked (delivery.deleted: the delete's refusal of its
 // append, whose own close comes later on its goroutine) gives each socket the delete's own code
-// instead (deletedRoomClose), since a socket's first close stands. A socket that joins later is
+// instead (closeSocketLocked), since a socket's first close stands. A socket that joins later is
 // closed as it joins (bindSocketLocked).
 func (instance *roomInstance) closeSocketsForStore() {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	for admission := range instance.delivery.sockets {
-		if instance.delivery.deleted {
-			admission.closeFor(deletedRoomClose(admission, instance.delivery.deletedEarlier4410))
-			continue
-		}
-		admission.closeForStore(instance.delivery.failure)
+		instance.closeSocketLocked(admission)
 	}
 }
 

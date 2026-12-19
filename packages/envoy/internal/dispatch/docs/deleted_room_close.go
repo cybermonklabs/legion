@@ -17,16 +17,16 @@ func (s *Service) closeDeletedRoomSockets(room string) {
 }
 
 // closeSocketsForDelete closes every socket of the instance for its document's delete, records the
-// close so a socket that joins later is closed as it joins, and leaves every other part of the
-// instance's delivery state as it is: what it held goes nowhere, since each closed socket's end lets
-// nothing but its close frame out (socket_end.go). earlier4410 is
+// close so a socket that joins later is closed as it joins (closeSocketLocked), and leaves every
+// other part of the instance's delivery state as it is: what it held goes nowhere, since each
+// closed socket's end lets nothing but its close frame out (socket_end.go). earlier4410 is
 // safedeletehooks.EarlierPageClose4410.
 func (instance *roomInstance) closeSocketsForDelete(earlier4410 bool) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	instance.delivery.deleted, instance.delivery.deletedEarlier4410 = true, earlier4410
 	for admission := range instance.delivery.sockets {
-		admission.closeFor(deletedRoomClose(admission, earlier4410))
+		instance.closeSocketLocked(admission)
 	}
 }
 
