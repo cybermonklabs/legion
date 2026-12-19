@@ -474,7 +474,9 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 		case "plpgsql":
 			var err error
 			if isDo {
-				err = w.readPLpgSQLBody(body)
+				err = w.readPLpgSQLBody(rowtypeDeclarationsAsRecord(body))
+			} else if at := strings.Index(w.statement, body); at >= 0 {
+				err = w.readPLpgSQL(w.statement[:at] + rowtypeDeclarationsAsRecord(body) + w.statement[at+len(body):])
 			} else {
 				err = w.readPLpgSQL(w.statement)
 			}
@@ -494,6 +496,32 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 
 func (w *sqlWalker) readPLpgSQLBody(body string) error {
 	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$" + body + "$event_id_guard$")
+}
+
+var (
+	declareSection = regexp.MustCompile(`(?is)\bdeclare\b(.*?)\bbegin\b`)
+	// A declaration `<name> <relation>%rowtype;` in unquoted identifiers, at the section's start
+	// or after the declaration before it.
+	rowtypeDeclaration = regexp.MustCompile(`(?i)(^|;)(\s*)([a-z_][a-z0-9_$]*)(\s+)(?:[a-z_][a-z0-9_$]*\.)?[a-z_][a-z0-9_$]*%rowtype(\s*;)`)
+)
+
+// rowtypeDeclarationsAsRecord declares each `<name> <relation>%rowtype` of a DECLARE section as
+// `<name> record`. PostgreSQL's parser reads a routine with no catalog, so it cannot resolve an
+// assignment to a field of a relation's row type and refuses the whole routine; a record's fields
+// resolve when the routine runs. The type changes no statement the routine runs, which is all the
+// walk reads. Every other form, a quoted name among them, is left as written, so a routine the
+// parser still refuses stays an unreadable routine.
+func rowtypeDeclarationsAsRecord(body string) string {
+	return declareSection.ReplaceAllStringFunc(body, func(section string) string {
+		keyword, declarations := section[:len("declare")], section[len("declare"):]
+		for {
+			rewritten := rowtypeDeclaration.ReplaceAllString(declarations, "${1}${2}${3}${4}record${5}")
+			if rewritten == declarations {
+				return keyword + declarations
+			}
+			declarations = rewritten
+		}
+	})
 }
 
 func (w *sqlWalker) readPLpgSQL(source string) error {
