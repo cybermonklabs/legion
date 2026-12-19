@@ -140,7 +140,17 @@ type rankArchive struct {
 }
 
 func newRankArchives(t *testing.T, root string) *rankArchives {
-	return &rankArchives{ctx: t.Context(), root: root, dir: t.TempDir(), builds: map[string]*rankArchive{}}
+	s := &rankArchives{ctx: t.Context(), root: root, dir: t.TempDir(), builds: map[string]*rankArchive{}}
+	// The test's context ends before its cleanups, which stops each build's commands; this cleanup,
+	// registered after the directory's, runs before its removal and waits for every build to end.
+	t.Cleanup(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, a := range s.builds {
+			<-a.done
+		}
+	})
+	return s
 }
 
 // start begins commit's build unless it has begun, and answers it.
