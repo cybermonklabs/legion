@@ -3924,6 +3924,11 @@ Such a migration, and one that drops such a column, takes a version later than e
 Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
 `store.TestNoOwnerRunFunctionIsOpenToTheReadLogin` holds the rule: no `security definer` function of schema `public` that no extension owns is open to `PUBLIC`, but those `store.ReadLoginHelpers` lists.
 
+**A `security definer` function sets `search_path = pg_catalog, public, pg_temp`, with `pg_temp` last.**
+Where a function's search path leaves `pg_temp` out, Postgres searches the caller's temporary schema first, so a temporary function or operator of the caller's, named as the function's body names one, would run with the owner's rights.
+`store.TestEveryOwnerRunFunctionPinsItsPath` holds the rule over every `security definer` function of schema `public` that no extension owns.
+Neither `dispatch_app`, nor `dispatch_row_limited`, nor `PUBLIC` may create an object in schema `public`, which that path names (`20261219093207`; `store.TestTheRequestRolesCreateNothingInPublic`).
+
 **A Dispatch login without CREATEROLE runs the migrations once `dispatch_app` and `dispatch_row_limited` exist and it may set `dispatch_app`.**
 Postgres checks CREATEROLE before it checks whether a role exists, and a grant of a role needs the ADMIN option on it, so `20261216193500` and `20261216193501` make each role only where `pg_roles` lacks it, and grant `dispatch_app` to the login `WITH SET TRUE, INHERIT FALSE` only where the login cannot set it yet.
 A deployment whose Dispatch login lacks CREATEROLE makes the two roles beforehand, as an administrator, and grants `dispatch_app` to that login:
