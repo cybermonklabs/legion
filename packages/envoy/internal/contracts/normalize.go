@@ -499,6 +499,20 @@ const LegionVerdictCheck = "legion-verdict"
 // window's own run, posted by the window's App, from the CI runs of the head.
 const MergeWindowCheck = "merge-window"
 
+// MergeBotCheck is the check run Dispatch's merge bot posts on a head (mergewindow.BotCheckRunName).
+// The listener's CI store names it too, to tell the bot's own run, posted by the bot's App, from
+// the CI runs of the head.
+const MergeBotCheck = "merge-bot"
+
+// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
+// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
+// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// only after the head's group passed, and a group takes only approved heads, so a reviewer who
+// waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
+func SelfDependentCheck(name string) bool {
+	return name == MergeBotCheck || name == MergeWindowCheck
+}
+
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
 // created it, against the verdict App's id.
 type ReviewerVerdict int
@@ -1318,6 +1332,9 @@ func githubPayload(event string, body map[string]any) string {
 			"head_subject": FirstNonEmptyLine(nestedString(body, "head_commit", "message")),
 			"commit_count": strconv.Itoa(len(sliceValue(body["commits"]))),
 			"compare_url":  stringValue(body["compare"]),
+			// pushed_at is GitHub's time of the push, which the merge window's decision journal
+			// takes as the time of a push to the default branch.
+			"pushed_at": githubTime(nested(body, "repository", "pushed_at")),
 		}
 	case "workflow_run":
 		headBranch := nestedString(body, "workflow_run", "head_branch")
@@ -1908,6 +1925,18 @@ func stringValue(value any) string {
 	default:
 		return ""
 	}
+}
+
+// githubTime is a time GitHub gives as RFC 3339 text or, as a push event gives repository.pushed_at,
+// as Unix seconds, in RFC 3339 and UTC; "" for neither.
+func githubTime(value any) string {
+	switch t := value.(type) {
+	case string:
+		return t
+	case float64:
+		return time.Unix(int64(t), 0).UTC().Format(time.RFC3339)
+	}
+	return ""
 }
 
 func first(s string, maxRunes int) string {

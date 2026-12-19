@@ -371,9 +371,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // a rollback leaves its index and its version row standing, and the release before reads and
 // writes pod_releases the same with the index in place. The sign-off wake's way back leaves its
 // columns and check standing too, which the release before names in no statement; the comparison
-// leaves out their sign_off_ lines. Block B otherwise leaves exactly the store of every migration
-// below this one with the claims_reads column and indexes and the pod_releases_issue_suspending
-// index beside them: each column, constraint, function, index and version recorded.
+// leaves out their sign_off_ lines. Block B otherwise leaves the store of every migration below
+// this one with the claims_reads column and indexes, the pod_releases_issue_suspending index and
+// the answer records beside it: each column, constraint, function, index and version recorded.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -423,7 +423,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateThrough(t, before, doneByChecksVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, before, doneByChecksVersion-1)
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
