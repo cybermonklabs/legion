@@ -109,8 +109,11 @@ instance : Wire Bool where
     | [] => none
   get_put b rest := by cases b <;> simp
 
+-- Spike: `String.toUTF8` (`@& String`, Init/Data/String/Defs.lean:75) in place of `String.toByteArray`,
+-- whose extern attribute (Init/Prelude.lean:3689) takes the string owned while the runtime's
+-- lean_string_to_utf8 only borrows it: compiled code built on `toByteArray` never frees the string.
 instance : Wire String where
-  put s rest := putCount s.toByteArray.size (s.toByteArray.data.toList ++ rest)
+  put s rest := putCount s.toUTF8.size (s.toUTF8.data.toList ++ rest)
   get bs := match getCount bs with
     | some (n, rest) =>
       let body := rest.take n
@@ -122,7 +125,7 @@ instance : Wire String where
   get_put s rest := by
     have hlen : s.toByteArray.data.toList.length = s.toByteArray.size := rfl
     have hb : ByteArray.mk s.toByteArray.data.toList.toArray = s.toByteArray := rfl
-    simp only [getCount_putCount, List.take_left' hlen, List.drop_left' hlen, hlen, ite_true, hb]
+    simp only [String.toUTF8, getCount_putCount, List.take_left' hlen, List.drop_left' hlen, hlen, ite_true, hb]
     rw [dite_eq_left_of_eq_true (eq_true s.isValidUTF8)]
     rfl
 

@@ -35,8 +35,9 @@ type composedCore struct {
 }
 
 // stepWorkflow is the composed step of every production runner: the owner's workflow core and
-// obligation table under the default limits.
-func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
+// obligation table under the default limits. Spike: a var, so a build with the tag leancore swaps
+// in the Lean-compiled step (composed_leancore.go).
+var stepWorkflow = func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
 
