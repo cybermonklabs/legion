@@ -22,6 +22,7 @@ import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   acceptUserTurn,
   actOnAttempt,
+  type HandledSendRecovery,
   type HandledSendWords,
   type LateAcceptReason,
   type QueuedRecovery,
@@ -1977,15 +1978,17 @@ const CREATED_AT = "2026-12-15T12:11:10.405741Z";
  *  asked for no write receipts accepted the attempt (`legacy`), after a release with write
  *  receipts accepted it (`receipt`), or with no acceptance at all (`none`). Recovery runs the
  *  request's recipient check before it asks (`beforeFirstSend`), and fails with `recoverFails`
- *  where the row gives one, or answers with `answer` over the acceptance's fields. Its thread of
- *  the message, stored and its attempt opened at `createdAt`, shows `attempt` and `replies`, or
- *  `deliveries` in place of the attempt, unless `threadFails`. `order` hears each request: the
- *  host's own list. */
+ *  where the row gives one, or answers with `answer` over the acceptance's fields; an accept answers
+ *  with that acceptance too where `acceptRepeats`, as Dispatch answers a repeat accept of this
+ *  session's acceptance. Its thread of the message, stored and its attempt opened at `createdAt`,
+ *  shows `attempt` and `replies`, or `deliveries` in place of the attempt, unless `threadFails`.
+ *  `order` hears each request: the host's own list. */
 function handledDispatch(
   order: string[],
   input: {
     readonly acceptance: "legacy" | "receipt" | "none";
     readonly recoverFails?: Error;
+    readonly acceptRepeats?: true;
     readonly answer?: Record<string, unknown>;
     readonly attempt?: Record<string, unknown>;
     readonly deliveries?: readonly object[];
@@ -1995,10 +1998,22 @@ function handledDispatch(
   }
 ): () => Promise<DispatchClient> {
   const replyId = input.attempt?.["reply_id"] ?? null;
+  const acceptance = (id: string, attempt: number) => ({
+    accepted_as: "user_turn",
+    attempt,
+    body: "stored words",
+    delivery: "steer",
+    message_id: id,
+    reply_id: replyId,
+    ...(replyId === null ? {} : { answered: true }),
+    ...(input.acceptance === "receipt" ? { write_receipt: "pending" } : {}),
+    ...input.answer,
+  });
   return async () =>
     ({
       acceptMessageDelivery: async (id: string, attempt: number) => {
         order.push(`accept:${id}#${attempt}`);
+        if (input.acceptRepeats) return acceptance(id, attempt);
         return { body: "Ship it.", delivery: "steer", message_id: id };
       },
       recoverMessageDelivery: async (
@@ -2017,17 +2032,7 @@ function handledDispatch(
             "this session has no acceptance of this attempt to recover"
           );
         }
-        return {
-          accepted_as: "user_turn",
-          attempt,
-          body: "stored words",
-          delivery: "steer",
-          message_id: id,
-          reply_id: replyId,
-          ...(replyId === null ? {} : { answered: true }),
-          ...(input.acceptance === "receipt" ? { write_receipt: "pending" } : {}),
-          ...input.answer,
-        };
+        return acceptance(id, attempt);
       },
       getMessageThread: async (id: string) => {
         order.push(`thread:${id}`);
@@ -2426,6 +2431,150 @@ test.each([
 
     expect(await frame).toBeUndefined();
     expect(session.order).toEqual([...order]);
+  }
+);
+
+/** A frame of MESSAGE's attempt 1 on `session`, whose record holds no attempt handled, as a new
+ *  pod's whose record died with the old pod's disk: Dispatch answers its first accept with an
+ *  earlier release's acceptance, made without a write receipt (`handledDispatch` over `input`, with
+ *  `acceptRepeats`), and the host's record of the Send's words answers `words`. */
+function newPodFrame(
+  input: Omit<Parameters<typeof handledDispatch>[1], "acceptance" | "acceptRepeats"> & {
+    readonly acceptance?: "legacy" | "receipt";
+  },
+  words: HandledSendRecovery["words"],
+  session = host()
+) {
+  const frame = acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    ...session,
+    dispatch: handledDispatch(session.order, {
+      acceptance: "legacy",
+      acceptRepeats: true,
+      ...input,
+    }),
+    handledSends: { handledBeforeReceipts: () => false, words },
+  });
+  return { frame, session };
+}
+
+/** Dispatch's thread showing MESSAGE's attempt 1 answered by this session's moved-Send reply. */
+const ownMovedReply = { attempt: { reply_id: movedReply.id }, replies: [movedReply] };
+
+/** The person's turn of MESSAGE, from the body Dispatch stored, with no write receipt to post. */
+const storedTurn = {
+  receipt: "legacy",
+  turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
+};
+
+// A pod replacement takes the host's record of handled attempts with the old pod's disk, so the new
+// pod makes a first accept of a Send an earlier release accepted, and Dispatch answers it with that
+// acceptance, which names this session's moved-Send reply. That reply says only that the relay
+// closed before the host had the Send, so it settles nothing: Dispatch's thread and the host's
+// record of the words decide, as for a frame of an attempt that release handled.
+test("a first accept Dispatch answers with an earlier release's acceptance naming this session's moved-Send reply makes the person's turn where the host holds no row of its words, and cannot be told where a row holds them", async () => {
+  for (const words of HANDLED_WORDS) {
+    const asked: unknown[] = [];
+    const { frame, session } = newPodFrame(ownMovedReply, async (...args) => {
+      asked.push(args);
+      return words;
+    });
+
+    const accepted = await frame;
+    if (words === "absent") expect(accepted).toMatchObject(storedTurn);
+    else expect(accepted).toBe("cannot-tell");
+    expect(asked).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
+    expect(session.order).toEqual([
+      `handle:${MESSAGE}#1`,
+      `accept:${MESSAGE}#1`,
+      `thread:${MESSAGE}`,
+    ]);
+    expect(session.refusals).toEqual([]);
+  }
+});
+
+// An answer the person has read, another session's moved-Send reply or this session's own reply,
+// settles the attempt as the accept's answer says, and so does a reply on an acceptance with a
+// write receipt, which a release with write receipts made and may have written: none runs again.
+test.each([
+  [
+    "another session's moved-Send reply answered it",
+    {
+      ...ownMovedReply,
+      replies: [{ ...movedReply, author: { id: "ses_other", kind: "session" } }],
+    },
+    true,
+  ],
+  [
+    "this session's own reply answered it",
+    { ...ownMovedReply, replies: [{ ...movedReply, body: "Shipped." }] },
+    true,
+  ],
+  [
+    "a release with write receipts accepted it",
+    { ...ownMovedReply, acceptance: "receipt" as const },
+    false,
+  ],
+] as const)(
+  "a first accept Dispatch answers with an earlier acceptance settles where %s",
+  async (_name, input, threadRead) => {
+    const { frame, session } = newPodFrame(input, noRowOfWords);
+
+    expect((await frame) as unknown).toMatchObject({ receipt: "settled" });
+    expect(session.order).toEqual([
+      `handle:${MESSAGE}#1`,
+      `accept:${MESSAGE}#1`,
+      ...(threadRead ? [`thread:${MESSAGE}`] : []),
+    ]);
+  }
+);
+
+// A host that reads no record of what reached it has nothing to decide such a frame by: the
+// accept's answer settles it, as it settles every answer that names a reply.
+test("a first accept Dispatch answers with an earlier release's acceptance naming this session's moved-Send reply settles where the host reads no record of what reached it", async () => {
+  const session = host();
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    ...session,
+    dispatch: handledDispatch(session.order, {
+      acceptance: "legacy",
+      acceptRepeats: true,
+      ...ownMovedReply,
+    }),
+  });
+
+  expect(accepted?.receipt).toBe("settled");
+  expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`]);
+});
+
+// Where Dispatch's thread or the host's record of the words cannot be read, nothing tells whether
+// the Send reached the host: the frame stays undecided, with no card and no turn. The host now
+// holds the attempt handled and no reservation of it, so the next frame recovers Dispatch's
+// acceptance and reads both again, and the first good read decides it.
+test.each([
+  ["Dispatch's thread cannot be read", { threadFails: true as const }, noRowOfWords],
+  [
+    "the host's record of the words cannot be read",
+    {},
+    async (): Promise<HandledSendWords> => "unread",
+  ],
+] as const)(
+  "a first accept Dispatch answers with an earlier release's acceptance naming this session's moved-Send reply stays undecided where %s, and the next frame's good read decides it",
+  async (_name, failing, words) => {
+    const { frame, session } = newPodFrame({ ...ownMovedReply, ...failing }, words);
+
+    await expect(frame).rejects.toBeInstanceOf(UserTurnUndecidedError);
+    expect(session.order).toEqual([
+      `handle:${MESSAGE}#1`,
+      `accept:${MESSAGE}#1`,
+      `thread:${MESSAGE}`,
+    ]);
+    expect(session.refusals).toEqual([]);
+
+    session.order.splice(0);
+    const next = newPodFrame(ownMovedReply, noRowOfWords, session);
+    expect((await next.frame) as unknown).toMatchObject(storedTurn);
+    expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
   }
 );
 

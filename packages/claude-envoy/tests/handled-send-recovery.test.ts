@@ -106,17 +106,19 @@ interface DispatchFake {
 }
 
 /**
- * Dispatch after the earlier release accepted S2's attempt 1 with no write receipt (`legacy`), or
- * with no acceptance of it at all (`none`), storing `body` as its words at `createdAt`, when it
- * also opened the attempt. Its thread of S2 holds the attempt, this session's, answered by `reply`
- * where one is given, or holding the reason `replyReason` of an error reply that settled nothing,
- * with `attempt`'s fields over it, and recovery answers with `recovered`'s fields over the
- * acceptance. An accept of an attempt no session accepted answers as a Dispatch with write
- * receipts does, the receipt pending, or fails with `acceptRefusal` where one is given. A read of
- * the thread fails where `threadFails` says so.
+ * Dispatch after the earlier release accepted S2's attempt 1 with no write receipt (`legacy`),
+ * after this release accepted it, its write receipt pending (`receipt`), or with no acceptance of
+ * it at all (`none`), storing `body` as its words at `createdAt`, when it also opened the attempt.
+ * Its thread of S2 holds the attempt, this session's, answered by `reply` where one is given, or
+ * holding the reason `replyReason` of an error reply that settled nothing, with `attempt`'s fields
+ * over it, and recovery answers with `recovered`'s fields over the acceptance. An accept answers
+ * with the acceptance Dispatch holds, as it answers a repeat accept of this session's acceptance,
+ * and an accept of an attempt no session accepted answers as a Dispatch with write receipts does,
+ * the receipt pending; it fails with `acceptRefusal` where one is given. A read of the thread fails
+ * where `threadFails` says so.
  */
 function dispatchFake(input: {
-  readonly acceptance: "legacy" | "none"
+  readonly acceptance: "legacy" | "receipt" | "none"
   readonly reply?: Reply | undefined
   readonly replyReason?: "transcript_unread"
   readonly body?: string | undefined
@@ -126,6 +128,7 @@ function dispatchFake(input: {
   readonly recovered?: Record<string, unknown>
   readonly acceptRefusal?: Error
 }): DispatchFake {
+  const receipt = input.acceptance === "legacy" ? {} : { write_receipt: "pending" }
   const fake: DispatchFake = {
     requests: [],
     replies: [],
@@ -151,10 +154,7 @@ function dispatchFake(input: {
           fake.requests.push(`accept ${id}#${attempt}`)
           fake.accepts.push(options)
           if (input.acceptRefusal !== undefined) throw input.acceptRefusal
-          return {
-            ...stored(id, attempt),
-            ...(input.acceptance === "none" ? { write_receipt: "pending" } : {}),
-          }
+          return { ...stored(id, attempt), ...receipt }
         },
         recoverMessageDelivery: async (id: string, attempt: number) => {
           fake.requests.push(`recover ${id}#${attempt}`)
@@ -165,7 +165,7 @@ function dispatchFake(input: {
               "this session has no acceptance of this attempt to recover",
             )
           }
-          return { ...stored(id, attempt), ...input.recovered }
+          return { ...stored(id, attempt), ...receipt, ...input.recovered }
         },
         getMessageThread: async (id: string) => {
           fake.requests.push(`thread ${id}`)
@@ -185,9 +185,10 @@ function dispatchFake(input: {
                   reply_id: replyId,
                   state: "sent",
                   created_at: input.createdAt ?? CREATED_AT,
-                  ...(input.acceptance === "legacy"
-                    ? { accepted_as: "user_turn", accepted_at: input.createdAt ?? CREATED_AT }
-                    : { accepted_as: null, accepted_at: null }),
+                  ...(input.acceptance === "none"
+                    ? { accepted_as: null, accepted_at: null }
+                    : { accepted_as: "user_turn", accepted_at: input.createdAt ?? CREATED_AT }),
+                  ...(input.acceptance === "receipt" ? receipt : {}),
                   ...(input.replyReason === undefined ? {} : { reply_reason: input.replyReason }),
                   ...input.attempt,
                 },
@@ -295,15 +296,17 @@ interface RestartedPane {
  * The pane restarted under a release with write receipts over a turn file that holds S2's attempt
  * handled and no reservation, beside a guarded bridge that kept no journal of it: the earlier
  * release's file, or one a release with write receipts wrote (`wrote`) when it kept the attempt as
- * its card and retired its reservation. Its router reads `sends` as the person's words Claude
- * Code's transcript holds, or each read of them from `sends` where it is a read, and its bridge
- * stand-in answers each line as `bridge` says, and reads waiting lines where `waiting` says so.
+ * its card and retired its reservation. Where `wrote` is "nothing", the pane is a new pod's, whose
+ * turn file died with the old pod's disk: there is no file. Its router reads `sends` as the
+ * person's words Claude Code's transcript holds, or each read of them from `sends` where it is a
+ * read, and its bridge stand-in answers each line as `bridge` says, and reads waiting lines where
+ * `waiting` says so.
  */
 async function restartedPane(
   fake: DispatchFake,
   sends: readonly NativeSendText[] | (() => Promise<readonly NativeSendText[]>),
   options: {
-    readonly wrote?: "the earlier release" | "this release"
+    readonly wrote?: "the earlier release" | "this release" | "nothing"
     readonly bridge?: "takes" | "cannot tell"
     readonly waiting?: true
   } = {},
@@ -314,7 +317,7 @@ async function restartedPane(
     const before = userTurnState(file, await readUserTurnState(file))
     await before.handle(`${S2}#1`)
     await before.retireReservation(`${S2}#1`)
-  } else {
+  } else if (options.wrote !== "nothing") {
     await mkdir(dirname(file), { recursive: true })
     await writeFile(file, JSON.stringify({ handled: [`${S2}#1`], commands: [], rows: [] }))
   }
@@ -401,13 +404,19 @@ async function restartedPane(
   }
 }
 
+/** The request a frame of S2 reads Dispatch's acceptance with: a recovery, where the turn file
+ *  holds the attempt handled, or a first accept, in a new pod whose turn file is gone. */
+type AcceptanceRead = "recover" | "accept"
+
 /** S2's frame, brought back to `pane`, reaches Claude Code once, as the person's own turn: one
  *  line under its attempt's own row id carrying the stored body `body`, whose row is tagged as S2,
- *  from Dispatch's existing acceptance alone, and with nothing posted on the attempt. */
+ *  from Dispatch's existing acceptance alone, read by `read`, and with nothing posted on the
+ *  attempt. */
 async function expectPersonTurn(
   pane: RestartedPane,
   fake: DispatchFake,
   body = STORED,
+  read: AcceptanceRead = "recover",
 ): Promise<void> {
   expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
   expect(pane.lines.map(({ uuid, message, content }) => ({ uuid, message, content }))).toEqual([
@@ -415,7 +424,7 @@ async function expectPersonTurn(
   ])
   pane.router().observe(liveRow(OWN_ROW, body))
   await waitFor(async () => pane.messageOf(OWN_ROW) === S2, "S2's row tagged as S2")
-  expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+  expect(fake.requests).toEqual([`${read} ${S2}#1`, `thread ${S2}`])
   expect(fake.replies).toEqual([])
 }
 
@@ -444,15 +453,16 @@ const CANNOT_TELL_REPLY: DeliveryReplyArgs = {
  *  `posted`: where nothing answered the attempt, and where this session's own moved-Send reply did,
  *  which that reply replaces at Dispatch; where an earlier cannot-tell reply answered it, Dispatch
  *  keeps that answer and nothing is posted. Dispatch's thread is read twice: by the accept step,
- *  and again under the attempt's owner before the reply. A later frame of the attempt, and a
- *  recovery pass, hand nothing over, post nothing more and ask Dispatch nothing. */
+ *  after `read`, and again under the attempt's owner before the reply. A later frame of the
+ *  attempt, and a recovery pass, hand nothing over, post nothing more and ask Dispatch nothing. */
 async function expectCannotTell(
   pane: RestartedPane,
   fake: DispatchFake,
   posted: boolean,
+  read: AcceptanceRead = "recover",
 ): Promise<void> {
   expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe("refused")
-  const asked = [`recover ${S2}#1`, `thread ${S2}`, `thread ${S2}`]
+  const asked = [`${read} ${S2}#1`, `thread ${S2}`, `thread ${S2}`]
   expect(pane.lines).toEqual([])
   expect(fake.requests).toEqual(asked)
   expect(fake.replies).toEqual(posted ? [CANNOT_TELL_REPLY] : [])
@@ -477,6 +487,120 @@ test("a Send the earlier release accepted and answered with this session's moved
   const pane = await restartedPane(fake, [])
   try {
     await expectPersonTurn(pane, fake)
+  } finally {
+    await pane.close()
+  }
+})
+
+/** This session's moved-Send reply, as the earlier release's closing relay posted it on S2. */
+const OWN_MOVED_REPLY: Reply = { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY }
+
+// A pod replacement takes the turn file with the old pod's disk, so the new pod holds no record of
+// S2 handled and makes a first accept of it. Dispatch answers that accept with the earlier
+// release's acceptance, which names this session's moved-Send reply: that reply says only that the
+// relay closed before Claude Code had S2, so it settles nothing.
+test("a Send the earlier release accepted and answered with this session's moved-Send reply reaches Claude Code once, as the person's own turn, in a new pod whose turn file is gone", async () => {
+  const fake = dispatchFake({ acceptance: "legacy", reply: OWN_MOVED_REPLY })
+  const pane = await restartedPane(fake, [], { wrote: "nothing" })
+  try {
+    await expectPersonTurn(pane, fake, STORED, "accept")
+  } finally {
+    await pane.close()
+  }
+})
+
+// Another session's moved-Send reply, or this session's real reply, is an answer the person has
+// read: in the new pod too, S2 runs in no form, neither as the person's turn nor as a card, and
+// nothing is posted.
+test("a Send whose attempt anything but this session's moved-Send reply answered reaches Claude Code in no form in a new pod whose turn file is gone, and nothing is posted", async () => {
+  for (const reply of [
+    { author: "ses_other", body: MOVED_ACCEPTED_SEND_REPLY },
+    { author: SESSION, body: "Shipped." },
+  ]) {
+    const fake = dispatchFake({ acceptance: "legacy", reply })
+    const pane = await restartedPane(fake, [], { wrote: "nothing" })
+    try {
+      expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+      expect(pane.lines).toEqual([])
+      expect(fake.requests).toEqual([`accept ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([])
+      expect(pane.takes).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
+// In the new pod, a row of S2's words in Claude Code's transcript may be S2's: whether Claude Code
+// has it cannot be told, so it goes neither as the turn nor as a card, and the cannot-tell reply
+// takes the place of this session's moved-Send reply, once.
+test("a Send answered with this session's moved-Send reply whose words Claude Code's transcript holds cannot be told in a new pod whose turn file is gone, and gets the cannot-tell reply once", async () => {
+  const fake = dispatchFake({ acceptance: "legacy", reply: OWN_MOVED_REPLY })
+  const pane = await restartedPane(fake, [{ text: ` ${STORED}\n`, at: CREATED_MS }], {
+    wrote: "nothing",
+  })
+  try {
+    await expectCannotTell(pane, fake, true, "accept")
+  } finally {
+    await pane.close()
+  }
+})
+
+// In the new pod, a read of Dispatch's thread that fails tells nothing of S2: its frame stays
+// unresolved, with no turn and no card and nothing posted, announced to the bridge undecided, and a
+// recovery pass meanwhile asks Dispatch nothing of it. The redelivery reads the acceptance and the
+// thread again, and the read that succeeds makes S2 the person's own turn, once.
+test("a Send answered with this session's moved-Send reply stays unresolved and announced undecided in a new pod whose turn file is gone while Dispatch's thread cannot be read, and the first good read decides it once", async () => {
+  let threads = 0
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: OWN_MOVED_REPLY,
+    threadFails: () => ++threads === 1,
+  })
+  const pane = await restartedPane(fake, [], { wrote: "nothing", waiting: true })
+  try {
+    await expect(pane.channel.enqueue(personSend(S2, 1), openDelivery)).rejects.toBeInstanceOf(
+      UserTurnAcceptanceUnresolvedError,
+    )
+    await pane.router().recover()
+    expect(pane.lines).toEqual([])
+    expect(fake.requests).toEqual([`accept ${S2}#1`, `thread ${S2}`])
+    expect(fake.replies).toEqual([])
+    await waitFor(async () => pane.announcements.length > 0, "S2 announced to the bridge")
+    expect(pane.announcements[0]?.line).toMatchObject({
+      kind: "waiting",
+      id: S2,
+      reason: "undecided_input",
+    })
+    fake.requests.splice(0)
+    await expectPersonTurn(pane, fake)
+    await waitFor(
+      async () => pane.announcements.every(({ ended }) => ended),
+      "S2's announcement to end",
+    )
+    expect(pane.announcements).toHaveLength(1)
+  } finally {
+    await pane.close()
+  }
+})
+
+// A pod replacement from this release to itself: this release asks for a write receipt at each
+// accept, and its closing relay posts the moved-Send reply only for a write without one
+// (`src/envoy-channel-server.ts`), so Dispatch answers the new pod's first accept with this
+// release's acceptance, its write receipt pending and no reply, and S2 is handed over once.
+test("a Send this release accepted and never handed over reaches Claude Code once, as the person's own turn, in a new pod whose turn file is gone", async () => {
+  const fake = dispatchFake({ acceptance: "receipt" })
+  const pane = await restartedPane(fake, [], { wrote: "nothing" })
+  try {
+    expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+    expect(pane.lines.map(({ uuid, message, content }) => ({ uuid, message, content }))).toEqual([
+      { uuid: OWN_ROW, message: S2, content: STORED },
+    ])
+    expect(fake.requests.filter((request) => !request.startsWith("written"))).toEqual([
+      `accept ${S2}#1`,
+    ])
+    expect(fake.accepts).toEqual([expect.objectContaining({ writeReceipt: "required" })])
+    expect(fake.replies).toEqual([])
   } finally {
     await pane.close()
   }
