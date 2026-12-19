@@ -41,13 +41,15 @@ func legionBuildCandidate(src []byte) bool {
 }
 
 // legionBuildsLinkingNoNetwork are the places a test of this module builds `legion` from
-// ./cmd/legion and links leakguardtest.NoNetworkLinked, each as its test file's path from the
-// module root, "#", and the function or package variable that makes the build. The guards of such
-// a legion read through no curl and ask no github.com with ls-remote (leakguardtest.NoCurl and
-// NoGitHub), as this package's test binary run as `legion` does (TestMain). Each build here makes
-// a legion whose `legion gh` the tests run, whose guard would otherwise read GitHub wherever the
-// read through a test's stand-in gh fails, so the network would decide the test.
+// ./cmd/legion and links leakguardtest.NoNetworkLinked, alone or through
+// leakguardtest.LegionLinkFlags, each as its test file's path from the module root, "#", and the
+// function or package variable that makes the build. The guards of such a legion read through no
+// curl and ask no github.com with ls-remote (leakguardtest.NoCurl and NoGitHub), as this package's
+// test binary run as `legion` does (TestMain). Each build here makes a legion whose `legion gh` or
+// `legion leak-check` the tests run, whose guard would otherwise read GitHub wherever the read
+// through a test's stand-in gh fails, so the network would decide the test.
 var legionBuildsLinkingNoNetwork = []string{
+	"internal/leakguard/prepush_kit_test.go#buildLegion",
 	"internal/runtime/tmux/tmux_real_test.go#standins",
 }
 
@@ -363,7 +365,8 @@ func malformed() { exec.Command("go", "bu\ild", "./cmd/legion") }`},
 
 // legionBuildSite is a declaration of a test file that builds legion from ./cmd/legion: at is the
 // file's path from the module root, "#", and the declaration's name (a method's as
-// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked.
+// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked or
+// leakguardtest.LegionLinkFlags, which composes it.
 type legionBuildSite struct {
 	at    string
 	links bool
@@ -449,7 +452,7 @@ func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
 				}
 			}
 			if n, ok := node.(*ast.SelectorExpr); ok {
-				if x, ok := n.X.(*ast.Ident); ok && leakguardtest != "" && x.Name == leakguardtest && n.Sel.Name == "NoNetworkLinked" {
+				if x, ok := n.X.(*ast.Ident); ok && leakguardtest != "" && x.Name == leakguardtest && (n.Sel.Name == "NoNetworkLinked" || n.Sel.Name == "LegionLinkFlags") {
 					links = true
 				}
 			}
