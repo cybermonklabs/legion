@@ -51,11 +51,12 @@ func (s *shim) checkOutForReleaseBefore() error {
 // holdSession takes the lease of the shim's agent session on its working copies
 // (workspace.HoldSession) for the shim's life, before its agent makes any copy, and returns the
 // function that lets it go: the removal of the generation before of the same agent
-// (removeOwnCopies) removes nothing while it is held, and one that is running is waited for, as
-// long as the shim's ctx lasts. A shim told no workspace, issue or agent has no copies to lease. A
-// lease it cannot take, where LEGION_WORKSPACE is no issue's workspace or is not there, is logged
-// and the agent starts without it: that removal opens the same file and fails too, so it removes
-// nothing. Only ctx's end during the wait ends the launch.
+// (removeOwnCopies) and the daemon's removal of its copy of a task a later plan removed
+// (workspace.RemoveTaskCopy) remove nothing while it is held, and one that is running is waited
+// for, as long as the shim's ctx lasts. A shim told no workspace, issue or agent has no copies to
+// lease. A lease it cannot take, where LEGION_WORKSPACE is no issue's workspace or is not there, is
+// logged and the agent starts without it: that removal opens the same file and fails too, so it
+// removes nothing. Only ctx's end during the wait ends the launch.
 func (s *shim) holdSession(ctx context.Context) (func(), error) {
 	dir, agent := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE"), shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
 	if dir == "" || agent == "" {

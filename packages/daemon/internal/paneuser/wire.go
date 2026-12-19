@@ -93,16 +93,18 @@ type RunAnswer struct {
 }
 
 // The acts of the workspace op (WorkspaceRequest.Act), one per thing the daemon does to a
-// workspace of its own host as the pane user: internal/workspace's Provision and Remove, the read
-// of why a workspace needs provisioning (Unprovisioned), which a launch makes before it starts a
-// pane, and the preparation of the two commits a reviewer's launch reads in the issue's shared
-// clone, which every reviewer launch makes (PrepareReviewObjects).
+// workspace of its own host as the pane user: internal/workspace's Provision, RemoveTaskCopy (the
+// removal of a removed task's working copy, which answers on its done line's Reason why it kept
+// the copy, "" where it removed it) and RemoveIssue, the read of why a workspace needs
+// provisioning (Unprovisioned), which a launch makes before it starts a pane, and the preparation
+// of the two commits a reviewer's launch reads in the issue's shared clone, which every reviewer
+// launch makes (PrepareReviewObjects).
 const (
-	ActProvision     = "provision"
-	ActRemove        = "remove"
-	ActRemoveIssue   = "remove-issue"
-	ActState         = "state"
-	ActPrepareReview = "prepare-review"
+	ActProvision      = "provision"
+	ActRemoveTaskCopy = "remove-task-copy"
+	ActRemoveIssue    = "remove-issue"
+	ActState          = "state"
+	ActPrepareReview  = "prepare-review"
 )
 
 // WorkspaceRequest is the workspace op: which act, on which workspace, with which tools. The
@@ -284,9 +286,9 @@ const (
 	LineClone  = "clone"
 	LinePassed = "passed"
 	// LineDone is the act's own answer, and the last line of every act that ran at all: the
-	// workspace a provision made, why a workspace needs provisioning, the gate's refusal, the
-	// path a carry wrote, or the act's error. A helper that ends without one ended mid-act,
-	// which is the act's error.
+	// workspace a provision made, why a workspace needs provisioning, why a task's working copy
+	// stays, the gate's refusal, the path a carry wrote, or the act's error. A helper that ends
+	// without one ended mid-act, which is the act's error.
 	LineDone = "done"
 )
 
@@ -299,8 +301,9 @@ type ActLine struct {
 	// of the step it began, the clone it rewrote, or the entry it passed over.
 	Text string `json:"text,omitempty"`
 	// Workspace is the workspace a finished provision made, Reason why a workspace needs
-	// provisioning ("" where it needs none), and Path the file a carry-session act wrote: the
-	// answer of the act the request named, on its done line.
+	// provisioning ("" where it needs none) or why a removed task's working copy stays ("" where
+	// the removal took it), and Path the file a carry-session act wrote: the answer of the act the
+	// request named, on its done line.
 	Workspace WorkspaceAt `json:"workspace,omitempty"`
 	Reason    string      `json:"reason,omitempty"`
 	Path      string      `json:"path,omitempty"`
