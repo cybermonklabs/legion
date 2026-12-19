@@ -13,7 +13,7 @@ import (
 // a caller sends. That request is a send or a publish (POST /v1/messages/send and
 // /v1/messages/publish). Its envelope must fit the NATS max payload, the server's default of
 // 1 MiB, which no deployment changes. The envelope carries the request's payload and only a
-// one-line summary of its message (contracts.MessageEnvelope), so a body whose message and
+// one-line summary of its message (normalize.MessageEnvelope), so a body whose message and
 // payload each come near 1 MiB, about 2 MiB in all, is served. The bodies of the other routes are
 // smaller. The largest registration (POST /v1/interests/subscribe) that the live listener held on
 // 2026-11-16 named 802 topics in about 35 KB, and a registration's topics and its entry's fields

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // CILane publishes a CI-lane envelope on the hub's CI events stream: *bus.Client's PublishCI.
@@ -93,9 +94,9 @@ func githubDeliveryGUID(delivery string) bool {
 // failure, and GitHub's redelivery can send it again, which the stream's duplicate window keeps to
 // one copy.
 // Every other is published in the envelope that carries its body whole
-// (contracts.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds. An
+// (normalize.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds. An
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
-// names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
+// names the delivery without its body (normalize.GithubCIMarkerEnvelope), since the same body would
 // fail again on every redelivery.
 func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte) bool {
 	count := func(result string) {
@@ -114,13 +115,13 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		failed(errCILaneNoObject)
 		return false
 	}
-	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
+	input := normalize.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
 	result := ciLaneStored
-	item := contracts.GithubCIEnvelope(input, raw)
+	item := normalize.GithubCIEnvelope(input, raw)
 	ack, err := o.ciLane.PublishCI(ctx, item)
 	if errors.Is(err, bus.ErrTooLarge) {
 		result = ciLaneMarker
-		item = contracts.GithubCIMarkerEnvelope(input, len(raw), err.Error())
+		item = normalize.GithubCIMarkerEnvelope(input, len(raw), err.Error())
 		ack, err = o.ciLane.PublishCI(ctx, item)
 	}
 	if err != nil {

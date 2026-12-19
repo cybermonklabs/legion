@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // mockPublisher records published envelopes for test assertions. Requests the handler serves at
@@ -41,18 +42,18 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 
 // mockRecorder records CIRecorder calls for test assertions.
 type mockRecorder struct {
-	calls      []contracts.CIObservation
-	suiteCalls []contracts.CIObservation
+	calls      []normalize.CIObservation
+	suiteCalls []normalize.CIObservation
 	err        error
 	suiteErr   error
 }
 
-func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) Record(_ context.Context, observation normalize.CIObservation) error {
 	m.calls = append(m.calls, observation)
 	return m.err
 }
 
-func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) RecordSuite(_ context.Context, observation normalize.CIObservation) error {
 	m.suiteCalls = append(m.suiteCalls, observation)
 	return m.suiteErr
 }

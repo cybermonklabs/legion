@@ -45,10 +45,10 @@ var outsidePaths = []string{
 	"internal/tests3", "internal/explaintest", "cievidence",
 }
 
-// sharedFiles are the Go files of internal/cistore and internal/contracts, under packages/envoy,
-// that no module claims. A non-test file is a module's file claim where only that module's
-// packages use its exported names, and a test file goes with the file it is named for; each other
-// Go file of the two packages is a module's file claim.
+// sharedFiles are the Go files of internal/cistore, internal/contracts and internal/normalize,
+// under packages/envoy, that no module claims. A non-test file is a module's file claim where only
+// that module's packages use its exported names, and a test file goes with the file it is named
+// for; each other Go file of the three packages is a module's file claim.
 var sharedFiles = []string{
 	"internal/cistore/cached.go", "internal/cistore/cistore.go", "internal/cistore/combine.go",
 	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
@@ -78,19 +78,22 @@ var sharedFiles = []string{
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
 	"internal/contracts/ci_lane.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
-	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
-	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
-	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
-	"internal/contracts/approval_frame_test.go",
-	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
-	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
-	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
-	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
-	"internal/contracts/normalize_pushed_at_test.go",
-	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
-	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
-	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
-	"internal/contracts/verdict_app_test.go",
+	"internal/contracts/listenerwire.go", "internal/contracts/plan_rating.go",
+	"internal/contracts/step_answers.go", "internal/contracts/step_place.go",
+	"internal/contracts/subject_project.go",
+	"internal/contracts/approval_frame_test.go", "internal/contracts/ci_lane_test.go",
+	"internal/contracts/dedupe_test.go",
+	"internal/contracts/dispatch_frame_test.go", "internal/contracts/generated_test.go",
+	"internal/contracts/parallel_rule_test.go", "internal/contracts/plan_rating_test.go",
+	"internal/contracts/push_subject_test.go", "internal/contracts/step_answers_test.go",
+	"internal/contracts/subject_project_test.go",
+	"internal/normalize/ci_lane.go", "internal/normalize/message_envelope.go", "internal/normalize/normalize.go",
+	"internal/normalize/ci_lane_test.go", "internal/normalize/ci_observations_test.go",
+	"internal/normalize/envelope_size_test.go",
+	"internal/normalize/export_test.go", "internal/normalize/golden_test.go",
+	"internal/normalize/message_envelope_test.go", "internal/normalize/normalize_pushed_at_test.go",
+	"internal/normalize/normalize_test.go",
+	"internal/normalize/parallel_rule_test.go", "internal/normalize/verdict_app_test.go",
 }
 
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
@@ -125,7 +128,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 
 		for _, dropped := range []struct{ pattern, dir string }{
 			{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
-			{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
+			{"./internal/normalize/...", EnvoyTree + "/internal/normalize"},
 		} {
 			if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
 				t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
@@ -831,8 +834,8 @@ type inventoryLists struct {
 // read, test files among them; a shared-packages.txt that cannot be read, and each of its lines
 // that has no tab and reason, an empty path or no reason, or a path that is listed more than once,
 // does not exist or cannot be read; each outside path that is held and shared, or neither; and
-// each Go file of internal/cistore and internal/contracts that is a module's file claim and in the
-// shared list, or neither. It returns the set for its caller's OrderProblems.
+// each Go file of internal/cistore, internal/contracts and internal/normalize that is a module's
+// file claim and in the shared list, or neither. It returns the set for its caller's OrderProblems.
 func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []Problem) {
 	t.Helper()
 	model, err := readArchitectureNotes(repo)
@@ -888,7 +891,7 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 	for _, rel := range lists.shared {
 		listed[EnvoyTree+"/"+rel] = true
 	}
-	for _, dir := range []string{EnvoyTree + "/internal/cistore", EnvoyTree + "/internal/contracts"} {
+	for _, dir := range []string{EnvoyTree + "/internal/cistore", EnvoyTree + "/internal/contracts", EnvoyTree + "/internal/normalize"} {
 		entries, err := fs.ReadDir(repo, dir)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

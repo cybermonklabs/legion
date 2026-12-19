@@ -16,8 +16,8 @@ import (
 // again must end well inside that, before the route's other work.
 const ciPublishBound = 2 * time.Second
 
-// PublishCI publishes item, a CI-lane envelope (contracts.GithubCIEnvelope or
-// contracts.GithubCIMarkerEnvelope), on its own topic to topology.CIEventsStream under the message
+// PublishCI publishes item, a CI-lane envelope (normalize.GithubCIEnvelope or
+// normalize.GithubCIMarkerEnvelope), on its own topic to topology.CIEventsStream under the message
 // id of GitHub's delivery GUID (item.SourceEventID), so the stream keeps one copy of a delivery sent
 // again within its duplicate window, and returns the stream's acknowledgement. The publish expects
 // that stream (nats.go's expected-stream header), so no other stream stores it. One

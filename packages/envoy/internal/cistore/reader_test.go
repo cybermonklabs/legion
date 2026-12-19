@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -66,14 +66,14 @@ func (h readerHead) key() string {
 }
 
 // run is a check run of h as an observation carries it.
-func (h readerHead) run(name string, id uint64, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha(), CheckName: name,
+func (h readerHead) run(name string, id uint64, status, conclusion, observedAt string) normalize.CIObservation {
+	return normalize.CIObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha(), CheckName: name,
 		CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", h.owner, h.repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt}
 }
 
 // webhook records run as the listener's webhook route does, which marks the record.
-func (r *readerRig) webhook(run contracts.CIObservation) {
+func (r *readerRig) webhook(run normalize.CIObservation) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), run); err != nil {
 		r.t.Fatalf("record %s/%s#%s's run %s as a webhook: %v", run.Owner, run.Repo, run.Number, run.CheckName, err)
@@ -81,7 +81,7 @@ func (r *readerRig) webhook(run contracts.CIObservation) {
 }
 
 // read records runs as Dispatch's read of the head does, which leaves the record unmarked.
-func (r *readerRig) read(runs ...contracts.CIObservation) {
+func (r *readerRig) read(runs ...normalize.CIObservation) {
 	r.t.Helper()
 	if _, err := r.writer.RecordRuns(testnats.Context(r.t), runs); err != nil {
 		r.t.Fatalf("record %d runs as a read: %v", len(runs), err)
@@ -92,7 +92,7 @@ func (r *readerRig) read(runs ...contracts.CIObservation) {
 // unmarked.
 func (r *readerRig) status(h readerHead) {
 	r.t.Helper()
-	if _, err := r.writer.RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
+	if _, err := r.writer.RecordStatus(testnats.Context(r.t), normalize.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
 		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}); err != nil {
 		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
 	}

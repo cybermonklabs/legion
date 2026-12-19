@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -220,8 +221,8 @@ func TestAKeptAnswerOfAnotherSendersCopyIsDuplicateOutsideARepeat(t *testing.T) 
 	rig := newSenderLimitRig(t)
 	topic := contracts.RoleTopicPrefix + "kept-outside-" + id.New()
 	key := bus.PublishDedupePrefix + uuid.NewString()
-	aliceCopy := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_kept_outside_alice", Text: "alice's kept words"}, topic, key)
-	bobItem := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_kept_outside_bob", Text: "bob's words"}, topic, key)
+	aliceCopy := normalize.MessageEnvelope(normalize.Message{SourceSession: "ses_kept_outside_alice", Text: "alice's kept words"}, topic, key)
+	bobItem := normalize.MessageEnvelope(normalize.Message{SourceSession: "ses_kept_outside_bob", Text: "bob's words"}, topic, key)
 	// keep is the 202 a send of item answers when the keep, reading no repeat, hands it kept.
 	keep := func(t *testing.T, item, kept contracts.Envelope) heldAnswer {
 		t.Helper()

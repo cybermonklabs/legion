@@ -11,9 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // maxPages bounds a head's check or status listing. A next page past it fails the listing.
@@ -44,22 +44,22 @@ const maxPages = 100
 // ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
 // a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
-	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
-	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
-	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
+	RecordRuns(context.Context, []normalize.CIObservation) (bool, error)
+	RecordSuite(context.Context, normalize.CIObservation) (bool, error)
+	RecordStatus(context.Context, normalize.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
 	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
 	HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error)
 	MaxAge() (time.Duration, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
-	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
-	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
-	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
-	DoneVerifying(context.Context, contracts.CIHead, uint64) error
-	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
-	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)
-	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
-	DoneReading(context.Context, contracts.CIHead, uint64) error
+	VerifyRequests(context.Context) ([]normalize.CIVerifyRequest, error)
+	MarkVerified(context.Context, normalize.CIHead, uint64, int64) (bool, error)
+	MarkHeld(context.Context, normalize.CIHead, uint64, int64) (bool, error)
+	DoneVerifying(context.Context, normalize.CIHead, uint64) error
+	RetireVerify(context.Context, normalize.CIVerifyRequest) (cistore.Retirement, uint64, error)
+	ClearVerifyStop(context.Context, normalize.CIHead, cistore.VerifyStop, int64) (bool, error)
+	ReadRequests(context.Context) ([]normalize.CIReadRequest, error)
+	DoneReading(context.Context, normalize.CIHead, uint64) error
 }
 
 // headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
@@ -194,7 +194,7 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 }
 
 // recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
-// status maps to no observation (contracts.NormalizeStatusObservation) and is not recorded, so a
+// status maps to no observation (normalize.NormalizeStatusObservation) and is not recorded, so a
 // context that stays pending holds no head back. A status named legion-verdict is an
 // ordinary status, not a verdict check run. The store reports refused statuses as no
 // change and no error, so a write error here is one a later read can retry.
@@ -235,7 +235,7 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // bound is refused whole, and cistore writes the record marked Overflowed, so the head never
 // settles (refused).
 func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
-	runs := make([]contracts.CIObservation, 0, len(items))
+	runs := make([]normalize.CIObservation, 0, len(items))
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || !r.recordVerdict(observation, head) {
@@ -264,7 +264,7 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 	for i := range items {
 		observation, mapped := githubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || observation.Status != "completed" ||
-			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
+			!normalize.GithubSuiteCanHold(observation.AppID) || normalize.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
 			continue
 		}
 		changed, err := writer.RecordSuite(ctx, observation)
@@ -285,19 +285,19 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 // recordVerdict applies the App rule to check runs, not commit statuses.
 // Warn when a verdict run is untrusted or the App is unset.
 // The daemon's own legion-verdict run is expected output, so log its exclusion at DEBUG.
-func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pullHead) bool {
-	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.VerdictAppID) {
-	case contracts.VerdictNoVerdictApp:
+func (r *Reconciler) recordVerdict(observation normalize.CIObservation, head pullHead) bool {
+	switch normalize.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.VerdictAppID) {
+	case normalize.VerdictNoVerdictApp:
 		r.Logger.Warn("ci reconcile dropped a verdict check: DISPATCH_VERDICT_APP_ID is not set",
 			"check", observation.CheckName, "app_id", observation.AppID,
 			"repository", head.repository(), "pr", head.number)
 		return false
-	case contracts.VerdictUntrusted:
+	case normalize.VerdictUntrusted:
 		r.Logger.Warn("ci reconcile ignored a verdict check another App created",
 			"check", observation.CheckName, "app_id", observation.AppID,
 			"expected_app_id", r.VerdictAppID, "repository", head.repository(), "pr", head.number)
 		return false
-	case contracts.VerdictAppsOwnRun:
+	case normalize.VerdictAppsOwnRun:
 		r.Logger.Debug("ci: left out the verdict App's own legion-verdict run",
 			"check_run", observation.CheckRunID, "app_id", observation.AppID,
 			"repository", head.repository(), "pr", head.number, "sha", head.sha)
@@ -316,8 +316,8 @@ func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
 }
 
-func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {
-	return contracts.NormalizeCIObservation(contracts.CIObservation{
+func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (normalize.CIObservation, bool) {
+	return normalize.NormalizeCIObservation(normalize.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
 		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
 		CheckRunID: uint64(run.GetID()), URL: run.GetHTMLURL(),
@@ -325,8 +325,8 @@ func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string)
 	}, true)
 }
 
-func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number string) (contracts.CIObservation, bool) {
-	return contracts.NormalizeCIObservation(contracts.CIObservation{
+func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number string) (normalize.CIObservation, bool) {
+	return normalize.NormalizeCIObservation(normalize.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
 		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
 		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
@@ -334,8 +334,8 @@ func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number s
 	}, false)
 }
 
-func githubRepoStatusObservation(status *github.RepoStatus, owner, repo, number, sha string) (contracts.StatusObservation, bool) {
-	return contracts.NormalizeStatusObservation(contracts.StatusObservation{
+func githubRepoStatusObservation(status *github.RepoStatus, owner, repo, number, sha string) (normalize.StatusObservation, bool) {
+	return normalize.NormalizeStatusObservation(normalize.StatusObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: sha,
 		Context: status.GetContext(), State: status.GetState(),
 		CreatedAt: restGitHubTime(status.CreatedAt), URL: status.GetTargetURL(), Description: status.GetDescription(),

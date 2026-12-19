@@ -11,8 +11,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // Verify-before-announce (ENVOY_CI_VERIFY=on, WithVerify).
@@ -231,7 +231,7 @@ type verifyRequest struct {
 // every earlier one, which is all a request needs, and a request another listener wrote for the
 // head is served by the same read. The put is sent under ctx (bus.KeyValue.PutWithin), as every
 // write kvCall leaves running when ctx ends is.
-func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64, claimID string) (uint64, error) {
+func (s *Store) requestVerify(ctx context.Context, head normalize.CIHead, generation uint64, claimID string) (uint64, error) {
 	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation, ClaimID: claimID})
 	if err != nil {
 		return 0, err
@@ -390,7 +390,7 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // cannot read a copy that follows the stream within those bounds, it returns an error, not a
 // partial list. The watch follows the bucket a moment behind its writes, so a request written as a
 // listing runs may be listed only by the next one.
-func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
+func (w *Writer) VerifyRequests(ctx context.Context) ([]normalize.CIVerifyRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	return w.requests.list(ctx, w.store.kv())
@@ -436,7 +436,7 @@ func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64)
 // compare, and the listener takes only an answer of the stream it reads (ClaimStillHeld). A record
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
 // record.
-func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
+func (w *Writer) MarkVerified(ctx context.Context, head normalize.CIHead, revision uint64, stream int64) (bool, error) {
 	if _, err := w.checkStream(ctx, w.store.kv(), stream); err != nil {
 		return false, err
 	}
@@ -462,7 +462,7 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 // the handle's own bound with no deadline, the client's request wait (10 s), would hold the lease
 // past the 4 s every other write of the CI writer is held to. It answers what casRecord answers,
 // with nats.ErrKeyNotFound for a record the bucket does not hold.
-func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head contracts.CIHead, apply func(st *State) (bool, error)) (State, uint64, bool, error) {
+func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head normalize.CIHead, apply func(st *State) (bool, error)) (State, uint64, bool, error) {
 	update := func(key string, value []byte, last uint64) (uint64, error) {
 		write, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 		defer cancel()
@@ -478,7 +478,7 @@ func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head contracts.CI
 // marker brings the watch nothing that would take it out. The delete is sent under ctx
 // (bus.KeyValue.DeleteWithin), within RecordWait on the writer's clock, as casHead's writes are and
 // for the same reason: Dispatch's verify loop deletes holding its ci-verify lease.
-func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *Writer) DoneVerifying(ctx context.Context, head normalize.CIHead, revision uint64) error {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := w.store.kv()
@@ -536,7 +536,7 @@ const (
 // rehash of the record. It answers a Retirement and the committed stop's KV revision, zero for
 // every other outcome. The caller may delete request only after RetirementStopped or
 // RetirementEnded. An answered or refused request, or an error, keeps its hold.
-func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
+func (w *Writer) RetireVerify(ctx context.Context, request normalize.CIVerifyRequest) (Retirement, uint64, error) {
 	kv := w.store.kv()
 	// The stream's MaxAge is the bucket's TTL, read in the same read as its identity.
 	stream, err := w.checkStream(ctx, kv, request.Stream)
@@ -572,7 +572,7 @@ func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyReq
 // why not (Retirement). A settled record keeps its request whatever else it holds, as does an
 // answered request. Otherwise a record whose Generation moved past the episode's, or that carries
 // no claim, has ended the episode, so no claim waits on the request.
-func retirementOf(state State, request contracts.CIVerifyRequest) Retirement {
+func retirementOf(state State, request normalize.CIVerifyRequest) Retirement {
 	claim := state.Claim
 	switch {
 	case state.SettledEmitted:
@@ -627,7 +627,7 @@ func stoppedAt(st State, now int64) bool {
 // It answers whether it cleared the stop. A stream mismatch returns an error IsStreamChanged
 // recognizes. A missing record, record guard refusal or CAS conflict writes nothing and returns
 // false with no error.
-func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
+func (w *Writer) ClearVerifyStop(ctx context.Context, head normalize.CIHead, stop VerifyStop, stream int64) (bool, error) {
 	kv := w.store.kv()
 	if _, err := w.checkStream(ctx, kv, stream); err != nil {
 		return false, err
@@ -753,7 +753,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // read's. A read or a write of the request that fails, or that the loop's end cancels, keeps the
 // wait without a request, and the next pass asks again; the claim holds the head meanwhile. A
 // request written or found is never written again under its claim (checkVerify).
-func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
+func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string, head normalize.CIHead, now int64, wait verifyWait) {
 	stream := z.waitStream(ctx, logger, head)
 	ctx, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()

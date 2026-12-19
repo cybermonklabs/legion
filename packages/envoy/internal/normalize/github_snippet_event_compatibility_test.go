@@ -1,4 +1,4 @@
-package contracts
+package normalize
 
 import (
 	"encoding/json"
@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // readGitHubEvent is the delivery body of testdata/github-events/name, a pinned octokit payload
@@ -68,15 +70,15 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 		topic string
 		want  GitHubAuthorityEvent
 	}{
-		{"repository.privatized.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", 186853002, 0)},
-		{"repository.privatized.with-organization.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", 186853002, 0)},
-		{"repository.publicized.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", 186853002, 0)},
-		{"repository.publicized.with-organization.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", 186853002, 0)},
-		{"repository.deleted.mutated.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("deleted", 186853002, 0)},
-		{"repository.renamed.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("renamed", 186853261, 1)},
-		{"repository.transferred.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 0)},
-		{"repository.transferred.with-installation.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 1)},
-		{"repository.transferred.with-organization.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 0)},
+		{"repository.privatized.provider-example.json", "repository", contracts.GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", 186853002, 0)},
+		{"repository.privatized.with-organization.provider-example.json", "repository", contracts.GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", 186853002, 0)},
+		{"repository.publicized.provider-example.json", "repository", contracts.GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", 186853002, 0)},
+		{"repository.publicized.with-organization.provider-example.json", "repository", contracts.GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", 186853002, 0)},
+		{"repository.deleted.mutated.json", "repository", contracts.GithubSubject("Codertocat", "Hello-World", "repository"), repository("deleted", 186853002, 0)},
+		{"repository.renamed.provider-example.json", "repository", contracts.GithubSubject("Octocoders", "Hello-World", "repository"), repository("renamed", 186853261, 1)},
+		{"repository.transferred.provider-example.json", "repository", contracts.GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 0)},
+		{"repository.transferred.with-installation.provider-example.json", "repository", contracts.GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 1)},
+		{"repository.transferred.with-organization.provider-example.json", "repository", contracts.GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 0)},
 		{
 			file:  "installation_repositories.removed.provider-example.json",
 			event: "installation_repositories",
@@ -115,8 +117,8 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 			if tc.topic != "" && item.Topic != tc.topic {
 				t.Errorf("topic %q, want %q", item.Topic, tc.topic)
 			}
-			if !strings.HasPrefix(item.Topic, GithubTopicPrefix) {
-				t.Errorf("topic %q is not under the GitHub prefix %q", item.Topic, GithubTopicPrefix)
+			if !strings.HasPrefix(item.Topic, contracts.GithubTopicPrefix) {
+				t.Errorf("topic %q is not under the GitHub prefix %q", item.Topic, contracts.GithubTopicPrefix)
 			}
 			flat := map[string]string{}
 			if err := json.Unmarshal([]byte(item.Payload), &flat); err != nil {
@@ -176,7 +178,7 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			item := Envelope{
+			item := contracts.Envelope{
 				DedupeKey:      "github.older-" + entry.Name(),
 				Payload:        string(payload),
 				PayloadSummary: golden.PayloadSummary,

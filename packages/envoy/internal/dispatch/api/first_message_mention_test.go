@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -54,7 +55,7 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 				return
 			}
 			role := strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix)
-			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
+			item := normalize.MessageEnvelope(normalize.Message{Source: input.Source, Text: input.Message},
 				input.Topic, bus.PublishDedupePrefix+input.IdempotencyKey)
 			item.SourceEventID = bus.DispatchPostEventID(*input.DispatchPost)
 			data, err := json.Marshal(item)

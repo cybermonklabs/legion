@@ -20,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -38,7 +38,7 @@ type endingRecorder struct {
 	check string
 }
 
-func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObservation) error {
+func (r endingRecorder) Record(ctx context.Context, observation normalize.CIObservation) error {
 	if observation.CheckName == r.check {
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
@@ -76,7 +76,7 @@ func runAt(pull fakePull, id int64, name, status, conclusion, observedAt string)
 }
 
 // requests is every verify request the bucket holds, as the verify loop lists them (listing).
-func (h *harness) requests() []contracts.CIVerifyRequest {
+func (h *harness) requests() []normalize.CIVerifyRequest {
 	h.t.Helper()
 	got := h.listing()
 	if got.Err != nil {
@@ -87,7 +87,7 @@ func (h *harness) requests() []contracts.CIVerifyRequest {
 
 // waitForRequest waits until the bucket holds a verify request of the harness's head past after,
 // the revision of an earlier one (zero for any), and answers it.
-func (h *harness) waitForRequest(after uint64) contracts.CIVerifyRequest {
+func (h *harness) waitForRequest(after uint64) normalize.CIVerifyRequest {
 	h.t.Helper()
 	return h.waitForRequestOf(headSHA, after)
 }
@@ -95,13 +95,13 @@ func (h *harness) waitForRequest(after uint64) contracts.CIVerifyRequest {
 // waitForRequestOf is waitForRequest for the head at sha. The listener writes a request from its
 // summary loop, which runs on ciClock, so each try that finds none moves that clock on to the next
 // moment the loop arms within a debounce and a tick (drivenUntil), as settlement does.
-func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyRequest {
+func (h *harness) waitForRequestOf(sha string, after uint64) normalize.CIVerifyRequest {
 	h.t.Helper()
 	writer, err := h.reconciler.Open()
 	if err != nil {
 		h.t.Fatalf("list the verify requests: %v", err)
 	}
-	return drivenUntil(h, "a verify request past the head's previous revision", func() (contracts.CIVerifyRequest, bool) {
+	return drivenUntil(h, "a verify request past the head's previous revision", func() (normalize.CIVerifyRequest, bool) {
 		requests, err := writer.VerifyRequests(h.ctx)
 		if err != nil {
 			h.t.Fatalf("list the verify requests: %v", err)
@@ -111,7 +111,7 @@ func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyR
 				return request, true
 			}
 		}
-		return contracts.CIVerifyRequest{}, false
+		return normalize.CIVerifyRequest{}, false
 	})
 }
 
@@ -206,7 +206,7 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 			if state, _, _ := h.record(); state.VerifiedRev != 0 {
 				t.Fatalf("the record's VerifiedRev is %d after a read that did not complete, want 0", state.VerifiedRev)
 			}
-			if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+			if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 				t.Fatalf("the request at revision %d is gone after a read that did not complete", request.Revision)
 			}
 		})
@@ -307,7 +307,7 @@ func TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands(t *testing.T) {
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("the record's VerifiedRev is %d after the write of the read failed, want 0", state.VerifiedRev)
 	}
-	if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is gone after the write of the read failed", request.Revision)
 	}
 
@@ -362,7 +362,7 @@ func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoe
 	if lines := h.lines(verifyGaveUp); len(lines) != 0 {
 		t.Fatalf("the verify loop gave up %d times on failures a later read may mend", len(lines))
 	}
-	if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is gone while GitHub failed every read", request.Revision)
 	}
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
@@ -422,7 +422,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	if lines := h.lines(verifyGaveUp); len(lines) != 1 {
 		t.Fatalf("a read GitHub answered 404 logged %d give-ups, want 1", len(lines))
 	}
-	if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is still held after a failure no read mends", request.Revision)
 	}
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
@@ -442,7 +442,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 		// (cistore.VerifyWatch), so the pass is run once a listing holds the request.
 		h.waitForRequest(rewritten - 1)
 		h.verifyPass()
-		if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == rewritten }) {
+		if slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == rewritten }) {
 			t.Fatalf("the request of the given-up episode written again at revision %d is still held at %v", rewritten, clock.Sub(start))
 		}
 	}
@@ -491,7 +491,7 @@ func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T)
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("the record's VerifiedRev is %d after a listing that did not end, want 0", state.VerifiedRev)
 	}
-	if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is still held after a failure no read mends", request.Revision)
 	}
 }
@@ -605,7 +605,7 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 	}
 	// begin is one row's head: GitHub lists runs and suites for it, the reconciler's clock stands at
 	// readAt, and the webhook of posted, a completed run, has the listener ask for a verify read.
-	begin := func(t *testing.T, posted object, runs, suites []object) (*harness, contracts.CIVerifyRequest, func(time.Duration)) {
+	begin := func(t *testing.T, posted object, runs, suites []object) (*harness, normalize.CIVerifyRequest, func(time.Duration)) {
 		t.Helper()
 		h := newVerifyHarness(t, verdictAppID)
 		h.listHead()
@@ -641,7 +641,7 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 	}
 	// answeredPastStuck fails the row unless the verify loop answered request and logged one line
 	// answering past the stuck suite, whose newest change is newest.
-	answeredPastStuck := func(t *testing.T, h *harness, request contracts.CIVerifyRequest, newest string) {
+	answeredPastStuck := func(t *testing.T, h *harness, request normalize.CIVerifyRequest, newest string) {
 		t.Helper()
 		if got := verified(h); got < request.Revision {
 			t.Fatalf("the record's VerifiedRev is %d, want at least the request's %d: the verify read did not answer\n%s", got, request.Revision, h.logs.String())
@@ -1272,7 +1272,7 @@ func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("the record's VerifiedRev is %d after a rate-limited read, want 0", state.VerifiedRev)
 	}
-	if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is gone after a rate-limited read", request.Revision)
 	}
 	if failed := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]; failed.failures != 0 || h.logged("ci verify did not answer a verify request") {
@@ -1396,13 +1396,13 @@ func TestAVerifyPassLetsItsLeaseGoWhenADeleteIsNotAnsweredWithinRecordWait(t *te
 // waits out, so the test writes it as the loop does.
 func (h *harness) writeReadRequest(pull fakePull) {
 	h.t.Helper()
-	h.writeReadRequestOf(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: fmt.Sprint(pull.number), SHA: pull.sha})
+	h.writeReadRequestOf(normalize.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: fmt.Sprint(pull.number), SHA: pull.sha})
 }
 
 // writeReadRequestOf is writeReadRequest for a head of any repository, under the name the request
 // names it by: a listener's record written in another case than Dispatch's row asks under its own
 // name.
-func (h *harness) writeReadRequestOf(head contracts.CIHead) {
+func (h *harness) writeReadRequestOf(head normalize.CIHead) {
 	h.t.Helper()
 	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
 	if err != nil {
@@ -1415,7 +1415,7 @@ func (h *harness) writeReadRequestOf(head contracts.CIHead) {
 }
 
 // readRequests is every read request the bucket holds, as the verify loop lists them.
-func (h *harness) readRequests() []contracts.CIReadRequest {
+func (h *harness) readRequests() []normalize.CIReadRequest {
 	h.t.Helper()
 	writer, err := h.reconciler.Open()
 	if err != nil {
@@ -1523,7 +1523,7 @@ func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Su
 	// listener's next request.
 	type answer struct {
 		Settled bool
-		Request contracts.CIVerifyRequest
+		Request normalize.CIVerifyRequest
 	}
 	request := h.waitForRequest(0)
 	writer, err := h.reconciler.Open()
@@ -1670,14 +1670,14 @@ func (h *harness) storeFormer(repository string, number int64, sha string) {
 
 // requestVerify writes a verify request of head, as a listener holding the head's settlement
 // writes one, and answers it as the verify loop lists it.
-func (h *harness) requestVerify(head contracts.CIHead) contracts.CIVerifyRequest {
+func (h *harness) requestVerify(head normalize.CIHead) normalize.CIVerifyRequest {
 	h.t.Helper()
 	return h.waitListed(head, h.mustPutVerifyRequest(h.ciBucket(), head, 1))
 }
 
 // requestVerifyClaimed is requestVerify for a request that names claimID, as a listener that mints
 // claim IDs writes one: only such a request's episode can be ended (cistore.Writer.RetireVerify).
-func (h *harness) requestVerifyClaimed(head contracts.CIHead, claimID string) contracts.CIVerifyRequest {
+func (h *harness) requestVerifyClaimed(head normalize.CIHead, claimID string) normalize.CIVerifyRequest {
 	h.t.Helper()
 	value, err := json.Marshal(map[string]any{
 		"kind": "verify", "owner": head.Owner, "repo": head.Repo, "number": head.Number, "sha": head.SHA,
@@ -1695,7 +1695,7 @@ func (h *harness) requestVerifyClaimed(head contracts.CIHead, claimID string) co
 
 // requireNoVerifyRequest fails the test while the verify loop's listing still holds a request of
 // head: an answered or given-up request is deleted, and the listing lets it go at once.
-func (h *harness) requireNoVerifyRequest(head contracts.CIHead, why string) {
+func (h *harness) requireNoVerifyRequest(head normalize.CIHead, why string) {
 	h.t.Helper()
 	if got := h.listing(); got.Err != nil || got.holdsHead(head) {
 		h.t.Fatalf("%s: the verify requests listed are %+v (error %v), want none of %+v", why, got.Requests, got.Err, head)
@@ -1722,7 +1722,7 @@ func (h *harness) requireNoVerifyRequest(head contracts.CIHead, why string) {
 func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 	t.Parallel()
 	pull, pushed := head(51), head(5151)
-	asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "51", SHA: pull.sha}
+	asked := normalize.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "51", SHA: pull.sha}
 	// formerClaim is the claim a verify request of the former head names, so its episode can end.
 	const formerClaim = "former-head-claim"
 	arrange := func(t *testing.T) (*harness, string) {
@@ -2008,7 +2008,7 @@ func TestARequestInAnotherCaseForAFormerHeadIsNotReadFromGitHub(t *testing.T) {
 		h.github.setRepository(name, name, repositoryID)
 		h.github.setCheckRuns(name, former.sha, atHead(name, former.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 	}
-	asked := contracts.CIHead{Owner: "Acme", Repo: "Tools", Number: strconv.Itoa(number), SHA: former.sha}
+	asked := normalize.CIHead{Owner: "Acme", Repo: "Tools", Number: strconv.Itoa(number), SHA: former.sha}
 	h.writeReadRequestOf(asked)
 	h.requestVerifyClaimed(asked, "former-head-claim")
 	mark := h.lastMark()

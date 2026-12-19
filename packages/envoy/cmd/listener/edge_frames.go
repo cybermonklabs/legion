@@ -234,7 +234,7 @@ func exactFrameTopic(data []byte) (string, bool, error) {
 // roleFrameVerdict is the edge's verdict on frame, a role message on the session's own agent
 // subject (readRoleFrame), and false for one it leaves to be judged by its topic, as a frame with
 // no role mark. A role message's topic is a role lane (a lane forward, roleForward.forwarded) or
-// an agent subject (a role-marked send, contracts.AgentSendEnvelope, or a kept or taken copy, on
+// an agent subject (a role-marked send, normalize.AgentSendEnvelope, or a kept or taken copy, on
 // the previous holder's subject). The edge cannot tell which session held a role before, so it
 // checks the topic's form alone (roleMarkOnAgentSubject): an agent subject in the old form, or in
 // the new form under one of the token's projects. On a lane or such a subject the frame is judged
@@ -265,7 +265,7 @@ func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
 
 // roleMarkOnAgentSubject reports whether a role mark counts on a frame whose topic is topic: the
 // topic is an agent subject in a form a message is stored on, the old form naming one session
-// alone (contracts.LegacyAgentSubject, which contracts.AgentSendEnvelope writes) or the new form
+// alone (contracts.LegacyAgentSubject, which normalize.AgentSendEnvelope writes) or the new form
 // naming one session under one of projects (contracts.AgentSubject). The wildcard project, which no
 // publisher stores a message under, and another project's agent subject are none.
 func roleMarkOnAgentSubject(projects []string, topic string) bool {

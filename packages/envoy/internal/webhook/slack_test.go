@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/sjawhar/envoy/internal/bus"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func slackSign(secret string, timestamp string, body []byte) string {

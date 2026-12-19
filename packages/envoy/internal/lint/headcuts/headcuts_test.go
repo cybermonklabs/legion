@@ -13,7 +13,7 @@ import (
 
 // A plain cut at a site Exempt
 // does not list is reported (text.HeadRunes, the plant in refs.FirstLine among them;
-// text.HeadWords in a function literal; contracts.OneLineSummary), and so is a listed site that
+// text.HeadWords in a function literal; normalize.OneLineSummary), and so is a listed site that
 // makes no plain cut any more (its function cuts no head, its function is gone, its file is
 // gone); a listed function, a listed method by its own name, the cut that keeps references whole,
 // a cut a comment names, one outside a function's body, one through another name of the package,

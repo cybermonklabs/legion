@@ -1,4 +1,4 @@
-package contracts
+package normalize
 
 import (
 	"encoding/json"
@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The GitHub authority events are the deliveries that can end what Dispatch's GitHub snippet cache
@@ -179,7 +181,7 @@ func githubAuthoritySummary(event, repository, action string, body map[string]an
 // not read, so a newer listener can add a field. It answers an error for a payload of an authority
 // kind that does not hold what the kind needs: an action, the id of the repository, the
 // installation or the user, or a field it reads that is not a string or not a positive id.
-func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, error) {
+func DecodeGitHubAuthorityEvent(item contracts.Envelope) (GitHubAuthorityEvent, bool, error) {
 	if item.Source != "github" {
 		return GitHubAuthorityEvent{}, false, nil
 	}

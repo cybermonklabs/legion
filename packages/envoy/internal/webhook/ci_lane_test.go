@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -168,11 +169,11 @@ func mergeGroupRun(t *testing.T) []byte {
 // ciResultsRun is pullRequestRun as a run of the CI-results workflow.
 func ciResultsRun(t *testing.T) []byte {
 	t.Helper()
-	return runVariant(t, pullRequestRun(t), func(_, run map[string]any) { run["path"] = contracts.CIResultsPath })
+	return runVariant(t, pullRequestRun(t), func(_, run map[string]any) { run["path"] = normalize.CIResultsPath })
 }
 
 // githubLaneTopics are the topics GitHub's lane publishes a workflow_run body on, as
-// contracts.GithubEnvelopes gives them.
+// normalize.GithubEnvelopes gives them.
 func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 	t.Helper()
 	var payload map[string]any
@@ -180,7 +181,7 @@ func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 		t.Fatal(err)
 	}
 	var topics []string
-	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: delivery, Body: payload, EventID: "e", TraceID: "t"}, "@legion") {
+	for _, item := range normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: delivery, Body: payload, EventID: "e", TraceID: "t"}, "@legion") {
 		topics = append(topics, item.Topic)
 	}
 	return topics
@@ -362,7 +363,7 @@ func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 	if len(held) != 1 {
 		t.Fatalf("%s holds %d messages, want the one marker", topology.CIEventsStream, len(held))
 	}
-	var marker contracts.GithubCIMarker
+	var marker normalize.GithubCIMarker
 	if err := json.Unmarshal([]byte(envelopeOf(t, held[0]).Payload), &marker); err != nil || marker.Delivery != delivery || marker.BodyBytes != len(body) || marker.BodyOmitted == "" {
 		t.Fatalf("the stored payload is %+v (%v), want a marker of delivery %s and its %d bytes", marker, err, delivery, len(body))
 	}
@@ -408,7 +409,7 @@ func TestTheMarkerThresholdIsTheConnectedHubsMaxPayload(t *testing.T) {
 				t.Fatalf("%s holds %d messages, want one", topology.CIEventsStream, len(held))
 			}
 			payload := envelopeOf(t, held[0]).Payload
-			var marker contracts.GithubCIMarker
+			var marker normalize.GithubCIMarker
 			isMarker := json.Unmarshal([]byte(payload), &marker) == nil && marker.BodyOmitted != ""
 			if isMarker != row.marker {
 				t.Fatalf("the stored payload is a marker: %t, want %t (%d bytes stored)", isMarker, row.marker, len(held[0].Data))
@@ -493,7 +494,7 @@ func TestEveryWorkflowRunActionIsStoredOnceUnderItsDeliveryGUID(t *testing.T) {
 // Every run is stored on the CI lane, whether it names a pull request or not: the documented
 // completed run, a merge queue's run, a pull request's run and a CI-results run of a pull request
 // each leave one message there. The GitHub lane publishes each as it did without the CI lane: the
-// envelopes contracts.GithubEnvelopes gives, so nothing for a pull request's run.
+// envelopes normalize.GithubEnvelopes gives, so nothing for a pull request's run.
 func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -512,7 +513,7 @@ func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 			delivery := uuid.NewString()
 			want := githubLaneTopics(t, delivery, run.body)
 			if (len(want) > 0) != run.githubLane {
-				t.Fatalf("contracts.GithubEnvelopes gives %q for the body, want GitHub-lane envelopes: %t", want, run.githubLane)
+				t.Fatalf("normalize.GithubEnvelopes gives %q for the body, want GitHub-lane envelopes: %t", want, run.githubLane)
 			}
 			if rec := rig.post(t, contracts.GithubWorkflowRun, delivery, run.body); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
@@ -538,7 +539,7 @@ func TestAWorkflowRunTheLaneCannotStoreIsAnswered5xxAfterItsGitHubLaneEnvelopes(
 	body, delivery := recordedRun(t, "completed"), uuid.NewString()
 	want := githubLaneTopics(t, delivery, body)
 	if len(want) == 0 {
-		t.Fatal("contracts.GithubEnvelopes gives the documented completed run no envelope; the test needs one")
+		t.Fatal("normalize.GithubEnvelopes gives the documented completed run no envelope; the test needs one")
 	}
 	if rec := rig.post(t, contracts.GithubWorkflowRun, delivery, body); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("with no %s: status = %d %q, want 503", topology.CIEventsStream, rec.Code, rec.Body.String())
@@ -598,7 +599,7 @@ func TestARunBodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 	if len(held) != 1 || !strings.HasSuffix(held[0].Subject, "."+contracts.GithubWorkflowRun) {
 		t.Fatalf("%s holds %d messages, want the one marker on the workflow_run subject", topology.CIEventsStream, len(held))
 	}
-	var marker contracts.GithubCIMarker
+	var marker normalize.GithubCIMarker
 	if err := json.Unmarshal([]byte(envelopeOf(t, held[0]).Payload), &marker); err != nil || marker.Event != contracts.GithubWorkflowRun || marker.Delivery != delivery ||
 		marker.ObjectID != "1000006" || marker.RunAttempt != "1" || marker.HeadSHA != "3484a3fb816e0859fd6e1cea078d76385ff50625" || marker.BodyBytes != len(body) || marker.BodyOmitted == "" {
 		t.Fatalf("the stored payload is %+v (%v), want a marker of attempt 1 of the run 1000006 of delivery %s and its %d bytes", marker, err, delivery, len(body))

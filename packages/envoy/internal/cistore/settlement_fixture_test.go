@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -250,13 +251,13 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
-	// Each status goes through contracts.NormalizeStatusObservation, which the reconcile's mapping
+	// Each status goes through normalize.NormalizeStatusObservation, which the reconcile's mapping
 	// of a listed status ends in, into its writer, as Dispatch's CI reconcile records what it reads
 	// of GitHub: the listener drops every status webhook. They are recorded before the check runs,
 	// so the settlement that names every run already holds them.
 	var unrecorded []string
 	for _, status := range fixture.Statuses {
-		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+		observation, ok := normalize.NormalizeStatusObservation(normalize.StatusObservation{
 			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
 			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
 			URL: status.TargetURL, Description: status.Description,

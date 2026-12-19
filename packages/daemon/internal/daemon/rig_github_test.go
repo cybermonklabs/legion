@@ -337,7 +337,7 @@ func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event
 }
 
 // rigPullEvent is GitHub's pull_request event of action on pull as Envoy's listener relays it
-// (contracts.githubPayload), with title and body as its prose: the subject Dispatch's intake reads
+// (normalize.githubPayload), with title and body as its prose: the subject Dispatch's intake reads
 // it on and its payload, which holds the head repository Dispatch holds the attribution to, and a
 // merge's commit, time and author.
 func rigPullEvent(t testing.TB, pull rigGitHubPull, title, body, action string) (string, string) {

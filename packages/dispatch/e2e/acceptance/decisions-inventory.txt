@@ -2195,5 +2195,5 @@ packages/dispatch/e2e/testdata/github-provider/oauth/README.md	no
 packages/dispatch/e2e/testdata/identity/README.md	no
 packages/dispatch/web/src/features/steps/testdata/README.md	no
 packages/envoy/cmd/merge-bot-check/README.md	no
-packages/envoy/internal/contracts/testdata/github-events/README.md	no
 packages/envoy/internal/dispatch/api/testdata/search_task_origins/README.md	no
+packages/envoy/internal/normalize/testdata/github-events/README.md	no

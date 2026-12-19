@@ -240,7 +240,7 @@ interface Handover {
  */
 const RELAY_FAILURES_BEFORE_NOTICE = 3;
 
-/** Envoy's one-line summary of a message (contracts.OneLineSummary in packages/envoy). */
+/** Envoy's one-line summary of a message (normalize.OneLineSummary in packages/envoy). */
 function oneLineSummary(text: string): string {
   const line =
     text
@@ -256,7 +256,7 @@ function oneLineSummary(text: string): string {
  * Envoy listener serves them (packages/envoy/cmd/listener): `GET /v1/registry/<session>` answers
  * the session's last registration (`POST /v1/interests/subscribe`, whose capabilities say which
  * delivery modes it takes), and `POST /v1/messages/send` builds the envelope the listener stores
- * (contracts.AgentSendEnvelope: the sender's source, the session's agent subject, the key
+ * (normalize.AgentSendEnvelope: the sender's source, the session's agent subject, the key
  * `agent.<session>.<idempotency key>`, Dispatch's frame as its payload whole), answers it, and
  * relays it to the session's own consumer over the real NATS server after the answer, as the
  * listener's relay hands a stored message on, or keeps it for a session a case holds (`hold`).

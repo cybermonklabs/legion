@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -64,7 +65,7 @@ func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
 
 // pushEnvelope is the one envelope Envoy's webhook publishes for GitHub's push of ref to
 // owner/name: the push fixture with its repository and ref set to these, normalized and checked
-// as the webhook normalizes and checks it (contracts.GithubEnvelopes, Envelope.Validate). Each
+// as the webhook normalizes and checks it (normalize.GithubEnvelopes, Envelope.Validate). Each
 // call takes a delivery id of its own, since the bus stores a GitHub envelope once per delivery.
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	t.Helper()
@@ -81,7 +82,7 @@ func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 		"name": name, "full_name": owner + "/" + name, "owner": map[string]any{"login": owner},
 	}
 	delivery := testID(t)
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+	items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 		Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
 	}, "@legion")
 	if len(items) != 1 {

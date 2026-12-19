@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -330,11 +331,11 @@ func baseNotificationTopics(t *testing.T, event, delivery string, body []byte) [
 	if err := json.Unmarshal(body, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(contracts.GithubCIObservations(event, payload, "")) > 0 {
+	if len(normalize.GithubCIObservations(event, payload, "")) > 0 {
 		return nil
 	}
 	var topics []string
-	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: "e", TraceID: "t"}, "@legion") {
+	for _, item := range normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: "e", TraceID: "t"}, "@legion") {
 		topics = append(topics, item.Topic)
 	}
 	return topics
@@ -402,7 +403,7 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	expected = append(expected, baseNotificationTopics(t, "status", statusGUID, status)...)
 
 	// With the lane on, the check run still reaches the CI record, under its commit's key.
-	observations := contracts.GithubCIObservations("check_run", checkRun, "")
+	observations := normalize.GithubCIObservations("check_run", checkRun, "")
 	if len(observations) == 0 {
 		t.Fatal("the recorded check run makes no CI observation")
 	}

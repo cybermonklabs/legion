@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -147,7 +148,7 @@ var (
 	eventB2 = groupCancelEvent{delivery: "group-cancel-b2-checks-requested", action: "checks_requested", group: groupB2}
 )
 
-// envelope is the one envelope the listener publishes of the webhook: contracts' normalize output
+// envelope is the one envelope the listener publishes of the webhook: the normalize package's output
 // for a merge_group event, on the repository's merge_group topic.
 func (e groupCancelEvent) envelope(t *testing.T) contracts.Envelope {
 	t.Helper()
@@ -162,7 +163,7 @@ func (e groupCancelEvent) envelope(t *testing.T) contracts.Envelope {
 	if e.reason != "" {
 		body["reason"] = e.reason
 	}
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+	envelopes := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 		Event: "merge_group", Delivery: e.delivery, EventID: "event-" + e.delivery, TraceID: "trace-" + e.delivery, Body: body,
 	}, "@legion")
 	if topic := contracts.GithubSubject(groupCancelOwner, groupCancelName, "merge_group"); len(envelopes) != 1 || envelopes[0].Topic != topic {
@@ -190,7 +191,7 @@ func groupCancelRuns(now time.Time) []groupCancelRun {
 }
 
 // envelope is the one envelope the listener publishes of the run's workflow_run webhook at its
-// status: contracts' normalize output for a run that names no pull request, on the workflow file's
+// status: the normalize package's output for a run that names no pull request, on the workflow file's
 // topic.
 func (run groupCancelRun) envelope(t *testing.T) contracts.Envelope {
 	t.Helper()
@@ -199,7 +200,7 @@ func (run groupCancelRun) envelope(t *testing.T) contracts.Envelope {
 	workflowRun["run_attempt"] = 1
 	workflowRun["pull_requests"] = []any{}
 	delivery := fmt.Sprintf("group-cancel-run-%d-%s", run.ID, action)
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+	envelopes := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 		Event: "workflow_run", Delivery: delivery, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
 		Body: map[string]any{
 			"action": action, "workflow_run": workflowRun,

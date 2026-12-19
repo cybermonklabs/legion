@@ -19,15 +19,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // intake_former_heads_test.go holds the `pull_request` envelope's record of the heads a pull
 // request's pushes replaced (pull_request_former_heads) and of its open lifetime (closed_at,
 // opened_at): each envelope goes through the intake's own handler (handlePullRequestEnvelope), as
-// the listener's normalizer makes it of a GitHub webhook (contracts.GithubEnvelope).
+// the listener's normalizer makes it of a GitHub webhook (normalize.GithubEnvelope).
 
 // updateFormerHeadFixtures makes TestCapturePullRequestEnvelopeFixtures write the normalized
 // envelopes of testdata/former-heads from the raw webhooks beside them, before it checks them.
@@ -488,7 +488,7 @@ func normalizedFixture(t *testing.T, name string) []byte {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode %s: %v", path, err)
 	}
-	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: "fixture-" + name, Body: body})
+	envelope := normalize.GithubEnvelope(normalize.GithubEnvelopeInput{Event: "pull_request", Delivery: "fixture-" + name, Body: body})
 	captured := capturedEnvelope{Topic: envelope.Topic, PayloadSummary: envelope.PayloadSummary}
 	if err := json.Unmarshal([]byte(envelope.Payload), &captured.Payload); err != nil {
 		t.Fatalf("decode the payload normalized from %s: %v", path, err)
@@ -501,7 +501,7 @@ func normalizedFixture(t *testing.T, name string) []byte {
 }
 
 // TestCapturePullRequestEnvelopeFixtures holds testdata/former-heads' normalized `closed` and
-// `reopened` envelopes to what the listener's real normalizer (contracts.GithubEnvelope) makes of
+// `reopened` envelopes to what the listener's real normalizer (normalize.GithubEnvelope) makes of
 // the raw webhooks beside them, byte for byte; with -update it writes them first:
 //
 //	go -C packages/envoy test -count=1 -run '^TestCapturePullRequestEnvelopeFixtures$' ./internal/dispatch/delivery/ -update

@@ -13,9 +13,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,8 +23,8 @@ import (
 // statusHead is the head the commit status tests record.
 var statusHead = head{"acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567"}
 
-func (h head) status(name, state, createdAt string) contracts.StatusObservation {
-	return contracts.StatusObservation{
+func (h head) status(name, state, createdAt string) normalize.StatusObservation {
+	return normalize.StatusObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		Context: name, State: state, CreatedAt: createdAt,
 		URL: "https://ci.example.com/" + name, Description: name + " " + state,
@@ -34,7 +34,7 @@ func (h head) status(name, state, createdAt string) contracts.StatusObservation 
 // recordStatus records one status as the reconcile's writer does (Writer.RecordStatus), waiting for
 // the call through the shared wait (testwait.Returns), which fails t naming the call rather than
 // hanging the test binary when it never returns.
-func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservation) (bool, error) {
+func recordStatus(t *testing.T, s *Store, observation normalize.StatusObservation) (bool, error) {
 	t.Helper()
 	var (
 		changed bool
@@ -70,7 +70,7 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 	s := openStore(t, conn)
 	pub := &recPub{}
 	h := statusHead
-	for _, status := range []contracts.StatusObservation{
+	for _, status := range []normalize.StatusObservation{
 		h.status("ci", "failure", "2026-11-17T05:00:00Z"),
 		h.status("tester", "success", "2026-11-17T05:00:00Z"),
 		h.status("architect", "failure", "2026-11-17T05:00:00Z"),
@@ -150,7 +150,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	}
 	for _, step := range []struct {
 		what             string
-		status           contracts.StatusObservation
+		status           normalize.StatusObservation
 		changed          bool
 		state, createdAt string
 	}{
@@ -168,7 +168,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 		kept(t, step.what, step.state, step.createdAt)
 	}
 
-	if observation, ok := contracts.NormalizeStatusObservation(h.status("ci/build", "pending", t4)); ok {
+	if observation, ok := normalize.NormalizeStatusObservation(h.status("ci/build", "pending", t4)); ok {
 		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
 	}
 	before := getRecord(t, s, h.key()).revision
@@ -219,7 +219,7 @@ func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
 		t.Fatalf("a settlement of no status names statuses %+v, line %q", first.Statuses, line)
 	}
 
-	settleAgain := func(t *testing.T, what string, status contracts.StatusObservation, before Summary) (Summary, string) {
+	settleAgain := func(t *testing.T, what string, status normalize.StatusObservation, before Summary) (Summary, string) {
 		t.Helper()
 		// The head's last event is set far back, so a write that restarts its quiet period shows.
 		const lastEvent = 1
@@ -468,10 +468,10 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		if !reflect.DeepEqual(payload, todays) {
 			t.Fatalf("with statuses, every other field of the settlement is not today's:\n%s\nwant\n%s", env.Payload, todaysPayload)
 		}
-		// The line is the listener's one-line summary, cut at 160 runes (contracts.OneLineSummary),
+		// The line is the listener's one-line summary, cut at 160 runes (normalize.OneLineSummary),
 		// as a long list of failing check runs is.
 		full := "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 2 failed; failing statuses: ci/license, test (re-settled)"
-		if want := contracts.OneLineSummary(full); env.PayloadSummary != want {
+		if want := normalize.OneLineSummary(full); env.PayloadSummary != want {
 			t.Fatalf("the settlement reads %q, want %q", env.PayloadSummary, want)
 		}
 		// The statuses come after the failing check runs and before the re-settled mark, and only
@@ -505,7 +505,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 				}
 			}
 		}
-		for _, status := range []contracts.StatusObservation{
+		for _, status := range []normalize.StatusObservation{
 			named.status("test", "failure", "2026-11-17T06:01:00Z"),
 			named.status("ci/preview", "success", "2026-11-17T06:01:00Z"),
 			named.status("ci/license", "error", "2026-11-17T06:01:00Z"),
@@ -553,9 +553,9 @@ func bigCheckName(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<
 // bigStatus is a failed status of h as the reconcile's mapping gives it, whose context, link and
 // description are each cut at the envelope text cap, so it costs the record about twice what a
 // check of bigCheckName does.
-func bigStatus(t *testing.T, h head, i int) contracts.StatusObservation {
+func bigStatus(t *testing.T, h head, i int) normalize.StatusObservation {
 	t.Helper()
-	observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+	observation, ok := normalize.NormalizeStatusObservation(normalize.StatusObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		Context: bigText(i), State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
 		URL: bigText(i), Description: bigText(i),

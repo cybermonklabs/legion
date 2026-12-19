@@ -10,9 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 const (
@@ -26,8 +26,8 @@ const (
 )
 
 // suiteObservation is a check_suite observation of h as the webhook maps it, with its App.
-func suiteObservation(h head, id, appID, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
+func suiteObservation(h head, id, appID, status, conclusion, observedAt string) normalize.CIObservation {
+	return normalize.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt,
 	}
@@ -82,7 +82,7 @@ func newHeldRigOnFake(t *testing.T) (*heldRig, *clocktest.Fake) {
 }
 
 // record records each observation on the rig's store, failing the test on an error.
-func (r *heldRig) record(observations ...contracts.CIObservation) {
+func (r *heldRig) record(observations ...normalize.CIObservation) {
 	r.t.Helper()
 	for _, observation := range observations {
 		if err := record(r.store, observation); err != nil {
@@ -142,8 +142,8 @@ func heldFields(checks int, running, suites []any, flags ...string) map[string]a
 }
 
 // finishedChecks records three completed check runs of h.
-func finishedChecks(h head) []contracts.CIObservation {
-	return []contracts.CIObservation{
+func finishedChecks(h head) []normalize.CIObservation {
+	return []normalize.CIObservation{
 		h.check("build", 9101, "completed", "success", "2026-11-19T15:50:00Z"),
 		h.check("lint", 9102, "completed", "success", "2026-11-19T15:51:00Z"),
 		h.check("test", 9103, "completed", "failure", "2026-11-19T15:52:00Z"),
@@ -151,8 +151,8 @@ func finishedChecks(h head) []contracts.CIObservation {
 }
 
 // actionsSuites records three completed suites of h's from GitHub Actions (App 15368).
-func actionsSuites(h head) []contracts.CIObservation {
-	return []contracts.CIObservation{
+func actionsSuites(h head) []normalize.CIObservation {
+	return []normalize.CIObservation{
 		suiteObservation(h, "120620605801", "15368", "completed", "success", "2026-11-19T15:53:00Z"),
 		suiteObservation(h, "120620605802", "15368", "completed", "success", "2026-11-19T15:53:00Z"),
 		suiteObservation(h, "120620605803", "15368", "completed", "failure", "2026-11-19T15:53:00Z"),
@@ -186,7 +186,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			record: func(r *heldRig, h head) {
 				r.record(finishedChecks(h)...)
 				r.record(actionsSuites(h)...)
-				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+				r.record(suiteObservation(h, "120620537894", normalize.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 			},
 			level:  "WARN",
 			fields: heldFields(3, []any{}, []any{queuedApp}),
@@ -197,7 +197,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			record: func(r *heldRig, h head) {
 				r.record(finishedChecks(h)...)
 				r.record(actionsSuites(h)...)
-				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+				r.record(suiteObservation(h, "120620537894", normalize.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 				r.record(suiteObservation(h, "120620537895", "", "requested", "", "2026-11-19T15:56:08Z"))
 			},
 			level:  "WARN",
@@ -284,14 +284,14 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r := newHeldRig(t)
 		h := head{"example-org", "example-repo", "47", "5e1d000000000000000000000000000000000007"}
 		r.record(finishedChecks(h)...)
-		r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+		r.record(suiteObservation(h, "120620537894", normalize.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 		first := cachedAsStored(t, r.store, h)
 		bound := first.LastEventAt + heldBound.Milliseconds()
 		r.pass(bound - 1)
 		r.pass(bound)
 		r.wantHeldLines(1, "at the first bound")
 
-		r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "in_progress", "", "2026-11-19T16:10:00Z"))
+		r.record(suiteObservation(h, "120620537894", normalize.GithubActionsAppID, "in_progress", "", "2026-11-19T16:10:00Z"))
 		second := cachedAsStored(t, r.store, h)
 		next := second.LastEventAt + heldBound.Milliseconds()
 		r.pass(next - 1)
@@ -354,12 +354,12 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		// A record named while held that then settles drops what was logged of it.
 		later := head{"example-org", "example-repo", "50", "5e1d00000000000000000000000000000000000a"}
 		r.record(finishedChecks(later)...)
-		r.record(suiteObservation(later, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+		r.record(suiteObservation(later, "120620537894", normalize.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 		held := cachedAsStored(t, r.store, later)
 		heldAt := max(held.LastEventAt+heldBound.Milliseconds(), bound+day+1)
 		r.pass(heldAt)
 		r.wantHeldLines(1, "the held record at its bound")
-		r.record(suiteObservation(later, "120620537894", contracts.GithubActionsAppID, "completed", "success", "2026-11-19T16:20:00Z"))
+		r.record(suiteObservation(later, "120620537894", normalize.GithubActionsAppID, "completed", "success", "2026-11-19T16:20:00Z"))
 		cachedAsStored(t, r.store, later)
 		r.pass(heldAt + 1)
 		if got := r.pub.count(); got != 2 {

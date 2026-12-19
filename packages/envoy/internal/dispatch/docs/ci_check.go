@@ -7,12 +7,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -98,12 +98,12 @@ func carriesCIRepo(check CheckAttributes) bool {
 
 // CICheckRule is the first of the four attribute rules check breaks, read as a check carrying
 // `ci_check` (CarriesCICheck), and "" when it breaks none: its `ci_check` names a run that can
-// prove a check (contracts.SelfDependentCheck), it carries no run, its `when` is before_merge, and
+// prove a check (normalize.SelfDependentCheck), it carries no run, its `when` is before_merge, and
 // it names its negative control. The fifth rule, that no result is recorded against it, is read
 // from the database (CICheckRuleIn).
 func CICheckRule(check CheckAttributes) string {
 	switch {
-	case contracts.SelfDependentCheck(check.CICheck):
+	case normalize.SelfDependentCheck(check.CICheck):
 		return ciCheckRuleSelfDependent
 	case check.Run != "":
 		return ciCheckRuleRun

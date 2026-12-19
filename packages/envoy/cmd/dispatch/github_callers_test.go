@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -499,13 +500,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {
 			owner, name, _ := strings.Cut(ciResultsRepo, "/")
-			file := strings.ReplaceAll(contracts.CIResultsPushPath[strings.LastIndex(contracts.CIResultsPushPath, "/")+1:], ".", "_")
+			file := strings.ReplaceAll(normalize.CIResultsPushPath[strings.LastIndex(normalize.CIResultsPushPath, "/")+1:], ".", "_")
 			publishGitHubEvent(t, eventPublisher, contracts.GithubWorkflowSubject(owner, name, file, "completed"), map[string]string{
-				"kind": "workflow", "action": "completed", "repo": ciResultsRepo, "path": contracts.CIResultsPushPath,
+				"kind": "workflow", "action": "completed", "repo": ciResultsRepo, "path": normalize.CIResultsPushPath,
 				"event": "push", "branch": "topic", "head_branch": "topic", "status": "completed", "conclusion": "success",
 				"head_sha": ciResultsHead, "run_id": strconv.Itoa(ciResultsPushRun), "run_attempt": "1",
 			})
-			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
+			callerFile := "/repos/" + ciResultsRepo + "/contents/" + normalize.CIResultsPushPath
 			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
 				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
@@ -862,15 +863,15 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 			"repository": map[string]any{"full_name": ciResultsRepo}, "referenced_workflows": referenced}
 	}
 	runs := map[string]map[string]any{
-		strconv.Itoa(ciResultsPushRun): run(ciResultsPushRun, contracts.CIResultsPushPath, "push", "topic", []any{map[string]any{
-			"path": ciResultsRepo + "/" + contracts.CIResultsPath + "@refs/heads/main", "ref": "refs/heads/main", "sha": ciResultsHead,
+		strconv.Itoa(ciResultsPushRun): run(ciResultsPushRun, normalize.CIResultsPushPath, "push", "topic", []any{map[string]any{
+			"path": ciResultsRepo + "/" + normalize.CIResultsPath + "@refs/heads/main", "ref": "refs/heads/main", "sha": ciResultsHead,
 		}}),
-		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
+		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, normalize.CIResultsPath, "schedule", "main", []any{}),
 	}
 	repo := "/repos/" + ciResultsRepo
 	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed, total := []any{}, 0
-		if r.PathValue("file") == contracts.CIResultsPath {
+		if r.PathValue("file") == normalize.CIResultsPath {
 			total = 1
 			if firstPage(r) {
 				listed = append(listed, runs[strconv.Itoa(ciResultsScheduledRun)])

@@ -32,10 +32,10 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // recordBudget bounds how long one write of a commit's record retries. It retries a lost
@@ -102,11 +102,11 @@ type Check struct {
 	// ObservedAt orders observations of this run (completion, else start).
 	ObservedAt string `json:"observed_at"`
 	// AppID is the id of the GitHub App that posted the run, as the observation carries it
-	// (contracts.CIObservation.AppID), and empty where the observation named none. A listener or
+	// (normalize.CIObservation.AppID), and empty where the observation named none. A listener or
 	// a Dispatch of an earlier release drops it at its next write of the record.
 	AppID string `json:"app_id,omitempty"`
 	// MergeWindow says the listener first wrote this run with the merge window's mark
-	// (mergeWindowRun, WithMergeWindowApp). The run is named contracts.MergeWindowCheck and its
+	// (mergeWindowRun, WithMergeWindowApp). The run is named normalize.MergeWindowCheck and its
 	// App matches that setting. The snapshot (Hash) leaves a marked run out.
 	// Every later write of the same CheckRunID keeps the stored mark, including an unmarked run.
 	// A Writer never first marks a run. A window run it discovers after a lost webhook is ordinary
@@ -114,7 +114,7 @@ type Check struct {
 	// run remains ordinary even when a configured listener writes it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
 	// MergeBot says the listener first wrote this run with the merge bot's mark (mergeBotRun,
-	// WithMergeBotApp): the run is named contracts.MergeBotCheck and its App matches that setting.
+	// WithMergeBotApp): the run is named normalize.MergeBotCheck and its App matches that setting.
 	// The run passes on a head only after the head's group passed, so no settlement waits on it:
 	// the snapshot (Hash) leaves it out and it re-arms nothing (applyCheckRun). The mark follows
 	// its CheckRunID as MergeWindow does, and an earlier-release writer drops it the same way.
@@ -168,7 +168,7 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 // writes no mark keeps a suite's status and holds GitHub Actions' suite that has not completed, so
 // it holds such a head too; NoPullRequest alone it drops at its next write, and it would settle the
 // head green. A record written before the listener stopped taking a suite before
-// it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
+// it completes (normalize.GithubCIObservations) may hold a run_count field of its suites, which
 // this release no longer reads and the next write of the record drops.
 type Suite struct {
 	ID         string `json:"id"`
@@ -177,7 +177,7 @@ type Suite struct {
 	Conclusion string `json:"conclusion"`
 	ObservedAt string `json:"observed_at"`
 	// NoPullRequest says GitHub listed no pull request on the suite
-	// (contracts.CIObservation.SuiteListsNoPullRequest), as it lists none on a fork's suite. It is
+	// (normalize.CIObservation.SuiteListsNoPullRequest), as it lists none on a fork's suite. It is
 	// false where GitHub listed one, and on every suite written before this field, so a suite an
 	// earlier writer wrote completed holds no head on it (suiteHolds); one written waiting holds by
 	// its status, with the field or without it. The snapshot (Hash) leaves it out.
@@ -490,8 +490,8 @@ func (s State) snapshot() [sha256.Size]byte {
 }
 
 // head is the head the record is of.
-func (s State) head() contracts.CIHead {
-	return contracts.CIHead{Owner: s.Owner, Repo: s.Repo, Number: s.Number, SHA: s.SHA}
+func (s State) head() normalize.CIHead {
+	return normalize.CIHead{Owner: s.Owner, Repo: s.Repo, Number: s.Number, SHA: s.SHA}
 }
 
 // statusContexts returns the contexts of statuses in order, nil when it holds none.
@@ -564,11 +564,11 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
-	// mergeWindowApp is the GitHub App whose run named contracts.MergeWindowCheck the listener
+	// mergeWindowApp is the GitHub App whose run named normalize.MergeWindowCheck the listener
 	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
 	// It is empty in every Writer and in a listener configured to mark no run.
 	mergeWindowApp string
-	// mergeBotApp is the GitHub App whose run named contracts.MergeBotCheck the listener marks as
+	// mergeBotApp is the GitHub App whose run named normalize.MergeBotCheck the listener marks as
 	// the merge bot's own (WithMergeBotApp, applyCheckRun). It is empty in every Writer and in a
 	// listener configured to mark no run.
 	mergeBotApp string
@@ -652,7 +652,7 @@ func WithVerify(on bool) Option {
 }
 
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
-// (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
+// (ENVOY_MERGE_WINDOW_APP_ID): a run named normalize.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
 // same run, which keeps the mark it holds, and while the head's settlement waits on its verify
 // answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
@@ -662,7 +662,7 @@ func WithMergeWindowApp(id string) Option {
 }
 
 // WithMergeBotApp names the GitHub App that posts the merge bot's own check run
-// (ENVOY_MERGE_BOT_APP_ID): a run named contracts.MergeBotCheck that this App posted is written
+// (ENVOY_MERGE_BOT_APP_ID): a run named normalize.MergeBotCheck that this App posted is written
 // into the head's record marked (Check.MergeBot), unless the record already holds the same run,
 // which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away, starts no
 // verify request and settles no settled head again (applyCheckRun). Empty, the default, counts no
@@ -814,13 +814,13 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 // head or changing its quiet period.
 // The runs land together or none of them does, so a write that fails never leaves the record
 // holding some of a head's finished runs without the rest.
-func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+func (w *Writer) RecordRuns(ctx context.Context, observations []normalize.CIObservation) (bool, error) {
 	return w.store.recordRuns(ctx, observations)
 }
 
 // RecordSuite folds one check_suite observation into the head's record and reports whether that
 // changed it, as RecordRuns does.
-func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
+func (w *Writer) RecordSuite(ctx context.Context, observation normalize.CIObservation) (bool, error) {
 	return w.store.recordSuite(ctx, observation, byRead)
 }
 
@@ -828,9 +828,9 @@ func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObserv
 // it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
 // record keeps for its context, and one the record's bounds refuse (write) change nothing. It
 // refuses, with an error, a status with no context or in a state other than success, failure and
-// error (contracts.TerminalStatusState): contracts.NormalizeStatusObservation maps no other, so a
+// error (normalize.TerminalStatusState): normalize.NormalizeStatusObservation maps no other, so a
 // caller that sends one has skipped that mapping.
-func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
+func (w *Writer) RecordStatus(ctx context.Context, observation normalize.StatusObservation) (bool, error) {
 	return w.store.recordStatus(ctx, observation)
 }
 
@@ -1517,7 +1517,7 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
 // use for. A write that first marks a run the merge bot's (mergeBotRun) logs mergeBotRunMarked
 // with the head and the run's id, so an operator can see which runs no settlement waits on.
-func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
+func (s *Store) Record(ctx context.Context, observation normalize.CIObservation) error {
 	var markedBot bool
 	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
 		if !s.mergeBotRun(observation) {
@@ -1549,7 +1549,7 @@ const mergeBotRunMarked = "merge bot run marked"
 // record's bounds is refused whole, as one webhook's observation past them is: the record is
 // written as it was, marked Overflowed, so it never settles on part of the head (write, atBounds).
 // Runs of more than one head are refused before anything is read, and no run is no write.
-func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+func (s *Store) recordRuns(ctx context.Context, observations []normalize.CIObservation) (bool, error) {
 	if len(observations) == 0 {
 		return false, nil
 	}
@@ -1616,7 +1616,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // run in the place of a run of its name that was not (a run of that name from another App, or an
 // earlier run that holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes
 // a held claim away, and clears SettledHash, whether or not rearm acted.
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
+func (s *Store) applyCheckRun(st *State, observation normalize.CIObservation) bool {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
@@ -1710,23 +1710,23 @@ func concludedMayReplace(run Check, kept ConcludedRun) bool {
 }
 
 // mergeBotRun reports whether the listener may first mark observation as the merge bot's run: its
-// name is contracts.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
+// name is normalize.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
 // nothing. A Writer or a listener given no App marks no new run.
-func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
-	return s.mergeBotApp != "" && observation.CheckName == contracts.MergeBotCheck && observation.AppID == s.mergeBotApp
+func (s *Store) mergeBotRun(observation normalize.CIObservation) bool {
+	return s.mergeBotApp != "" && observation.CheckName == normalize.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
 // mergeWindowRun reports whether the listener may first mark observation as the window's run:
-// its name is contracts.MergeWindowCheck and its App matches WithMergeWindowApp.
+// its name is normalize.MergeWindowCheck and its App matches WithMergeWindowApp.
 // The name alone proves nothing. A Writer or a listener given no App marks no new run.
-func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
-	return s.mergeWindowApp != "" && observation.CheckName == contracts.MergeWindowCheck && observation.AppID == s.mergeWindowApp
+func (s *Store) mergeWindowRun(observation normalize.CIObservation) bool {
+	return s.mergeWindowApp != "" && observation.CheckName == normalize.MergeWindowCheck && observation.AppID == s.mergeWindowApp
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
 // the error alone, as Record does.
-func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
+func (s *Store) RecordSuite(ctx context.Context, observation normalize.CIObservation) error {
 	_, err := s.recordSuite(ctx, observation, byWebhook)
 	return err
 }
@@ -1751,7 +1751,7 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
 // mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
 // change of the listing alone.
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
+func (s *Store) recordSuite(ctx context.Context, observation normalize.CIObservation, source writeSource) (bool, error) {
 	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
 		if st.Suites == nil {
 			st.Suites = map[string]Suite{}
@@ -1794,9 +1794,9 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // the same state is recorded, its time, link and description replacing the kept ones, and moves
 // neither the snapshot (Hash) nor the quiet period, so no settlement follows it. At the record's
 // bounds a status gives way and is not recorded (write). A status with no context, or in a state
-// the record does not keep (contracts.TerminalStatusState), is refused before anything is read.
-func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	if observation.Context == "" || !contracts.TerminalStatusState(observation.State) {
+// the record does not keep (normalize.TerminalStatusState), is refused before anything is read.
+func (s *Store) recordStatus(ctx context.Context, observation normalize.StatusObservation) (bool, error) {
+	if observation.Context == "" || !normalize.TerminalStatusState(observation.State) {
 		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
 			observation.Context, observation.State)
 	}
@@ -2480,11 +2480,11 @@ func (s *Store) markOverflowed(key string) error {
 const approvalWaitStatus = "waiting"
 
 // awaitsApproval reports whether suite, as GitHub reports it, is a workflow run waiting for a
-// person to approve it: GitHub Actions' (contracts.GithubSuiteCanHold, or no App named, as suiteHolds reads
+// person to approve it: GitHub Actions' (normalize.GithubSuiteCanHold, or no App named, as suiteHolds reads
 // it), completed, concluded action_required, and with no pull request listed on it
 // (NoPullRequest). recordSuite writes such a suite with the status approvalWaitStatus.
 func awaitsApproval(suite Suite) bool {
-	actions := contracts.GithubSuiteCanHold(suite.AppID)
+	actions := normalize.GithubSuiteCanHold(suite.AppID)
 	return actions && suite.Status == "completed" && suite.Conclusion == "action_required" && suite.NoPullRequest
 }
 
@@ -2520,7 +2520,7 @@ func SettlementReady(st State) bool {
 
 // suiteHolds reports whether suite holds its head from settling, in either of two cases.
 //
-// It is not completed, and it is GitHub Actions' (contracts.GithubSuiteCanHold) or the record names no App
+// It is not completed, and it is GitHub Actions' (normalize.GithubSuiteCanHold) or the record names no App
 // for it, which fails safe, since such a suite may be Actions'. Every recorded run holds the head
 // until it finishes, whatever its suite (terminal). Another App's suite that is not completed
 // holds nothing: GitHub creates a suite for each App that may write checks, on every push, whether
@@ -2528,7 +2528,7 @@ func SettlementReady(st State) bool {
 // App that adds none stays queued for ever. The one suite that is not completed a writer records
 // is a workflow run waiting for approval, written waiting (approvalWaitStatus, below). No other
 // enters a record: the webhook route takes no requested or rerequested check_suite delivery
-// (contracts.GithubCIObservations), which is the only delivery that carries one, and Dispatch's CI
+// (normalize.GithubCIObservations), which is the only delivery that carries one, and Dispatch's CI
 // reconcile records only suites GitHub reports completed. So for any other suite this case
 // governs the records written before that, for their seven-day life (WithTTL). A head such a
 // suite held settles at the first summary pass that finds its record in the store's copy
@@ -2561,7 +2561,7 @@ func suiteHolds(suite Suite) bool {
 	if suite.Status == "completed" {
 		return awaitsApproval(suite)
 	}
-	return contracts.GithubSuiteCanHold(suite.AppID)
+	return normalize.GithubSuiteCanHold(suite.AppID)
 }
 
 // hasCheckRunID reports whether one of st's checks has a run id; a record whose checks have none

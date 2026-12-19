@@ -12,10 +12,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -133,7 +133,7 @@ func newRequestContextRig(t *testing.T, verify bool, op, key string) *requestCon
 }
 
 // record records observation on the rig's store, failing the test on an error.
-func (r *requestContextRig) record(observation contracts.CIObservation) {
+func (r *requestContextRig) record(observation normalize.CIObservation) {
 	r.t.Helper()
 	if err := record(r.store, observation); err != nil {
 		r.t.Fatalf("record %+v: %v", observation, err)

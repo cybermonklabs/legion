@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -179,7 +180,7 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 // is the envelope_id publishForRole records on every attempt the copy carries.
 func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) bus.StoredMessage {
 	t.Helper()
-	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
+	item := normalize.MessageEnvelope(normalize.Message{Source: "dispatch", Text: "For the role's first holder."},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+uuid.NewString())
 	item.SourceEventID = bus.DispatchPostEventID(post)
 	return keepCopy(t, rig, role, item)

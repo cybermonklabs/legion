@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,12 +27,12 @@ type proofWriter struct {
 	Writer
 	afterRuns     func()
 	afterRequests func()
-	deleteRequest func(context.Context, contracts.CIHead, uint64) error
+	deleteRequest func(context.Context, normalize.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
 	afterClear    func(bool)
 }
 
-func (w *proofWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+func (w *proofWriter) RecordRuns(ctx context.Context, observations []normalize.CIObservation) (bool, error) {
 	changed, err := w.Writer.RecordRuns(ctx, observations)
 	if err == nil && w.afterRuns != nil {
 		w.afterRuns()
@@ -40,7 +40,7 @@ func (w *proofWriter) RecordRuns(ctx context.Context, observations []contracts.C
 	return changed, err
 }
 
-func (w *proofWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
+func (w *proofWriter) VerifyRequests(ctx context.Context) ([]normalize.CIVerifyRequest, error) {
 	requests, err := w.Writer.VerifyRequests(ctx)
 	if err == nil && w.afterRequests != nil {
 		w.afterRequests()
@@ -48,7 +48,7 @@ func (w *proofWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyR
 	return requests, err
 }
 
-func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *proofWriter) DoneVerifying(ctx context.Context, head normalize.CIHead, revision uint64) error {
 	if w.deleteRequest != nil {
 		return w.deleteRequest(ctx, head, revision)
 	}
@@ -63,7 +63,7 @@ func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRec
 	return record, err
 }
 
-func (w *proofWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+func (w *proofWriter) ClearVerifyStop(ctx context.Context, head normalize.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
 	cleared, err := w.Writer.ClearVerifyStop(ctx, head, stop, stream)
 	if err == nil && w.afterClear != nil {
 		w.afterClear(cleared)
@@ -95,19 +95,19 @@ func (h *harness) putProofRecord(state cistore.State) uint64 {
 	return revision
 }
 
-func (h *harness) proofRequest(number string, after uint64) contracts.CIVerifyRequest {
+func (h *harness) proofRequest(number string, after uint64) normalize.CIVerifyRequest {
 	h.t.Helper()
-	return drivenUntil(h, "the real listener's request for pull request "+number, func() (contracts.CIVerifyRequest, bool) {
+	return drivenUntil(h, "the real listener's request for pull request "+number, func() (normalize.CIVerifyRequest, bool) {
 		for _, request := range h.requests() {
 			if request.Head.Number == number && request.Revision > after {
 				return request, true
 			}
 		}
-		return contracts.CIVerifyRequest{}, false
+		return normalize.CIVerifyRequest{}, false
 	})
 }
 
-func (h *harness) requireProofHold(request contracts.CIVerifyRequest) {
+func (h *harness) requireProofHold(request normalize.CIVerifyRequest) {
 	h.t.Helper()
 	state := h.stateAt(request.Head.Owner+"/"+request.Head.Repo, mustProofNumber(h.t, request.Head.Number), request.Head.SHA)
 	if state == nil || state.Claim == nil || state.Claim.ID != request.ClaimID || state.Generation != request.Episode ||
@@ -125,7 +125,7 @@ func mustProofNumber(t *testing.T, value string) int64 {
 	return number
 }
 
-func (h *harness) requireProofStop(request contracts.CIVerifyRequest) cistore.State {
+func (h *harness) requireProofStop(request normalize.CIVerifyRequest) cistore.State {
 	h.t.Helper()
 	state, _, ok := h.record()
 	if !ok || state.Claim != nil || state.Generation <= request.Episode || state.VerifyStopped == "" || state.VerifiedRev != 0 || state.SettledEmitted {
@@ -134,7 +134,7 @@ func (h *harness) requireProofStop(request contracts.CIVerifyRequest) cistore.St
 	return state
 }
 
-func (h *harness) requireProofRequestGone(request contracts.CIVerifyRequest) {
+func (h *harness) requireProofRequestGone(request normalize.CIVerifyRequest) {
 	h.t.Helper()
 	testwait.Until(h.t, "the retired request to leave Dispatch's watch", func() (listed, bool) {
 		got := h.listing()
@@ -240,7 +240,7 @@ func (h *harness) timeoutProofPull() {
 
 func (h *harness) proofRequestObserver(number string) *nats.Subscription {
 	h.t.Helper()
-	head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: number, SHA: headSHA}
+	head := normalize.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: number, SHA: headSHA}
 	sub, err := h.bus.Conn.SubscribeSync(testnats.KVSubject(bus.CIStateBucket, verifyRequestKey(head)))
 	if err != nil {
 		h.t.Fatalf("observe pull request %s's request puts: %v", number, err)

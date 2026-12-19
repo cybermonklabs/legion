@@ -13,9 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,7 +39,7 @@ type retiring struct {
 	logs    *logtest.Buffer
 	logger  *logging.Logger
 	claimed State
-	request contracts.CIVerifyRequest
+	request normalize.CIVerifyRequest
 }
 
 // retiringHead readies recordRunsHead on a listener's store whose bucket keeps a record for ttl,
@@ -107,9 +107,9 @@ func (h *retiring) deleteRequest(t *testing.T) {
 
 // listedRequest is the request Dispatch's writer lists at revision (VerifyRequests), once a
 // listing reaches it: the watch follows the bucket a moment behind its writes.
-func listedRequest(t *testing.T, writer *Writer, revision uint64) contracts.CIVerifyRequest {
+func listedRequest(t *testing.T, writer *Writer, revision uint64) normalize.CIVerifyRequest {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("Dispatch to list the verify request at revision %d", revision), func() (contracts.CIVerifyRequest, bool) {
+	return testwait.Until(t, fmt.Sprintf("Dispatch to list the verify request at revision %d", revision), func() (normalize.CIVerifyRequest, bool) {
 		listed, err := writer.VerifyRequests(t.Context())
 		if err != nil {
 			t.Fatalf("list the verify requests: %v", err)
@@ -119,7 +119,7 @@ func listedRequest(t *testing.T, writer *Writer, revision uint64) contracts.CIVe
 				return request, true
 			}
 		}
-		return contracts.CIVerifyRequest{}, false
+		return normalize.CIVerifyRequest{}, false
 	})
 }
 
@@ -238,20 +238,20 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 		name string
 		// change changes the record or the request after the claim, and answers the request
 		// Dispatch then retires.
-		change func(t *testing.T, h *retiring) contracts.CIVerifyRequest
+		change func(t *testing.T, h *retiring) normalize.CIVerifyRequest
 		want   Retirement
 		err    error
 	}{
-		{name: "answered", want: RetirementAnswered, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "answered", want: RetirementAnswered, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			answer(t, h.writer, h.request.Revision, h.s)
 			return h.request
 		}},
-		{name: "answered before generation moved", want: RetirementAnswered, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "answered before generation moved", want: RetirementAnswered, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			answer(t, h.writer, h.request.Revision, h.s)
 			changeRecord(t, h.s, "move the generation after its answer", func(st *State) { bumpGeneration(st) })
 			return h.request
 		}},
-		{name: "settled", want: RetirementRefused, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "settled", want: RetirementRefused, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			answer(t, h.writer, h.request.Revision, h.s)
 			h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 			if st, _ := recordRunsStored(t, h.s); h.pub.count() != 1 || !st.SettledEmitted {
@@ -259,7 +259,7 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 			}
 			return h.request
 		}},
-		{name: "no claim ID", want: RetirementRefused, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "no claim ID", want: RetirementRefused, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			changeRecord(t, h.s, "drop the claim's ID", func(st *State) { st.Claim.ID = "" })
 			revision, err := h.s.requestVerify(t.Context(), verifyHead, h.claimed.Generation, "")
 			if err != nil {
@@ -271,15 +271,15 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 			}
 			return request
 		}},
-		{name: "not a verify claim", want: RetirementRefused, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "not a verify claim", want: RetirementRefused, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			changeRecord(t, h.s, "make the claim no verify claim", func(st *State) { st.Claim.Verify = false })
 			return h.request
 		}},
-		{name: "claim generation differs", want: RetirementRefused, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "claim generation differs", want: RetirementRefused, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			changeRecord(t, h.s, "move only the claim's generation", func(st *State) { st.Claim.Generation++ })
 			return h.request
 		}},
-		{name: "another claim ID", want: RetirementRefused, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "another claim ID", want: RetirementRefused, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			deleteRecord(t, h.s)
 			b := openVerifyingStore(t, h.conn, h.fake)
 			readyHead(t, b)
@@ -293,7 +293,7 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 			}
 			return h.request
 		}},
-		{name: "generation moved", want: RetirementEnded, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "generation moved", want: RetirementEnded, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			if err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record lint: %v", err)
 			}
@@ -302,15 +302,15 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 			}
 			return h.request
 		}},
-		{name: "claim cleared", want: RetirementEnded, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "claim cleared", want: RetirementEnded, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			changeRecord(t, h.s, "clear the claim", func(st *State) { st.Claim = nil })
 			return h.request
 		}},
-		{name: "record gone", want: RetirementEnded, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "record gone", want: RetirementEnded, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			deleteRecord(t, h.s)
 			return h.request
 		}},
-		{name: "stream changed", want: RetirementRefused, err: errStreamChanged, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
+		{name: "stream changed", want: RetirementRefused, err: errStreamChanged, change: func(t *testing.T, h *retiring) normalize.CIVerifyRequest {
 			request := h.request
 			request.Stream++
 			return request

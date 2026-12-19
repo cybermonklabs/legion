@@ -69,6 +69,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -877,7 +878,7 @@ func edgePublishRefusal(r *http.Request, topic string) *edgeRefusal {
 
 // edgeSenderRefusal is the edge's rule for who a send or a publish says it is from, or nil: a
 // session at the edge sends as itself and as nothing else, so the message's source is agent, or
-// left out (contracts.MessageEnvelope writes agent for none), and its source_session is the
+// left out (normalize.MessageEnvelope writes agent for none), and its source_session is the
 // session the token names. A message under another source (dispatch, human, github and the
 // rest), or with no source session, would reach its reader as an event or a person's message no
 // session sent; the edge refuses it 403 sender_not_session. Every other listener lets a message

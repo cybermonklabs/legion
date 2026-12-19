@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -152,7 +152,7 @@ func (c *fakeClock) advance(d time.Duration) {
 
 // listAnswer is the return of one VerifyWatch.list call run on a goroutine of its own.
 type listAnswer struct {
-	listed []contracts.CIVerifyRequest
+	listed []normalize.CIVerifyRequest
 	err    error
 }
 

@@ -12,12 +12,12 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 const verifyReactivated = "ci reconcile reactivated a stopped head"
 
-func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscription, *nats.Subscription, contracts.CIVerifyRequest, cistore.State) {
+func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscription, *nats.Subscription, normalize.CIVerifyRequest, cistore.State) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
@@ -263,7 +263,7 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 			h.reconciler.startRead = true
 			var newer cistore.State
 			var newerRevision uint64
-			var newerRequest contracts.CIVerifyRequest
+			var newerRequest normalize.CIVerifyRequest
 			writer.afterCarriage = func(carriage cistore.Carriage) {
 				if !carriage.Stopped {
 					return
@@ -669,7 +669,7 @@ type clearFailure struct {
 	calls int
 }
 
-func (w *clearFailure) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+func (w *clearFailure) ClearVerifyStop(ctx context.Context, head normalize.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
 	w.calls++
 	if w.calls <= w.fail {
 		return false, w.err

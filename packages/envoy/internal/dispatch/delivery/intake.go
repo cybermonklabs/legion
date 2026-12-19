@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // ompSessionTrailer matches a commit message's `Omp-Session: <id>` trailer line (the same shape
@@ -186,13 +187,13 @@ var errPushNotHandedOver = errors.New("the push of a branch was not handed to th
 // is lost.
 //
 // The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) drops a
+// own webhook normalizer (normalize.GithubEnvelopes, untouched by this package) drops a
 // workflow_run envelope whose pull_requests array is non-empty, which GitHub populates for a
 // same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
 // runs never arrive here at all; the five-minute reconcile is the only path that ever records
 // them. Routed rather than ignored because it is the only live-update path for the fork case,
 // which does reach it. The normalizer relays a run of either CI-results workflow
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
+// (normalize.CIResultsPath, normalize.CIResultsPushPath) whatever pull requests it names, so each
 // such run arrives here, and route hands a completed one to the reader of CI-results runs
 // (readCIResultsRun).
 //
@@ -261,7 +262,7 @@ func (in *Intake) Run(ctx context.Context) {
 // logged and changes neither answer, since a run with no row costs the cancel at most its cancel of
 // that run, and that run is then left to CI.
 //
-// A GitHub authority event (contracts.IsGitHubAuthorityKind: a repository's lifecycle or
+// A GitHub authority event (normalize.IsGitHubAuthorityKind: a repository's lifecycle or
 // visibility, an installation's removal or suspension, an authorization's revocation) is handed to
 // applyGitHubAuthority alone, before the merge window, and answered not handled: it is no
 // delivery fact. Its application that fails is route's error, errGitHubAuthorityNotApplied, which
@@ -307,8 +308,8 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	case "checks":
 		err = in.handleChecksEnvelope(ctx, payload)
 	case "review", "merge_group":
-	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+	case normalize.GitHubAuthorityKindRepository, normalize.GitHubAuthorityKindInstallation,
+		normalize.GitHubAuthorityKindInstallationRepositories, normalize.GitHubAuthorityKindAuthorization:
 		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
 	default:
 		return false, nil
@@ -421,8 +422,8 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 }
 
 // readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
-// (CIResults.Read) where the envelope is one of a run of contracts.CIResultsPath or
-// contracts.CIResultsPushPath (contracts.IsCIResultsPath), with the action completed, of a
+// (CIResults.Read) where the envelope is one of a run of normalize.CIResultsPath or
+// normalize.CIResultsPushPath (normalize.IsCIResultsPath), with the action completed, of a
 // repository a project defaults to, as the reader tests it (specresults.DefaultRepositoryProjects),
 // and answers whether it was one. Any other envelope, a requested or in_progress one among them, is
 // not one, and routeWorkflowEnvelope routes it as it routes every other workflow run.
@@ -439,7 +440,7 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
 // int, which is 32 bits wide on a 32-bit platform.
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
-	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
+	if payload["action"] != "completed" || !normalize.IsCIResultsPath(payload["path"]) {
 		return false, nil
 	}
 	repository := payload["repo"]
@@ -918,7 +919,7 @@ var errCheckStatesNotMarked = errors.New("the check states of the issues holding
 // webhook or settlement arrived after it. A run that ends, or is rerun, after the merge reaches no
 // record and so no settlement, unless its suite's head_branch is refs/pull/<n>/head: GitHub names
 // only open pull requests on a check run, and the listener records a CI delivery that names none
-// only by that head branch (contracts.GithubCIObservations). The fold keeps the higher-ranked of
+// only by that head branch (normalize.GithubCIObservations). The fold keeps the higher-ranked of
 // two copies of a run, so a repeat writes nothing, and the keep claims no effect of the delivery. A
 // failure to keep them is errMergedHeadCINotKept, which deliver hands back as well. It reads no
 // setting, so it marks and keeps with no settings saved as well, and it makes no call to GitHub.

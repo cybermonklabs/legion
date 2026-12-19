@@ -37,7 +37,7 @@ type Publisher struct {
 //
 // The envelope is published as it was given first, and its copy after it. The envelope's own topic
 // is the one a reader of the current name waits on, so it never waits behind a copy, and the order
-// the handler hands envelopes over in is kept: contracts.GithubEnvelopes gives the most specific
+// the handler hands envelopes over in is kept: normalize.GithubEnvelopes gives the most specific
 // copy of a mention first, this publisher puts each copy straight after the envelope it copies, and
 // so a mention's three topics go out as six in a defined order, every name still most specific
 // first.

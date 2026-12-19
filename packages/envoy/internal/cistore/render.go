@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // category buckets a check into one of the rollup groups.
@@ -153,7 +153,7 @@ type CheckRunRef struct {
 	// has not completed. It decides no group: the groups stay the listener's rule (classify).
 	Conclusion string `json:"conclusion,omitempty"`
 	// AppID is the id of the GitHub App that posted the run (Check.AppID), and is left out where
-	// the record names none or one that is no App id (contracts.IsGithubAppID). A base branch's
+	// the record names none or one that is no App id (normalize.IsGithubAppID). A base branch's
 	// rules can require a check from one App, so a consumer that judges such a rule needs it. The
 	// snapshot (State.Hash) leaves it out, so it settles nothing by itself.
 	AppID uint64 `json:"app_id,omitempty"`
@@ -161,7 +161,7 @@ type CheckRunRef struct {
 
 // checkAppID is the App id a check's record names, as CheckRunRef.AppID carries it: 0 for none.
 func checkAppID(check Check) uint64 {
-	if !contracts.IsGithubAppID(check.AppID) {
+	if !normalize.IsGithubAppID(check.AppID) {
 		return 0
 	}
 	id, err := strconv.ParseUint(check.AppID, 10, 64)

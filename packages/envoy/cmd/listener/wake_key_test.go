@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -278,7 +279,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 // TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake: Dispatch's send through POST
 // /v1/messages/send to a session no store knows is answered 404 and raises the route's agent wake.
 // Dispatch then queues the copy that send would have stored, built as queuedEnvelope
-// (internal/dispatch/api/message_queue_publish.go) builds it: contracts.AgentSendEnvelope of the
+// (internal/dispatch/api/message_queue_publish.go) builds it: normalize.AgentSendEnvelope of the
 // same session and idempotency key, under an event id of its own, published on the session's agent
 // subject as Dispatch's publisher publishes it (bus.Client.PublishReportingDuplicateWithin, which
 // answers this acknowledgement's verdict). The listener's durable decides that copy as one whose
@@ -330,7 +331,7 @@ func TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake(t *testing.T) {
 			awaitNoWakeInFlight(t, rig.deps.wakes)
 			requireOneWake(t, "the 404's wake")
 
-			queued := contracts.AgentSendEnvelope(target, idempotencyKey, contracts.Message{Source: "dispatch", Text: text})
+			queued := normalize.AgentSendEnvelope(target, idempotencyKey, normalize.Message{Source: "dispatch", Text: text})
 			ack, err := rig.harness.client.PublishAckWithin(testwait.Context(t), queued)
 			if err != nil || ack.Duplicate {
 				t.Fatalf("queue Dispatch's copy %s on %s: %+v, %v; want it stored as a new message", queued.EventID, queued.Topic, ack, err)

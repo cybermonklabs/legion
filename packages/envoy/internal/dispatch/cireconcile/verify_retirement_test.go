@@ -12,9 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 func TestObsoleteRunningSuiteSuccessorsKeepTheFullStopCadence(t *testing.T) {
@@ -274,7 +274,7 @@ func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	request := h.waitForRequest(0)
 	started := h.ciClock.Now()
 	writer := h.interposeProofWriter()
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	writer.deleteRequest = func(ctx context.Context, head normalize.CIHead, revision uint64) error {
 		if err := writer.Writer.DoneVerifying(ctx, head, revision); err != nil {
 			return err
 		}
@@ -314,7 +314,7 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 			request := h.waitForRequest(0)
 			writer := h.interposeProofWriter()
 			deletes := 0
-			writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+			writer.deleteRequest = func(ctx context.Context, head normalize.CIHead, revision uint64) error {
 				deletes++
 				return writer.Writer.DoneVerifying(ctx, head, revision)
 			}
@@ -366,7 +366,7 @@ func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	h.makeProofTTLOld()
 	writer := h.interposeProofWriter()
 	failures := 3
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	writer.deleteRequest = func(ctx context.Context, head normalize.CIHead, revision uint64) error {
 		if failures > 0 {
 			failures--
 			ended, cancel := context.WithCancel(ctx)
@@ -452,7 +452,7 @@ func TestARecreatedRecordKeepsItsNewClaimAndRequestDuringRetirement(t *testing.T
 			h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 			old := h.waitForRequest(0)
 			before, _, _ := h.record()
-			var fresh contracts.CIVerifyRequest
+			var fresh normalize.CIVerifyRequest
 			recreate := func() {
 				if err := h.ci.Delete(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
 					t.Fatalf("delete the earlier incarnation: %v", err)
@@ -545,7 +545,7 @@ func TestARecreatedBucketRefusesTheEarlierStreamsRetirement(t *testing.T) {
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	old := h.waitForRequest(0)
 	before, _, _ := h.record()
-	var fresh contracts.CIVerifyRequest
+	var fresh normalize.CIVerifyRequest
 	h.duringProofRead(namedPullPath, h.verifyPass, func() {
 		h.recreateProofBucket()
 		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
@@ -557,7 +557,7 @@ func TestARecreatedBucketRefusesTheEarlierStreamsRetirement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("bind the new stream's request reader: %v", err)
 		}
-		fresh = drivenUntil(h, "the new stream's real listener request", func() (contracts.CIVerifyRequest, bool) {
+		fresh = drivenUntil(h, "the new stream's real listener request", func() (normalize.CIVerifyRequest, bool) {
 			requests, err := reader.VerifyRequests(h.ctx)
 			if err != nil {
 				t.Fatalf("list the recreated stream's requests: %v", err)
@@ -567,7 +567,7 @@ func TestARecreatedBucketRefusesTheEarlierStreamsRetirement(t *testing.T) {
 					return request, true
 				}
 			}
-			return contracts.CIVerifyRequest{}, false
+			return normalize.CIVerifyRequest{}, false
 		})
 		if fresh.Stream == old.Stream || fresh.ClaimID == old.ClaimID {
 			t.Fatalf("the recreated bucket kept the old request identity: old %+v, new %+v", old, fresh)
@@ -600,7 +600,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	before, _, _ := h.record()
 	writer := h.interposeProofWriter()
 	deletes := 0
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	writer.deleteRequest = func(ctx context.Context, head normalize.CIHead, revision uint64) error {
 		deletes++
 		if deletes == 1 {
 			ended, cancel := context.WithCancel(ctx)
@@ -622,7 +622,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 		t.Fatalf("delete attempts after the first pass = %d, want 1", deletes)
 	}
 
-	var fresh contracts.CIVerifyRequest
+	var fresh normalize.CIVerifyRequest
 	var freshRecord cistore.State
 	var freshRecordRev uint64
 	var newReader Writer
@@ -646,7 +646,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("bind the new stream's request reader: %v", err)
 		}
-		fresh = drivenUntil(h, "the new stream's real listener request", func() (contracts.CIVerifyRequest, bool) {
+		fresh = drivenUntil(h, "the new stream's real listener request", func() (normalize.CIVerifyRequest, bool) {
 			requests, err := newReader.VerifyRequests(h.ctx)
 			if err != nil {
 				t.Fatalf("list the recreated stream's requests: %v", err)
@@ -656,7 +656,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 					return request, true
 				}
 			}
-			return contracts.CIVerifyRequest{}, false
+			return normalize.CIVerifyRequest{}, false
 		})
 		if fresh.Revision != old.Revision || fresh.Stream == old.Stream || fresh.ClaimID == old.ClaimID || fresh.ClaimID == "" {
 			t.Fatalf("the recreated request did not land at revision %d on a new stream: old %+v, new %+v", old.Revision, old, fresh)

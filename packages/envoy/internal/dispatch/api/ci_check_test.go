@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // The check run every ci_check of these tests names, and the negative control a check CI proves
@@ -59,14 +59,14 @@ var ciCheckSelfDependentBreaks = []struct {
 	attributes map[string]any
 }{
 	{
-		ciCheck:    contracts.MergeBotCheck,
-		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + contracts.MergeBotCheck + `"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": contracts.MergeBotCheck},
+		ciCheck:    normalize.MergeBotCheck,
+		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + normalize.MergeBotCheck + `"`,
+		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": normalize.MergeBotCheck},
 	},
 	{
-		ciCheck:    contracts.MergeWindowCheck,
-		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + contracts.MergeWindowCheck + `"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": contracts.MergeWindowCheck},
+		ciCheck:    normalize.MergeWindowCheck,
+		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + normalize.MergeWindowCheck + `"`,
+		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": normalize.MergeWindowCheck},
 	},
 }
 

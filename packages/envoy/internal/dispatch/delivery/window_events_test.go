@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -106,8 +107,8 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 		return map[string]any{"kind": "checks", "repo": "acme/widgets", "number": strconv.Itoa(number), "sha": head,
 			"check_runs": runs, "generation": 1}
 	}
-	run := func(number int, head, name string, id uint64, status, conclusion, completedAt string) contracts.CIObservation {
-		return contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head, CheckName: name,
+	run := func(number int, head, name string, id uint64, status, conclusion, completedAt string) normalize.CIObservation {
+		return normalize.CIObservation{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head, CheckName: name,
 			CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id), Status: status, Conclusion: conclusion,
 			ObservedAt: completedAt}
 	}
@@ -115,7 +116,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup []map[string]any
-		runs  []contracts.CIObservation
+		runs  []normalize.CIObservation
 		event map[string]any
 		want  []string
 	}{
@@ -163,7 +164,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 			want: []string{"acme/widgets #0 main_push head=main-2 github:main-2 at=2026-01-01T00:16:30Z"}},
 		{name: "a settlement at the current head",
 			setup: []map[string]any{pr(20, "opened", headC, "main", "open", "2026-01-01T00:19:00Z")},
-			runs: []contracts.CIObservation{
+			runs: []normalize.CIObservation{
 				run(20, headC, "ci-ok", 901, "completed", "success", "2026-01-01T00:20:00Z"),
 				run(20, headC, "lint", 902, "completed", "failure", "2026-01-01T00:21:00Z"),
 				run(20, headC, "docs", 903, "completed", "success", "2026-01-01T00:22:00Z"),
@@ -190,7 +191,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				pr(21, "opened", headD, "main", "open", "2026-01-01T00:30:00Z"),
 				pr(21, "synchronize", headE, "main", "open", "2026-01-01T00:31:00Z"),
 			},
-			runs:  []contracts.CIObservation{run(21, headD, "ci-ok", 911, "completed", "success", "2026-01-01T00:32:00Z")},
+			runs:  []normalize.CIObservation{run(21, headD, "ci-ok", 911, "completed", "success", "2026-01-01T00:32:00Z")},
 			event: settlement(21, headD, cistore.CheckRunRef{Name: "ci-ok", ID: 911, Conclusion: "success"}),
 			want: []string{
 				"acme/widgets #21 push head=" + headD + " github:" + headD + " at=2026-01-01T00:30:00Z",
@@ -201,7 +202,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				pr(22, "opened", headF, "main", "open", "2026-01-01T00:40:00Z"),
 				pr(22, "closed", headF, "main", "closed", "2026-01-01T00:41:00Z"),
 			},
-			runs:  []contracts.CIObservation{run(22, headF, "ci-ok", 921, "completed", "success", "2026-01-01T00:42:00Z")},
+			runs:  []normalize.CIObservation{run(22, headF, "ci-ok", 921, "completed", "success", "2026-01-01T00:42:00Z")},
 			event: settlement(22, headF, cistore.CheckRunRef{Name: "ci-ok", ID: 921, Conclusion: "success"}),
 			want: []string{
 				"acme/widgets #22 push head=" + headF + " github:" + headF + " at=2026-01-01T00:40:00Z",

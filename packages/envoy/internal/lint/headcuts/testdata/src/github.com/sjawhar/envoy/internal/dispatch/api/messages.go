@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -17,7 +17,7 @@ func replyFrame(body string) string {
 
 // replySummary sums a reply up with the one-line summary, with no entry.
 func replySummary(body string) string {
-	return contracts.OneLineSummary(body, 80) // want `^headcuts: api/messages\.go replySummary cuts Dispatch text with contracts\.OneLineSummary:`
+	return normalize.OneLineSummary(body, 80) // want `^headcuts: api/messages\.go replySummary cuts Dispatch text with normalize\.OneLineSummary:`
 }
 
 // replyWords cuts at a word, in a function literal, with no entry.

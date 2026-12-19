@@ -15,4 +15,5 @@ packages/envoy/internal/explaintest	The Envoy packages share this test support.
 packages/envoy/internal/pgmigrate	Dispatch and Cipher share the Postgres migration runner and its packages.
 packages/envoy/oplimit	Each package that owns an operating limit declares it with this package, `internal/pgmigrate` among them, and `cmd/dispatch` prints the table.
 packages/envoy/internal/contracts	The Go package of the `contracts` note: the listener, the bus, Cipher and Dispatch import it, and the daemon reads its rules through `steprecord` and `subjectforms`.
+packages/envoy/internal/normalize	The listener makes its GitHub and Slack envelopes with it and the CI store reads its CI observations; Dispatch decodes those envelopes with it, with the delivery module claiming `github_authority_event.go` with its test files.
 packages/envoy/subjectforms	The daemon uses this facade for `internal/contracts`; no Dispatch package imports it.

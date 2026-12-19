@@ -339,7 +339,7 @@ func windowOwnCheck(name string) bool {
 
 // windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of
 // repo's pull request number at head holds, by run id. The record's ObservedAt of a run holds its
-// completed_at once it has completed, from the webhook (contracts.GithubCIObservation) and from the
+// completed_at once it has completed, from the webhook (normalize.GithubCIObservation) and from the
 // CI reconcile's read of GitHub alike. repo and number are the settlement's, which name the
 // record's key. An absent record answers none.
 func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head string) (map[uint64]time.Time, error) {

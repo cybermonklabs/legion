@@ -47,7 +47,7 @@ The spec's first draft said the daemon would classify from the push webhook's pe
   at the top of `reduceGithubEvent` (`if (repo && ref.startsWith("refs/heads/legion/")) return []`).
 - Even had it been read, the listener's normalizer had already reduced a push to
   `kind/repo/ref/after/before/pusher/head_subject/commit_count/compare_url` (`githubPayload`'s
-  `case "push":` in `packages/envoy/internal/contracts/normalize.go`). Reducers never see a raw
+  `case "push":` in `packages/envoy/internal/normalize/normalize.go`). Reducers never see a raw
   GitHub body — every GitHub payload they read is the flat string map that function produces.
 
 So a spec or plan that names a GitHub webhook field is checked against `normalize.go`'s case for

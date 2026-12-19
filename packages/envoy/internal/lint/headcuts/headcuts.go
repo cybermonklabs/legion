@@ -1,5 +1,5 @@
 // Package headcuts holds the inventory of the plain cuts of Dispatch text: every call of
-// text.HeadRunes, text.HeadWords or contracts.OneLineSummary in a function of a non-test file under
+// text.HeadRunes, text.HeadWords or normalize.OneLineSummary in a function of a non-test file under
 // internal/dispatch is at a site Exempt lists, and each site Exempt lists still makes one.
 //
 // A head of stored text that a reader draws with its references is cut by
@@ -12,7 +12,7 @@
 // cut any more is refused too, so the list stays the inventory it says it is.
 //
 // A call is read as it is written: a call of a selector whose left side is the name text and whose
-// right side is HeadRunes or HeadWords, or whose left side is contracts and whose right side is
+// right side is HeadRunes or HeadWords, or whose left side is normalize and whose right side is
 // OneLineSummary, inside the body of a declared function or method (a function literal in it
 // counts as its own). A cut named in a comment is no call.
 package headcuts
@@ -34,7 +34,7 @@ import (
 // site that makes none.
 var Analyzer = &analysis.Analyzer{
 	Name: "headcuts",
-	Doc:  "reports a call of text.HeadRunes, text.HeadWords or contracts.OneLineSummary in a non-test file under internal/dispatch at a site headcuts.Exempt does not list, and a listed site that makes no such call",
+	Doc:  "reports a call of text.HeadRunes, text.HeadWords or normalize.OneLineSummary in a non-test file under internal/dispatch at a site headcuts.Exempt does not list, and a listed site that makes no such call",
 	Run:  run,
 }
 
@@ -64,7 +64,7 @@ const dispatchDirectory = "internal/dispatch"
 // plain is each plain cut, by the name a call qualifies it with and its own name.
 var plain = map[string]map[string]bool{
 	"text":      {"HeadRunes": true, "HeadWords": true},
-	"contracts": {"OneLineSummary": true},
+	"normalize": {"OneLineSummary": true},
 }
 
 func run(pass *analysis.Pass) (any, error) {

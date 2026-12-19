@@ -56,8 +56,8 @@
 // that head up until the pull request's next event.
 //
 // A check run or check suite read from GitHub maps through githubCheckRunObservation or
-// githubCheckSuiteObservation (heads.go) into contracts.NormalizeCIObservation, the normalization
-// the webhook's own mapping, contracts.GithubCIObservation, ends in. Both mappings take each field
+// githubCheckSuiteObservation (heads.go) into normalize.NormalizeCIObservation, the normalization
+// the webhook's own mapping, normalize.GithubCIObservation, ends in. Both mappings take each field
 // they read of a check from the same field, and the typed ones write an id in decimal
 // (restGitHubID) and a time in RFC 3339 (restGitHubTime), which for GitHub's ids and its
 // whole-second UTC times is the text the webhook's mapping writes. Reads write with a cistore
@@ -66,7 +66,7 @@
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
-// githubRepoStatusObservation into contracts.NormalizeStatusObservation and recorded, and a
+// githubRepoStatusObservation into normalize.NormalizeStatusObservation and recorded, and a
 // pending one is not. GitHub refusing a head's statuses costs that head its statuses alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
@@ -84,7 +84,7 @@
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
+// (normalize.CIResultsPath, normalize.CIResultsPushPath) created since the listing's watermark,
 // which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
 // each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
 // fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
@@ -194,7 +194,7 @@ type Reconciler struct {
 	// suites are excluded. When empty, no such runs count and no suite is
 	// excluded by this field. A legion-verdict run never counts. Set or empty,
 	// a read records only completed suites whose App can hold a head
-	// (contracts.GithubSuiteCanHold).
+	// (normalize.GithubSuiteCanHold).
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.

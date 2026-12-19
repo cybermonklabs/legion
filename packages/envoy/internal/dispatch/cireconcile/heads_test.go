@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 func TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty(t *testing.T) {
@@ -34,7 +34,7 @@ func TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty(t *te
 	]`), &statuses); err != nil {
 		t.Fatalf("decode the listed statuses: %v", err)
 	}
-	want := []contracts.StatusObservation{
+	want := []normalize.StatusObservation{
 		{
 			Owner: "acme", Repo: "widgets", Number: "7", SHA: sha,
 			Context: "ci/preview", State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
