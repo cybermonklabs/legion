@@ -22,7 +22,7 @@ import (
 //
 // The row's count is read with the document's head in one statement where the reader reads the
 // head too (readStoredHeadAndDeletes), through the caller's transaction when there is one, and by
-// the writer under the document's advisory lock where it holds it (headUnderDocumentLock). A
+// the writer under the document's advisory lock where it holds it (historyHeadUnderDocumentLock). A
 // reader that holds no lock does not take it for the read: the lock would make a read of the text
 // wait behind every append of the room, and a count read at one moment is as good as the delete's
 // commit that moved it, which no lock orders a read against.

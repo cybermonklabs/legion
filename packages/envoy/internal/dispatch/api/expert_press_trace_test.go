@@ -70,7 +70,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// and the room's members in one batch after it (docs' SettleCopiesOf, blockWriteReads); the
 	// write's fork read takes the issue's state from that lock's read (allowWriteInject). That read
 	// takes the document's lock once, reads the head as the append gate reads it, and keeps both
-	// for the write's append (docs' headUnderDocumentLock, appendUpdatesTx); the write reads the
+	// for the write's append (docs' historyHeadUnderDocumentLock, appendUpdatesTx); the write reads the
 	// document's open anchored asks and comments in one batch (openAnchoredMarks); and the
 	// change's load reads the document's stamp with the count and bytes of its stored updates,
 	// then reads those updates to fold them (docs' loadStored, foldRead).
@@ -146,7 +146,7 @@ const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
 // The answer to an ask block in a spec whose room is loaded writes the answer into the block
 // through the room, and takes the advisory lock of the block's document for that write once,
 // keyed by the document's id: the fork read takes it before it reads the head (docs'
-// headUnderDocumentLock), and the append of the write's update, in the same transaction, finds it
+// historyHeadUnderDocumentLock), and the append of the write's update, in the same transaction, finds it
 // held there (docs' appendUpdatesTx), where a second statement would grant only what the
 // transaction already holds.
 func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {

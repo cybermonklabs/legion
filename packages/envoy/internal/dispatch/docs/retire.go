@@ -96,7 +96,7 @@ var retirementEvents = events.NewBroker()
 // a newer version or with stored changes past its update mark.
 //
 // It takes no new text after it: every process closes its room of the document once tx commits,
-// through the announcement a removal sends (AnnounceDocumentRemoved), a socket that comes back is
+// through the notification a removal sends (announceDocumentRetired), a socket that comes back is
 // refused (ServeHTTP), api refuses an upload, a create and an edit of it 409 DOCUMENT_RETIRED, or
 // DECISIONS_ARE_NODES for an issue's decisions document (api's retiredDocumentRefusal), and this
 // package refuses a live write, a version and a rebuild of it (retiredWriteRefusal), a rebuild
@@ -192,7 +192,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	if err := AnnounceDocumentRemoved(ctx, tx, artifactID); err != nil {
+	if err := announceDocumentRetired(ctx, tx, artifactID); err != nil {
 		return Retirement{}, err
 	}
 	return Retirement{Event: event, SupersededApproval: superseded}, nil

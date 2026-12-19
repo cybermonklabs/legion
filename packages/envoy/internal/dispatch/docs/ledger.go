@@ -94,13 +94,19 @@ type Ledger struct {
 	// Commit arms once it has committed: each document showing a copy of an ask this transaction
 	// answered or resolved (SettleCopiesOf).
 	owedSettlements []string
-	// announced is, for each document this transaction appended to, the last version it appended,
-	// in the order it first appended to each: what its commit announces to every process, once
-	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
+	// announced is, for each document this transaction appended to since the last replacement of
+	// its history in it (replacedHistory), the last version it appended, in the order it first
+	// appended to each: what its commit writes to the document's room state row and announces to
+	// every process, once per document (announceAppends), rather than once per append
+	// (appendUpdateTxClass).
 	announced []ledgerAnnouncement
 	// flushes are the room updates this transaction stored ahead of its own appends, one flush
 	// per document (flushThrough), which its commit marks stored.
 	flushes []*RoomFlush
+	// inFlight are the runs of versions this transaction recorded in flight on the rooms its
+	// writes and flushes reach, just before its commit (takeRoomCursors): the commit lands them
+	// all, and every other ending of commitReading drops them all, after fail on a failed commit.
+	inFlight []inFlightRun
 	// removals holds, per document, each answered ask a person's own write of this transaction
 	// took the block of out of that document, by ask id (answerDroppedAnsweredAsks), which the
 	// version the write leaves states on the ask's node (removalsOf).
@@ -133,10 +139,10 @@ type Ledger struct {
 	rooms map[string]*pendingRoom
 	// lockedRooms holds, per document whose advisory lock this transaction took to read the
 	// document's head before it queued any write of the document's history
-	// (headUnderDocumentLock), the append gate's read it made under that lock: the transaction's
-	// first append of the document takes the lock as held, and a derived append the read as its
-	// gate's, rather than sending either statement again (appendUpdatesTx). The read is nil once
-	// that append has taken it or a write to the document's history has been queued
+	// (historyHeadUnderDocumentLock), the append gate's read it made under that lock: the
+	// transaction's first append of the document takes the lock as held, and a derived append the
+	// read as its gate's, rather than sending either statement again (appendUpdatesTx). The read
+	// is nil once that append has taken it or a write to the document's history has been queued
 	// (recordPendingRoom), whose state the appends meet from then on (rooms). Both are the read
 	// phase's: the write phase drops them (runQueue).
 	lockedRooms map[string]*appendGateRead
@@ -604,19 +610,29 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
-// exact: head is the version the history stands at; deletes, the document's count of deletes
-// (artifact_deletions.delete_count) as read under that lock, which no write of this transaction changes
-// and nothing else can while it holds the lock; recovered, the ceiling of an interrupted prune
-// whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
-// says a queued rebuild deleted every row the table holds; appended counts the rows queued since,
-// appends and a rebuild's seed, and changed says one of them changed the document's content.
+// exact: head is the version the history stands at; generation, the history generation its room
+// state row holds, which only a rebuild this transaction queued raises (RebuildTx); deletes, the
+// document's count of deletes (artifact_deletions.delete_count) as read under that lock, which no
+// write of this transaction changes and nothing else can while it holds the lock; recovered, the
+// ceiling of an interrupted prune whose recovery the transaction queued, above which the table's
+// rows are deleted first; rebuilt says a queued rebuild deleted every row the table holds;
+// appended counts the rows queued since, appends and a rebuild's seed, and changed says one of
+// them changed the document's content.
 type pendingRoom struct {
-	head      int64
-	deletes   int64
-	recovered *int64
-	rebuilt   bool
-	appended  int64
-	changed   bool
+	head       int64
+	generation int64
+	deletes    int64
+	recovered  *int64
+	rebuilt    bool
+	appended   int64
+	changed    bool
+}
+
+// historyHead is the stored history the transaction's reads stand on: the head its queued writes
+// leave and the generation they leave it at (historyHeadUnderDocumentLock,
+// transactionHistoryHead).
+func (pending *pendingRoom) historyHead() historyHead {
+	return historyHead{head: pending.head, generation: pending.generation}
 }
 
 // pendingRoomOf is room's pendingRoom in the ledger ctx queues tx's writes on, nil when there is
@@ -1103,13 +1119,38 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
 }
 
-// announceAppends announces, in the transaction about to commit, each document it appended to
-// with the last version it appended (announceDocumentHead): one statement for all of them, under
-// the advisory locks the appends took and the transaction still holds, so a listener that hears
-// it reads a head at or past that version, and hears nothing of a transaction that rolls back.
-// It is queued on the write phase's batch (commitWrites), the last statement after every append
-// it announces, so the transaction spends no round trip of its own on it; a transaction whose
-// ledger queues nothing (joinAtOnce) runs it at once, after those appends.
+// replacedHistory drops what tx deferred to write and announce of artifactID (deferAnnouncement)
+// once a write in tx has replaced the document's stored history (RebuildTx), where l is the
+// ledger of tx. That write leaves the room state row at its own generation and head and announces
+// them; the versions tx appended before it went with the history it replaced, so the commit's
+// write of the last of them (announceAppends) would set the row's head back behind the history.
+// An append after the replacement defers its own version again, past the replacement's head and
+// at the generation it raised, which is the row the commit then writes.
+func (l *Ledger) replacedHistory(tx pgx.Tx, artifactID string) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.announced = slices.DeleteFunc(l.announced, func(announced ledgerAnnouncement) bool {
+		return announced.artifactID == artifactID
+	})
+}
+
+// announceAppends writes, in the transaction about to commit, the room state row of each
+// document it appended to, with the last version it appended as the head and the generation the
+// row holds (an append replaces no history), and announces each from that write
+// (announceDocumentHead): one statement for all of them, under the advisory locks the appends
+// took and the transaction still holds, so a listener that hears one reads a head at or past
+// that version, and hears nothing of a transaction that rolls back. It is queued on the write
+// phase's batch (commitWrites), the last statement after every append it announces, so the
+// transaction spends no round trip of its own on it; a transaction whose ledger queues nothing
+// (joinAtOnce) runs it at once, after those appends.
+//
+// Each document is named once (deferAnnouncement), so the row write meets no document twice,
+// and it names its own columns alone, so the columns a later change adds to the row survive it.
+// A document whose history the transaction replaced is named only for what it appended after
+// that (replacedHistory), so the row never goes back behind the replacement's. The documents are
+// written and announced in the order the transaction appended to them (the ordinality the unnest
+// carries).
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil
@@ -1121,9 +1162,18 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
-	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
-		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
-		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
+	return writeExec(ctx, l.tx, writeRoomStateWhat+" of the documents the transaction appended to", `
+		with announced as (
+			select room, head, position
+			from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
+		), state as (
+			insert into doc_room_state (artifact_id, head)
+			select room::uuid, head from announced
+			on conflict (artifact_id) do update set head = excluded.head
+			returning artifact_id, generation, head
+		)
+		select `+announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation")+`
+		from announced join state on state.artifact_id = announced.room::uuid
 		order by announced.position
 	`, rooms, heads, l.service.processID)
 }
@@ -1320,22 +1370,37 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
-	// The cursors before the commit, not after it: this transaction holds the document's advisory
-	// lock until the commit drops it, and the writers queued on that lock take it the instant it
-	// goes. Recorded after the commit, a derived write - a settlement - would read the head this
-	// commit wrote against a cursor still standing one version behind it and be refused
+	// The versions before the commit, not after it: this transaction holds the document's
+	// advisory lock until the commit drops it, and the writers queued on that lock take it the
+	// instant it goes. Recorded after the commit, a derived write - a settlement - would read the
+	// head this commit wrote against a cursor still standing one version behind it and be refused
 	// (ErrRoomBehindHead), and a browser's append would land past a gap this process's own write
-	// left in its room's cursor. Nothing can read a cursor standing at a version this commit has
-	// not yet made durable and write durable state from it: every durable writer of the document
-	// takes that lock first, and catch-up, which reads the cursor without it, only skips the rows
-	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
-	// the instance holding such a cursor is dropped with them.
+	// left in its room's cursor. They are recorded in flight rather than held (takeRoomCursors):
+	// until the commit answers, the room does not hold them and the store may never hold them, so
+	// a decision taken under the document's lock waits for them (roomCursor.resolved) and a
+	// catch-up, which reads the cursor without that lock, applies their stored rows rather than
+	// skipping them - the room's own, which changes nothing in Yjs, or another process's at a
+	// number a failed commit left free (catchUpRoom). The commit below lands them. Every other
+	// ending drops them in the deferred step, a panic included, and a failed commit fails these
+	// rooms first (fail), so a writer waiting on those versions finds a failed room rather than a
+	// room standing where the store may not. The step is deferred before the record, so a record
+	// cut short is dropped too, and a landing leaves it nothing to drop.
+	defer func() {
+		resolveInFlightRuns(l.inFlight, false)
+		l.inFlight = nil
+	}()
 	l.takeRoomCursors()
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
 		// history the commit left from here.
 		l.endRebuilds()
 	})
+	if err == nil {
+		// Before the publish, and before any hook of the commit: the versions are durable, so the
+		// rooms hold them and the writers waiting on them go on.
+		resolveInFlightRuns(l.inFlight, true)
+		l.inFlight = nil
+	}
 	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {
 			l.service.afterLiveCommit(artifactID)
@@ -1392,39 +1457,43 @@ func (l *Ledger) noteAppended() {
 }
 
 // takeRoomCursors records on each room instance a write was made on, and on the room instance its
-// publish will reach, the versions this commit is about to make durable, before the commit that
-// does (commit) and the publish that applies them to the room (publish). The room does not hold
-// them yet, and nothing in that window renders from it: the write holds its writer slot until the
-// publish has returned, which defers its room's settlement (settleRoomWithin's supersession
-// check) and holds off every other transaction's write and version (awaitLiveWriter). What does
-// run in that window is a browser's append queued on the document's advisory lock, which takes it
-// the instant this commit drops it and lands past the commit's versions, and a catch-up of the
-// room, which skips the rows these versions name, since the publish applies them
+// publish will reach, the versions this commit is about to make durable, as in flight
+// (recordInFlight), before the commit that makes them durable (commit) and the publish that
+// applies them to the room (publish). The room does not hold them yet, and nothing in that window
+// renders from it: the write holds its writer slot until the publish has returned, which defers
+// its room's settlement (settleRoomWithin's supersession check) and holds off every other
+// transaction's write and version (awaitLiveWriter). What does run in that window is a browser's
+// append queued on the document's advisory lock, which takes it the instant this commit drops it,
+// waits there for these versions to land or drop (roomCursor.resolved) and then lands past them,
+// and a catch-up of the room, which applies the rows these versions name rather than skipping
+// them: before the publish that changes nothing in Yjs, and after a failed commit it is another
+// process's row at that number
 // (TestSettlementBetweenCommitAndPublishWaitsForTheWrite,
-// TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused). A catch-up that reads in the
-// moment between this record and the commit sees a head below the cursor, a replaced history, and
-// confirms that verdict under the document's lock before it closes anything
-// (historyReplacedUnderLock), by which time this commit has landed.
+// TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused,
+// TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting). A catch-up that
+// reads in the moment between this record and the commit sees the committed run alone, which can
+// read as a replaced history, and confirms that verdict under the document's lock before it
+// closes anything (historyReplacedUnderLock), by which time this commit has landed.
 //
 // The two instances are one and the same for a warm write whose room is still resident. They are
 // not for a cold write, which has no cursor of its own at all (coldFork): the room it publishes
-// into is one that loaded, or is loading, while the write ran, and advancing that room here is
-// the only thing that keeps it at the head across this window - a room still loading has no
-// document for ygo to hand out, so the version goes to the record its load leaves the instance
-// (tookResidentVersion, roomLoad). They are not one for a write whose room was replaced since its
-// fork either, where the fork's cursor is the gone instance's. A room that loaded at or past
-// these versions takes nothing in - advanceRoomCursor only advances by the version that follows
-// the one it stands at - and the publish records them again on the room it reaches
-// (publishLiveUpdate).
+// into is one that loaded, or is loading, while the write ran, and recording the versions on that
+// room here is the only thing that keeps it at the head across this window - a room still loading
+// has no document for ygo to hand out, so the versions go to the record its load leaves the
+// instance as reservations (tookResidentVersions, roomLoad). They are not one for a write whose
+// room was replaced since its fork either, where the fork's cursor is the gone instance's. A room
+// that loaded at or past these versions takes nothing in when they land - advanceRoomCursor only
+// advances by the version that follows the one it stands at - and the publish records them again
+// on the room it reaches (publishLiveUpdate).
 //
 // The room updates the transaction flushed (flushThrough) are already in the instance they were
-// made in, and only there: they advance that instance's cursor and reach no other, as a repair's
-// append does (advanceRoomCursor). A flush and a write of one instance interleave their versions
-// (an operation's flush, its append, the next operation's flush), so the instance takes one run
-// of both, in version order (RoomFlush.appended): a cursor advances only by the version after
-// the one it stands at. A write whose room is not the flushed instance - a cold write, or one
-// whose room was replaced since its fork - takes in its own versions alone. Which of the two a
-// write is is decided in one place, the loop over the writes below: a flush of that write's
+// made in, and only there: they are in flight on that instance's cursor and reach no other, as a
+// repair's append does (advanceRoomCursor). A flush and a write of one instance interleave their
+// versions (an operation's flush, its append, the next operation's flush), so the instance takes
+// one run of both, in version order (RoomFlush.appended): a cursor advances only by the version
+// after the one it stands at. A write whose room is not the flushed instance - a cold write, or
+// one whose room was replaced since its fork - takes in its own versions alone. Which of the two
+// a write is is decided in one place, the loop over the writes below: a flush of that write's
 // document made on the instance it wrote takes the write's versions in with its own, and a
 // flush no write of this transaction shares an instance with takes in its own alone.
 func (l *Ledger) takeRoomCursors() {
@@ -1433,19 +1502,23 @@ func (l *Ledger) takeRoomCursors() {
 		write := l.live[artifactID]
 		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
 			taken[flush] = true
-			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
+			l.recordInFlight(flush.cursor, flush.appended(write.versions))
 		} else {
-			advanceRoomCursorThrough(write.point.cursor, write.versions)
+			l.recordInFlight(write.point.cursor, write.versions)
 		}
-		for _, version := range write.versions {
-			l.service.tookResidentVersion(artifactID, version)
-		}
+		l.inFlight = append(l.inFlight, l.service.tookResidentVersions(artifactID, write.versions)...)
 	}
 	for _, flush := range l.flushes {
 		if !taken[flush] {
-			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
+			l.recordInFlight(flush.cursor, flush.appended(nil))
 		}
 	}
+}
+
+// recordInFlight records versions in flight on cursor and keeps the run, for the commit to land
+// or the failure to drop (resolveInFlightRuns).
+func (l *Ledger) recordInFlight(cursor *roomCursor, versions []persistence.Version) {
+	l.inFlight = recordInFlightRun(l.inFlight, cursor, versions)
 }
 
 // roomCapture is a version's capture with the document it versions, the room updates a
@@ -1868,10 +1941,14 @@ func (l *Ledger) publish() {
 	}
 }
 
-// fail fails the rooms a transaction wrote when its commit returned an error. The commit may
-// have gone through, so the rooms cannot tell whether they should hold the writes, or the room
-// updates the transaction flushed, whose versions their cursors already took in (takeRoomCursors);
-// failed, they reload the durable document, whichever way the commit went.
+// fail fails the rooms a transaction wrote when its commit returned an error. The commit may have
+// gone through, so the rooms cannot tell whether they should hold the writes, or the room updates
+// the transaction flushed; failed, they reload the durable document, whichever way the commit
+// went. commitReading drops the versions that commit had in flight (takeRoomCursors) once this
+// returns, so a writer waiting on those versions (roomCursor.resolved) finds a failed room rather
+// than a room standing where the store may not, and no version this transaction may never have
+// stored is left in any cursor: a catch-up then applies the stored row at that number, whoever
+// wrote it.
 func (l *Ledger) fail(cause error) {
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {

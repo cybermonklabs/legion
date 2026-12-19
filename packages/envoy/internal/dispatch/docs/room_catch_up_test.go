@@ -159,11 +159,11 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 		t.Fatalf("lock the document: %v", err)
 	}
 	persist := NewPgVersioned(database)
-	head, err := persist.head(ctx, tx, artifactID)
+	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
-		t.Fatalf("read the head the rebuild replaces: %v", err)
+		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, head, seed); err != nil {
+	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
 		t.Fatalf("rebuild the stored history: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -520,16 +520,19 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 }
 
 // The same window, driven by a real settlement rather than a crafted transaction: a settlement of
-// a room at the head that writes a repair is not closed between the repair's cursor and its
-// commit. Its repair is in the room and appended, and the room's cursor holds it once the
-// settlement is about to commit (commitSettlement), but the store's head does not until the
-// settlement commits: a catch-up reading through the pool in that window finds the room past the
-// head, which reads as a replaced history. Its confirmation under the document's lock waits for
-// the settlement, which holds that lock until its commit, and then finds the room at the head;
-// closed instead, the room would lose its readers over this process's own repair. The repair is
-// the answer written into the ask's block for the release before's pages, which settlement makes
-// while another build serves (rollWindowAskAttributes): on a fleet of one build an answer changes
-// no byte of the document, and the settlement after it repairs nothing.
+// a room at the head that writes a repair is not closed between the repair's append and its
+// commit. Its repair is in the room and appended, and its versions are in flight on the room's
+// cursor once the settlement is about to commit (commitSettlement, recordInFlightRun), but the
+// store's head holds them only once the settlement commits. A catch-up skips by the cursor's
+// committed run alone (held), which does not count an in-flight version, so a catch-up reading
+// through the pool in that window finds the room at the head, answers current and takes no lock:
+// it ends while the settlement still holds the document's lock, and closes nothing. Closed
+// instead, the room would lose its readers over this process's own repair. (Before the versions
+// were in flight, the settlement advanced the cursor before its commit, the catch-up read the room
+// past the head and confirmed under the document's lock, after the settlement's commit.) The
+// repair is the answer written into the ask's block for the release before's pages, which
+// settlement makes while another build serves (rollWindowAskAttributes): on a fleet of one build
+// an answer changes no byte of the document, and the settlement after it repairs nothing.
 func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -552,10 +555,11 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	before := latestVersionNumber(t, service, artifactID)
 	room := service.srv.GetDoc(artifactID)
 
-	// The settlement's repair is appended and on the room's cursor, and its transaction, which
-	// holds the document's lock, has not committed. The catch-up reads the head through the pool
-	// there, finds it below the cursor, and confirms the verdict under that lock.
+	// The settlement's repair is appended and in flight on the room's cursor, and its transaction,
+	// which holds the document's lock, has not committed. The catch-up reads the head through the
+	// pool there, finds the room's committed run at it, and ends without waiting on that lock.
 	caught := make(chan struct{})
+	var endedInWindow, closedInWindow, lockWaited bool
 	service.beforeSettleCommit = func(settling string) {
 		if settling != artifactID {
 			return
@@ -565,15 +569,34 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 			defer close(caught)
 			service.catchUps.catchUp(context.Background(), artifactID)
 		}()
-		waitFor(t, roomWait(t), "the catch-up to confirm its verdict under the document's lock", func() bool {
-			return waitingAdvisoryLocks(t, database) > 0
+		// The wait ends on either outcome: the catch-up ended, or it is seen waiting on the
+		// document's lock, which the settlement holds until its commit.
+		waitFor(t, roomWait(t), "the catch-up to end or to wait on the document's lock", func() bool {
+			select {
+			case <-caught:
+				endedInWindow = true
+				return true
+			default:
+			}
+			lockWaited = waitingAdvisoryLocks(t, database) > 0
+			return lockWaited
 		})
+		closedInWindow = endedInWindow && service.srv.GetDoc(artifactID) != room
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	select {
 	case <-caught:
 	case <-time.After(roomWait(t)):
 		t.Fatal("the catch-up never finished once the settlement committed")
+	}
+	if lockWaited {
+		t.Fatal("the catch-up inside the settlement's commit window waited on the document's lock: it counted the repair's in-flight versions as held")
+	}
+	if !endedInWindow {
+		t.Fatal("the catch-up did not end inside the settlement's commit window")
+	}
+	if closedInWindow {
+		t.Fatal("the catch-up inside the settlement's commit window closed the room")
 	}
 	if service.srv.GetDoc(artifactID) != room {
 		t.Fatal("the room was closed under this process's own repairing settlement")
@@ -828,9 +851,11 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 	return heard
 }
 
-// requireAnnouncement waits for the head announcement of artifactID at head from sender, and then
-// its bare twin, in that order.
-func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head int64, sender, what string) {
+// requireAnnouncement waits for the head announcement of artifactID at head and generation from
+// sender, and then its bare twin, in that order. The generation is the one the announcing
+// transaction left on the document's room state row, and the payload must carry it: a payload
+// with no g is the build before this one's.
+func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
 	t.Helper()
 	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
 		select {
@@ -848,8 +873,12 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 			if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
 				t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
 			}
-			if announced != (documentHead{R: artifactID, V: head, P: sender}) {
-				t.Fatalf("%s: the head announcement is %+v, want %+v", what, announced, documentHead{R: artifactID, V: head, P: sender})
+			if announced.G == nil {
+				t.Fatalf("%s: the head announcement %+v carries no generation, want %d", what, announced, generation)
+			}
+			if announced.R != artifactID || announced.V != head || announced.P != sender || *announced.G != generation {
+				t.Fatalf("%s: the head announcement is {R:%s V:%d P:%s G:%d}, want {R:%s V:%d P:%s G:%d}",
+					what, announced.R, announced.V, announced.P, *announced.G, artifactID, head, sender, generation)
 			}
 		case <-time.After(roomWait(t)):
 			t.Fatalf("%s: no %s announcement within %v", what, want, roomWait(t))
@@ -857,14 +886,37 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 	}
 }
 
-// requireNoAnnouncement fails when anything is heard within a fifth of a second.
-func requireNoAnnouncement(t *testing.T, heard <-chan documentHeadNotification, what string) {
+// announcementFence is a document of a test's own, on an issue of its own so that no transaction
+// of the test holds a lock its appends wait on, whose committed appends fence what the test's
+// listener heard before them: Postgres hands a listening session the notifications of committed
+// transactions in the order those transactions committed, so a notification any transaction
+// committed before the fence's append is heard before that append's announcement.
+type announcementFence struct {
+	persist    *PgVersioned
+	artifactID string
+}
+
+// fenceSender is the process the fence's appends announce themselves as.
+const fenceSender = "the-fence"
+
+func newAnnouncementFence(t *testing.T, database *store.Store) *announcementFence {
 	t.Helper()
-	select {
-	case got := <-heard:
-		t.Fatalf("%s: heard %s %q", what, got.channel, got.payload)
-	case <-time.After(200 * time.Millisecond):
+	persist := NewPgVersioned(database)
+	persist.processID = fenceSender
+	return &announcementFence{persist: persist, artifactID: createIssueDocument(t, database, 900, "# Fence")}
+}
+
+// requireNothingHeardBefore commits an append to the fence's document and fails unless the first
+// notifications heard from here on are that append's announcement and its bare twin: nothing
+// committed before it announced anything the test has not read yet.
+func (f *announcementFence) requireNothingHeardBefore(t *testing.T, heard <-chan documentHeadNotification, what string) {
+	t.Helper()
+	version, err := f.persist.AppendUpdate(testwait.Context(t), f.artifactID, paragraphUpdate())
+	if err != nil {
+		t.Fatalf("%s: append the fence's change: %v", what, err)
 	}
+	// An append replaces no history, so the fence's row keeps generation 0.
+	requireAnnouncement(t, heard, f.artifactID, int64(version), 0, fenceSender, what+", fenced by a later commit")
 }
 
 // A durable change is announced by the transaction that made it, so it is announced only if that
@@ -875,6 +927,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	fence := newAnnouncementFence(t, database)
 	heard := listenForDocumentChanges(t, database)
 	persist := NewPgVersioned(database)
 	persist.processID = "process-under-test"
@@ -885,22 +938,27 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the append: %v", err)
 		}
+		// A failure below would otherwise leave the transaction holding its pool connection,
+		// which the test database's cleanup waits for.
+		defer func() { _ = tx.Rollback(ctx) }()
 		version, err := persist.AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
 		if err != nil {
 			t.Fatalf("append an update: %v", err)
 		}
-		requireNoAnnouncement(t, heard, "before the append's transaction ended")
+		fence.requireNothingHeardBefore(t, heard, "before the append's transaction ended")
 		if !commit {
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatalf("roll the append back: %v", err)
 			}
-			requireNoAnnouncement(t, heard, "a rolled-back append")
+			fence.requireNothingHeardBefore(t, heard, "a rolled-back append")
 			continue
 		}
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the append: %v", err)
 		}
-		requireAnnouncement(t, heard, artifactID, int64(version), "process-under-test", "a committed append")
+		// An append replaces no history, so the row it writes keeps generation 0: the document
+		// had no room state row before its first append.
+		requireAnnouncement(t, heard, artifactID, int64(version), 0, "process-under-test", "a committed append")
 	}
 }
 
@@ -912,13 +970,14 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	fence := newAnnouncementFence(t, service.store)
 	heard := listenForDocumentChanges(t, service.store)
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -932,12 +991,64 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 		t.Fatal("the transaction did not append twice, so nothing here is tested")
 	}
 	last := int64(write.versions[1])
-	requireNoAnnouncement(t, heard, "before the commit")
+	fence.requireNothingHeardBefore(t, heard, "before the commit")
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, last, service.ProcessID(), "the joined transaction's commit")
-	requireNoAnnouncement(t, heard, "after the commit's one announcement")
+	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
+	fence.requireNothingHeardBefore(t, heard, "after the commit's one announcement")
+}
+
+// One transaction a caller joined can append to several documents - an accept writes a document
+// and the issue's own - and owes each of them one room state row write and one announcement at
+// its commit, whatever it appended: the row holds the last version it appended to that document,
+// at the generation the row held, since an append replaces no history (Ledger.announceAppends).
+func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
+	t.Parallel()
+	service, firstID := newTestService(t)
+	service.settle = time.Hour
+	secondID := createIssueDocument(t, service.store, 2, "# Second")
+	for _, artifactID := range []string{firstID, secondID} {
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	}
+	fence := newAnnouncementFence(t, service.store)
+	heard := listenForDocumentChanges(t, service.store)
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	last := map[string]int64{}
+	for _, artifactID := range []string{firstID, secondID} {
+		for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
+				t.Fatalf("apply %q to %s: %v", paragraph, artifactID, err)
+			}
+		}
+		write := joinedLiveWrite(joined, artifactID)
+		if write == nil || len(write.versions) != 2 {
+			t.Fatalf("the transaction did not append twice to %s, so nothing here is tested", artifactID)
+		}
+		last[artifactID] = int64(write.versions[1])
+	}
+	fence.requireNothingHeardBefore(t, heard, "before the commit")
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	// Each document is announced once, in the order the transaction appended to them, with the
+	// last version it appended to it and the generation its row holds.
+	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
+	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
+	fence.requireNothingHeardBefore(t, heard, "after the commit's one announcement per document")
+	for _, artifactID := range []string{firstID, secondID} {
+		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
+			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
+		}
+	}
 }
 
 // A rebuild replaces a document's whole stored history in its own transaction (RebuildTx), and
@@ -958,8 +1069,9 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	// The store under test is built outside New, so it announces with no sender.
-	requireAnnouncement(t, heard, artifactID, report.Head, "", "the rebuild")
+	// The store under test is built outside New, so it announces with no sender. The rebuild
+	// replaces the history, so it leaves the row at generation 1: there was none before it.
+	requireAnnouncement(t, heard, artifactID, report.Head, 1, "", "the rebuild")
 }
 
 // paragraphUpdate is one valid V1 update: an empty paragraph, which any document takes.

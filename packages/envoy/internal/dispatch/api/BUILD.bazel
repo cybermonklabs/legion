@@ -1809,6 +1809,7 @@ go_test(
         "role_route_reply_test.go",
         "role_route_reply_v2_test.go",
         "roll_window_approval_test.go",
+        "room_state_test.go",
         "round_trip_replacement_words_test.go",
         "route_facts_layout_test.go",
         "route_owner_lock_test.go",

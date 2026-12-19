@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A browser's keystrokes reach the store through the room's persistence, one call per update
@@ -41,8 +42,9 @@ import (
 // those of the rooms pool and of any pool of the rooms' own alike.
 //
 // A test asks it two things. How many round trips a browser append makes holding its document's
-// lock (lockedAppends): the span, on one connection, from the session pg_advisory_lock of the
-// document to its pg_advisory_unlock, both included, for each span that wrote a row of doc_updates
+// lock (lockedAppends): the span, on one connection, from the pipeline that begins its
+// transaction and takes that lock to the commit or rollback that ends it, both included, for
+// each span that wrote a row of doc_updates
 // - one span per append transaction, which is how the store takes a room's updates. And how many
 // statements of some text the store sent for one document (statements), such as a lock statement.
 //
@@ -105,10 +107,10 @@ func (t *statementTracer) mark() int {
 	return len(t.trips)
 }
 
-// lockedAppends is, for each append transaction of room's document since mark, how many round trips
-// its connection made from its session lock of the document to that lock's release, both included:
-// each span between a pg_advisory_lock and a pg_advisory_unlock of the document, on one connection,
-// that wrote a row of doc_updates.
+// lockedAppends is, for each append transaction of room's document since mark, how many round
+// trips its connection made from the pipeline that began the transaction and took the document's
+// lock in it (lockRoomTxStatement) to the commit or rollback that ended it, both included: one
+// span per such transaction, on one connection, that wrote a row of doc_updates.
 func (t *statementTracer) lockedAppends(room string, since int) []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -122,7 +124,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 		current := open[trip.conn]
 		if current == nil {
 			for _, statement := range trip.statements {
-				if strings.Contains(statement.sql, "pg_advisory_lock(hashtext(") && statement.names(room) {
+				if strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext(") && statement.names(room) {
 					current = &span{}
 					open[trip.conn] = current
 					break
@@ -139,7 +141,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 			}
 		}
 		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, "pg_advisory_unlock(hashtext(") && statement.names(room) {
+			if one := strings.TrimSpace(statement.sql); one == "commit" || one == "rollback" {
 				if current.appends {
 					appends = append(appends, current.trips)
 				}
@@ -251,7 +253,7 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	transactions := tracer.lockedAppends(artifactID, since)
 	switch {
 	case len(transactions) == 0:
-		t.Errorf("no append transaction of the document was seen under its session lock, so nothing here counts what it says")
+		t.Errorf("no append transaction of the document was seen under its own lock, so nothing here counts what it says")
 	case len(transactions) >= queued:
 		t.Errorf("the %d queued updates committed in %d transactions, want fewer than %d", queued, len(transactions), queued)
 	}
@@ -1108,62 +1110,6 @@ func TestAnAppendFinishesAStrandedPruneAndStoresOnTheHeadItLeaves(t *testing.T) 
 	}
 }
 
-// Every holder of a document's session-level advisory lock gives it back through
-// duty.FreeSessionLock - the writers that take it on a connection of a shared pool (lockRoom)
-// and a room's batch on one of the room-appends pool (appendRoomTx's finish): the unlock is
-// bounded, its answer is read, and a connection whose lock did not free is closed rather than
-// returned to its pool, where the next batch could take a lock the session already holds and
-// unlock it twice over.
-//
-// Here the room's lock is given back on the append's own connection just before the append's own
-// unlock (beforeAppendUnlock), so that unlock answers false on a connection that is otherwise
-// healthy: nothing failed, nothing is closed, and the only sign that what the session holds is
-// unknown is the answer the append used to throw away. The append still returns, and its
-// connection must leave the room-appends pool destroyed, its backend ending with it.
-func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
-	artifactID := createDocument(t, database, "one")
-	appends, err := database.Pool.RoomAppends()
-	if err != nil {
-		t.Fatalf("open the room-appends pool: %v", err)
-	}
-	var backend atomic.Int32
-	var took atomic.Bool
-	versioned.beforeAppendUnlock = func(room string, conn *pgxpool.Conn) {
-		if room != artifactID || !took.CompareAndSwap(false, true) {
-			return
-		}
-		var pid int32
-		if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-			t.Errorf("read the backend of the append's connection: %v", err)
-			return
-		}
-		backend.Store(pid)
-		var freed bool
-		if err := conn.QueryRow(ctx, `select pg_advisory_unlock(hashtext($1))`, room).Scan(&freed); err != nil || !freed {
-			t.Errorf("take the room's lock off the append's connection: freed %v, %v", freed, err)
-		}
-	}
-	appendUpdates(t, versioned, artifactID, newProofHistory(t, 404).write("one\n"))
-
-	if !took.Load() {
-		t.Fatal("the append never reached the unlock of the room's lock")
-	}
-	if held := appends.Stat().TotalConns(); held != 0 {
-		t.Fatalf("the room-appends pool holds %d connections after an unlock that answered false, want none: a connection whose locks are unknown went back to the pool", held)
-	}
-	waitFor(t, roomWait(t), "the backend of the append's connection to end with it", func() bool {
-		var running bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1)`, backend.Load()).Scan(&running); err != nil {
-			t.Fatalf("read the state of the append backend: %v", err)
-		}
-		return !running
-	})
-}
-
 // blockingProxy forwards one Postgres connection's bytes between the client and the server, and
 // from the moment block is called it forwards nothing more on the connections it has already
 // accepted: neither side's bytes reach the other and neither socket is closed, which is what a
@@ -1267,13 +1213,16 @@ func leaseCallBound(t *testing.T) time.Duration {
 	return time.Until(deadline)
 }
 
-// A room's append that returns before its commit rolls its transaction back on its own connection
-// before it gives the document's session lock back, and that rollback runs under the bound the
-// unlock runs under (duty.LeaseCall). Unbounded, on a half-open connection it waits for the
-// kernel's retransmission limit - about fifteen minutes - and it waits holding the room's
-// in-process lock, a connection of the room-appends pool and the document's session lock, so the
-// room's next writer waits all of that out at holdRoom. Every path that returns before its commit
-// sends it: an empty run, a gate refusal, a gate read error, a failed writes batch.
+// A room's append that returns before its commit rolls its transaction back on its own
+// connection, and that rollback runs under duty.LeaseCall's bound. Unbounded, on a half-open
+// connection it waits for the kernel's retransmission limit - about fifteen minutes - and it
+// waits holding the room's in-process lock, a connection of the room-appends pool and, in the
+// transaction it is rolling back, the document's advisory lock, so the room's next writer waits
+// all of that out at holdRoom. A rollback that did not answer leaves what its connection's
+// session still holds unknown, so that connection is closed rather than given back
+// (closeRoomConnection), and Postgres ends the transaction and its lock with the session. Every
+// path that returns before its commit sends the rollback: an empty run, a gate refusal, a gate
+// read error, a failed writes batch.
 //
 // Here the gate refuses a browser's update on an issue closed longer ago than closeMargin
 // (ErrIssueClosed), and the link under the append's connection stops forwarding just before the
@@ -1365,7 +1314,7 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 			t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
 		}
 	case <-time.After(3 * bound):
-		t.Fatalf("the append had not returned %v after it began, three times the rollback's %v bound: it is waiting on a half-open connection, holding the room's lock, its connection and the session lock",
+		t.Fatalf("the append had not returned %v after it began, three times the rollback's %v bound: it is waiting on a half-open connection, holding the room's lock, its connection and the document's lock in the transaction it is rolling back",
 			time.Since(start), bound)
 	}
 	if !stopped.Load() {
@@ -1390,4 +1339,159 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	case <-time.After(roomWait(t)):
 		t.Fatal("the room's next writer never took a connection of the room-appends pool")
 	}
+}
+
+// blockAtCommit stops the proxy's forwarding as a pipeline that ends in a commit and writes room
+// starts on a connection it traces, once it is armed: the writes pipeline and commit a room's
+// batch sends last (appendRoomTx). pgx calls TraceBatchStart before it sends anything of the
+// pipeline, its preparation of statements the connection has not seen included. blocked closes
+// then.
+type blockAtCommit struct {
+	room    string
+	proxy   *blockingProxy
+	armed   atomic.Bool
+	once    sync.Once
+	blocked chan struct{}
+}
+
+func (b *blockAtCommit) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	queued := data.Batch.QueuedQueries
+	if !b.armed.Load() || len(queued) == 0 || strings.TrimSpace(queued[len(queued)-1].SQL) != "commit" {
+		return ctx
+	}
+	for _, query := range queued {
+		if (tracedStatement{sql: query.SQL, args: query.Arguments}).names(b.room) {
+			b.once.Do(func() {
+				b.proxy.block()
+				close(b.blocked)
+			})
+			break
+		}
+	}
+	return ctx
+}
+
+func (b *blockAtCommit) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (b *blockAtCommit) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (b *blockAtCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (b *blockAtCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A room's batch takes the room's state before its writes pipeline and commit go, and holds it
+// until its run has landed or dropped (appendRoomTx). Every other holder of that state on this
+// process waits behind it: the drain of the room's updates, under which every peer's commit to the
+// room runs, a failure of the room, a live write's open and a settlement. So the pipeline and its
+// commit run under a bound of their own (roomCommitTimeout): unbounded, on a half-open connection
+// the commit waits for the kernel's retransmission limit, and the room stalls for all of it. A
+// commit that meets the bound takes a failed commit's path: the batch fails its room while it
+// holds the state, drops the versions it had in flight, and lets the state go.
+//
+// Here the link under the room's persistence stops forwarding as the batch starts to send its
+// writes pipeline and commit (blockAtCommit), when it holds the room's state and its run stands in
+// flight, so that send meets a connection whose sends draw neither an answer nor an error. Another
+// holder of the state must then get it within three times the bound, by which time the commit has
+// failed on its deadline with the run in flight, the room is failed, and the cursor holds the run
+// neither in flight nor as held.
+func TestARoomBatchsCommitIsBoundedOnAHalfOpenLink(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+
+	// The room's persistence reaches Postgres through the proxy, on connections blocker traces;
+	// the service's own work and the test's reads go straight to the database, so the block
+	// below holds the persistence alone.
+	config := database.Pool.Config().Copy()
+	proxy := startBlockingProxy(t, net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port))))
+	blocker := &blockAtCommit{room: artifactID, proxy: proxy, blocked: make(chan struct{})}
+	config.ConnConfig.Tracer = blocker
+	host, port, _ := net.SplitHostPort(proxy.listener.Addr().String())
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatalf("read the proxy's port: %v", err)
+	}
+	config.ConnConfig.Host, config.ConnConfig.Port = host, uint16(number)
+	config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool through the proxy: %v", err)
+	}
+	proxied := &store.Store{Pool: store.NewPool(opened)}
+	versioned := NewPgVersioned(proxied)
+	deps := testServiceDeps(database)
+	deps.Persistence, deps.Settle = versioned, time.Hour
+	service := New(deps)
+	service.SetFormGate(formKept)
+	// Cleanups run last in first out: the link goes first, so the service's shutdown, whose rooms
+	// store and load through it, finds it forwarding, and the pool closes once nothing uses it.
+	testcleanup.Add(t, proxied.Pool.Close)
+	testcleanup.Add(t, func() {
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	testcleanup.Add(t, proxy.release)
+
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	roomFailed := watchRoomFailed(t, service, artifactID)
+	cursor := residentCursor(t, service, artifactID)
+	head := storedHead(t, database, artifactID)
+
+	blocker.armed.Store(true)
+	type failedCommit struct {
+		cause    error
+		inFlight []int64
+	}
+	failed := make(chan failedCommit, 1)
+	versioned.afterAppendCommitFailed = func(room string, cause error) {
+		if room != artifactID {
+			return
+		}
+		select {
+		case failed <- failedCommit{cause: cause, inFlight: inFlightVersions(cursor)}:
+		default:
+		}
+	}
+
+	typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
+	testwait.Receive(t, "the batch to send its writes pipeline and commit", blocker.blocked)
+	start := time.Now()
+	stateFree := make(chan struct{})
+	go func() {
+		if state := service.lockExistingState(artifactID); state != nil {
+			service.unlockState(artifactID, state)
+		}
+		close(stateFree)
+	}()
+	select {
+	case <-stateFree:
+	case <-time.After(3 * roomCommitTimeout):
+		t.Fatalf("another holder of the room's state was still waiting %v after the batch began to send its writes pipeline and commit, three times the commit's %v bound: the batch holds the room's state across a commit on a half-open connection",
+			time.Since(start), roomCommitTimeout)
+	}
+
+	var commit failedCommit
+	select {
+	case commit = <-failed:
+	default:
+		t.Fatal("the batch let the room's state go with no failed commit")
+	}
+	if !errors.Is(commit.cause, context.DeadlineExceeded) || !strings.Contains(commit.cause.Error(), "commit document update") {
+		t.Errorf("the batch's commit failed with %v, want its writes pipeline and commit ended at their deadline", commit.cause)
+	}
+	if !slices.Equal(commit.inFlight, []int64{head + 1}) {
+		t.Errorf("the room's cursor held %v in flight as the batch's commit failed, want the batch's version %d", commit.inFlight, head+1)
+	}
+	if !roomFailed() {
+		t.Error("the room is not failed once the batch whose commit met its bound let the room's state go")
+	}
+	requireNoFailedVersionHeld(t, cursor, head+1)
 }

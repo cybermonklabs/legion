@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -26,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two envoy-dispatch processes serve one Postgres, and a room resident in one of them takes the
@@ -1487,10 +1488,11 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 	}
 }
 
-// A browser's append raises the document's head when it commits and takes that version into its
-// room's cursor a moment later, both inside the document's advisory lock
-// (PgVersioned.appendUpdate). A write that reads the cursor and the head without that lock lands
-// between the two and reads a healthy room as one another process left behind, so it forks from
+// A browser's append raises the document's head when it commits, and the lock it held passes on
+// at that commit, so the next holder takes it while the batch is still recording what it stored:
+// its run stands in flight on the room's cursor until the commit has answered and its state is
+// held until the run is marked (appendRoomTx). A write that read the cursor and the head there
+// without waiting would read a healthy room as one another process left behind, and fork from
 // the stored document rather than from the room (forkLive). The store of a room still writing
 // holds less than that room - what its persistence worker has not appended yet - and takes what
 // it does hold in the order the room's update observers fired, not the order the room applied
@@ -1509,38 +1511,15 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 		t.Fatalf("load the room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	appends, ok := service.persistence.(*PgVersioned)
-	if !ok {
-		t.Fatalf("the service appends through %T, which holds no window between a commit and its cursor", service.persistence)
-	}
-	committed, release := make(chan struct{}), make(chan struct{})
-	var opened, closed sync.Once
-	releaseWindow := func() { closed.Do(func() { close(release) }) }
-	// Before the service's own cleanup, which cannot shut down while an append is held here.
-	testcleanup.Add(t, releaseWindow)
-	appends.afterAppendCommit = func(room string, _ persistence.Version) {
-		held := false
-		if room == artifactID {
-			opened.Do(func() { held = true })
-		}
-		if !held {
-			return
-		}
-		close(committed)
-		<-release
-	}
+	window := holdBatchWindow(t, service, artifactID)
 
-	// The browser's first edit commits its append and holds the window open from inside it. Its
-	// second reaches the room while that append is still there, so the room holds a paragraph the
-	// store has not taken.
+	// The browser's first edit holds its batch where its run is read and the room's state is
+	// free. Its second reaches the room there, so the room holds a paragraph that batch does not
+	// store and the store does not have.
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	select {
-	case <-committed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the browser's append never committed, so no window opened")
-	}
+	testwait.Receive(t, "the browser's batch to read its run", window.measured)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
@@ -1565,10 +1544,15 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 			return err
 		})
 	}()
-	// The write has made its fork's decision once it waits on the document's advisory lock: for
-	// the confirmation that decision needs, or, having taken it without one, for its own append.
+	// The write opens its live write while the room's state is free and queues on the document's
+	// advisory lock the batch's transaction holds, so it is that lock's next holder.
 	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", written)
-	releaseWindow()
+	window.releaseMeasure()
+	testwait.Receive(t, "the browser's batch to commit", window.committed)
+	// Postgres granted the write that lock at the commit, and the write waits inside the window
+	// for the batch's versions rather than reading a cursor the commit has not landed.
+	waitForResolutionWaiters(t, service, artifactID, 1, written)
+	window.releaseCommit()
 	if err := <-written; err != nil {
 		t.Fatalf("a mark projection made inside the window: %v", err)
 	}
@@ -1580,19 +1564,22 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	}
 }
 
-// A read made inside an append's cursor window answers with the room's own text, which the stored
-// document at that head does not hold. The window is the same one a write must not fork the store
-// in (the test above): a browser's append raises the head when it commits and takes that version
-// into its room's cursor a moment later, and a read compares the head it reads without the
-// document's lock against that cursor (heldTree, docTree), so inside the window it finds a healthy
-// room one version behind the head. The store at that head holds less than the room - the
-// keystroke the room took while the append was committing has not been appended yet - so a read
-// that took the stored document alone would answer without text the room has already sent the
-// browser that typed it. That is how TestDeleteColumnWithAListedColumnRemovesThatCell (package
-// api) read a document holding only its intro paragraph after a browser peer had added a table
-// the room answered its sync with (CI run 41548117572). The read merges what only the room holds
-// into the stored document instead (storedWithUpdates), so it holds both, and once the room's
-// appends have landed the stored document holds both by itself.
+// A read made inside an append's cursor window waits on the room's state while the batch's commit
+// holds it, and answers once the batch has let it go, with the room's own keystroke. The window is
+// the same one a write must not fork the store in (the test above): the batch has committed, so
+// the head has risen, and it holds the room's state and its run in flight from before its commit
+// until it has recorded what it stored (appendRoomTx). The store at that head holds less than the
+// room - the keystroke the room took while the append was committing has not been appended yet -
+// so a read that took the stored document alone would answer without text the room has already
+// sent the browser that typed it.
+//
+// Both reads take the room's state before they read the room (awaitRoomRecovery, from
+// heldDocument for the text and from the room's Apply for the tree, allowInjectOf). The window is
+// let go only once each read's own goroutine is blocked on that lock and has not answered; the
+// reads then read the room once its run has landed. A read that answered inside the window would
+// have read a room behind the head, and held the keystroke only through the merge of what only the
+// room holds into the stored document (storedWithUpdates). Once the room's appends have landed the
+// stored document holds both paragraphs by itself.
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1602,41 +1589,20 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 		t.Fatalf("load the room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	appends, ok := service.persistence.(*PgVersioned)
-	if !ok {
-		t.Fatalf("the service appends through %T, which holds no window between a commit and its cursor", service.persistence)
-	}
-	committed, release := make(chan struct{}), make(chan struct{})
-	var opened, closed sync.Once
-	releaseWindow := func() { closed.Do(func() { close(release) }) }
-	// Before the service's own cleanup, which cannot shut down while an append is held here.
-	testcleanup.Add(t, releaseWindow)
-	appends.afterAppendCommit = func(room string, _ persistence.Version) {
-		held := false
-		if room == artifactID {
-			opened.Do(func() { held = true })
-		}
-		if !held {
-			return
-		}
-		close(committed)
-		<-release
-	}
+	window := holdBatchWindow(t, service, artifactID)
 
-	// The browser's first edit commits its append and holds the window open from inside it. Its
-	// second reaches the room while that append is still there, so the room holds a paragraph the
-	// store has not taken.
+	// The browser's first edit holds its batch where its run is read and the room's state is
+	// free. Its second reaches the room there, so the room holds a paragraph that batch does not
+	// store; the batch then commits and holds the window open from inside it.
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	select {
-	case <-committed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the browser's append never committed, so no window opened")
-	}
+	testwait.Receive(t, "the browser's batch to read its run", window.measured)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
+	window.releaseMeasure()
+	testwait.Receive(t, "the browser's batch to commit", window.committed)
 	if !roomBehind(t, service, artifactID) {
 		t.Fatal("the room stands at the head inside its own append's cursor window, so nothing here is tested")
 	}
@@ -1644,24 +1610,94 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 		t.Fatalf("the stored document = %q, want it without the keystroke the room took inside the window", stored)
 	}
 
-	text, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("a read inside the window: %v", err)
+	var text string
+	reads := []*windowRead{
+		{name: "the text", started: make(chan uint64, 1), answered: make(chan error, 1)},
+		{name: "the block of the room's keystroke", started: make(chan uint64, 1), answered: make(chan error, 1)},
+	}
+	go func() {
+		reads[0].started <- goroutinetest.ID()
+		var err error
+		text, err = service.Text(context.Background(), artifactID)
+		reads[0].answered <- err
+	}()
+	go func() {
+		reads[1].started <- goroutinetest.ID()
+		_, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
+		reads[1].answered <- err
+	}()
+	for _, read := range reads {
+		id := testwait.Receive(t, "the goroutine of the read of "+read.name+" to start", read.started)
+		testwait.Until(t, "the read of "+read.name+" to wait on the room's state the batch holds across its commit", func() (string, bool) {
+			read.requireUnanswered(t)
+			return waitsOnRoomState(id)
+		})
+	}
+	for _, read := range reads {
+		read.requireUnanswered(t)
+	}
+	window.releaseCommit()
+	for _, read := range reads {
+		if err := testwait.Receive(t, "the read of "+read.name+" made inside the window to answer", read.answered); err != nil {
+			t.Fatalf("the read of %s made inside the window: %v; want the room's own keystroke", read.name, err)
+		}
 	}
 	for _, want := range []string{"Alpha paragraph.", "Bravo paragraph."} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("a read inside the window = %q, want the room's own %q", text, want)
 		}
 	}
-	if _, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph."); err != nil {
-		t.Fatalf("docTree inside the window: %v; want the block the room holds", err)
-	}
 
-	releaseWindow()
 	waitForLandedAppends(t, service, artifactID)
 	if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "Bravo paragraph.") {
 		t.Fatalf("a read once the room's appends landed = %q, %v; want both paragraphs", text, err)
 	}
+}
+
+// windowRead is one read TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke makes inside
+// the window, on a goroutine of its own: started carries that goroutine's id, and answered the
+// read's result.
+type windowRead struct {
+	name     string
+	started  chan uint64
+	answered chan error
+}
+
+// requireUnanswered fails t if the read has answered while the batch's commit holds the room's
+// state.
+func (r *windowRead) requireUnanswered(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-r.answered:
+		t.Fatalf("the read of %s answered (%v) while the batch's commit held the room's state; want it to wait on that state until the batch lets it go", r.name, err)
+	default:
+	}
+}
+
+// waitsOnRoomState reports whether the goroutine with this id is blocked taking a room's state
+// lock in a failed room's recovery check, with its trace: its state is a wait on a sync.Mutex, its
+// innermost frame outside the runtime and package sync is lookUpState, whose one lock is the
+// state's (roomState.mu), and awaitRoomRecovery is a frame below it.
+func waitsOnRoomState(id uint64) (string, bool) {
+	header := fmt.Sprintf("goroutine %d ", id)
+	for _, trace := range goroutinetest.Traces() {
+		if !strings.HasPrefix(trace, header) {
+			continue
+		}
+		state, frames, _ := strings.Cut(trace, "\n")
+		if !strings.Contains(state, " [sync.Mutex.Lock") {
+			return trace, false
+		}
+		for frame := range strings.Lines(frames) {
+			if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") ||
+				strings.HasPrefix(frame, "sync.") || strings.HasPrefix(frame, "internal/sync.") {
+				continue
+			}
+			return trace, strings.Contains(frame, ".(*Service).lookUpState(") && strings.Contains(frames, ".(*Service).awaitRoomRecovery(")
+		}
+		return trace, false
+	}
+	return "", false
 }
 
 // recordedClasses holds what a service's room update observer recorded for each update its rooms
@@ -1959,10 +1995,11 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
 
 // A room that loads while this process's own write commits is not born behind the head. ygo
 // publishes no document for a room that is still loading (Server.GetDoc), so the commit finds no
-// cursor of that room to record its version on and the publish that would is behind the load: the
-// version goes to the record the load leaves its instance (roomLoad, tookResidentVersion), and the
-// room the load starts stands at the head. Born one behind, that room's derived writes would be
-// refused until a catch-up read back from the store an update the room was about to receive.
+// cursor of that room to record its version on and the publish that would is behind the load:
+// the version goes to the record the load leaves its instance (roomLoad, tookResidentVersions),
+// and the room the load starts stands at the head. Born one behind, that room's derived writes
+// would be refused until a catch-up read back from the store an update the room was about to
+// receive.
 func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -2042,7 +2079,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 // shape - is written into one room instance before it is appended (applySuppressed), and nothing
 // replays it into a room that loaded since but that room's own catch-up: such a room would hold
 // none of the repair, stand behind the head, and have to be refused its derived writes, since
-// crediting it with the version (tookResidentVersion, which a live write's commit does call
+// crediting it with the version (tookResidentVersions, which a live write's commit does call
 // because its publish then applies the update to the room it reaches) would let its catch-up skip
 // the repair and this process version text it never saw.
 //
@@ -2080,7 +2117,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
 		queued := false
 		for deadline := time.Now().Add(roomWait(t)); !queued && time.Now().Before(deadline); {
-			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_lock(hashtext%")
+			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_xact_lock(hashtext%")
 			if err != nil {
 				t.Errorf("inspect the document's lock waits: %v", err)
 				return

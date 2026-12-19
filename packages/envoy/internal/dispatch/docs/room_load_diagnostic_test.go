@@ -17,7 +17,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -125,8 +124,8 @@ func (s *roomLoadFaultStore) admitted(room string) {
 	fault.setup <- err
 }
 
-// Head is the head check LoadDoc makes of an admission's preload (takePreload).
-func (s *roomLoadFaultStore) Head(ctx context.Context, room string) (persistence.Version, error) {
+// historyHead is the head check LoadDoc makes of an admission's preload (takePreload).
+func (s *roomLoadFaultStore) historyHead(ctx context.Context, room string) (historyHead, error) {
 	if fault := s.fault(room); fault != nil && fault.counting.Load() {
 		fault.heads.Add(1)
 		service := s.service.Load()
@@ -137,26 +136,26 @@ func (s *roomLoadFaultStore) Head(ctx context.Context, room string) (persistence
 			service.failRoom(room, fault.err)
 		}
 	}
-	return s.VersionedStore.Head(ctx, room)
+	return s.VersionedStore.historyHead(ctx, room)
 }
 
-// Load is the store read an admission makes and, where the preload is stale, LoadDoc's.
-func (s *roomLoadFaultStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+// LoadRoom is the store read an admission makes and, where the preload is stale, LoadDoc's.
+func (s *roomLoadFaultStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	fault := s.fault(room)
 	if fault == nil || !fault.counting.Load() {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
 	}
 	fault.stores.Add(1)
 	if fault.kind == roomLoadRoomFailsInLoad || !fault.armed.CompareAndSwap(true, false) {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
 	}
 	switch fault.kind {
 	case roomLoadStoreFails:
-		return persistence.LoadResult{}, fault.err
+		return StoredLoad{}, fault.err
 	case roomLoadStorePanics:
 		panic(fault.panicValue)
 	}
-	result, err := s.VersionedStore.Load(ctx, room)
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil && len(result.Update) > 0 {
 		result.Update = result.Update[:len(result.Update)-1]
 	}

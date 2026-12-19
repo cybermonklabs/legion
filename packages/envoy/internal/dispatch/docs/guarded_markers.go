@@ -168,7 +168,7 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 // admission judges them on a scratch document but passes the raw pair to the live room, whose
 // OnRoomReady landing must be persisted after its observers exist.
 type guardedLoadResult struct {
-	persistence.LoadResult
+	StoredLoad
 	guarded []byte
 }
 
@@ -180,10 +180,10 @@ type guardedLoadKey struct{}
 // must not be (TestALosingPreloadIsReleasedAtOnce). The sink is emptied once read.
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
 	sink := new([]byte)
-	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
+	result, err := store.LoadRoom(context.WithValue(ctx, guardedLoadKey{}, sink), room)
 	guarded := *sink
 	*sink = nil
-	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
+	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
 // stateWithGuarded is a read-only materialization, not a durable landing. Legacy, unmarked bytes

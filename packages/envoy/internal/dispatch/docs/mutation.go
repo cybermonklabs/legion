@@ -1797,9 +1797,12 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 }
 
 // loadTree is the tree of the document a socket's admission check reads (heldTree, else the stored
-// document decoded), with the durable state it decoded the document from, nil when this server
-// holds the document. A durable history that does not decode is ErrDocumentUnloadable and fails
-// the room, as ygo's own load of it would.
+// document decoded), with the durable state it decoded the document from, its head and the history
+// generation of that one read (StoredLoad) and its guarded bytes beside them (guardedLoadResult),
+// nil when this server holds the document. The state travels to the room's load as the socket's
+// preload (offerPreload), which is taken only while the stored head and the generation are still
+// the ones read here (takePreload), so the load reads them from here. A durable history that does
+// not decode is ErrDocumentUnloadable and fails the room, as ygo's own load of it would.
 func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node, *guardedLoadResult, error) {
 	tree, held, err := s.heldTree(ctx, artifactID)
 	if err != nil || held {
@@ -2120,12 +2123,12 @@ func modelBlockPath(path pmdoc.BlockPath) model.BlockPath {
 // The join comes after VerifyMark, not before it: VerifyMark waits for a mark whose append is
 // still in flight and re-reads the document on each of the room's updates (marks.go), and a
 // write joined before it would have the first of those reads take the fork under the document's
-// advisory lock (readFork, headUnderDocumentLock) and freeze it, so the wait would read the same
-// frozen tree while holding the lock the awaited append waits on.
+// advisory lock (readFork, historyHeadUnderDocumentLock) and freeze it, so the wait would read
+// the same frozen tree while holding the lock the awaited append waits on.
 //
 // It comes before SnapshotVersion because that is the first call that takes the lock. Without
 // the join the version's capture takes it with no write joined (captureLiveTextAndAuthors,
-// headUnderDocumentLock), and the transaction's first join - a comment's margin write
+// historyHeadUnderDocumentLock), and the transaction's first join - a comment's margin write
 // (applyMargin), or nothing at all on an ask, which pins its version over rooms that were never
 // asked to store - then asks for the flush while the transaction holds the lock every other
 // process's append waits on, so the flush is skipped and the other process's room is never stored
@@ -3004,8 +3007,8 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 // authors it reads stay where it read them until the version's transaction ends. It reads the room
 // at an exact commit position (readPoint) and stores every update of the room through it that no
 // writer has stored yet before the version (Ledger.flushThrough), then takes the head those
-// appends leave (transactionHead), which the version records as its doc_update_version, so that
-// cursor holds every update the version's text does.
+// appends leave (transactionHistoryHead), which the version records as its doc_update_version,
+// so that cursor holds every update the version's text does.
 // It lists the pending authors it reads after those appends, which wrote the authors of the
 // updates they stored, and the in-flight credits observed before its read: a credit observed
 // after, for a change the version does not hold, stays pending for the next version.
@@ -3032,7 +3035,7 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 // roll its transaction back and take the comment with it (Service.flushThrough). Decided first,
 // the transaction appends nothing of the room at all, and the read of the pool that owns loads is
 // exact: this transaction holds the document's advisory lock from the head it read
-// (headUnderDocumentLock), so the store stands at that head and no append can move it
+// (historyHeadUnderDocumentLock), so the store stands at that head and no append can move it
 // (storedWithUpdates). The mark such a version pins is the store's too: VerifyMark reads the
 // same stored tree for it, so a mark only the room holds is no anchor at all
 // (closedIssueCommentAnchor).
@@ -3053,10 +3056,13 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if s.afterReadWarm != nil {
 		s.afterReadWarm(room)
 	}
-	// The head under the document's advisory lock, which this transaction holds from here to its
-	// end: every append, this process's own included, waits for it, so no room's cursor moves and
-	// the head stays where it is read until this transaction's own appends move it.
-	head, deletes, err := headUnderDocumentLock(ctx, tx, room)
+	// The head, the history generation and the document's count of deletes under the document's
+	// advisory lock, which this transaction holds from here to its end: every append, this
+	// process's own included, waits for it, so the head stays where it is read until this
+	// transaction's own appends move it, no replacement of the history raises the generation, and
+	// no delete moves the count. No room's cursor moves either once the run another writer's commit
+	// left in flight on it has landed or dropped, which the read of the room below waits for.
+	history, deletes, err := historyHeadUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3071,29 +3077,53 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// fromStore is a version taken from the stored document, storing none of the room's updates:
 	// a comment's anchor on a closed issue (closedIssueCommentAnchor), decided before the room is
 	// read at all, since such a version reads none of it, a room standing behind the durable
-	// head, which only that read can tell, and a room whose instance dropped an update the gate
-	// refused (roomCursor.refusalDropped) or was loaded before a delete the document has had
-	// since, which the count read with the head tells (Service.closeStaleRoom, the core of the one
-	// door to a room): the state of either holds what the store never will.
+	// head or on a history replaced under it, which only that read can tell, and a room whose
+	// instance dropped an update the gate refused (roomCursor.refusalDropped) or was loaded before
+	// a delete the document has had since, which the count read with the head tells
+	// (Service.closeStaleRoom, the core of the one door to a room): the state of either holds what
+	// the store never will.
 	fromStore, err := s.closedIssueCommentAnchor(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
 	var read []byte
 	var point roomPoint
+	offHistory := false
 	if !fromStore {
+		// The room the Apply below reads is read from the committed run: the document's lock this
+		// transaction holds passes on at another writer's commit, so that writer's run can still be
+		// in flight here, and a version it may never store is no proof that the room holds what
+		// the store does. A batch the gate cut its caller's update from marks its instance only
+		// after that commit, before its run lands (roomCursor.dropRefused), so the instance's mark
+		// is read after the wait too. The wait is made here rather than inside the Apply, which
+		// holds the room (roomCursor.resolved).
+		if err := s.residentCursorResolved(ctx, room); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
 				fromStore = true
 				return
 			}
-			if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
+			if cursor := s.cursorOf(live); cursor != nil && (roomOffHistory(cursor.stand(), history) || cursor.droppedRefusal()) {
+				// A room behind the head, one standing on a history replaced under it, or one that
+				// dropped an update the gate refused: the version is taken from the store either
+				// way, and a replaced history is asked for below, once this closure has let the
+				// room go.
 				fromStore = true
+				offHistory = history.generation > cursor.historyGeneration()
 				return
 			}
 			read, point, _, readErr = s.readPoint(room, live)
 		})
+		if offHistory {
+			// A room off its document's stored history is closed and loaded again, which this
+			// transaction cannot do while it holds the document's lock: a close flushes the
+			// room's persistence, whose appends take that lock. The follower reads the generation
+			// once this transaction has ended and closes it (catchUpFor, closeReplaced).
+			s.catchUps.request(room, catchUpAsked)
+		}
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
 		}
@@ -3113,7 +3143,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// The head the version records, read past the appends above so the cursor it keeps holds every
 	// update its text does. The version takes it from here (renderedTree.head) rather than reading
 	// the head again where it is written (queueVersionInsert).
-	stored, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3131,7 +3161,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored.head}, capture, nil
 }
 
 // storableVersionTree is tree, the document artifactID a version write takes without settling it
@@ -3522,12 +3552,12 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // queueVersionInsert is how every document version is written: it numbers and dates the next
 // version of artifactID (versionSlot), records the update cursor the version is written against -
 // docUpdateVersion when the caller names one, else the head this transaction's queued writes leave
-// the document's stored history at (transactionHead), which every caller that names none reads
-// under the document's advisory lock it holds to the end, so it is the head the insert meets -
-// and queues the insert in tx's write phase (write). The ledger that queues tx's writes records
-// the version as it will stand, so the reads that follow in this transaction take it from there
-// rather than from a table that holds the row only once the write phase has run (latestVersion,
-// PendingVersionMarkdown).
+// the document's stored history at (transactionHistoryHead), which every caller that names none
+// reads under the document's advisory lock it holds to the end, so it is the head the insert
+// meets - and queues the insert in tx's write phase (write). The ledger that queues tx's writes
+// records the version as it will stand, so the reads that follow in this transaction take it from
+// there rather than from a table that holds the row only once the write phase has run
+// (latestVersion, PendingVersionMarkdown).
 func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
@@ -3536,8 +3566,12 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	var cursor int64
 	if docUpdateVersion != nil {
 		cursor = *docUpdateVersion
-	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
-		return model.Version{}, err
+	} else {
+		stored, err := transactionHistoryHead(ctx, tx, artifactID)
+		if err != nil {
+			return model.Version{}, err
+		}
+		cursor = stored.head
 	}
 	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp)
 	if err != nil {

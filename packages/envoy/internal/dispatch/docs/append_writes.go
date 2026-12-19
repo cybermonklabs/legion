@@ -32,8 +32,8 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 // batch's first pipeline (queueAppendGate, PgVersioned.AppendRoomFlush).
 //
 // It takes no lock of its own: every flush runs under the room's advisory lock already, the
-// session-level one on the room's own persistence worker's connection and the transaction-level
-// one on every other writer's, taken before the head the flush is gated on was read
+// transaction-level one every writer takes (the room's own persistence worker in its batch's first
+// pipeline), taken before the head the flush is gated on was read
 // (Service.flushThrough states the rule and names the callers). A second acquisition would cost a
 // round trip and grant what the caller holds.
 //
@@ -55,7 +55,7 @@ func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room s
 
 // appendUpdatesTx appends updates inside tx under the gate, at consecutive versions from the head
 // it reads: the document's advisory lock where the caller holds none (roomLocked) and the
-// transaction took none to read the head (headUnderDocumentLock), the gate's read
+// transaction took none to read the head (historyHeadUnderDocumentLock), the gate's read
 // (readAppendGate), a crashed prune's recovery where one stands, the gate's verdict (gateAppend)
 // and the append's writes (appendWrites, owes saying whether they mark the document owing a
 // settlement), put on the transaction's write phase as one step (write). It answers the first
@@ -120,10 +120,13 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 				return 0, 0, err
 			}
 		}
-		pending = recordPendingRoom(ctx, tx, room, read.latest, read.deletes, recovered)
+		pending = recordPendingRoom(ctx, tx, room, read.historyHead(), read.deletes, recovered)
 	}
 	read = read.after(pending)
-	cursor := appendingCursor(ctx, room, flush)
+	cursor, err := resolvedAppendingCursor(ctx, room, flush)
+	if err != nil {
+		return 0, 0, err
+	}
 	head, admitted := read.latest, len(updates)
 	if cursor != nil {
 		var replaced bool
@@ -178,18 +181,21 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 	}
 }
 
-// appendUpdatesStatement stores every update of one append transaction and announces the change,
-// in one statement: the insert of one doc_updates row per update, at consecutive versions from the
-// head the gate read, each with its own content class, is a data-modifying CTE, and so is the
-// document's name in doc_compaction_owed, the documents the compaction sweep reads
-// (compactionCandidates); the select they feed is announceDocumentHead, which sends both
-// notifications, documentHeadChannel's {r,v,p} naming the run's last version and
-// documentChangedChannel's bare id. One update or a room's whole batch, the transaction spends one
-// round trip under the document's advisory lock on its rows and its announcement, and sends each
-// notification once. Why the announcement belongs inside this transaction is
-// announceDocumentChange's doc comment, which carries a rebuild's, a prune's and a deletion's. The
-// room is passed twice because its two parameters are different types: pg_notify takes text ($1),
-// and doc_updates.artifact_id is a uuid ($2).
+// appendUpdatesStatement stores every update of one append transaction, writes the document's
+// room state row and announces the change, in one statement: the insert of one doc_updates row
+// per update, at consecutive versions from the head the gate read, each with its own content
+// class, is a data-modifying CTE, and so are the document's name in doc_compaction_owed, the
+// documents the compaction sweep reads (compactionCandidates), and the row's write, which leaves
+// the head the run's last version ($3) and the generation as it stands, since an append replaces
+// no history; the select they feed is announceDocumentHead, which sends both notifications,
+// documentHeadChannel's {r,v,p,g} naming the row the write leaves and documentChangedChannel's
+// bare id. One update or a room's whole batch, the transaction spends one round trip under the
+// document's advisory lock on its rows, its room state and its announcement, and sends each
+// notification once. Why the write and the announcement belong inside this transaction is
+// announceDocumentReplacement's doc comment, which carries a rebuild's, a prune's and a
+// deletion's. The row's write names its own columns alone, so the columns a later change adds to
+// it survive every append. The room is passed twice because its two parameters are different
+// types: pg_notify takes text ($1), and doc_updates.artifact_id is a uuid ($2).
 var appendUpdatesStatement = `
 	with appended as (
 		insert into doc_updates (artifact_id, version, update, content_changed)
@@ -197,15 +203,21 @@ var appendUpdatesStatement = `
 		from unnest($4::bigint[], $5::bytea[], $6::boolean[]) as appended(version, update, content_changed)
 	), owed as (
 		insert into doc_compaction_owed (artifact_id) select $2::uuid where $7 on conflict do nothing
+	), state as (
+		insert into doc_room_state (artifact_id, head) values ($2::uuid, $3::bigint)
+		on conflict (artifact_id) do update set head = excluded.head
+		returning generation, head
 	)
-	select ` + announceDocumentHead("$1::text", "$3::bigint", "$8::text")
+	select ` + announceDocumentHead("$1::text", "state.head", "$8::text", "state.generation") + `
+	from state`
 
 // appendUpdatesJoinedStatement is appendUpdatesStatement inside a transaction a caller joined
-// (Service.Join), which announces once at its commit with the last version it appended
-// (Ledger.announceAppends) rather than once per append. It takes the document's id once, as the
-// uuid its rows carry: with no announcement it sends no notification, so it needs neither the
-// text spelling of the id nor the version and the process the notification names, and a
-// parameter it did not read would be one Postgres could find no type for.
+// (Service.Join), which writes each document's room state row and announces it once at its
+// commit, with the last version it appended (Ledger.announceAppends), rather than once per
+// append. It takes the document's id once, as the uuid its rows carry: with no row write and no
+// announcement it sends no notification, so it needs neither the text spelling of the id nor the
+// version and the process the notification names, and a parameter it did not read would be one
+// Postgres could find no type for.
 const appendUpdatesJoinedStatement = `
 	with appended as (
 		insert into doc_updates (artifact_id, version, update, content_changed)
@@ -319,15 +331,22 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	insert := writeStatement{
 		sql:  appendUpdatesStatement,
 		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
-		what: "append document update",
+		// The statement writes the document's room state row with the updates, so its failure
+		// is reported as every writer of that row's is (writeRoomStateWhat).
+		what: writeRoomStateWhat + " and append the document's updates",
 	}
 	// Inside a transaction a caller joined (Service.Join) the insert carries no announcement: the
-	// ledger announces once at its commit, with the last version the transaction appended. Its
-	// statement reads the id, the rows and that one flag, and nothing else.
-	if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx != nil {
+	// ledger announces once at its commit, with the last version the transaction appended since
+	// it last replaced the document's history (Ledger.replacedHistory), and writes each
+	// document's room state row there (Ledger.announceAppends). Its statement reads the id, the
+	// rows and that one flag, and nothing else. The version is deferred to the commit only once
+	// the plan below is complete, so a plan that fails leaves the ledger nothing to announce.
+	ledger := ledgerFrom(ctx)
+	joined := ledger != nil && ledger.tx != nil
+	if joined {
 		insert.sql = appendUpdatesJoinedStatement
 		insert.args = []any{room, versions, contents, classes, folds}
-		ledger.deferAnnouncement(room, persistence.Version(last))
+		insert.what = "append document update"
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
 	// A guarded part's markers are stored with its row. A landing moves the bytes it landed out of
@@ -349,24 +368,26 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	for _, rewrite := range rewrites {
 		plan.add(rewrite)
 	}
-	if !owes {
-		return plan, nil
+	if owes {
+		owedStatement, err := updateOwedStatement(room, owed)
+		if err != nil {
+			return appendPlan{}, err
+		}
+		plan.add(owedStatement)
+		// The pending authors and the authors of the ask blocks this run's renders first showed go
+		// through the one helper per table that queues the statement and records what it will leave
+		// on the ledger (queuePendingAuthors, queueAskAuthors), so no writer can do one without the
+		// other. The ask blocks are recorded with the updates whether or not their credit was
+		// consumed: a version lists authors, not ask blocks.
+		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
+			return appendPlan{}, err
+		}
+		if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
+			return appendPlan{}, err
+		}
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
-	if err != nil {
-		return appendPlan{}, err
-	}
-	plan.add(owedStatement)
-	// The pending authors and the authors of the ask blocks this run's renders first showed go
-	// through the one helper per table that queues the statement and records what it will leave
-	// on the ledger (queuePendingAuthors, queueAskAuthors), so no writer can do one without the
-	// other. The ask blocks are recorded with the updates whether or not their credit was
-	// consumed: a version lists authors, not ask blocks.
-	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
-		return appendPlan{}, err
-	}
-	if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
-		return appendPlan{}, err
+	if joined {
+		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
 	return plan, nil
 }

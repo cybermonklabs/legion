@@ -64,15 +64,22 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if s.afterSettleLock != nil {
 		s.afterSettleLock(room)
 	}
+	// Every read below of the room's instance and cursor comes once the room holds no version
+	// another writer's commit left in flight (roomCursor.resolved): the document's lock this
+	// transaction holds passes on at that commit, so a version that writer may never store, and the
+	// mark it takes for an update it cut from its batch, are read only once that commit answered.
+	if err := st.cursor.resolved(ctx); err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
 	// The first read of a refused update's second order (roomRefusedUpdate): the room's
 	// persistence worker met the append gate's refusal before this settlement took the
 	// document's advisory lock, so the room's tree holds an update no store write of this
-	// settlement will meet. Read once the lock is held, since from here to the commit no append
-	// of the room is refused.
+	// settlement will meet. Read once the lock is held and the room's in-flight versions resolved,
+	// since from here to the commit no append of the room is refused.
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
 	}
-	head, deletes, err := currentHeadAndDeletes(ctx, tx, room)
+	stored, deletes, err := currentHistoryHead(ctx, tx, room)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
@@ -85,6 +92,9 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
 		return settleDone, st.endOnRefusedUpdate()
 	}
+	// The stored history's generation, kept apart from st.generation, the room's in-process
+	// generation (roomGeneration) the settlement started at, which the reload below is handed.
+	head, historyGeneration := stored.head, stored.generation
 	st.readHead = head
 	// The gate, before this settlement reads the document or writes anything. The room it holds
 	// must stand at that head: with two envoy-dispatch processes on one Postgres, an update the
@@ -110,7 +120,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	//
 	// The cursor is the one this settlement marked its context with, which its repairs' appends
 	// are gated on (appendingCursor), so the two can never disagree.
-	if st.cursor != nil && st.cursor.heldThrough() != head {
+	if st.cursor != nil && roomOffHistory(st.cursor.stand(), stored) {
 		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
 		switch {
 		case err != nil:
@@ -126,17 +136,17 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			// The rollback releases the document's advisory lock, which the room's close needs: a
 			// close flushes the room's persistence, whose appends take that lock.
 			_ = tx.Rollback(ctx)
-			refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
-				ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
+			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
+				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, historyGeneration)
 			if parent.Err() != nil {
 				return settleDone, st.stoppedShort(refusal)
 			}
 			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
 			return settleDone, settleOutcome{next: settleReloaded}
 		}
-		if through := st.cursor.heldThrough(); through != head {
-			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
-				ErrRoomBehindHead, room, through, head))
+		if stand := st.cursor.stand(); roomOffHistory(stand, stored) {
+			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d of history generation %d after its catch-up, the stored document stands at %d, generation %d",
+				ErrRoomBehindHead, room, stand.through, stand.generation, head, historyGeneration))
 		}
 	}
 	// The settlement reads the document three times, and each read has its own name: read is this

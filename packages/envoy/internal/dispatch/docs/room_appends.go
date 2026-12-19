@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"sync/atomic"
@@ -30,7 +31,7 @@ import (
 // through that one and not marked stored, in the queue's order, which need not be the order of
 // the calls.
 //
-// The gate. Under the same lock, for an append a room cursor gates (appendingCursor),
+// The gate. Under the same lock, for an append a room cursor gates (resolvedAppendingCursor),
 // appendRoomTx calls gateAppend, which decides which updates of a document whose issue has closed
 // are stored: the prefix of the run that observedBeforeClose admits. gateAppend refuses the run
 // (ErrIssueClosed) when that prefix is empty. Otherwise appendRoomTx writes the prefix, and once
@@ -67,6 +68,11 @@ const (
 	roomAppendBatchBytes   = 1 << 20
 )
 
+// roomCommitTimeout bounds a room batch's writes pipeline and its commit (appendRoomTx), which a
+// flush sends holding the room's state. It is far above a batch's commit under load and as long as
+// duty.LeaseCall gives one statement, so only a connection that stopped answering meets it.
+const roomCommitTimeout = 5 * time.Second
+
 // BrowserUpdate is one update an append stores (appendWrites): its bytes, whether it changes the
 // document's rendered content, its browser edit's in-flight credit (nil for none), and Observed,
 // when the room's observer took it, which gateAppend judges against the document's issue close in
@@ -90,8 +96,8 @@ type BrowserUpdate struct {
 // when it appended none or failed, with appendRoomTx's error. StoreUpdateStored calls it, and
 // credit is the calling update's credit: appendRoomTx lands it once holdRoom has succeeded, and
 // StoreUpdateStored lands it as it returns. A refusal of the run for the delete or the closed
-// issue, or a cut of the calling update from it, marks flush's instance under the lock
-// (roomCursor.refusalDropped).
+// issue, or a cut of the calling update from it, marks flush's instance before the next holder
+// of the document's lock can meet the gate (roomCursor.refusalDropped, appendRoomTx).
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
 	_, err := p.appendRoomTx(ctx, room, flush, through, credit, nil, true)
 	if err != nil || len(flush.versions) == 0 {
@@ -131,45 +137,69 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 //
 // It takes the room's in-process lock and then a connection of the room-appends pool
 // (store.Pool.RoomAppends), through holdRoom, and sends on that connection, in order: a pipeline
-// that takes the document's session-level advisory lock, begins and reads the gate
+// that begins the transaction, takes the document's advisory lock for it
+// (lockRoomTxStatement) and reads the gate
 // (queueAppendGate); the gate read again under a prune checkpoint's ceiling when the first read
 // finds one; the reads gateAppend makes of a replaced history (storedHistoryHolds); once
 // gateAppend has passed the run where a room cursor gates it, cutRefusedGuards's read of
 // doc_refused_clients when the run holds a guarded update, landedGuardRewrites's read of the rows
 // a guarded landing moves (landedGuardRowsStatement, inside appendWrites) when it holds a landing,
-// and a pipeline of the writes (appendWrites) and the commit. It takes no pg_advisory_xact_lock:
-// the session holds the document's lock already.
+// and a pipeline of the writes (appendWrites) and the commit. Neither of the opening pipeline's
+// first two statements takes a transaction id, so the transaction holds none across the gate's
+// decode (INFRA-636).
 //
-// Once the writes pipeline and its commit have returned without error, before the unlock, it
-// records what it stored: for a flush, the run and its cut on flush (RoomFlush.appendedRun,
-// RoomFlush.cut), the versions on the instance's cursor, the stored classes marked stored with
-// each credit held and landed (RoomFlush.markStored), the room's shadow dropped if drained
-// (dropDrainedShadowLocked) and the batch counted (committed); for given updates, their credits
-// held and the versions on ctx's room cursor.
+// The commit is the last trip it makes: the lock it holds is the transaction's, which Postgres
+// gives back as that transaction ends, so no unlock follows and the connection goes back to its
+// pool holding nothing. A transaction still open when the append returns is rolled back instead,
+// bounded (duty.LeaseCall), and a connection whose rollback did not answer is closed rather than
+// given back, since what its session still holds is unknown.
 //
-// On an error it returns zero and the error of holdRoom, a pipeline, the gate read, gateAppend
-// (ErrDocumentDeleted, ErrIssueClosed when it admits no update of the run, ErrRoomBehindHead) or
-// appendWrites.
+// The lock passing on at the commit is what the run is held across: before the writes pipeline
+// goes, a flush locks the room's state (the record flushRun read the queue from) and the run's
+// versions are recorded in flight on the cursor the run was gated on (recordInFlight), exactly as
+// a live write's commit holds its own (Ledger.takeRoomCursors, commitConsuming). So a writer that
+// takes the document's lock the instant the commit drops it waits for those versions
+// (roomCursor.resolved) and finds the run marked stored rather than storing it a second time. The
+// writes pipeline and its commit go under roomCommitTimeout: every other holder of that state on
+// this process waits on them - the drain of the room's updates, a failure of the room, a live
+// write's open, a settlement - and on a half-open connection an unbounded commit would hold the
+// state until TCP gives the connection up.
+//
+// Once the writes pipeline and its commit have returned without error, the run lands on the
+// cursor (landInFlight) and it records what it stored: for a flush, the run and its cut on flush
+// (RoomFlush.appendedRun, RoomFlush.cut), the stored classes marked stored with each credit held
+// and landed (RoomFlush.markStored), the room's shadow dropped if drained
+// (dropDrainedShadowLocked) and the batch counted (committed), all under the state it took; for
+// given updates, their credits held.
+//
+// On a failed commit, one that met roomCommitTimeout included, a flush fails its room while it
+// still holds that state, and every ending that did not land drops the run in a deferred step, so
+// no version the store never took is ever held. That step also lets go of a flush's state on every
+// ending that has not let go of it, a panic included. It returns zero and the error of holdRoom, a
+// pipeline, the gate read, gateAppend (ErrDocumentDeleted, ErrIssueClosed when it admits no update
+// of the run, ErrRoomBehindHead) or appendWrites.
 //
 // A flush whose run the gate refuses for the delete or the closed issue (ErrDocumentDeleted,
 // ErrIssueClosed), or from which it cuts the update whose call runs the flush (RoomFlush.caller),
-// marks the room's instance (roomCursor.dropRefused) before the unlock: the update leaves the
-// room's queue only when its call returns (StoreUpdateStored), so a writer that takes the
-// document's lock the unlock gives back finds the mark when it meets the gate. The mark can also
-// be taken with no update dropped: a writer that finds an instance loaded before a delete the
-// document has had since marks it too (Service.dropOutlivedInstance). Whoever took the mark starts
-// the instance's close: the call of the update the instance dropped, when it returns
-// (StoreUpdateStored, appendFailed), or the writer that found the instance outlived, at once. A
-// run of an instance that has dropped an update the gate refused - a flush's, or the bytes a
-// commit parked (storeParked), which are given with the instance's cursor - is refused by the gate
-// (errRoomDroppedRefusal) and dropped here: nothing is stored and no error is returned, since
-// the call of the update the instance dropped is dropping it already. That close does not begin
-// before that call returns, so a run of the marked instance can reach the gate, and a writer can
-// take the lock, before the close has begun. The reads of the mark that come
-// before this append (StoreUpdateStored, storeParked) only spare it the connection and the
-// lock; this one decides.
-// A call with no cursor takes no mark and is not gated: an update no class was recorded for
-// names no instance.
+// marks the room's instance (roomCursor.dropRefused) before a writer that takes the document's
+// lock next can meet the gate: a refusal while its transaction, which finish rolls back, still
+// holds that lock, and a cut once the commit has answered and before the run lands, which a
+// writer that took the lock at the commit waits for (roomCursor.resolved). The update leaves the
+// room's queue only when its call returns (StoreUpdateStored), so that writer finds the mark when
+// it meets the gate. The mark can also be taken with no update dropped: a writer that finds an
+// instance loaded before a delete the document has had since marks it too
+// (Service.dropOutlivedInstance). Whoever took the mark starts the instance's close: the call of
+// the update the instance dropped, when it returns (StoreUpdateStored, appendFailed), or the
+// writer that found the instance outlived, at once. A run of an instance that has dropped an
+// update the gate refused - a flush's, or the bytes a commit parked (storeParked), which are given
+// with the instance's cursor - is refused by the gate (errRoomDroppedRefusal) and dropped here:
+// nothing is stored and no error is returned, since the call of the update the instance dropped
+// is dropping it already. That close does not begin before that call returns, so a run of the
+// marked instance can reach the gate, and a writer can take the lock, before the close has begun.
+// The reads of the mark that come before this append (StoreUpdateStored, storeParked) only spare
+// it the connection and the lock; this one decides.
+// A call with no cursor takes no mark, records no version in flight and is not gated: an update
+// no class was recorded for names no instance.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
@@ -210,7 +240,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	open := false
 	// land lands credit and the credits of given (UpdateCredit.landed, which lands a credit once).
-	// finish calls it before freeRoomLock. Deferred here, it also lands them where a context error
+	// finish calls it first. Deferred here, it also lands them where a context error
 	// of the opening pipeline skips finish. A holdRoom failure returns before this defer and lands
 	// nothing here.
 	land := func() {
@@ -220,9 +250,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	defer land()
-	// finish ends the append once the opening pipeline may have taken the session lock, in this
-	// order: it lands the credits, attempts a rollback of a transaction still open, calls
-	// freeRoomLock, and for a flush adds the round trips counted in trips to the room's figures.
+	// finish ends the append once the opening pipeline may have begun its transaction, in this
+	// order: it lands the credits, attempts a rollback of a transaction still open, closes the
+	// connection where that rollback did not answer, and for a flush adds the round trips counted
+	// in trips to the room's figures.
 	//
 	// The rollback runs under duty.LeaseCall rather than ctx, which may have ended, or an unbounded
 	// context, under which a rollback on a half-open connection would hold this call's locks until
@@ -236,29 +267,26 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
-			_ = send(rollbackCtx, rollback)
+			err := send(rollbackCtx, rollback)
 			cancel()
+			if err != nil {
+				closeRoomConnection(p.logger, conn, room, err)
+			}
 		}
-		if p.beforeAppendUnlock != nil {
-			p.beforeAppendUnlock(room, conn)
-		}
-		// The unlock counts as a trip whether or not freeRoomLock sends it.
-		trips++
-		freeRoomLock(p.logger, conn, room)
 		if flush != nil {
 			flush.service.appendFigures.roundTrips.Add(uint64(trips))
 		}
 	}
 
 	opening := &pgx.Batch{}
-	opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
 	opening.Queue(`begin`)
+	opening.Queue(lockRoomTxStatement, room)
 	gate := queueAppendGate(opening, room, nil)
-	// finish is deferred only once the opening pipeline, which takes the session lock, has
-	// answered. On a context error pgx sends nothing or closes the connection, so the session holds
-	// no lock to give back and finish is skipped. On another error the lock may be held, since a
-	// session-level lock outlives the implicit transaction a later statement's error rolls back,
-	// so finish runs.
+	// finish is deferred only once the opening pipeline, which begins the transaction, has
+	// answered. On a context error pgx sends nothing or closes the connection, so there is no
+	// transaction to roll back and finish is skipped; the lock, had the pipeline taken it, goes
+	// with the transaction Postgres ends. On another error the transaction may be open, aborted
+	// by that error, so finish runs and rolls it back.
 	open = true
 	if err := send(ctx, opening); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
@@ -287,8 +315,13 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			return 0, err
 		}
 	}
-	// The cursor is read once the opening pipeline holds the document's lock (appendingCursor).
-	cursor := appendingCursor(ctx, room, flush)
+	// The cursor is read once the opening pipeline holds the document's lock
+	// (resolvedAppendingCursor), which waits there for the versions another writer's commit left in
+	// flight, so the gate reads the committed run and the generation the room loaded.
+	gating, err := resolvedAppendingCursor(ctx, room, flush)
+	if err != nil {
+		return 0, err
+	}
 	var updates []BrowserUpdate
 	var taking []*queuedClass
 	if flush != nil {
@@ -300,9 +333,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, nil
 	}
 	head, admitted := read.latest, len(updates)
-	if cursor != nil {
+	if gating != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, cursor, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			// The gate refused the run for the mark its instance holds: the update that took it
 			// was refused and dropped before, so this run is dropped as it was, and it fails no
@@ -336,6 +369,44 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil {
 		return 0, err
 	}
+	// The transaction's lock passes on at its commit, so from here the run is held as a live
+	// write's commit holds its own (Ledger.takeRoomCursors). A flush takes
+	// the state it read the queue from, which it holds across the commit so that a writer taking
+	// the document's lock the instant the commit drops it finds this run marked stored rather
+	// than storing it again (commitConsuming takes it for the same reason); an append of parked
+	// bytes or of given updates has no queued class to mark and takes no state. The run's
+	// versions then stand in flight on the cursor the run was gated on, so a decision taken under
+	// that lock waits for the commit's answer rather than trusting a version the store may never
+	// hold.
+	var state *roomState
+	if flush != nil {
+		state = flush.state
+		state.mu.Lock()
+	}
+	run := make([]persistence.Version, 0, int64(plan.last)-head)
+	for version := head + 1; version <= int64(plan.last); version++ {
+		run = append(run, persistence.Version(version))
+	}
+	cursor := roomCursorFrom(ctx)
+	if flush != nil {
+		cursor = flush.cursor
+	}
+	recordInFlight(cursor, run)
+	// landed is set once the commit has answered and the run has landed. Every other ending
+	// drops the run here, after a flush has failed its room below, so no version the store never
+	// took is ever held and a reader waiting on one finds a flush's room failed. A flush's state
+	// goes here too unless the bookkeeping after the landing let go of it (state nil), so a panic
+	// on any path leaves the state free. Deferred last, it runs before the rollback finish makes
+	// and before the credits land, neither of which may hold a room's state.
+	landed := false
+	defer func() {
+		if !landed {
+			dropInFlight(cursor, run)
+		}
+		if state != nil {
+			flush.service.unlockState(room, state)
+		}
+	}()
 	second := &pgx.Batch{}
 	// A half-done prune's statements go first, so the rows above the ceiling are deleted before
 	// the insert writes rows at the head the ceiling-bounded read gave.
@@ -348,46 +419,79 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	// The commit ends the writes pipeline, so the transaction holds its id for that one round trip.
 	second.Queue(`commit`)
-	if err := send(ctx, second); err != nil {
-		return 0, fmt.Errorf("commit document update: %w", err)
+	committing, cancel := context.WithTimeout(ctx, roomCommitTimeout)
+	err = send(committing, second)
+	cancel()
+	if err != nil {
+		err = fmt.Errorf("commit document update: %w", err)
+		if p.afterAppendCommitFailed != nil {
+			p.afterAppendCommitFailed(room, err)
+		}
+		if flush != nil {
+			// The room fails while this call still holds its state, before the deferred step
+			// drops the run: a writer waiting on these versions then meets a failed room rather
+			// than a room standing where the store may not. Parked bytes and given updates are
+			// failed by their callers once this returns (storeParked, StoreUpdateStored).
+			flush.service.failRoomLocked(room, state, err)
+		}
+		return 0, err
 	}
 	last := plan.last
 	open, stored = false, int64(last)
 	if p.afterAppendCommit != nil {
-		for version := head + 1; version <= int64(last); version++ {
-			p.afterAppendCommit(room, persistence.Version(version))
+		for _, version := range run {
+			p.afterAppendCommit(room, version)
 		}
 	}
+	if flush != nil && slices.Contains(taking[admitted:], flush.caller) {
+		// The update whose call runs this batch, cut from it, is dropped with that call. The
+		// instance is marked before the run lands: a writer that took the document's lock at the
+		// commit waits for the run (roomCursor.resolved), and so meets the gate with the mark.
+		flush.cursor.dropRefused()
+	}
+	// The commit made the run durable, so its versions leave the in-flight set for the cursor
+	// itself (landInFlight, which advances by each as advanceRoomCursor does).
+	landInFlight(cursor, run)
+	landed = true
 	if flush == nil {
 		for index, update := range updates {
 			update.Credit.held(first + persistence.Version(index))
-		}
-		// The versions this commit stored are recorded on this instance's cursor before the
-		// unlock (advanceRoomCursor).
-		cursor := roomCursorFrom(ctx)
-		for version := head + 1; version <= int64(last); version++ {
-			advanceRoomCursor(cursor, persistence.Version(version))
 		}
 		return first, nil
 	}
 	flush.appendedRun(taking[:admitted], updates, persistence.Version(head+1))
 	flush.cut = taking[admitted:]
-	// The update whose call runs this batch, cut from it, is dropped with that call: the instance
-	// is marked now, under the document's lock, which finish gives back only once this returns.
-	if slices.Contains(flush.cut, flush.caller) {
-		flush.cursor.dropRefused()
-	}
-	advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
-	for _, unlanded := range flush.markStored(nil) {
-		unlanded.landed()
-	}
-	state := flush.state
-	state.mu.Lock()
+	// The classes are marked stored under the state this call has held since before the commit,
+	// so each credit of that state lands through markStored's locked form and the rest land once
+	// the state is released, as a joined transaction's commit lands them (commitConsuming).
+	unlanded := flush.markStored(func(held *roomState) bool { return held == flush.state })
 	dropped := state.dropDrainedShadowLocked()
 	flush.service.unlockState(room, state)
+	state = nil
 	dropped.release()
+	for _, credit := range unlanded {
+		credit.landed()
+	}
 	flush.service.appendFigures.committed(len(updates))
 	return first, nil
+}
+
+// closeRoomConnection destroys conn rather than giving it back to its pool: it is hijacked out of
+// the pool and closed under a bound of its own (duty.LeaseCall), as duty.FreeSessionLock destroys
+// a connection whose unlock did not answer. A rollback that did not answer, cause, leaves what
+// that connection's session holds unknown - its transaction may still be open, and the document's
+// lock with it - and the pool's next caller would inherit it. Closing ends the session, and
+// Postgres ends the transaction and drops its locks with it. A failure to close goes to logger,
+// the store's (logTo); the caller gives the connection back as usual afterwards, which a
+// hijacked connection ignores.
+func closeRoomConnection(logger *slog.Logger, conn *pgxpool.Conn, room string, cause error) {
+	dead := conn.Hijack()
+	closeCtx, cancel := duty.LeaseCall()
+	defer cancel()
+	if err := dead.Close(closeCtx); err != nil {
+		logTo(logger).Error("dispatch: close the room append's connection",
+			"room", room, "rollback", cause, "error", err)
+	}
 }
 
 // roomBatchThrough answers, under room's state lock, the commit position the call for class runs

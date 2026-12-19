@@ -54,8 +54,8 @@ func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactI
 
 // readStoredHeadAndDeletes is the stored head a read of artifactID compares a resident room's
 // cursor against (roomHoldsHead): the greatest stored version, as the gate and a version capture
-// read it (currentUpdateCursor), and the document's count of deletes (artifact_deletions.delete_count) in
-// the same statement (currentHeadAndDeletes), which the read judges the room's instance by
+// read it, and the document's count of deletes (artifact_deletions.delete_count) in the same
+// statement (currentHeadAndDeletes), which the read judges the room's instance by
 // (residentRoomAt). It reads through the caller's transaction when there is one, since a second
 // connection of the shared pool taken under it is what deadlocks the pool
 // (poolguard.ErrNestedAcquire), and otherwise on the pool that owns loads, as a cold read reads the
@@ -173,12 +173,21 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 // lacks - or the stored document when no room is resident here, the one that is, is stale, or its
 // catch-up did not bring it to the head. The room is asked for through the one door
 // (residentRoomAt), by the count the write's read found (liveWrite.deletes).
+//
+// A catch-up that finds the history replaced under the room (catchUpReplaced) closes nothing
+// here, as no caller of catchUpRoom does: this asks the follower for a catch-up of the room
+// before it reads the store, and that catch-up, on room sync's lane, reads the generation again
+// and closes and reloads the room (catchUpFor, closeReplaced). The verdict itself is then read
+// from the stored document, which holds the history the room does not.
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomAt(room, write.deletes); live != nil {
 		current := true
 		if others {
 			outcome, err := s.catchUpRoom(ctx, rooms, room, live)
+			if outcome == catchUpReplaced {
+				s.catchUps.request(room, catchUpAsked)
+			}
 			current = err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		}
 		if current {

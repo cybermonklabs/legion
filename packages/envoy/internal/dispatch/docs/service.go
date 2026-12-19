@@ -201,14 +201,16 @@ type Deps struct {
 // (flushThrough). Document writes that join an API transaction use AppendUpdateTx, classifying
 // the update the way the room's update observer classifies a live one. RebuildTx replaces an
 // unreadable history inside the rebuild's transaction, through the same persistence boundary as
-// its preflight load, and only while its head is still the one that load read. Load, ygo's, is a
-// room's load. Head is the version Load would fold up to now, which says whether a state loaded
-// earlier is still the stored one. DocumentStamp names the stored state a read of the document
-// meets now, DocumentStamps each of several documents' in one batch, and LoadDocument is that
-// state decoded once with the stamp it was read under, which a read of a document no room holds
-// caches its rendering by (coldRead). compactRoom is the compaction every path Dispatch compacts a
-// document on runs (a room's close, the compaction queue, the compaction sweep), under the tail
-// rule; Compact, ygo's, is the keep-N rule only.
+// its preflight load, and only while its head and its history generation are still the ones that
+// load read. LoadRoom (below) is a room's load. Load, ygo's, is LoadRoom without the generation,
+// read where nothing builds a room from what it loads and no generation is compared (rebuildFork,
+// coldFork, lostAtStoredHead). Head is the version Load would fold up to now, which only the
+// package's tests read. DocumentStamp names the stored state a read of the document meets now,
+// DocumentStamps each of several documents' in one batch, and LoadDocument is that state decoded
+// once with the stamp it was read under, which a read of a document no room holds caches its
+// rendering by (coldRead). compactRoom is the compaction every path Dispatch compacts a document
+// on runs (a room's close, the compaction queue, the compaction sweep), under the tail rule;
+// Compact, ygo's, is the keep-N rule only.
 // pgVersioned is the PgVersioned the store is or wraps, which New hands the Service's
 // per-process values: its process id (Service.ProcessID), which every content-changing write's
 // announcement names (announceDocumentHead), and its note of each append and load
@@ -222,11 +224,18 @@ type VersionedStore interface {
 	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
-	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
+	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
 	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
+	// LoadRoom is the load of every reader that builds a room from what it loads: the state, its
+	// head and the history generation of that one read (StoredLoad). Load, ygo's own, is the same
+	// read without the generation.
+	LoadRoom(ctx context.Context, room string) (StoredLoad, error)
+	// historyHead is the head and the history generation in one read of the pool that owns
+	// loads, which a socket's admission makes before its preload is taken (takePreload).
+	historyHead(ctx context.Context, room string) (historyHead, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
 	pgVersioned() *PgVersioned
 }
@@ -431,10 +440,16 @@ type Service struct {
 	// the first retry wait, bounds other than the server's, and hooks that park a batch or watch
 	// its transactions (taskProgressTest). Nil outside tests.
 	taskProgressTest *taskProgressTest
-	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
-	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
-	// tests; tests use it to find the room ahead of the store's head in that window.
+	// beforeSettleCommit runs once a settlement has recorded the versions it appended in flight on
+	// its room's cursor and before the settlement's transaction commits (commitSettlement). Nil
+	// outside tests; tests use it to hold that window.
 	beforeSettleCommit func(room string)
+	// afterSettleCommitFailed runs when a settlement's commit has failed, once the versions it had
+	// in flight are dropped and before the settlement learns of the failure (commitSettlement). Nil
+	// outside tests; a test holds the settlement there while a writer queued on the document's
+	// lock, which the failed transaction let go, reads the room
+	// (TestARoomBatchWhoseCommitFailsFailsItsRoom).
+	afterSettleCommitFailed func(room string)
 	// beforeObserveUpdate runs in a room's update observer, which ygo runs once the update's
 	// transaction has released the document, before the observer drains the room's update log -
 	// delivering its own update and every other committed before it that no drainer has reached
@@ -2332,30 +2347,51 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // commitSettlement commits a settlement's transaction, tx (commitConsuming): the in-flight credits
 // committed lists are marked consumed and the room updates the settlement stored marked stored,
 // their credits landed (flushCapture), before the room's state is released. Before the commit,
-// under the document's advisory lock tx holds until then, the instance the settlement stored them
-// of takes in every version it appended - those updates and its repairs, in version order - as a
-// live write's commit takes in its own (Ledger.takeRoomCursors): a writer queued on that lock
-// takes it the instant the commit drops it, and must find the cursor at the head. advanced
-// reports whether it took any in, for a caller whose commit fails to fail the room, which cannot
-// tell then whether it holds what its cursor says (Ledger.fail). Once the commit has released the
-// room's state, the last version it appended is noted to the compaction queue
-// (noteStoredUpdates).
+// under the document's advisory lock tx holds until then, every version it appended - those
+// updates and its repairs, in version order - is recorded in flight on the instance it stored
+// them of, as a live write's commit records its own (Ledger.takeRoomCursors): a writer queued on
+// that lock takes it the instant the commit drops it, waits there for these versions
+// (roomCursor.resolved) and then reads the cursor at the head. The commit lands them. Every other
+// ending drops them in a deferred step, a panic included, so nothing is left holding a version the
+// store may never have taken. A failed commit that recorded any fails the room before that drop,
+// as a room batch's failed commit does (appendRoomTx): the commit may have gone through, so the
+// room cannot tell whether it holds what its cursor says, and a writer that waited for those
+// versions meets the failed room rather than a cursor back at the stored head, from which it would
+// store what the room took after the settlement's repairs without them. advanced reports whether
+// it recorded any. Once the commit has released the room's state, the last version it appended is
+// noted to the compaction queue (noteStoredUpdates).
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
+	var inFlight []inFlightRun
+	// A landing empties inFlight, so this drops only a run the commit did not land, and the hook
+	// of a failed commit runs once that drop is done.
+	defer func() {
+		resolveInFlightRuns(inFlight, false)
+		if err != nil && s.afterSettleCommitFailed != nil {
+			s.afterSettleCommitFailed(room)
+		}
+	}()
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
-		advanceRoomCursorThrough(flush.cursor, appended)
 		advanced = len(appended) > 0
+		if advanced {
+			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
+		}
 		captures = append(captures, flushCapture(flush))
 	}
 	ledger.flushes = nil
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+	if err = s.commitConsuming(ctx, tx, captures, ended); err != nil {
+		if advanced {
+			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
+		}
 		return advanced, err
 	}
+	resolveInFlightRuns(inFlight, true)
+	inFlight = nil
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
@@ -2629,28 +2665,43 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 	return closed, closeErr
 }
 
-// currentUpdateCursor is the version q sees the document's stored history standing at: the head
-// a settlement, a version capture and a live write's fork compare a room's cursor against, and the
-// head an append no room's cursor gates goes after (appendUpdateTxClass). Each reads it inside its
-// own transaction, under the document's advisory lock, so no append can land between it and what
-// they write.
-func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
-	var cursor int64
-	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0) from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&cursor); err != nil {
-		return 0, fmt.Errorf("read document update cursor: %w", err)
-	}
-	return cursor, nil
+// historyHead is a document's stored history as one read of it saw it: head, the version it
+// stands at, and generation, the history generation its room state row holds (0 where no row
+// stands). Every decision taken under the document's advisory lock that compares a room's cursor
+// with the head compares the room's generation with this one beside it, both of that one read
+// (historyReplaced): the bounds tell a room behind an intact history from one whose history was
+// replaced at a lower head, and the generation tells it from one replaced at a head it reuses,
+// which no bound can.
+type historyHead struct {
+	head       int64
+	generation int64
 }
 
-// currentHeadAndDeletes is currentUpdateCursor with the document's count of deletes
+// currentHistoryHead is the head of the document's stored history (its greatest stored version),
+// its history generation and its count of deletes (artifact_deletions.delete_count, 0 for a
+// document with no row there and for a row that has gone), read through q in one statement, so
+// the three are of one snapshot:
+// the read a decision taken under the document's advisory lock makes of the stored history when
+// it holds no append gate's read of it (readLocked, transactionHistoryHead). The count tells a
+// room instance that was loaded before a delete the document has had since from one that was not
+// (roomCursor.outlivedDelete, Service.dropOutlivedInstance); the delete takes that lock before it
+// writes its mark, so the count stands where it is read until the lock is given back.
+func currentHistoryHead(ctx context.Context, q store.Queryer, artifactID string) (stored historyHead, deletes int64, err error) {
+	if err := q.QueryRow(ctx, `
+		select coalesce(max(version), 0), `+historyGenerationSQL+`,
+			(select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
+		from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&stored.head, &stored.generation, &deletes); err != nil {
+		return historyHead{}, 0, fmt.Errorf("read document update cursor, history generation and deletes: %w", err)
+	}
+	return stored, deletes, nil
+}
+
+// currentHeadAndDeletes is the head of the document's stored history with its count of deletes
 // (artifact_deletions.delete_count) read in the same statement, 0 for a document with no row there
-// and for a row that has gone: what a writer that renders from a room reads under the document's
-// advisory lock to tell a room instance that was loaded before a delete the document has had since
-// from one that was not (roomCursor.outlivedDelete, Service.dropOutlivedInstance). The delete
-// takes that lock before it writes its mark, so the count stands where it is read until the lock
-// is given back.
+// and for a row that has gone: what a read that takes no lock compares a resident room with and
+// judges its instance by (readStoredHeadAndDeletes, residentRoomAt). A decision taken under the
+// document's advisory lock reads the history generation beside the two (currentHistoryHead).
 func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID string) (head, deletes int64, err error) {
 	if err := q.QueryRow(ctx, `
 		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
@@ -2661,14 +2712,20 @@ func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID stri
 	return head, deletes, nil
 }
 
-// transactionHead is the version artifactID's stored history stands at for tx (currentUpdateCursor),
-// counting the writes tx's ledger has queued to it and not yet run: a transaction that queued one
-// holds the document's lock and knows the head they leave (pendingRoom), and reads nothing.
-func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, error) {
+// transactionHistoryHead is the head artifactID's stored history stands at for tx, the greatest
+// stored version, and its history generation (currentHistoryHead), counting the writes tx's
+// ledger has queued to it and not yet run: a transaction that queued one holds the document's
+// lock and knows the pair they leave (pendingRoom), a queued rebuild's generation included, and
+// reads nothing. It is the head a transaction that holds the document's lock records or rebuilds
+// on: a version's doc_update_version (captureLiveTextAndAuthors, queueVersionInsert), a
+// settlement's (commitRepairs), and the pair a rebuild of the history it read is handed
+// (rebuildUpload).
+func transactionHistoryHead(ctx context.Context, tx pgx.Tx, artifactID string) (historyHead, error) {
 	if pending := pendingRoomOf(ctx, tx, artifactID); pending != nil {
-		return pending.head, nil
+		return pending.historyHead(), nil
 	}
-	return currentUpdateCursor(ctx, tx, artifactID)
+	stored, _, err := currentHistoryHead(ctx, tx, artifactID)
+	return stored, err
 }
 
 // lockSettlementCursor takes the document's advisory lock in a settlement's transaction, which
@@ -2707,7 +2764,7 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
+	wait.Queue(lockRoomTxStatement, room)
 	err := tx.SendBatch(ctx, wait).Close()
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
 		undo := &pgx.Batch{}
@@ -2883,10 +2940,11 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// room's commit order, then the stamp, with the class the room measured for it (storeRepair),
 	// and the commit takes that instance through the versions the transaction appended
 	// (commitSettlement). The lock is taken before the room's queue is read, as every durable
-	// writer of a document takes it: a room's own worker that has committed an update and not
-	// marked it stored yet holds that lock until it has (AppendRoomFlush), so a reader that takes
-	// the lock first never reads a stored update as one still to store and stores it a second
-	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
+	// writer of a document takes it: a room's own worker that has committed an update keeps its run
+	// in flight until it has marked it stored (AppendRoomFlush), and a reader that takes the lock
+	// waits for that run (roomCursor.resolved, storeRepair), so it never reads a stored update as
+	// one still to store and stores it a second time. The ledger is settlement's shape, a
+	// transaction no caller joined, because this one is
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
@@ -2898,6 +2956,19 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	defer tx.Rollback(storeCtx)
 	if err := lockDocumentRoom(storeCtx, tx, artifactID); err != nil {
 		return abandon(fmt.Errorf("lock document room: %w", err))
+	}
+	// The lock passes on at the previous holder's commit, so the room is read once that commit's
+	// in-flight versions have landed or dropped (storeRepair waits for them too), and its failure
+	// is read right then: a writer whose commit failed fails the room before it drops them
+	// (commitSettlement, appendRoomTx), and such a room can hold a repair the store never got,
+	// which the updates storeRepair would store were made after. A room that fails later, while
+	// this transaction holds the lock, failed for a cause of its own, and the stamp still commits
+	// for the room that reloads after it.
+	if err := cursor.resolved(storeCtx); err != nil {
+		return abandon(fmt.Errorf("wait for the room's versions in flight: %w", err))
+	}
+	if err := s.roomFailure(artifactID); err != nil {
+		return abandon(err)
 	}
 	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
 		return abandon(fmt.Errorf("append identity update: %w", err))
@@ -3010,7 +3081,7 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 // documentRemoved is documentRemovedChannel's handler, on its room-sync lane (roomSync.handlers):
 // the document artifactID was removed with its row (api's removeArtifact), retired
 // (RetireDocument), or marked deleted by an earlier build's delete, in a transaction of any process
-// whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass after a
+// whose commit announced it (AnnounceDocumentRemoved, announceDocumentRetired). It is what the same lane's pass after a
 // LISTEN calls too, for each room whose row it reads deleted, retired or gone
 // (recheckRemovedRooms), and what an append the gate refused for the delete calls when the refused
 // update carries no room instance (refuseDeletedDocumentAppend). A deleted document takes typing
@@ -3324,10 +3395,10 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 }
 
 // dropOutlivedInstance is what a writer that renders from a room does once it holds the
-// document's lock and has read the document's count of deletes under it (headUnderDocumentLock,
-// settlement.readLocked): where instance was loaded before a delete the document has had since
-// (roomCursor.outlivedDelete), it marks the instance as one that dropped an update the gate
-// refused (roomCursor.dropRefused) and starts the instance's close
+// document's lock and has read the document's count of deletes under it
+// (historyHeadUnderDocumentLock, settlement.readLocked): where instance was loaded before a delete
+// the document has had since (roomCursor.outlivedDelete), it marks the instance as one that
+// dropped an update the gate refused (roomCursor.dropRefused) and starts the instance's close
 // (refuseDeletedDocumentAppend), and answers true. The gate refuses every run of such an instance
 // by its count whatever the mark reads (gateAppend), but it judges what is stored and not what a
 // writer renders from, so the writer would otherwise fork the room's document, which can hold

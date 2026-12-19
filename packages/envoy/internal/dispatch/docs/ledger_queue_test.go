@@ -292,11 +292,11 @@ func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	}
 	head := func() int64 {
 		t.Helper()
-		cursor, err := currentUpdateCursor(context.Background(), service.store.Pool, artifactID)
+		stored, _, err := currentHistoryHead(context.Background(), service.store.Pool, artifactID)
 		if err != nil {
 			t.Fatalf("read the head: %v", err)
 		}
-		return cursor
+		return stored.head
 	}
 	before := head()
 	var forks []bool

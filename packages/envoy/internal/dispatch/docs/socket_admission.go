@@ -36,12 +36,13 @@ type admissionRendering struct {
 	rendering *layoutRendering
 }
 
-// preloadedDocument is the durable state a document socket's admission check decoded, kept for the
-// load ygo makes of the room next (servicePersistenceAdapter.LoadDoc), so a cold connection reads
-// and decodes the history once, and what that check made of that state (admissionRendering), which
-// the room's load takes in place of reading and rendering the room again (onLoadDocument) and
-// keeps as the room's first rendering (keepRendering), so a cold connection renders the document
-// once too. The map holds the first socket's offer of a room
+// preloadedDocument is the durable state a document socket's admission check decoded, with its
+// head and the history generation of that one read (StoredLoad, which guardedLoadResult carries),
+// kept for the load ygo makes of the room next (servicePersistenceAdapter.LoadDoc), so a cold
+// connection reads and decodes the history once, and what that check made of that state
+// (admissionRendering), which the room's load takes in place of reading and rendering the room
+// again (onLoadDocument) and keeps as the room's first rendering (keepRendering), so a cold
+// connection renders the document once too. The map holds the first socket's offer of a room
 // (offerPreload): a socket whose offer loses keeps no reference to its own, and an entry ends at
 // the room's load whether or not that load took it - the load takes it (takePreload) or, for one
 // offered while it ran, sweeps it (onLoadDocument), and an offer made once the room is loaded here
@@ -61,20 +62,24 @@ func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering) {
 
 // takePreload is the update a socket's admission check loaded for room, with what that check read
 // and rendered of it (admissionRendering, whose rendering is nil for an empty history), while the
-// durable head is still the one it loaded: every write that changes a document's stored state
-// raises its head (an append, a rebuild), and compaction keeps both the head and the state. The
-// head is read from the store, one query. A stale or absent preload is no answer, and the caller
-// loads the room itself. Either way the entry gives up the state it held, and no preload outlives
-// this load of the room: one offered while the load runs is swept where the load records itself
-// (onLoadDocument), and one offered after is not stored (offerPreload).
+// stored history is still the one it loaded: the durable head and the history generation, read
+// from the store in one statement (PgVersioned.historyHead), are both the ones the preload
+// carries. The head alone is not enough: every write that changes a document's stored state
+// raises it (an append, a rebuild) and compaction keeps both the head and the state, but a prune
+// that regrew, a rebuild or a delete can leave the head at a version the preload also read, over
+// a history of other items, and the generation is what tells those apart. A stale or absent
+// preload is no answer, and the caller loads the room itself. Either way the entry gives up the
+// state it held, and no preload outlives this load of the room: one offered while the load runs
+// is swept where the load records itself (onLoadDocument), and one offered after is not stored
+// (offerPreload).
 func (s *Service) takePreload(room string) (guardedLoadResult, admissionRendering, bool) {
 	value, ok := s.preloads.LoadAndDelete(room)
 	if !ok {
 		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	loaded, rendered := value.(*preloadedDocument).release()
-	head, err := s.persistence.Head(context.Background(), room)
-	if err != nil || head != loaded.Version {
+	stored, err := s.persistence.historyHead(context.Background(), room)
+	if err != nil || stored.head != int64(loaded.Version) || stored.generation != loaded.Generation {
 		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	return loaded, rendered, true
@@ -613,7 +618,8 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 	}
 	s.unlockState(room, state)
 	if s.afterSocketPreload != nil {
-		s.afterSocketPreload(room, &loaded.LoadResult)
+		result := loaded.loadResult()
+		s.afterSocketPreload(room, &result)
 	}
 	if resident || lost {
 		return func() {}
