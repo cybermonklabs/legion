@@ -246,3 +246,27 @@ func TestApplyDoesNotMarkAnUnsentWriteAmbiguous(t *testing.T) {
 		t.Fatalf("Apply returned changes %v, error %v and %d create sends; want cancellation before any create without an ambiguous-write warning", changes, err, conn.creates.Load())
 	}
 }
+
+// If the caller cancels after the hub applied the create, the returned cancellation still names the
+// request and warns that the write may have been applied.
+func TestApplyNamesAWriteInterruptedAfterItWasSent(t *testing.T) {
+	t.Parallel()
+	row := revisionsRow(t)
+	h := startHub(t)
+	subject := "$JS.API.STREAM.CREATE." + row.Name()
+	dropped := &lateAnswers{Requester: h.api, prefix: subject, delay: time.Hour}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	returned := make(chan error, 1)
+	go func() {
+		_, err := reconcile.Apply(ctx, dropped, []topology.Store{row}, reconcile.FixedNames)
+		returned <- err
+	}()
+	h.cluster.AwaitStreamApplied(t, "$G", row.Name())
+	cancel()
+	err := testwait.Receive(t, "the interrupted apply to return", returned)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), subject) ||
+		!strings.Contains(err.Error(), "may have been applied") || dropped.held.Load() != 1 {
+		t.Fatalf("Apply returned error %v after %d creates; want one %s, the cancellation and an ambiguous-write warning", err, dropped.held.Load(), subject)
+	}
+}
