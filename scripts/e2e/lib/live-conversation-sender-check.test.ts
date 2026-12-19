@@ -4602,7 +4602,7 @@ test("A question case holds the call to the questions and choices the prompt ask
     };
   };
   const tool = callCase.tool?.(call, rows);
-  const judge = (frame: Fields, card: Row["tools"][number]) =>
+  const judge = (frame: Fields, card: Row["tools"][number], olderWeb = false) =>
     problems(
       assess(
         callCase,
@@ -4620,7 +4620,7 @@ test("A question case holds the call to the questions and choices the prompt ask
         "shown",
         new Set(),
         false,
-        false
+        olderWeb
       ),
       "shown"
     );
@@ -4658,6 +4658,19 @@ test("A question case holds the call to the questions and choices the prompt ask
   }
   // A frame and a card that agree on a title other than the asked question's fail.
   expect(judge(turn("Pick one.", form(asked)), { ...head, title: "Pick one." })).toEqual(wrong);
+  // An older web draws the call in its generic box, naming its tool and no form: there the frame
+  // the head's plugin sent still holds the asked form, and only a frame that does passes.
+  const older = {
+    callId: null,
+    name: "AskUserQuestion",
+    title: "",
+    args: argsText,
+    output: "",
+    form: [],
+  };
+  expect(judge(turn(head.title, form(asked)), older, true)).toEqual([]);
+  expect(judge(turn(head.title, form([...asked].reverse())), older, true)).toEqual(wrong);
+  expect(judge(turn(head.title, { kind: "other" }), older, true)).toEqual(wrong);
 });
 
 test("A shell call's expected title comes from the session's own record: Claude Code's description, else its command's first line, and Oh My Pi's intent, else the tool's name", () => {

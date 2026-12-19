@@ -839,12 +839,13 @@ export function assess(
         callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
         call?.toolName === tool.name &&
         (tool.command === undefined || readObject(args).command === tool.command) &&
+        // An older web draws no question card, only the call's generic box, so there the form is
+        // judged in the frame the head's plugin sent.
         (tool.form === undefined ||
           baseline ||
           (view.kind === "question" &&
-            card !== undefined &&
             formWords(asked) === formWords(tool.form) &&
-            formWords(card.form) === formWords(tool.form))) &&
+            (olderWeb || (card !== undefined && formWords(card.form) === formWords(tool.form))))) &&
         card !== undefined &&
         sent &&
         named &&
