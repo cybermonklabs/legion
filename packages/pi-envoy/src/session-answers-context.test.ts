@@ -4135,6 +4135,9 @@ const LEFT_READ =
 /** The reason a store that fails to give that transcript counts under. */
 const LEFT_UNREADABLE =
   "read pi-envoy.answers and pi-envoy.answers-takes (a request whose host left the session: its stored transcript could not be read)";
+/** The reason a transcript the store gave but the request failed to fold counts under. */
+const LEFT_FOLD_FAILED =
+  "read pi-envoy.answers and pi-envoy.answers-takes (a request whose host left the session: its stored transcript failed to fold)";
 const stopOf = (id: string) =>
   custom(STOP_WITHDRAWN_ENTRY, { turnId: "turn", messageIds: [id], at: 0 });
 
@@ -4204,6 +4207,43 @@ test("a stored transcript its store fails to give leaves the request unchanged",
     expect(failures.map((error) => (error as Error).message)).toEqual([`${failing} refused`]);
     expect(host.fallbacks()).toEqual({ [LEFT_UNREADABLE]: 1 });
   }
+});
+
+// A transcript the store gave whose fold throws, which only a defect does: the request decides
+// from its first read, reports the failure, and counts it under a reason of its own besides the
+// read, which a check that reads the counts fails on.
+test("a stored transcript the request fails to fold is reported and counted under a reason of its own", async () => {
+  const carried = answeredWith(plainSend, threadComment);
+  const host = leftSessionHost(
+    history([
+      { type: "message", message: skill },
+      { type: "message", message: ask },
+    ])
+  );
+  const failures: unknown[] = [];
+  const left = leftRead(
+    {
+      ...host,
+      reader: {
+        ...host.reader,
+        migrateToCurrentVersion: () => {
+          throw new Error("fold refused");
+        },
+      },
+    },
+    failures
+  );
+  const read = Promise.withResolvers<CarriedAnswers | undefined>();
+  const deciding = withSessionAnswers(
+    [skill, ask],
+    leftRequest(host, () => read.promise, left)
+  );
+  host.leave();
+  read.resolve(carried);
+  expect(await deciding).toEqual(await fullDecision(carried, host.entries));
+  expect(left.unreadable).toBe(false);
+  expect(failures.map((error) => (error as Error).message)).toEqual(["fold refused"]);
+  expect(host.fallbacks()).toEqual({ [LEFT_READ]: 1, [LEFT_FOLD_FAILED]: 1 });
 });
 
 // The same for a request an older copy of this extension placed its list in: the message an older

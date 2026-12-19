@@ -2128,22 +2128,28 @@ export class LeftSessionRead {
     // the host's load gives no entries for a missing path: nothing to read.
     if (entries.length === 0) return undefined;
     this.#count(reader, "its stored transcript");
-    reader.migrateToCurrentVersion(entries);
-    reader.applyToolResultPrunes(entries);
-    reader.applyEntryPatches(entries);
-    const body = entries.filter(
-      (entry): entry is HostEntry =>
-        typeof entry === "object" && entry !== null && "type" in entry && entry.type !== "session"
-    );
-    const branch = branchTo(body, reader.resolveSessionLeafId(body));
-    return {
-      answers: foldReducer(
-        this.#answers as SessionReducer<AnswersState, unknown, never>,
-        [],
-        branch
-      ),
-      takes: foldReducer(this.#takes as SessionReducer<TakesState, unknown, never>, body, branch),
-    };
+    try {
+      reader.migrateToCurrentVersion(entries);
+      reader.applyToolResultPrunes(entries);
+      reader.applyEntryPatches(entries);
+      const body = entries.filter(
+        (entry): entry is HostEntry =>
+          typeof entry === "object" && entry !== null && "type" in entry && entry.type !== "session"
+      );
+      const branch = branchTo(body, reader.resolveSessionLeafId(body));
+      return {
+        answers: foldReducer(
+          this.#answers as SessionReducer<AnswersState, unknown, never>,
+          [],
+          branch
+        ),
+        takes: foldReducer(this.#takes as SessionReducer<TakesState, unknown, never>, body, branch),
+      };
+    } catch (error) {
+      // Only a defect throws on a transcript the store gave; the count lets a check fail on it.
+      this.#count(reader, "its stored transcript failed to fold");
+      throw error;
+    }
   }
 
   /** Counts this request's read in Oh My Pi's whole reads by reason, as a read past the reducers'
