@@ -407,6 +407,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_bench_test",
+    timeout = "moderate",  # the 120 s deadline exceeds the short timeout's 60 s
     of = "pmdoc_test",
     args = BENCH_ONCE,
     deadline = 120,
