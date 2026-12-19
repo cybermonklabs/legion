@@ -3,7 +3,8 @@
 # runtime.bazelrc as ci-leg.sh's service step writes it (`runtime-inputs browser full`), at the
 # job's BROWSER_IMAGE and options, at another image digest, and at other options; run
 # e2e_chromium_bus under each, as the ordinary step does (bazel --bazelrc=<rc> test --config=ci),
-# and compare the test spawn's key with `bazel-cache ran --diff`.
+# and compare the test spawn's key with `bazel-cache ran --diff`; then the same with a package.json
+# planted above the output base.
 set -uo pipefail
 target=//packages/dispatch:e2e_chromium_bus
 out=$RUNNER_TEMP/ckey-container
@@ -66,5 +67,18 @@ run image "$other_image" "$BROWSER_CONTAINER_OPTIONS"
 compare image
 run options "$BROWSER_IMAGE" "$BROWSER_CONTAINER_OPTIONS --cpus 2"
 compare options
+# A package.json under /github/home above the output base, which @dispatch_e2e_host's
+# host-runtime.json records: the key changes.
+base=$(bazel info --config=ci output_base)
+above=$(dirname "$base")/package.json
+echo "change ancestor name: $above" | tee -a "$summary"
+printf '{"name":"c-key-probe"}\n' > "$above"
+# The harness's host-runtime repository, which records the planted file.
+bazel fetch --config=ci --force --repo=@dispatch_e2e_host
+run ancestor "$BROWSER_IMAGE" "$BROWSER_CONTAINER_OPTIONS"
+python3 -c 'import json, sys; [print(json.dumps(a)) for a in json.load(open(sys.argv[1]))["ancestors"] if a["dir"] == sys.argv[2]]' \
+  "$(ls -d "$base"/external/*+dispatch_e2e_host)/host-runtime.json" "$(dirname "$base")" | tee -a "$summary"
+compare ancestor
+rm -f -- "$above"
 cat "$summary"
 ! grep -q '^FAIL' "$summary"

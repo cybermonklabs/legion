@@ -175,6 +175,44 @@ jobs:
             ${{ runner.temp }}/ckey/before/bep.json
             ${{ runner.temp }}/ckey/before/execution-log.binpb.zst
 
+  # c-key: the container target's key holds BROWSER_IMAGE's digest and the container options, and
+  # a package.json planted under /github/home above the output base changes it.
+  key-container:
+    runs-on: ubuntu-24.04
+    container:
+      image: BROWSER_IMAGE_AT_H
+      options: BROWSER_OPTIONS_AT_H
+    env:
+      BROWSER_IMAGE: BROWSER_IMAGE_AT_H
+      BROWSER_CONTAINER_OPTIONS: BROWSER_OPTIONS_AT_H
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: The leg's rc at each image and options, and the key under each
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: bash scratch/ckey-container.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-key-container-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ckey-container/summary.txt
+            ${{ runner.temp }}/ckey-container/*/runtime.bazelrc
+            ${{ runner.temp }}/ckey-container/*/diff.txt
+            ${{ runner.temp }}/ckey-container/*/ran.txt
+            ${{ runner.temp }}/ckey-container/*/test.log
+
   # c-key's same bytes: two jobs on one runner image print the sha256 of each file the harness's
   # host-runtime file keys, of that file itself, and of /etc/hosts and the file /etc/resolv.conf
   # resolves to.

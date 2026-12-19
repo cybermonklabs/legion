@@ -18,11 +18,14 @@ cp "$bc" "$out/bazel-cache"
 bc=$out/bazel-cache
 logs=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_embedder
 
+# refresh_runner: after a host-file change, the runner key, and the two repositories whose
+# host-runtime.json records host files, fetched again before the after-run.
 refresh_runner() {
   local line
   line=$(.github/scripts/platform-identity.sh | grep '^LEGION_PLATFORM=') || { echo "platform-identity.sh failed" >&2; return 1; }
   export "${line?}"
   echo "LEGION_PLATFORM now ${LEGION_PLATFORM:0:40}..."
+  bazel fetch --config=ci --force --repo=@playwright_chromium_linux_amd64 --repo=@dispatch_e2e_host
 }
 
 # run <name> [bazel option...]: one run of the target into $out/<name>, keeping its log and report.
@@ -112,6 +115,20 @@ for spec in "ldd-library:$lib" "dlopen-library:$dl" "font:$font" "font-config:/e
   restore "$file"
 done
 
+# A new font file under a root bazel/chromium.bzl keys whole (find -L, watch_tree): the key changes,
+# which it would not if the root's key held only the files present when it was written.
+newfont=/usr/share/fonts/truetype/c-key-probe/c-key-probe.ttf
+echo "change new font: $newfont" | tee -a "$summary"
+sudo mkdir -p "$(dirname "$newfont")"
+sudo cp -- "$font" "$newfont"
+printf '\0' | sudo tee -a -- "$newfont" > /dev/null
+refresh_runner
+jq -r '.fonts | keys[]' "$chromium/host-runtime.json" | grep -c -- "$newfont" | sed 's/^/the new font in host-runtime.json: /' | tee -a "$summary"
+run new-font
+compare new-font differs
+sudo rm -rf -- "$(dirname "$newfont")"
+refresh_runner
+
 # The locale data: one more file under /usr/lib/locale.
 echo "change locale: /usr/lib/locale/C.utf8/LC_PROBE" | tee -a "$summary"
 sudo cp /usr/lib/locale/C.utf8/LC_IDENTIFICATION /usr/lib/locale/C.utf8/LC_PROBE
@@ -154,9 +171,13 @@ cp "$out/saved-hosts" packages/dispatch/e2e/own-network.hosts
 above=$(dirname "$base")/package.json
 echo "change ancestor name: $above" | tee -a "$summary"
 printf '{"name":"c-key-probe"}\n' > "$above"
+refresh_runner
 run ancestor-package-json
+python3 -c 'import json, sys; [print(json.dumps(a)) for a in json.load(open(sys.argv[1]))["ancestors"] if a["dir"] == sys.argv[2]]' \
+  "$(ls -d "$base"/external/*+dispatch_e2e_host)/host-runtime.json" "$(dirname "$base")" | tee -a "$summary"
 compare ancestor-package-json differs
 rm -f -- "$above"
+refresh_runner
 
 # The host's own /etc/hosts, which the namespace never reads: the key stays the same.
 echo "change host copy of /etc/hosts" | tee -a "$summary"
