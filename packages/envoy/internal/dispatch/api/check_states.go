@@ -386,11 +386,12 @@ func (c *checkStatesSettler) fleetServesThisBuild(ctx context.Context) (bool, er
 // batch issues it holds, in places of their own, so the backlog never takes a live issue's place.
 // It answers when the loop next runs with no wake: minGap from now where it skipped an issue
 // another process held or the backlog holds, read a full batch of either or left a due mark after
-// an issue's last round; retry from now where a settle failed; else the earliest due time of a mark
-// it did not settle, now where one fell due while it ran; and the zero time, no next pass, where
-// no mark is held. While a live process serves another build, it leaves every issue the backlog
-// holds for a later pass (fleetServesThisBuild), its due marks with it, so a rolling deploy delays
-// such an issue's states by the deploy and sends none of its backlog as a card.
+// an issue's last round; retry from now where a settle failed, but minGap where the backlog still
+// owes events for its pace; else the earliest due time of a mark it did not settle, now where one
+// fell due while it ran; and the zero time, no next pass, where no mark is held. While a live
+// process serves another build, it leaves every issue the backlog holds for a later pass
+// (fleetServesThisBuild), its due marks with it, so a rolling deploy delays such an issue's states
+// by the deploy and sends none of its backlog as a card.
 //
 // The backlog's quiet events go at the backlog's pace: once a pass has appended backlogEvents
 // events for the backlog, and while the outbox owes more than backlogOutboxDue events
@@ -424,7 +425,7 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 		holdBacklog = !uniform
 	}
 	var live, backlog int
-	soon, failed := false, false
+	soon, failed, paced := false, false, false
 	backlogLeft := c.schedule.backlogEvents
 	outboxFull := sync.OnceValue(func() bool { return c.outboxOwesMore(ctx) })
 	for _, owed := range issues {
@@ -438,7 +439,7 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 			case owed.marked:
 				quiet = false
 			case backlogLeft <= 0 || outboxFull():
-				soon = true
+				soon, paced = true, true
 				continue
 			}
 		} else {
@@ -450,13 +451,17 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 		}
 		if owed.backlog {
 			backlogLeft -= appended
+			paced = paced || more
 		}
 		failed = failed || settleFailed
 		soon = soon || !ran || more
 	}
 	soon = soon || live >= c.schedule.batch || backlog >= c.schedule.batch
 	switch {
-	case failed:
+	// A settle that failed waits the retry, unless the backlog still owes events for its pace:
+	// with the backlog spread over many passes, a retry's wait would hold all of it to one pass a
+	// retry while any issue fails, as an issue whose every settle Postgres refuses does.
+	case failed && !paced:
 		return time.Now().Add(c.schedule.retry)
 	case soon:
 		return time.Now().Add(c.schedule.minGap)

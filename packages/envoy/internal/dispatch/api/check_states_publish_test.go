@@ -1274,6 +1274,45 @@ func TestALiveIssueOwedByItsRowsWaitsForNoRetry(t *testing.T) {
 	wantQuiet(t, "the pass", published, false, false)
 }
 
+// TestARefusedSettleDoesNotSlowTheBacklog: a pass in which a settle failed comes back a gap later,
+// not a retry later, while the backlog still owes events for its pace, so an issue Postgres refuses
+// every settle of does not hold the backlog to one pass a retry; once the backlog is published, a
+// failed pass waits the retry again. ACME-1 has three open heads of two checks, its rows written as
+// a release that withheld the event leaves them, and a process starts with a bound of two events.
+// ACME-2 is marked and every settle of it is refused. The first pass publishes ACME-1's first head
+// and asks for the next pass within the gap; once ACME-1 is published, a pass asks for the next a
+// retry on. It fails at a pass that waits the retry whenever a settle failed.
+func TestARefusedSettleDoesNotSlowTheBacklog(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 3)
+	refused := rig.fileIssue(t, "A change whose every settle Postgres refuses")
+	rig.upload(t, refused, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", refused)
+	settleOwed(t, rig)
+	schedule := checkStatesTestSchedule
+	schedule.backlogEvents = 2
+	started := startWithBacklog(t, rig, schedule, false)
+	refuseSettlesOf(t, rig, refused)
+	rig.owe(t, refused)
+
+	after := lastEventID(t, rig.database)
+	next := started.pass(ctx)
+	wantEvents(t, "the first pass", checkStateEventsAfter(t, rig.database, after),
+		stateWant{"k1", heads[0], "no", "no_result"}, stateWant{"k2", heads[0], "no", "no_result"})
+	if held := marksOf(t, rig.database, refused); held == 0 {
+		t.Fatalf("%s's refused settle left it no mark, want its mark kept", refused)
+	}
+	if wait := time.Until(next); next.IsZero() || wait > schedule.minGap {
+		t.Fatalf("the pass with a refused settle and a backlog still owed asked for its next pass in %s, want within the gap %s", wait, schedule.minGap)
+	}
+	passUntilPublished(t, rig, started)
+	if wait := time.Until(started.pass(ctx)); wait < schedule.retry/2 {
+		t.Fatalf("a pass with a refused settle and no backlog left asked for its next pass in %s, want the retry %s", wait, schedule.retry)
+	}
+}
+
 // TestARefusedFinalBacklogRoundKeepsItsMarkAndSerial: a round that reaches the backlog's last head
 // and is refused at its commit commits nothing: the issue keeps its mark, its serial and its rows
 // no event carried, and the next round publishes them, quiet, numbered on with no gap. ACME-1 has
