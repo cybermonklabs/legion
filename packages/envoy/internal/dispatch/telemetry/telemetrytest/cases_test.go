@@ -165,4 +165,18 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 	if _, err := (Publish{Route: "github-rate", Payload: payload("user", "1")}).Messages(); err == nil {
 		t.Error("a publish of scope_kind user built a message, want an error: I1 gives that scope no subject")
 	}
+	// A count that is no number, as the store's malformed test sends, still builds its message, and
+	// the summary counts only the counts that are numbers.
+	odd := json.RawMessage(strings.Replace(string(payload("installation", "171974194")), `"count": 40`, `"count": "40"`, 1))
+	messages, err := (Publish{Route: "github-rate", Payload: odd}).Messages()
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("a publish with a count that is no number built %d messages, %v; want one", len(messages), err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(messages[0].Data, &item); err != nil {
+		t.Fatal(err)
+	}
+	if want := "github rate dispatch installation 171974194 seq 7: 2 calls, 1 hold"; item.PayloadSummary != want {
+		t.Errorf("the summary of a publish with a count that is no number is %q, want %q", item.PayloadSummary, want)
+	}
 }

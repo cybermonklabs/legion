@@ -53,7 +53,9 @@ type githubRateIdentity struct {
 	Seq              uint64 `json:"seq"`
 	Callers          []struct {
 		Calls []struct {
-			Count uint64 `json:"count"`
+			// Count is any JSON value: a test sends a count that is no number on purpose, and the
+			// route builds that message too, counting only the counts that are numbers.
+			Count any `json:"count"`
 		} `json:"calls"`
 	} `json:"callers"`
 	HoldsSet []json.RawMessage `json:"holds_set"`
@@ -66,7 +68,9 @@ func (identity githubRateIdentity) summary() string {
 	calls := uint64(0)
 	for _, caller := range identity.Callers {
 		for _, each := range caller.Calls {
-			calls += each.Count
+			if count, ok := each.Count.(float64); ok && count > 0 {
+				calls += uint64(count)
+			}
 		}
 	}
 	plural := func(n uint64, noun string) string {
