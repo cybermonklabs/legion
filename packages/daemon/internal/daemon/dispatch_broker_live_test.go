@@ -81,12 +81,12 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -145,8 +145,7 @@ type dispatchBrokerRig struct {
 	documentsOfP map[string]bool
 	// direct is the HTTP client of the rig's own setup, outside the proxy.
 	direct *http.Client
-	// bun runs the dispatch command and the clients' driver under each role's home
-	// (fixtureenv.HostTool, since a shim of bun refuses that home).
+	// bun runs the dispatch command and the clients' driver (hosttool.Path).
 	bun string
 }
 
@@ -173,9 +172,9 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 			t.Fatalf("%s is unset: the rig fails rather than skips without it (scripts/e2e/dispatch-broker.sh sets BROKER_TEST_DATABASE_URL to LEGION_TEST_PG_DSN)", name)
 		}
 	}
-	bun, err := fixtureenv.HostTool("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
-		t.Fatalf("bun is not on PATH, and the dispatch command and the clients' driver run under it: %v", err)
+		t.Fatalf("the dispatch command and the clients' driver run under bun: %v", err)
 	}
 	// testbuild.RootEnv names another checkout to build Dispatch from and run the clients out of,
 	// as the handoff records proof reads it; unset, the checkout is four directories up.
@@ -2455,10 +2454,9 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life, about nine minutes in all, so it runs only when that variable asks for it")
 	}
 	r := newDispatchBrokerRig(t, proxyLifetime)
-	// The proxy starts the client under the role's home, where a mise shim of python3 refuses.
-	python, err := fixtureenv.HostTool("python3")
+	python, err := hosttool.Path("python3")
 	if err != nil {
-		t.Fatalf("python3 is not on PATH, and the proxy runs the client under it: %v", err)
+		t.Fatalf("the proxy runs the client under python3: %v", err)
 	}
 	role := r.registeredRole("proxy")
 	env := r.environment(role, "")

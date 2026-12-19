@@ -43,11 +43,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1240,7 +1240,7 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tmuxPath, err := fixtureenv.HostTool("tmux")
+	tmuxPath, err := hosttool.Path("tmux")
 	if err != nil {
 		t.Fatal(err)
 	}

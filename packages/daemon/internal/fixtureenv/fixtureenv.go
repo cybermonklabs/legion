@@ -7,8 +7,7 @@
 // takes them out of a test process's own environment, so every command it starts and everything
 // it runs in-process inherits none, and puts the git and jj a machine's own wrappers of them run
 // first on the process's PATH, so a command under a home of the test's meets no wrapper that
-// needs another; Isolated hands one command none of the variables and a home of the test's, and
-// HostTool names the program behind a mise shim, which a command under such a home must be given.
+// needs another; Isolated hands one command none of the variables and a home of the test's.
 package fixtureenv
 
 import (
@@ -338,40 +337,6 @@ func holds(dir string, targets map[string]string) bool {
 		}
 	}
 	return true
-}
-
-// HostTool is the program name itself on the process's PATH, never a mise shim of it: the path a
-// test hands a command it starts under a home of its own (Isolated's, or a HOME it writes). A mise
-// shim finds its tool's version through its caller's HOME and the directories above its working
-// directory, so under a home of the test's it exits before the program runs ("No version is set
-// for shim"), whether it is started by name or by its own path. HostTool takes the first
-// executable name on PATH; one that is a link to mise is replaced by what `mise which <name>`
-// prints in this process's environment, or, where mise names nothing, by the next name on PATH,
-// the one the shim falls back to. Call it before the test replaces the process's own HOME. It is
-// the rule of hostTool in packages/test-fixtures/src/host-tools.ts, so a test in either language
-// runs the same program.
-func HostTool(name string) (string, error) {
-	path := os.Getenv("PATH")
-	for _, dir := range filepath.SplitList(path) {
-		candidate, found := lookpath.On(dir, name)
-		if !found {
-			continue
-		}
-		target, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			return "", fmt.Errorf("fixtureenv: resolve %s: %w", candidate, err)
-		}
-		if filepath.Base(target) != "mise" {
-			return candidate, nil
-		}
-		out, err := exec.Command(target, "which", name).Output()
-		if program := strings.TrimSpace(string(out)); err == nil && filepath.IsAbs(program) {
-			if _, err := os.Stat(program); err == nil {
-				return program, nil
-			}
-		}
-	}
-	return "", fmt.Errorf("fixtureenv: no %s on PATH that is not a mise shim naming none: %s", name, path)
 }
 
 // Live gives the test the process's own values back of every variable Guard took out or set, its

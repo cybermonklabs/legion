@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 
@@ -41,7 +42,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -91,14 +91,16 @@ func runRemovingTheStandins(m *testing.M) int {
 }
 
 // requireTmux is the tmux of this host, which a real-tmux test runs and a runtime of one is told
-// boot resolved (Options.TmuxPath); a run without one is skipped. It is the program itself, never
-// a mise shim of it (fixtureenv.HostTool): the rig runs it under a HOME of its own, where a shim
-// refuses.
+// boot resolved (Options.TmuxPath), as hosttool.Path names it. A run with no tmux on PATH is
+// skipped; one whose tmux hosttool.Path cannot name fails.
 func requireTmux(t *testing.T) string {
 	t.Helper()
-	path, err := fixtureenv.HostTool("tmux")
-	if err != nil {
+	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not on PATH: the real-tmux runtime tests need a tmux binary")
+	}
+	path, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
 	}
 	return path
 }
@@ -182,8 +184,7 @@ func randomHex(t *testing.T, n int) string {
 // running it unconditionally once this process dies is safe whether or not a server ever existed.
 // newRig's Cleanup kills the watchdog outright once its own kill-server returns, so the watchdog
 // never outlives both the test and the server it guards. It runs the rig's tmux (requireTmux) by
-// its path, tmuxPath: the loop runs under the rig's environment, whose HOME a mise shim of tmux
-// refuses.
+// its path, tmuxPath.
 func armOrphanWatchdog(t *testing.T, tmuxPath, session string, env []string) *exec.Cmd {
 	t.Helper()
 	script := fmt.Sprintf(

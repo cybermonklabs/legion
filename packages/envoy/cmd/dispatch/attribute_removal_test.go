@@ -28,13 +28,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 // askOpener is the opening line of an ask block, at any depth and under any quote or list prefix.
@@ -1046,7 +1046,7 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	if err != nil {
 		t.Fatalf("resolve this head's CLI: %v", err)
 	}
-	bun, err := fixtureenv.HostTool("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatal(err)
 	}

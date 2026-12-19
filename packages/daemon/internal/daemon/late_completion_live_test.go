@@ -79,6 +79,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -268,9 +269,14 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		claude.Binary = testbin.Claude(t)
 	}
 	for _, tool := range []string{"bun", "jj", "git"} {
-		path, err := exec.LookPath(tool)
+		find := exec.LookPath
+		if tool == "bun" {
+			// The Claude Code panes run this bun.
+			find = hosttool.Path
+		}
+		path, err := find(tool)
 		if err != nil {
-			t.Fatalf("%s is not on PATH: %v", tool, err)
+			t.Fatal(err)
 		}
 		if tool == "bun" {
 			claude.Bun = path

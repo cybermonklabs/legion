@@ -404,6 +404,7 @@ go_test(
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
         "//packages/envoy/githubrate",
+        "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",

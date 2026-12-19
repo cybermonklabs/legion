@@ -36,6 +36,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -54,9 +56,9 @@ import (
 var clientPlan = []string{"implementer", "tester"}
 
 // ownerStepsClientLive is one run: the rig over its issues, the checkout the client runs from and
-// the bun that runs it (fixtureenv.HostTool, since a shim of bun refuses the run's home), the
-// tree and contract of the release before, which older-client-tree builds, and the home, the git
-// and jj runner and, by issue, the working copy of the clones each completion reports from.
+// the bun that runs it, the tree and contract of the release before, which older-client-tree
+// builds, and the home, the git and jj runner and, by issue, the working copy of the clones each
+// completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	root        string
@@ -368,7 +370,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	home := t.TempDir()
 	origin := githubtest.GitRepository(t, owner, name, "main")
-	bun, err := fixtureenv.HostTool("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,8 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -35,8 +36,7 @@ type reasonRun struct {
 	expect   string
 	contract int
 	version  string
-	// python is the python3 the wrapper and each keeper run under PATH alone, with no HOME
-	// (fixtureenv.HostTool, since a shim of python3 refuses there).
+	// python is the python3 the wrapper and each keeper run (hosttool.Path).
 	python string
 
 	// localEnded is the local wrapper's reasonProcess ended. It is nil in image mode, whose
@@ -74,7 +74,7 @@ func TestANewCheckJoinsTheSameChangeProcessLive(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("no replay cases selected")
 	}
-	python, err := fixtureenv.HostTool("python3")
+	python, err := hosttool.Path("python3")
 	if err != nil {
 		t.Fatal(err)
 	}

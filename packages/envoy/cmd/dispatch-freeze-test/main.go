@@ -30,10 +30,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -469,7 +469,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	// Each server's readiness, and later its stop, prints labelled begin and end lines.
 	endReadiness := stage(which + "/" + label + "/readiness")
 	defer func() { endReadiness(err) }()
-	python, err := fixtureenv.HostTool("python3")
+	python, err := hosttool.Path("python3")
 	if err != nil {
 		return freezetest.Process{}, err
 	}

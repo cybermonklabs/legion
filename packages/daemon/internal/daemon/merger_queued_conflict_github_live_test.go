@@ -31,6 +31,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -1024,7 +1026,7 @@ sys.exit(answer["status"])
 // install writes the executable script <bin>/gh that sends each invocation to the server. It writes
 // it with execfile.Write, since the daemon forks panes while it runs.
 func (g *queuedGitHub) install(bin string) error {
-	python, err := exec.LookPath("python3")
+	python, err := hosttool.Path("python3")
 	if err != nil {
 		return fmt.Errorf("the gh stand-in is a python3 script: %w", err)
 	}

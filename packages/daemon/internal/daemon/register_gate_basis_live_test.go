@@ -53,9 +53,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
@@ -108,8 +109,7 @@ const (
 const registerGateToolDeadline = 2 * time.Minute
 
 // registerGateBasisLive is one run of the proof: the rig, the checkout whose tool runs, the bun
-// that runs it (fixtureenv.HostTool, since a shim of bun refuses the run's own home) and the home
-// bun runs in, and the world the steps build.
+// that runs it and the home bun runs in, and the world the steps build.
 type registerGateBasisLive struct {
 	*personHandoverRig
 	toolRoot string
@@ -190,9 +190,9 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	// testbuild builds the packages/envoy of the checkout testbuild.RootEnv names, once for this
 	// process: named here, before the rig starts Dispatch, it builds dispatchRoot's.
 	t.Setenv(testbuild.RootEnv, dispatchRoot)
-	bun, err := fixtureenv.HostTool("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
-		t.Fatalf("bun is not on PATH, and the legion tool runs under it: %v", err)
+		t.Fatalf("the legion tool runs under bun: %v", err)
 	}
 	board := scratchDispatchOptions{natsURL: natsURL, root: dispatchRoot}
 	daemonLog := os.Getenv(liveDaemonLogEnv)

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -266,16 +268,19 @@ type twoTreeHarness struct {
 	store                          *store.Store
 	viaSupport                     bool
 	issue                          string
-	// tmuxPath is the tmux the harness itself runs under its home (fixtureenv.HostTool, since a
-	// shim of tmux refuses that home), read at boot.
+	// tmuxPath is the tmux the harness itself runs, as hosttool.Path names it.
 	tmuxPath string
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
 	t.Helper()
+	tmuxPath, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := &twoTreeHarness{t: t, cfg: cfg, home: home, profile: profile + "-active", proxy: proxy, ca: ca, work: t.TempDir(),
 		socket:   takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port)),
-		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}}
+		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath}
 	t.Cleanup(h.close)
 	return h
 }
@@ -311,11 +316,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	client := h.prepareProfile(helpers)
 	h.prepareLaunchers()
 	h.activateProfile(gate)
-	tmuxPath, err := fixtureenv.HostTool("tmux")
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	h.tmuxPath = tmuxPath
 	for _, name := range []string{"jj", "bun"} {
 		if _, err := exec.LookPath(name); err != nil {
 			h.t.Fatal(err)
