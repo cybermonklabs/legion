@@ -641,8 +641,8 @@ type AnchorRefresh struct {
 // PendingAnchor is an anchored ask or comment row the transaction writes in its queue - a row it
 // creates, or one whose anchor or open state it changes - as the row will stand once written. The
 // table holds none of that until Commit, so the transaction's anchor refreshes, which read the
-// open and the closed anchors of a document (openAnchoredMarks, closedAnchoredMarks), take it
-// from here instead (RegisterPendingAnchor).
+// open and the closed anchors of a document (anchoredMarks), take it from here instead
+// (RegisterPendingAnchor).
 type PendingAnchor struct {
 	// ID is the row's id, and Kind the mark it anchors: MarkAsk for an ask, MarkComment or
 	// MarkSuggestion for a comment.

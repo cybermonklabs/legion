@@ -286,7 +286,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	// gives each ordinary block an id of its own, so every anchor of the document loses the mark
 	// and the block it named.
 	if markdown == nil || latest.holds(canonical) {
-		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor); err != nil {
+		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		return report, VersionResult{Version: latest.Version}, nil

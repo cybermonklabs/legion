@@ -238,7 +238,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// burst holds only with this. The refresh writes no row and no event where nothing changed,
 	// so a settlement with no anchor change costs its reads of the document's anchors alone.
 	if !versioning {
-		if err := s.refreshAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+		if err := s.refreshAnchors(ctx, tx, room, st.versioned, st.credit.versionActor(), ""); err != nil {
 			return settleDone, st.abandon(err)
 		}
 	}

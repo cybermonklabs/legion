@@ -348,14 +348,10 @@ export const askEventPayloadFields = {
   quiet: z.boolean().optional(),
   ...askScopeFields,
   /** Carried by `ask.anchor_refreshed` alone: the block id the refresh took off the ask's anchor,
-   *  and absent where it took none. The refresh takes it off where no block of the document holds
-   *  that id any longer; where the block the found mark lies in has no id yet, or another block
-   *  before it holds the same id first, each until the settlement stamps or repairs it; where a
-   *  write took the mark out and the block that held the mark under its own id no longer stands,
-   *  or there was none; and where an upload writes the mark nowhere again, whatever block of the
-   *  upload holds the id. The same event's `anchor.block_id` is then null; this names the block
-   *  the anchor named before it. `restored`, beside it, means the settlement's restored decision
-   *  block. Absent from a Dispatch older than the field. */
+   *  by the rule the comment event payload's `cleared_block_id` states, and absent where it took
+   *  none. The same event's `anchor.block_id` is then null; this names the block the anchor named
+   *  before it. `restored`, beside it, means the settlement's restored decision block. Absent from
+   *  a Dispatch older than the field. */
   cleared_block_id: z.string().optional(),
   /** Carried by `ask.anchor_refreshed` alone: the ask's `anchor.orphaned` as the refresh read it,
    *  before the write this event records, always given there, true or false. Absent from a

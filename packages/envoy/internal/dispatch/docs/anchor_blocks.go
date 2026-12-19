@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -206,55 +205,42 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 	return command.RowsAffected() > 0, false, nil
 }
 
-// blockOfTheRowsMark is the block an anchored row is pinned to: the block holding the row's own
-// mark in artifactID's live tree, where a read of that block's id reaches that very block, and
-// the empty string where the row is left unpinned.
-//
-// It is the refresh's own rule for an anchor whose mark is found (blockOfTheFoundMark), with the
-// refresh's one allowance left out: a refresh may keep the block id a row already holds, and a
-// row this command reads holds none. So it answers nothing where the tree holds no mark of the
-// row, where the mark lies across top-level blocks or in a block carrying no id yet, and where
-// another block holds that id and comes first in document order - a peer's split that left one
-// id on both halves until the settlement repairs it, which a read resolves to the other half.
-// The row then stays unpinned, and the settlement's own refresh writes the id the repair leaves.
+// blockOfTheRowsMark is the block an anchored row is pinned to: the block the one rule
+// (anchorBlockAfter) gives a row that holds no block id, from the row's own mark in artifactID's
+// live tree, and the empty string where the rule gives none. So the row stays unpinned where the
+// tree holds no mark of it, where the mark lies across top-level blocks or in a block carrying no
+// id yet, and where another block holds that id and comes first in document order - a peer's split
+// that left one id on both halves until the settlement repairs it, which a read resolves to the
+// other half - and the settlement's own refresh writes the id the repair leaves.
 func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref pmdoc.MarkRef) (string, error) {
 	tree, err := s.docTree(ctx, artifactID)
 	if err != nil {
 		return "", err
 	}
-	hit, found := pmdoc.FindMarks(tree, []pmdoc.MarkRef{ref})[ref]
-	if !found {
-		return "", nil
+	var record markRecord
+	var ids map[string]struct{}
+	if hit, found := pmdoc.FindMarks(tree, []pmdoc.MarkRef{ref})[ref]; found {
+		blocks, held, err := pmdoc.BlockIDsForRanges(tree, []pmdoc.Range{hit.Range})
+		if err != nil {
+			return "", err
+		}
+		record, ids = markRecord{kind: markFound, at: blocks[0]}, held
 	}
-	blocks, _, err := pmdoc.BlockIDsForRanges(tree, []pmdoc.Range{hit.Range})
-	if err != nil {
-		return "", err
+	if block := anchorBlockAfter(record, false, nil, ids); block != nil {
+		return *block, nil
 	}
-	if !blocks[0].FirstHolder {
-		return "", nil
-	}
-	return blocks[0].ID, nil
+	return "", nil
 }
 
 // ErrAnchorArtifactSpellingFillGone is the rewrite's record not being there to read: the one row
-// of anchor_artifact_spelling_fill gone, or the table it lives in gone. Nothing in this release
-// removes either - migration 20261218172019 creates the table and inserts the row, and no
-// statement takes either away - so a database without them is one somebody repaired by hand, one
-// restored from a dump taken before that migration, or one somebody is in the middle of moving.
-// Waiting brings neither back, so the loop around the pass says so once and stops
+// of anchor_artifact_spelling_fill gone, or the table it lives in or a function a statement of the
+// pass calls gone, as the store marks the other fills' (store.ProgressRowGone). Nothing in this
+// release removes any of them - migration 20261218172019 creates the table and inserts the row,
+// and no statement takes any of them away - so a database without them is one somebody repaired by
+// hand, one restored from a dump taken before that migration, or one somebody is in the middle of
+// moving. Waiting brings none of them back, so the loop around the pass says so once and stops
 // (api's runLeasedFill).
 var ErrAnchorArtifactSpellingFillGone = errors.New("the anchor artifact spelling fill has no record to keep its counts in")
-
-// anchorSpellingRecordGone marks err as ErrAnchorArtifactSpellingFillGone where it is the record
-// row gone (no rows) or its table gone (SQLSTATE 42P01), as the store marks the other two fills'
-// (store's progressRowGone), and answers err unchanged otherwise.
-func anchorSpellingRecordGone(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "42P01") {
-		return fmt.Errorf("%w: %w", ErrAnchorArtifactSpellingFillGone, err)
-	}
-	return err
-}
 
 // AnchorArtifactSpellingFillDone is whether the one rewrite of the legacy document spellings has
 // recorded itself finished, which is how a process that found the lease held learns it has
@@ -263,7 +249,7 @@ func (s *Service) AnchorArtifactSpellingFillDone(ctx context.Context) (bool, err
 	var done bool
 	if err := s.store.Pool.QueryRow(ctx, `select done from anchor_artifact_spelling_fill`).Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the anchor artifact spelling fill is finished: %w",
-			anchorSpellingRecordGone(err))
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
 	}
 	return done, nil
 }
@@ -291,7 +277,8 @@ func (s *Service) AnchorArtifactSpellingFillDone(ctx context.Context) (bool, err
 func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error) {
 	var done bool
 	if err := s.store.Pool.QueryRow(ctx, `select done from anchor_artifact_spelling_fill`).Scan(&done); err != nil {
-		return 0, fmt.Errorf("read the anchor artifact spelling fill's record: %w", anchorSpellingRecordGone(err))
+		return 0, fmt.Errorf("read the anchor artifact spelling fill's record: %w",
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
 	}
 	if done {
 		slog.Info("dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling")
@@ -302,7 +289,8 @@ func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error
 	if _, err := s.store.Pool.Exec(ctx, `
 		update anchor_artifact_spelling_fill set started_at = coalesce(started_at, now())
 	`); err != nil {
-		return 0, fmt.Errorf("record the start of the anchor artifact spelling fill: %w", anchorSpellingRecordGone(err))
+		return 0, fmt.Errorf("record the start of the anchor artifact spelling fill: %w",
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
 	}
 
 	var rewritten int64
@@ -335,7 +323,7 @@ func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error
 		returning comments, asks, coalesce(extract(epoch from now() - started_at), 0)
 	`).Scan(&comments, &asks, &seconds); err != nil {
 		return rewritten, fmt.Errorf("record the anchor artifact spelling fill finished: %w",
-			anchorSpellingRecordGone(err))
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
 	}
 	slog.Info("dispatch: the anchor artifact spelling fill finished",
 		"comments", comments, "asks", asks,
@@ -436,7 +424,8 @@ func (s *Service) respellAnchorArtifact(ctx context.Context, table string, kind 
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		update anchor_artifact_spelling_fill set %s = %s + 1
 	`, table, table)); err != nil {
-		return false, fmt.Errorf("count the %s anchor %s on the spelling fill's record: %w", table, id, err)
+		return false, fmt.Errorf("count the %s anchor %s on the spelling fill's record: %w",
+			table, id, store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit the %s anchor %s spelling: %w", table, id, err)

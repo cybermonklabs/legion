@@ -656,6 +656,36 @@ func repeatPeerBlockID(tree *pmdoc.Node, word, id string) error {
 	return nil
 }
 
+// markAcrossTwoParagraphs makes a comment on "beta gamma" of the paragraph "Alpha beta gamma
+// delta." and has a peer split that paragraph between the two words, so that once the settlement
+// has run the comment's mark lies across two top-level paragraphs. It answers the comment, the id
+// of the paragraph it was made in, which the first of the two keeps, and the peer.
+func (r *anchorRig) markAcrossTwoParagraphs(t *testing.T) (model.Comment, string, *syncedPeer) {
+	t.Helper()
+	comment := r.comment(t, "On beta gamma.", "beta gamma", nil)
+	held := *comment.Anchor.BlockID
+	peer := r.peer(t)
+	peer.edit(t, func(tree *pmdoc.Node) error { return splitPeerBlock(tree, "gamma", "later-half") })
+	peer.barrier(t)
+	r.settlePeerUpdates(t)
+	r.requireComment(t, "after a peer's split left the mark across two paragraphs", comment.ID,
+		placement{quote: "beta gamma", block: new(held), anchorBlock: held})
+	return comment, held, peer
+}
+
+// requireClearedWithItsBlock deletes the block an orphan names, held, and fails t unless the
+// orphan then names no block and records the clear of held, on its row and as the last clear its
+// events carry.
+func (r *anchorRig) requireClearedWithItsBlock(t *testing.T, id, held, quote string) {
+	t.Helper()
+	r.edit(t, "delete the block the orphan names", map[string]any{"op": "delete", "block": held})
+	r.requireComment(t, "after the block the orphan names was deleted", id, placement{quote: quote, orphaned: true})
+	r.requireCleared(t, "after the block the orphan names was deleted", "comments", id, held)
+	if cleared := r.clearEvents(t, id); len(cleared) == 0 || cleared[len(cleared)-1] != held {
+		t.Errorf("after the block the orphan names was deleted: the row's events record the clears %v, want the last of them to name %q", cleared, held)
+	}
+}
+
 // An anchored comment stays on the text it was written about, or is orphaned: a split, a merge,
 // a delete, an accept, an upload and a peer's update each leave the comment's anchor naming the
 // block that holds its mark, and leave an orphan naming the block it stood in while that block
@@ -668,6 +698,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	t.Parallel()
 	const seedSplit = "Intro.\n\nAlpha beta gamma.\n\nOutro.\n"
 	const seedShort = "Intro.\n\nAlpha beta.\n\nOutro.\n"
+	const seedLong = "Intro.\n\nAlpha beta gamma delta.\n\nOutro.\n"
 
 	t.Run("split, mark in the first half, by replace", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, seedSplit)
@@ -1000,9 +1031,10 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 				mark.take(t, rig)
 
-				standing := mark.name == "its mark standing"
+				// A closed row follows its mark only where the tree holds it: where the edit took
+				// the mark out, the row keeps the id it holds, and an empty id names no block.
 				after := placement{quote: "beta", block: new("")}
-				if standing {
+				if mark.name == "its mark standing" {
 					after = placement{quote: "beta", block: new(held), anchorBlock: held}
 				}
 				rig.requireComment(t, "after an edit refreshed the document", comment.ID, after)
@@ -1045,6 +1077,47 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			map[string]any{"op": "insert", "markdown": calloutHolding(held, "three four"), "after": "end"})
 		rig.requireComment(t, "after a callout was written under the deleted block's id",
 			comment.ID, placement{quote: "three four"})
+	})
+
+	t.Run("a mark across two paragraphs whose words an accept deletes", func(t *testing.T) {
+		rig := newPeerAnchorRig(t, seedLong)
+		comment, held, _ := rig.markAcrossTwoParagraphs(t)
+		// The suggestion runs past the comment's mark, so the comment's mark does not cover it
+		// whole and the accept does not carry it onto the replacement.
+		suggestion := rig.suggestion(t, "beta gamma delta", "omega", nil)
+
+		rig.post(t, "accept the suggestion whose replacement deletes the marked words",
+			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
+
+		if joined := rig.blockID(t, "Alpha omega."); joined != held {
+			t.Fatalf("the accept left the joined paragraph under %q, want the id %q of the paragraph the comment was made in", joined, held)
+		}
+		stood := placement{quote: "beta gamma", orphaned: true, block: new(held), anchorBlock: held}
+		rig.requireComment(t, "at once after an accept deleted the marked words across two paragraphs",
+			comment.ID, stood)
+		rig.requireCleared(t, "at once after an accept deleted the marked words across two paragraphs",
+			"comments", comment.ID, "")
+		rig.settleNow(t)
+		rig.requireComment(t, "after the settlement that followed the accept", comment.ID, stood)
+		rig.requireOrphanStaysPut(t, comment.ID, stood)
+		rig.requireClearedWithItsBlock(t, comment.ID, held, "beta gamma")
+	})
+
+	t.Run("a mark across two paragraphs whose words a peer deletes", func(t *testing.T) {
+		rig := newPeerAnchorRig(t, seedLong)
+		comment, held, peer := rig.markAcrossTwoParagraphs(t)
+
+		peer.edit(t, dropMarkedRuns)
+		peer.barrier(t)
+		rig.settlePeerUpdates(t)
+
+		stood := placement{quote: "beta gamma", orphaned: true, block: new(held), anchorBlock: held}
+		rig.requireComment(t, "after a peer deleted the marked words across two paragraphs and the settlement ran",
+			comment.ID, stood)
+		rig.requireCleared(t, "after a peer deleted the marked words across two paragraphs and the settlement ran",
+			"comments", comment.ID, "")
+		rig.requireOrphanStaysPut(t, comment.ID, stood)
+		rig.requireClearedWithItsBlock(t, comment.ID, held, "beta gamma")
 	})
 
 	t.Run("a peer's split into a paragraph with no id, then a named version", func(t *testing.T) {
@@ -1111,6 +1184,42 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 					placement{quote: "beta", block: new(repaired), anchorBlock: repaired})
 			})
 		}
+	})
+
+	t.Run("a create inside a peer's repeat of the id, then the settlement", func(t *testing.T) {
+		rig := newPeerAnchorRig(t, seedShort)
+		held := rig.blockID(t, "Alpha beta.")
+		peer := rig.peer(t)
+
+		peer.edit(t, func(tree *pmdoc.Node) error { return splitPeerBlock(tree, "beta", held) })
+		peer.barrier(t)
+		if holders := blockHolders(t, rig.blocks(t), held); holders != 2 {
+			t.Fatalf("%d live blocks hold the paragraph's id %q, want the two halves the peer left", holders, held)
+		}
+		created := createThreadComment(t, rig.handler, rig.key, map[string]any{
+			"body": "On beta.", "anchor": map[string]any{"artifact": "spec", "quote": "beta"},
+		}, "alice")
+
+		// The mark lies in the second holder of the id, which no read of the id reaches, so the
+		// create names no block: not the first half, which every read of the id answers with.
+		if created.Anchor == nil || created.Anchor.BlockID != nil {
+			t.Errorf("the create answers the anchor %+v, want one naming no block", created.Anchor)
+		}
+		if block, named := rig.eventAnchorBlock(t, "comment.created", created.ID); named {
+			t.Errorf("the comment.created event names the block %q, want an anchor naming none", block)
+		}
+		rig.requireComment(t, "at once after a create on the second holder of a repeated id", created.ID,
+			placement{quote: "beta"})
+		rig.requireCleared(t, "at once after a create on the second holder of a repeated id",
+			"comments", created.ID, "")
+
+		rig.settlePeerUpdates(t)
+		repaired := rig.blockID(t, "beta.")
+		if repaired == held {
+			t.Fatalf("the settlement left the repeated id %q on the later half", held)
+		}
+		rig.requireComment(t, "after the settlement repaired the repeat", created.ID,
+			placement{quote: "beta", block: new(repaired), anchorBlock: repaired})
 	})
 
 	t.Run("the block-id backfill's repair of a repeat", func(t *testing.T) {
@@ -1241,6 +1350,58 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig.requireOrphanStaysPut(t, comment.ID, stood)
 	})
 
+	t.Run("a peer's split that repeats the id, then an edit that deletes the marked first half", func(t *testing.T) {
+		rig := newPeerAnchorRig(t, seedShort)
+		comment := rig.comment(t, "On Alpha.", "Alpha", nil)
+		held := *comment.Anchor.BlockID
+		peer := rig.peer(t)
+
+		peer.edit(t, func(tree *pmdoc.Node) error { return splitPeerBlock(tree, "beta", held) })
+		peer.barrier(t)
+		rig.edit(t, "delete the first half, which holds the mark", map[string]any{"op": "delete", "find": "Alpha"})
+
+		// An edit stamps the ids of the tree it starts from before its operations run, which gives
+		// the later half an id of its own, so no block holds the comment's id once the first half
+		// is gone.
+		if later := rig.blockID(t, "beta."); later == held {
+			t.Fatalf("the later half still holds the repeated id %q after the edit", held)
+		}
+		stood := placement{quote: "Alpha", orphaned: true}
+		rig.requireComment(t, "at once after an edit deleted the half holding the mark", comment.ID, stood)
+		rig.requireCleared(t, "at once after an edit deleted the half holding the mark",
+			"comments", comment.ID, held)
+		rig.settleNow(t)
+		rig.requireComment(t, "after the settlement that followed the edit", comment.ID, stood)
+		rig.requireOrphanStaysPut(t, comment.ID, stood)
+	})
+
+	t.Run("a peer's split that repeats the id, then an accept that replaces the marked first half", func(t *testing.T) {
+		rig := newPeerAnchorRig(t, seedShort)
+		comment := rig.comment(t, "On Alpha.", "Alpha", nil)
+		held := *comment.Anchor.BlockID
+		suggestion := rig.suggestion(t, "Alpha", calloutHolding("written-callout", "Replaced."), nil)
+		peer := rig.peer(t)
+
+		peer.edit(t, func(tree *pmdoc.Node) error { return splitPeerBlock(tree, "beta", held) })
+		peer.barrier(t)
+		rig.post(t, "accept the suggestion over the whole of the first half",
+			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
+
+		// The decided result: an accept leaves a repeat it did not write as it found it, so the
+		// later half holds the comment's id, and the refresh does not tell that half from the one
+		// the mark stood in: the orphan keeps the id beside it.
+		if later := rig.blockID(t, "beta."); later != held {
+			t.Fatalf("the later half holds %q after the accept, want the id %q the peer's split left on it", later, held)
+		}
+		stood := placement{quote: "Alpha", orphaned: true, block: new(held), anchorBlock: held}
+		rig.requireComment(t, "at once after an accept replaced the half holding the mark", comment.ID, stood)
+		rig.requireCleared(t, "at once after an accept replaced the half holding the mark",
+			"comments", comment.ID, "")
+		rig.settleNow(t)
+		rig.requireComment(t, "after the settlement that followed the accept", comment.ID, stood)
+		rig.requireOrphanStaysPut(t, comment.ID, stood)
+	})
+
 	t.Run("a peer's split that repeats the id, then an accept that replaces the marked half", func(t *testing.T) {
 		rig := newPeerAnchorRig(t, seedShort)
 		comment := rig.comment(t, "On beta.", "beta", nil)
@@ -1279,6 +1440,78 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig.requireOrphanStaysPut(t, comment.ID, stood)
 	})
 
+	t.Run("one batch that splits and then deletes the marked words", func(t *testing.T) {
+		rig := newAnchorRig(t, testServerOptions{settle: time.Hour}, seedLong)
+		comment := rig.comment(t, "On gamma.", "gamma", nil)
+		held := *comment.Anchor.BlockID
+
+		rig.edit(t, "split the paragraph, then delete the marked words, in one batch",
+			map[string]any{"op": "replace", "find": "beta", "with": "beta\n\nExtra."},
+			map[string]any{"op": "delete", "find": "gamma "})
+
+		// Two writes would name the later half: the split's refresh finds the mark there, and the
+		// delete's leaves the orphan beside the block the words left. One batch names it too.
+		later := rig.blockID(t, "delta.")
+		if later == held {
+			t.Fatalf("the later half holds the paragraph's own id %q, want the fresh id a split gives it", held)
+		}
+		stood := placement{quote: "gamma", orphaned: true, block: new(later), anchorBlock: later}
+		rig.requireComment(t, "after one batch split the paragraph and deleted the marked words", comment.ID, stood)
+		rig.requireCleared(t, "after one batch split the paragraph and deleted the marked words",
+			"comments", comment.ID, "")
+		rig.requireOrphanStaysPut(t, comment.ID, stood)
+	})
+
+	t.Run("a closed row whose marked words one batch moves into a new block and deletes", func(t *testing.T) {
+		for _, closed := range []struct {
+			name  string
+			make  func(t *testing.T, rig *anchorRig) (string, string)
+			read  func(t *testing.T, rig *anchorRig, id, when string, want placement)
+			table string
+		}{
+			{name: "a resolved comment", table: "comments",
+				make: func(t *testing.T, rig *anchorRig) (string, string) {
+					comment := rig.comment(t, "On gamma.", "gamma", nil)
+					rig.post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
+					return comment.ID, *comment.Anchor.BlockID
+				},
+				read: func(t *testing.T, rig *anchorRig, id, when string, want placement) {
+					rig.requireComment(t, when, id, want)
+				}},
+			{name: "an ask no longer open", table: "asks",
+				make: func(t *testing.T, rig *anchorRig) (string, string) {
+					ask := rig.ask(t, "Is gamma right?", "gamma")
+					rig.post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
+						map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
+					return ask.ID, *ask.Anchor.BlockID
+				},
+				read: func(t *testing.T, rig *anchorRig, id, when string, want placement) {
+					rig.requireAsk(t, when, id, want)
+				}},
+		} {
+			t.Run(closed.name, func(t *testing.T) {
+				rig := newAnchorRig(t, testServerOptions{settle: time.Hour}, seedLong)
+				id, held := closed.make(t, rig)
+
+				rig.edit(t, "split the paragraph, then delete the marked words, in one batch",
+					map[string]any{"op": "replace", "find": "beta", "with": "beta\n\nExtra."},
+					map[string]any{"op": "delete", "find": "gamma "})
+
+				// The words left the later half, under its fresh id, which an open row would take;
+				// a closed row whose mark is gone keeps the id it holds, which the first half holds.
+				if later := rig.blockID(t, "delta."); later == held {
+					t.Fatalf("the later half holds the paragraph's own id %q, want the fresh id a split gives it", held)
+				}
+				if first := rig.blockID(t, "Alpha"); first != held {
+					t.Fatalf("the first half holds %q, want the paragraph's own id %q", first, held)
+				}
+				const when = "after one batch split the paragraph and deleted the closed row's marked words"
+				closed.read(t, rig, id, when, placement{quote: "gamma", block: new(held), anchorBlock: held})
+				rig.requireCleared(t, when, closed.table, id, "")
+			})
+		}
+	})
+
 	t.Run("one batch that deletes the anchored block and writes its id again", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, seedShort)
 		comment := rig.comment(t, "On beta.", "beta", nil)
@@ -1301,9 +1534,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	})
 
 	t.Run("one batch that splits, deletes the first half and the marked words, then a callout under the first half's id", func(t *testing.T) {
-		// No settlement runs between the two writes: a settlement's refresh would clear the id on
-		// its own, and the batch's refresh is the one that must.
-		rig := newAnchorRig(t, testServerOptions{settle: time.Hour}, "Intro.\n\nAlpha beta gamma delta.\n\nOutro.\n")
+		rig := newAnchorRig(t, testServerOptions{settle: time.Hour}, seedLong)
 		comment := rig.comment(t, "On gamma.", "gamma", nil)
 		held := *comment.Anchor.BlockID
 
@@ -1312,13 +1543,14 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			map[string]any{"op": "delete", "block": held},
 			map[string]any{"op": "delete", "find": "gamma "})
 
-		// The later half the marked words stood in still stands, and no block holds the row's
-		// own id any more.
-		stood := placement{quote: "gamma", orphaned: true}
+		// The later half the marked words left still stands, so the orphan names it, though no
+		// block holds the row's own id any more.
+		later := rig.blockID(t, "delta.")
+		stood := placement{quote: "gamma", orphaned: true, block: new(later), anchorBlock: later}
 		rig.requireComment(t, "after one batch split the paragraph and deleted its first half and the marked words",
 			comment.ID, stood)
 		rig.requireCleared(t, "after one batch split the paragraph and deleted its first half and the marked words",
-			"comments", comment.ID, held)
+			"comments", comment.ID, "")
 
 		rig.edit(t, "write a callout under the deleted first half's id",
 			map[string]any{"op": "insert", "markdown": calloutHolding(held, "gamma"), "after": "end"})

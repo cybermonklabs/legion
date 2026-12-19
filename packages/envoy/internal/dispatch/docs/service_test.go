@@ -6504,16 +6504,36 @@ func joinedProjectMark(service *Service, artifactID, markID string, record MarkR
 	})
 }
 
+// joinedAcceptSuggestion accepts the suggestion mark id in a joined write. The tests that call it
+// record no comment row of the suggestion, so it names none, and the write's refresh skips no row.
 func joinedAcceptSuggestion(service *Service, artifactID, id, replaceWith string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.AcceptSuggestion(ctx, artifactID, id, replaceWith, actor)
+		return service.AcceptSuggestion(ctx, artifactID, "", id, replaceWith, actor)
 	})
 }
 
+// joinedRejectSuggestion rejects the suggestion mark id in a joined write, naming no comment row,
+// as joinedAcceptSuggestion accepts one.
 func joinedRejectSuggestion(service *Service, artifactID, id string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.RejectSuggestion(ctx, artifactID, id, actor)
+		return service.RejectSuggestion(ctx, artifactID, "", id, actor)
 	})
+}
+
+// quoteBlock is the id of the block holding the one match of quote in artifactID's document as a
+// read on ctx sees it (docTree), which is how a test names a block by the words it holds: the
+// deepest block holding the whole match that carries an id, and "" for a match across top-level
+// blocks.
+func quoteBlock(ctx context.Context, service *Service, artifactID, quote string) (string, error) {
+	tree, err := service.docTree(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	return pmdoc.BlockIDForRange(tree, r)
 }
 
 // namedVersion names a version the way every caller does: inside a transaction joined with

@@ -22,7 +22,7 @@ const anchoredMarkTimingLimit = 20
 // CI never runs a measurement; api/search_bench_test.go and api/related_recall_test.go are gated
 // the same way.
 //
-// All six reads are protocol 1 pairs: openAnchoredMarks over asks and over comments, the two
+// All six reads are protocol 1 pairs: anchoredMarks' open reads over asks and over comments, the two
 // reads of edits.go (rejectUnindexedTableMarks, rejectLiveTableAnchors) and the two of
 // mutation.go (checkTableAnchorRows). Their gain is their own text and no index this change adds.
 // Both indexes the new texts reach were already there - comments_anchor_artifact is migration

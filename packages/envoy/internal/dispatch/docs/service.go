@@ -2927,7 +2927,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err != nil {
 		return abandon(err)
 	}
-	if err := s.refreshAnchors(storeCtx, tx, artifactID, stamped, SettlementActor); err != nil {
+	if err := s.refreshAnchors(storeCtx, tx, artifactID, stamped, SettlementActor, ""); err != nil {
 		return abandon(err)
 	}
 	if _, err := s.commitSettlement(storeCtx, tx, ledger, artifactID, authorCapture{}, nil); err != nil {

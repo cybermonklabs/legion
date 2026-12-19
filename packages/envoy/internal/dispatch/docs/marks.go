@@ -65,22 +65,6 @@ var (
 	ErrRetiredDocumentKeepsText = errors.New("a retired document keeps the suggestion in its text")
 )
 
-type skippedAnchorRefreshKey struct{}
-
-// skippedAnchorRow is the one anchored row an anchor refresh under the context leaves alone: the
-// table it lives in and its row id.
-type skippedAnchorRow struct{ table, id string }
-
-// SkipAnchorRefreshOfComment marks ctx as the document call of a route that decides the comment
-// row id in the same transaction - the accept or the reject of its suggestion, which resolves it
-// and builds its state event itself - so that the anchor refreshes of that call leave this one
-// row as the route leaves it. Only this row is left alone: a browser-made suggestion's mark id is
-// not its row id (api's anchors tests), so another comment or an ask can share the mark, and each
-// refresh gives every such row the block id of its own mark.
-func SkipAnchorRefreshOfComment(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, skippedAnchorRefreshKey{}, skippedAnchorRow{table: "comments", id: id})
-}
-
 // ActorRef returns the Proof actor reference for an actor.
 func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
@@ -98,9 +82,10 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
-// Anchored is what an inline mark anchors to: the text it covers and the stable block that
-// contains its full range — empty when the range spans top-level siblings, which have only
-// the document root in common.
+// Anchored is what an inline mark anchors to: the text it covers and the block the anchor takes
+// for its range by the one rule (anchorBlockAfter) - empty where it takes none: a range across
+// top-level blocks, a range in a block that carries no id yet, and a range in a block whose id an
+// earlier block holds too, until the settlement repairs it.
 type Anchored struct {
 	Quote   string
 	BlockID string
@@ -142,17 +127,22 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 }
 
 // readAnchored reads a persisted mark's covered text, as an anchor stores it (anchorQuote), and
-// containing block from tree; ErrAnchorMissing when the mark is not there.
+// the block its anchor takes, from tree; ErrAnchorMissing when the mark is not there. The anchor is
+// new, so it holds no block id the rule could keep.
 func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) {
 	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
 	if !found {
 		return Anchored{}, ErrAnchorMissing
 	}
-	blockID, err := pmdoc.BlockIDForRange(tree, r)
+	blocks, ids, err := pmdoc.BlockIDsForRanges(tree, []pmdoc.Range{r})
 	if err != nil {
 		return Anchored{}, err
 	}
-	return Anchored{Quote: anchorQuote(quote), BlockID: blockID}, nil
+	anchored := Anchored{Quote: anchorQuote(quote)}
+	if block := anchorBlockAfter(markRecord{kind: markFound, at: blocks[0]}, false, nil, ids); block != nil {
+		anchored.BlockID = *block
+	}
+	return anchored, nil
 }
 
 // anchorQuote is the text a mark covers as an anchor stores it: with each CR LF and each lone
@@ -161,8 +151,8 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 // reads it here, the anchoring write (readAnchored) and each refresh (refreshAnchors), so the
 // anchor's row and every event that carries it hold the same text, and a refresh writes a quote an
 // earlier write stored with the carriage return back with the line feed. A quote stored so still
-// finds its text when it is matched again (BlockForQuote, an upload's re-anchoring): the quote
-// cascade's whitespace-normalized match reads a line feed and a carriage return alike.
+// finds its text when it is matched again (an upload's re-anchoring): the quote cascade's
+// whitespace-normalized match reads a line feed and a carriage return alike.
 func anchorQuote(covered string) string {
 	return pmdoc.LineFeeds(covered)
 }
@@ -293,20 +283,6 @@ func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore b
 	return s.docTree(ctx, artifactID)
 }
 
-// BlockForQuote returns the stable block that contains the one matching quote.
-// A quote spanning top-level siblings has no block identity.
-func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (string, error) {
-	tree, err := s.docTree(ctx, artifactID)
-	if err != nil {
-		return "", err
-	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
-	if err != nil {
-		return "", err
-	}
-	return pmdoc.BlockIDForRange(tree, r)
-}
-
 // SuggestionKind returns the kind recorded on a verified browser or server suggestion mark. A
 // projection reads it under WithCommentMarks on a closed issue too: of its thread root, where
 // a reply projects, and of the comment's own mark, where its author's edit does.
@@ -322,34 +298,37 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
-// AcceptSuggestion applies the replacement for a suggestion mark. The row whose suggestion this
-// accepts is left to its route, which decides it in the same transaction and names it on the
-// context (SkipAnchorRefreshOfComment); every other row anchored to the same mark id is
-// refreshed here, as a refresh refreshes every row.
-func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
-	_, err := s.applySuggestion(ctx, artifactID, id, replaceWith, actor, true)
+// AcceptSuggestion applies the replacement for the suggestion mark markID of the comment
+// commentID. The comment's own row is left to the caller, which resolves it in the same
+// transaction and builds its state event itself: the write's anchor refresh skips that row
+// (refreshAnchors' decided). Every other row anchored to the same mark is refreshed, since a
+// browser-made suggestion's mark id is not its row id, and another comment or an ask can share it.
+func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error {
+	_, err := s.applySuggestion(ctx, artifactID, commentID, markID, replaceWith, actor, true)
 	return err
 }
 
-// RejectSuggestion removes a suggestion mark and its inserted text when necessary. Its route
-// names the row it decides, as the accept's does (AcceptSuggestion).
-func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
-	_, err := s.applySuggestion(ctx, artifactID, id, "", actor, false)
+// RejectSuggestion removes the suggestion mark markID of the comment commentID, and its inserted
+// text when necessary. The comment's own row is left to the caller, as the accept's is
+// (AcceptSuggestion).
+func (s *Service) RejectSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) error {
+	_, err := s.applySuggestion(ctx, artifactID, commentID, markID, "", actor, false)
 	return err
 }
 
-// RejectDeletedCommentSuggestion rejects the pending suggestion of a comment its author is
-// deleting: the mark goes and an insert suggestion's text goes with it, as RejectSuggestion
-// does. Its caller's joined transaction holds the document owner's lock and has decided under that
-// lock that the comment is its author's to delete - the same standing a comment's own anchor
-// writes have - and the caller marks the context it passes here as theirs (WithCommentMarks). So
-// this reject runs as those writes run, owner-verified under the caller's mark
-// (commentMarkOperation), and a closed issue's document takes it: a closed issue still takes the
-// delete of its comment, and the suggestion's replacement text is the comment's text too, so it
-// leaves the document with the body. Owner-verified, the write meets no closed refusal
-// (allowInject); a comment's mark write, it forks the stored document cold (closedIssueCommentMark,
-// readFork says why). RejectSuggestion is refused on a closed issue as it always was, and so is
-// this reject under a context no caller marked.
+// RejectDeletedCommentSuggestion rejects the pending suggestion mark markID of the comment
+// commentID that its author is deleting: the mark goes and an insert suggestion's text goes with
+// it, as RejectSuggestion does, and the comment's own row is left to the delete, which writes its
+// state event itself. Its caller's joined transaction holds the document owner's lock and has
+// decided under that lock that the comment is its author's to delete - the same standing a
+// comment's own anchor writes have - and the caller marks the context it passes here as theirs
+// (WithCommentMarks). So this reject runs as those writes run, owner-verified under the caller's
+// mark (commentMarkOperation), and a closed issue's document takes it: a closed issue still takes
+// the delete of its comment, and the suggestion's replacement text is the comment's text too, so
+// it leaves the document with the body. Owner-verified, the write meets no closed refusal
+// (allowInject); a comment's mark write, it forks the stored document cold
+// (closedIssueCommentMark, readFork says why). RejectSuggestion is refused on a closed issue as it
+// always was, and so is this reject under a context no caller marked.
 //
 // It answers the kind the suggestion's mark recorded: "insert", "replace" or "delete"
 // (suggestionKind). Only an insert's mark wraps text the suggestion itself put in the document,
@@ -362,7 +341,7 @@ func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, a
 // frozen text: the reject writes nothing and answers ErrRetiredDocumentKeepsText. A transaction
 // that holds its write to the document already read the document standing under that lock
 // (joinLiveWrite), so it reads nothing again.
-func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
+func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) (string, error) {
 	retired, err := retiredOutsideLiveWrite(ctx, artifactID)
 	if err != nil {
 		return "", err
@@ -370,14 +349,15 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 	if retired {
 		return "", ErrRetiredDocumentKeepsText
 	}
-	return s.applySuggestion(commentMarkOperation(ctx), artifactID, id, "", actor, false)
+	return s.applySuggestion(commentMarkOperation(ctx), artifactID, commentID, markID, "", actor, false)
 }
 
-// applySuggestion accepts or rejects the suggestion mark id, and answers the kind that mark
-// recorded (suggestionKind).
-func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
+// applySuggestion accepts or rejects the suggestion mark id of the comment commentID, and answers
+// the kind that mark recorded (suggestionKind). The write's anchor refresh leaves the comment's row
+// to the caller (liveWriteOptions.decidedComment).
+func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
 		since := authoredClock(ctx, artifactID, doc)
@@ -653,30 +633,46 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 
 // anchorTarget is one table a document's anchored rows live in: its name, the SQL expression
 // that reads an anchor's artifact_id as a uuid there, the anchor index that carries exactly
-// that expression, and the predicate that holds one of its rows open. The expression differs
-// per table because the index does: an ask's is store.CanonicalUUID's guarded cast, written out
-// in migration 0148, a comment's the plain cast of comments_anchor_artifact (0032). The open
-// predicate differs because the state does: an ask carries a state column, a comment a resolved
-// flag.
+// that expression, the index of the rows whose anchor names a block id, and the predicate that
+// holds one of its rows open. The expression differs per table because the index does: an ask's
+// is store.CanonicalUUID's guarded cast, written out in migration 0148, a comment's the plain cast
+// of comments_anchor_artifact (0032). The open predicate differs because the state does: an ask
+// carries a state column, a comment a resolved flag.
 type anchorTarget struct {
 	table      string
 	artifactID string
 	index      string
+	blockIndex string
 	open       string
 }
 
 // asksAnchorTarget and commentsAnchorTarget are the two tables every anchor read of this package
 // finds a document's rows in. Each table's facts are written once, here: the uuid expression,
-// which must stay byte-identical to the one its index is built on, that index's name, which the
-// plan tests hold each read to, and the predicate that holds a row of the table open. A read
-// names its target instead of spelling any of them again.
+// which must stay byte-identical to the one its index is built on, the names of its two indexes,
+// which the plan tests hold each read to, and the predicate that holds a row of the table open. A
+// read names its target instead of spelling any of them again.
 var (
-	asksAnchorTarget     = anchorTarget{table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "state = 'open'"}
-	commentsAnchorTarget = anchorTarget{table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
+	asksAnchorTarget = anchorTarget{
+		table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`),
+		index: "asks_anchor_artifact_id", blockIndex: "asks_anchor_block_id_idx", open: "state = 'open'",
+	}
+	commentsAnchorTarget = anchorTarget{
+		table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`,
+		index: "comments_anchor_artifact", blockIndex: "comments_anchor_block_id_idx", open: "not resolved",
+	}
 
 	// anchorTargets are both, in the order the reads that read both tables read them.
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
 )
+
+// namingABlock is the predicate that finds the rows of the target's table anchored on the document
+// bound to $1 whose anchor names a block id: the text comparison its block id index (blockIndex,
+// migrations 0127 and 0128) leads with, and that index's partial predicate, which a stored empty
+// id meets too. The text comparison reads the rows the anchor reads of anchoredOn read, a
+// lower-case document id, and no other.
+func (t anchorTarget) namingABlock() string {
+	return `anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null`
+}
 
 // anchoredOn is the predicate that finds the rows of the target's table anchored on the document
 // bound to $1: `anchor is not null`, the text comparison the anchor reads of the release before

@@ -60,7 +60,7 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 	if backfill.Asks != 1 || backfill.Comments != 1 || backfill.Skipped != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the backfill = %#v, want the ask and the comment pinned and nothing skipped", backfill)
 	}
-	wantBlockID, err := service.BlockForQuote(context.Background(), artifactID, quote)
+	wantBlockID, err := quoteBlock(context.Background(), service, artifactID, quote)
 	if err != nil {
 		t.Fatalf("resolve the quote's block: %v", err)
 	}

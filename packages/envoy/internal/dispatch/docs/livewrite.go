@@ -137,14 +137,13 @@ type liveWrite struct {
 	// anchorsTree is the tree the transaction's anchors were last refreshed against, so the
 	// version write does not refresh the same tree's anchors a second time.
 	anchorsTree *pmdoc.Node
-	// removedMarkBlocks is where each anchored mark this write took out of the tree stood when it
-	// did (recordRemovedMarkBlocks): the block it lay in, operation by operation, since an
-	// operation of the write can move a mark into a block another operation then deletes. A
-	// refresh reads it for an anchor whose mark the tree no longer holds, in place of the block
-	// id the row carries, which a peer's unsettled split can have left on a block the mark had
-	// already left. It holds the first record of each mark: the operation that removed it is the
-	// one that says where it stood.
-	removedMarkBlocks map[pmdoc.MarkRef]string
+	// removedMarkBlocks is what this write knows of each anchored mark it took out of the tree: where
+	// it stood when an operation removed it (recordRemovedMarkBlocks), operation by operation,
+	// since an operation of the write can move a mark into a block another operation then deletes,
+	// or an upload's decision (uploadAnchors.decide). A refresh reads it for an anchor whose mark the
+	// tree no longer holds (anchorBlockAfter). It holds the first record of each mark: the operation
+	// that removed it is the one that says where it stood.
+	removedMarkBlocks map[pmdoc.MarkRef]markRecord
 	// readTree is the document as the transaction's read of it found it, the tree its first
 	// operation started from (applyLiveOperation), nil until one ran: the tree a version of the
 	// write compares with the block index for the room's removals no settlement holds
@@ -253,19 +252,19 @@ type publishedRendering struct {
 	forkVector crdt.StateVector
 }
 
-// recordRemovedMarks keeps where each mark of removed stood when this write took it out of the
-// tree, for every mark the write has no record of yet (liveWrite.removedMarkBlocks): the first
-// record is the operation's that removed the mark.
-func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]string) {
+// recordRemovedMarks keeps what removed says of each mark this write took out of the tree, for
+// every mark the write has no record of yet (liveWrite.removedMarkBlocks): the first record is the
+// operation's that removed the mark.
+func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]markRecord) {
 	if len(removed) == 0 {
 		return
 	}
 	if w.removedMarkBlocks == nil {
-		w.removedMarkBlocks = make(map[pmdoc.MarkRef]string, len(removed))
+		w.removedMarkBlocks = make(map[pmdoc.MarkRef]markRecord, len(removed))
 	}
-	for ref, stood := range removed {
+	for ref, record := range removed {
 		if _, recorded := w.removedMarkBlocks[ref]; !recorded {
-			w.removedMarkBlocks[ref] = stood
+			w.removedMarkBlocks[ref] = record
 		}
 	}
 }
@@ -895,7 +894,7 @@ func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, e
 // merged with the updates only that room holds (storedWithUpdates), so the read holds both the
 // other process's committed write and the keystroke whose append is still in flight, and waits for
 // no catch-up. Inside a write transaction the tree may be the write's own rendering of
-// the fork (reuseRendering), which every caller - VerifyMark, BlockForQuote, SuggestionKind,
+// the fork (reuseRendering), which every caller - VerifyMark, SuggestionKind,
 // prevalidateLiveOperations, currentToken and an ApplyOps with no operation - only reads, and
 // which a caller must never change.
 func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {

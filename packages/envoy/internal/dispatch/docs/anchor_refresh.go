@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +21,7 @@ type anchoredMark struct {
 	markType string
 	anchor   model.Anchor
 	// closed is whether the row is one of the document's closed anchored rows - a resolved
-	// comment, an ask no longer open - which the refresh reads apart (closedAnchoredMarks) and
+	// comment, an ask no longer open - which the refresh reads apart (closedAnchoredRowsQuery) and
 	// gives its mark's block while leaving its quote and orphaned flag as they are.
 	closed bool
 	// pending is the row's registration on the transaction's ledger (RegisterPendingAnchor), nil
@@ -33,14 +34,14 @@ func (m anchoredMark) markRef() pmdoc.MarkRef {
 }
 
 // openAnchorsMarker and closedAnchorsMarker name each anchor read of a refresh in its own
-// statement, so a counter that watches the statements a transaction runs tells the two reads of
-// the open rows, one per table, from the one read of the closed rows (docs' write-hold test).
+// statement, so a counter that watches the statements a transaction runs tells the reads of the
+// open rows from the reads of the closed rows, one of each per table (docs' write-hold test).
 const (
 	openAnchorsMarker   = `/* open anchors */`
 	closedAnchorsMarker = `/* closed anchors */`
 )
 
-// openAnchoredMarksQuery is the statement openAnchoredMarks runs over target's table: every row
+// openAnchoredMarksQuery is the statement anchoredMarks runs over target's open rows: every row
 // anchored on the document bound to $1 whose mark is still open, oldest first. The open filter
 // is the target's own (anchorTarget.open), so a table added to anchorTargets brings the
 // predicate that holds its rows open with it. It takes no row lock: the caller holds the
@@ -54,94 +55,37 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
 }
 
-// closedAnchoredMarksQuery is the one statement closedAnchoredMarks runs for both tables: every
-// row anchored on the document bound to $1 that is no longer open, with the rows this
-// transaction closes ($2, uuid[]) and without the rows it reopens ($3), each branch on its
-// table's anchor index with the mark type the open read answers with, so one walk can look for
-// a closed row's mark as it looks for an open one's.
+// closedAnchoredRowsQuery is the statement anchoredMarks runs over target's closed rows: every row
+// anchored on the document bound to $1 whose anchor names a block id and that is no longer open,
+// with the rows this transaction closes ($2, uuid[]) and without the rows it reopens ($3), oldest
+// first, through the table's block id index (anchorTarget.namingABlock), with the mark type the
+// open read answers with, so one walk can look for a closed row's mark as it looks for an open
+// one's. A refresh changes a closed row's block id alone, so it reads only the rows that name one.
 //
 // A pending state decides the row: a transaction that resolves a comment or an ask registers it
 // closed before the writes that follow it refresh (RegisterPendingAnchor), and the table holds
 // neither that write nor a reopen's until the transaction commits.
-func closedAnchoredMarksQuery() string {
+func closedAnchoredRowsQuery(target anchorTarget) string {
 	return fmt.Sprintf(`
-			select `+closedAnchorsMarker+` 'comments' as source, id::text, anchor, %s
-			from comments
-			where %s and (resolved or id = any($2::uuid[])) and not id = any($3::uuid[])
-			union all
-			select 'asks', id::text, anchor, %s
-			from asks
-			where %s and (state <> 'open' or id = any($2::uuid[])) and not id = any($3::uuid[])
-			order by 1, 2
-		`, commentMarkType("comments"), commentsAnchorTarget.anchoredOn(),
-		commentMarkType("asks"), asksAnchorTarget.anchoredOn())
+			select `+closedAnchorsMarker+` id::text, anchor, %s
+			from %s
+			where %s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[])
+			order by created_at, id
+		`, commentMarkType(target.table), target.table, target.namingABlock(), target.open)
 }
 
-// openAnchoredMarks lists artifactID's open anchors - the open anchored asks, then the unresolved
-// anchored comments, each by creation time and id, so a refresh announces its rows, and an upload
-// re-anchors them, in the same order every time it runs over the same rows - as the transaction
-// sees them: the rows tx holds, with the anchored rows the transaction has queued writes of
-// and registered (RegisterPendingAnchor) merged in as they will stand. A stored row so registered
-// is read as registered, in its place, or left out once closed; a registered row the table does
-// not list follows the stored rows of its table, in the order it was registered. The reads of the
-// tables (anchorTargets) go out in one batch, one round trip, and none depends on another; their
-// results are read in order, and the first that fails is the error answered.
-func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
-	pending := pendingAnchorsOf(ctx, artifactID)
-	tables := make([][]anchoredMark, len(anchorTargets))
-	b := &pgx.Batch{}
-	for index, target := range anchorTargets {
-		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(func(rows pgx.Rows) error {
-			for rows.Next() {
-				var mark anchoredMark
-				var encoded []byte
-				if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
-					return fmt.Errorf("scan %s anchor: %w", target.table, err)
-				}
-				if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
-					return fmt.Errorf("decode %s anchor: %w", target.table, err)
-				}
-				tables[index] = append(tables[index], mark)
-			}
-			if err := rows.Err(); err != nil {
-				return fmt.Errorf("list %s anchors: %w", target.table, err)
-			}
-			return nil
-		})
-	}
-	if err := tx.SendBatch(ctx, b).Close(); err != nil {
-		return nil, err
-	}
-	var marks []anchoredMark
-	for index, target := range anchorTargets {
-		listed := make(map[string]struct{}, len(tables[index]))
-		for _, mark := range tables[index] {
-			listed[mark.id] = struct{}{}
-			if row := pendingAnchor(pending, mark.id); row != nil {
-				if !row.Open {
-					continue
-				}
-				mark = anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, pending: row}
-			}
-			marks = append(marks, mark)
-		}
-		for _, row := range pending {
-			if _, stored := listed[row.ID]; stored || !row.Open || anchorTable(string(row.Kind)) != target.table {
-				continue
-			}
-			marks = append(marks, anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, pending: row})
-		}
-	}
-	return marks, nil
-}
-
-// closedAnchoredMarks lists artifactID's closed anchored rows as the transaction sees them: the
-// rows the one closed read answers with (closedAnchoredMarksQuery), with the rows the
-// transaction has queued writes of and registered (RegisterPendingAnchor) read as they will
-// stand. A row the transaction closes is read closed whatever its table still says, one it
-// reopens is left to the open read, and a registered closed row the table does not list follows
-// the listed ones.
-func (s *Service) closedAnchoredMarks(ctx context.Context, source store.Queryer, artifactID string) ([]anchoredMark, error) {
+// anchoredMarks lists artifactID's anchored rows as the transaction sees them: the open ones - the
+// open anchored asks, then the unresolved anchored comments, each by creation time and id, so a
+// refresh announces its rows, and an upload re-anchors them, in the same order every time it runs
+// over the same rows - and the closed ones that name a block id, in the same order. It reads the
+// rows tx holds, with the anchored rows the transaction has queued writes of and registered
+// (RegisterPendingAnchor) merged in as they will stand. A stored row so registered is read as
+// registered, in its place, under the state it will stand in; a registered row the table does not
+// list follows the stored rows of its table, in the order it was registered, and a closed one is
+// read only where its anchor names a block id, as the closed read reads a stored row. The reads of
+// the tables (anchorTargets) go out in one batch, one round trip, and none depends on another;
+// their results are read in order, and the first that fails is the error answered.
+func (s *Service) anchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) (open, closed []anchoredMark, err error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	closing, reopening := []string{}, []string{}
 	for _, row := range pending {
@@ -151,42 +95,81 @@ func (s *Service) closedAnchoredMarks(ctx context.Context, source store.Queryer,
 			closing = append(closing, row.ID)
 		}
 	}
-	rows, err := source.Query(ctx, closedAnchoredMarksQuery(), artifactID, closing, reopening)
-	if err != nil {
-		return nil, fmt.Errorf("list closed anchors: %w", err)
+	openRows := make([][]anchoredMark, len(anchorTargets))
+	closedRows := make([][]anchoredMark, len(anchorTargets))
+	b := &pgx.Batch{}
+	for index, target := range anchorTargets {
+		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(scanAnchoredRows(target.table, false, &openRows[index]))
+		b.Queue(closedAnchoredRowsQuery(target), artifactID, closing, reopening).
+			Query(scanAnchoredRows(target.table, true, &closedRows[index]))
 	}
-	var marks []anchoredMark
-	listed := make(map[string]struct{})
-	for rows.Next() {
-		mark := anchoredMark{closed: true}
-		var table string
-		var encoded []byte
-		if err := rows.Scan(&table, &mark.id, &encoded, &mark.markType); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan closed anchor: %w", err)
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return nil, nil, err
+	}
+	for index, target := range anchorTargets {
+		open = append(open, mergePendingAnchors(openRows[index], pending, target.table, true)...)
+	}
+	for index, target := range anchorTargets {
+		closed = append(closed, mergePendingAnchors(closedRows[index], pending, target.table, false)...)
+	}
+	return open, closed, nil
+}
+
+// scanAnchoredRows reads the rows of one of anchoredMarks' reads of table into into, each marked
+// closed as the read is.
+func scanAnchoredRows(table string, closed bool, into *[]anchoredMark) func(pgx.Rows) error {
+	return func(rows pgx.Rows) error {
+		for rows.Next() {
+			mark := anchoredMark{closed: closed}
+			var encoded []byte
+			if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
+				return fmt.Errorf("scan %s anchor: %w", table, err)
+			}
+			if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
+				return fmt.Errorf("decode %s anchor: %w", table, err)
+			}
+			*into = append(*into, mark)
 		}
-		if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("decode closed %s anchor: %w", table, err)
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("list %s anchors: %w", table, err)
 		}
-		listed[mark.id] = struct{}{}
+		return nil
+	}
+}
+
+// mergePendingAnchors is the rows one read of table listed, open or closed as open says, with the
+// rows the transaction registered read as they will stand: a listed row registered in the other
+// state, or closed with an anchor naming no block id, is left out, one registered in this state
+// takes the registration's anchor in its place, and a registered row the read did not list
+// follows the listed ones.
+func mergePendingAnchors(listed []anchoredMark, pending []*PendingAnchor, table string, open bool) []anchoredMark {
+	read := func(row *PendingAnchor) (anchoredMark, bool) {
+		if row.Open != open || (!open && row.Anchor.BlockID == nil) {
+			return anchoredMark{}, false
+		}
+		return anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, closed: !open, pending: row}, true
+	}
+	marks := make([]anchoredMark, 0, len(listed))
+	stored := make(map[string]struct{}, len(listed))
+	for _, mark := range listed {
+		stored[mark.id] = struct{}{}
 		if row := pendingAnchor(pending, mark.id); row != nil {
-			mark = anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, closed: true, pending: row}
+			var kept bool
+			if mark, kept = read(row); !kept {
+				continue
+			}
 		}
 		marks = append(marks, mark)
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, fmt.Errorf("list closed anchors: %w", err)
-	}
-	rows.Close()
 	for _, row := range pending {
-		if _, stored := listed[row.ID]; stored || row.Open {
+		if _, listedHere := stored[row.ID]; listedHere || anchorTable(string(row.Kind)) != table {
 			continue
 		}
-		marks = append(marks, anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, closed: true, pending: row})
+		if mark, kept := read(row); kept {
+			marks = append(marks, mark)
+		}
 	}
-	return marks, nil
+	return marks
 }
 
 func pendingAnchor(pending []*PendingAnchor, id string) *PendingAnchor {
@@ -212,55 +195,114 @@ func commentMarkType(table string) string {
 	return `'dispatchAsk'`
 }
 
-// blockOfTheFoundMark is the block id an anchor takes where the refresh found its mark: the block
-// its mark lies in, where a read of that block's id reaches that very block. A second holder of
-// the id - a peer's split that left one id on both halves until the settlement repairs it -
-// reaches another block, so the anchor names none and the clear records the id it held; nor does
-// a block that carries no id yet name one. A mark across top-level blocks lies in no block at
-// all, and the anchor keeps the id it holds while a block of the tree carries it.
-func blockOfTheFoundMark(place pmdoc.RangeBlock, held *string, ids map[string]struct{}) *string {
-	switch {
-	case place.ID != "":
-		if !place.FirstHolder {
+// markRecord is what a write knows of an anchored mark, which decides the block of every row
+// anchored on that mark (anchorBlockAfter). Its zero value knows nothing but that the tree holds
+// no mark of the row, which a refresh reads where no write of its transaction took the mark out:
+// a peer's update did, before the settlement whose refresh this is, or an earlier write.
+type markRecord struct {
+	kind markRecordKind
+	// at is where the mark's range lies, read off the tree that holds it (pmdoc.BlockIDsForRanges):
+	// the tree the refresh reads where the mark is found there, and the tree just before the
+	// operation that took it out where a write removed it. Its id is the id of the deepest block
+	// holding the whole range that carries one, and it says whether that block is the first holder
+	// of its id and whether any block holds the range at all, which none does where the mark lies
+	// across top-level blocks.
+	at pmdoc.RangeBlock
+}
+
+type markRecordKind uint8
+
+const (
+	// markUnknown is the zero value: the refreshed tree holds no mark of the row, and no write of
+	// this transaction took it out.
+	markUnknown markRecordKind = iota
+	// markFound is a mark the refreshed tree holds, at at.
+	markFound
+	// markRemoved is a mark an operation of this transaction's write took out of the tree, which
+	// stood at at just before.
+	markRemoved
+	// markKeptByUpload is a mark an upload wrote nowhere again, of a row whose block the upload
+	// keeps standing for its own (uploadAnchors.keptBlock).
+	markKeptByUpload
+	// markLostByUpload is a mark an upload wrote nowhere again, of a row whose block it leaves no
+	// block standing for.
+	markLostByUpload
+)
+
+// anchorBlockAfter is the block id a row anchored on a mark holds after a write: the one rule for
+// every path that sets an anchor's block - the refresh of a server write, of a peer's update at its
+// settlement and of an upload, the anchor's create, and the one-time block-id backfill. It reads
+// what the write knows of the mark (record), whether the row is closed - a resolved comment, an
+// ask no longer open - (closed), the block id the row holds (held), and the block ids the
+// document holds now (ids).
+//
+// The candidate is, in this order:
+//
+//   - where the tree holds the mark, or a write of this transaction took the mark of an open row
+//     out of the tree, the block its range lay in, by the first-holder rule: the id of that block
+//     where it is the first holder of its id in document order, which every read of the id
+//     reaches. A block whose id another block before it holds - a peer's split that left one id
+//     on both halves until the settlement repairs it - and a block that carries no id yet give
+//     none, and the row takes none. A mark across top-level blocks lies in no block and gives way
+//     to the next candidate;
+//   - where an upload decided the row, its own id where the upload keeps its block standing for
+//     its own, and none where it does not;
+//   - otherwise the row's own id, which is all a closed row whose mark a write removed has: no
+//     refresh orphans a closed row, so where its mark is gone it keeps its block only as the
+//     clear allows.
+//
+// The row keeps the candidate while a block of the document holds it and takes none otherwise, so
+// it keeps no id that no block holds, which a block written later under that id would take. Where
+// a block written under the id since stands, the refresh does not tell it from the block that
+// stood there. An empty id names no block, so where the candidate is a row's own empty id the row
+// keeps it: there is nothing to clear.
+func anchorBlockAfter(record markRecord, closed bool, held *string, ids map[string]struct{}) *string {
+	if closed && record.kind == markRemoved {
+		record.kind = markUnknown
+	}
+	var candidate *string
+	switch record.kind {
+	case markFound, markRemoved:
+		switch {
+		case !record.at.InsideBlock:
+			candidate = held
+		case record.at.ID == "" || !record.at.FirstHolder:
 			return nil
+		default:
+			id := record.at.ID
+			candidate = &id
 		}
-		id := place.ID
-		return &id
-	case place.InsideBlock:
+	case markUnknown, markKeptByUpload:
+		candidate = held
+	case markLostByUpload:
 		return nil
-	default:
-		return blockStillStanding(held, ids)
 	}
+	if candidate == nil || *candidate == "" {
+		return candidate
+	}
+	if _, stands := ids[*candidate]; !stands {
+		return nil
+	}
+	return candidate
 }
 
-// blockStillStanding is the block id an anchor keeps where the tree holds no mark of it: the id
-// it names while a block of the tree carries that id, and none where none does, so an orphan
-// whose block still stands keeps it and one whose block is gone loses it.
-func blockStillStanding(held *string, ids map[string]struct{}) *string {
-	if held == nil {
-		return held
+// markRanges is the range of each mark of rows that found holds, each mark once, in the order of
+// the rows, and where each mark's range stands in that list: the ranges one walk reads the blocks
+// of (pmdoc.BlockIDsForRanges, pmdoc.TextblocksForRanges), where a walk per row would make a write
+// cost the document once for each anchor it carries.
+func markRanges(rows []anchoredMark, found map[pmdoc.MarkRef]pmdoc.MarkFound) ([]pmdoc.Range, map[pmdoc.MarkRef]int) {
+	ranges := make([]pmdoc.Range, 0, len(found))
+	at := make(map[pmdoc.MarkRef]int, len(found))
+	for _, row := range rows {
+		ref := row.markRef()
+		hit, ok := found[ref]
+		if _, read := at[ref]; !ok || read {
+			continue
+		}
+		at[ref] = len(ranges)
+		ranges = append(ranges, hit.Range)
 	}
-	return blockKeptWhile(held, *held, ids)
-}
-
-// blockKeptWhile is the block id an anchor keeps while a block of the tree carries standing: the
-// id the row holds, while a block of the tree carries that id too, and none otherwise. The id the
-// anchor keeps and the id that decides are the same where the tree holds no mark of the row, and
-// differ where a write of this transaction took the mark out of the tree: the block that held the
-// mark then decides, and the row keeps the id it holds while that block stands. Either way a row
-// keeps no id that no block carries, which a block written later under that id would take. An
-// empty id names no block (pmdoc's storedBlockID), so such a row keeps what it holds either way:
-// there is nothing to take off it, and it stays a candidate for the one-time block-id backfill.
-func blockKeptWhile(held *string, standing string, ids map[string]struct{}) *string {
-	if held == nil || *held == "" {
-		return held
-	}
-	_, carried := ids[*held]
-	_, stands := ids[standing]
-	if carried && stands {
-		return held
-	}
-	return nil
+	return ranges, at
 }
 
 // sameAnchor is whether two anchors hold the same values, their block ids compared by the id each
@@ -289,21 +331,16 @@ func anchoredMarkSet(tree *pmdoc.Node) map[pmdoc.MarkRef]struct{} {
 }
 
 // recordRemovedMarkBlocks records in removed where each mark of was that now lacks stood in
-// before: the block the mark lay in, by the rules a refresh gives an anchor whose mark it finds
-// (blockOfTheFoundMark), and the empty string where that block carries no id of its own, where a
-// block before it holds the same id, or where the mark lay across top-level blocks. It answers
-// the map, made where it had none to record in.
+// before (markRemoved), for anchorBlockAfter to read for every row anchored on it. It answers the
+// map, made where it had none to record in.
 //
 // A mark already recorded keeps its first record: the operation that took it out of the tree is
 // the one that says where it stood, and an operation after it in the same write never held it.
-// The record is what a refresh reads for an anchor whose mark this write removed: the row keeps
-// the block id it carries while that block stands and a block carries that id, and loses it where
-// the write took the block away, whatever block carries that id now (blockKeptWhile).
 func recordRemovedMarkBlocks(
-	removed map[pmdoc.MarkRef]string,
+	removed map[pmdoc.MarkRef]markRecord,
 	before *pmdoc.Node,
 	was, now map[pmdoc.MarkRef]struct{},
-) (map[pmdoc.MarkRef]string, error) {
+) (map[pmdoc.MarkRef]markRecord, error) {
 	var gone []pmdoc.MarkRef
 	for ref := range was {
 		if _, stands := now[ref]; stands {
@@ -332,21 +369,17 @@ func recordRemovedMarkBlocks(
 		return removed, fmt.Errorf("read the blocks of the marks a write removed: %w", err)
 	}
 	if removed == nil {
-		removed = make(map[pmdoc.MarkRef]string, len(marks))
+		removed = make(map[pmdoc.MarkRef]markRecord, len(marks))
 	}
 	for index, ref := range marks {
-		stood := ""
-		if blocks[index].FirstHolder {
-			stood = blocks[index].ID
-		}
-		removed[ref] = stood
+		removed[ref] = markRecord{kind: markRemoved, at: blocks[index]}
 	}
 	return removed, nil
 }
 
-// removedMarkBlocks is where each anchored mark a write of this transaction took out of
-// artifactID's live tree stood when it was removed (liveWrite.removedMarkBlocks).
-func removedMarkBlocks(ctx context.Context, artifactID string) map[pmdoc.MarkRef]string {
+// removedMarkBlocks is what a write of this transaction knows of each anchored mark it took out of
+// artifactID's live tree (liveWrite.removedMarkBlocks).
+func removedMarkBlocks(ctx context.Context, artifactID string) map[pmdoc.MarkRef]markRecord {
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
 		return write.removedMarkBlocks
 	}
@@ -375,28 +408,20 @@ type refreshedAnchors struct {
 	cleared  []*string
 }
 
-// refreshAnchors updates each anchored row of the document from the mark it names in tree. An
-// open anchor takes the quote, the orphaned flag and the block of the mark the refresh finds; a
-// closed one - a resolved comment, an ask no longer open - takes its mark's block alone, its
-// quote and orphaned flag staying as they are. Each persisted change appends the affected row's
-// own full refresh event in this transaction; callers publish the collected committed events
-// afterward.
+// refreshAnchors updates each anchored row of the document from the mark it names in tree, except
+// the comment row decided, which its caller writes itself in the same transaction ("" for none).
+// An open anchor takes the quote, the orphaned flag and the block of the mark the refresh finds; a
+// closed one - a resolved comment, an ask no longer open - takes its block alone, its quote and
+// orphaned flag staying as they are. Each persisted change appends the affected row's own full
+// refresh event in this transaction; callers publish the collected committed events afterward.
 //
-// A row's block is the block its mark lies in, as the anchor's create sets it: the id
-// BlockIDsForRanges gives for the mark's range, where a read of that id reaches that very block.
-// Where the mark's block carries no id yet, or another block before it holds the same id - a
-// peer's new paragraph, a peer's split, each until the settlement stamps or repairs it - the
-// refresh takes the row's block id off and records the clear, and the settlement's refresh
-// writes the id that stamp or repair leaves. Where the mark lies across top-level blocks, which
-// no block holds, and where the refresh finds no mark at all, the row keeps its block id while a
-// block of the tree carries it and loses it, with the clear's record, where none does. A write of
-// this transaction that took the mark out of the tree decides also by where the mark stood when it
-// did (liveWrite.removedMarkBlocks): the row keeps its id only while that block stands too, since
-// a peer's split can have left the id on a block the mark had already left.
+// Every row takes its block by the one rule (anchorBlockAfter), from the record of its mark: the
+// mark found in tree, else where a write of this transaction took it out of the tree
+// (liveWrite.removedMarkBlocks), else nothing but the block id the row holds.
 //
-// The clear writes the id it took off under the row's own anchor key cleared_block_id, which the
-// one-time block-id backfill and the reads at a cut take and no answer serves, and the row's
-// refresh event carries it.
+// A row whose block id the rule takes off has the id it took written under the row's own anchor
+// key cleared_block_id, which the one-time block-id backfill and the reads at a cut take and no
+// answer serves, and the row's refresh event carries it.
 //
 // Every changed anchor is found, and every event it owes read, before anything is written, and
 // then all of them are written together: one update of each table and one append per event, put
@@ -407,76 +432,54 @@ type refreshedAnchors struct {
 //
 // The rows the events carry are read before their updates run, so each is given the anchor its
 // update writes, which is the row the update leaves. A row this transaction has only queued the
-// write of is not in the table at all: it comes from the ledger (openAnchoredMarks,
-// closedAnchoredMarks, PendingAnchor), and its event is built from what the registration prepared
-// rather than read back. Where the step is queued, the ledger records each refreshed anchor
-// (RegisterPendingAnchor), so a later refresh in the same transaction, and the route that writes
-// the row's state event, read the anchor this one leaves.
-func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
-	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
+// write of is not in the table at all: it comes from the ledger (anchoredMarks, PendingAnchor),
+// and its event is built from what the registration prepared rather than read back. Where the
+// step is queued, the ledger records each refreshed anchor (RegisterPendingAnchor), so a later
+// refresh in the same transaction, and the route that writes the row's state event, read the
+// anchor this one leaves.
+func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string) error {
+	open, closed, err := s.anchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
-	closed, err := s.closedAnchoredMarks(ctx, tx, artifactID)
-	if err != nil {
-		return err
-	}
-	anchors = append(anchors, closed...)
-	skippedRow, skipping := ctx.Value(skippedAnchorRefreshKey{}).(skippedAnchorRow)
-	skipped := func(mark anchoredMark) bool {
-		return skipping && mark.id == skippedRow.id && anchorTable(mark.markType) == skippedRow.table
-	}
-	// One walk finds every anchor's mark and a second gives each found mark its block: a walk per
-	// row would make each write quadratic in a document carrying many anchors. Rows sharing a key
-	// look the same result up, each refreshed in turn.
-	keys := make([]pmdoc.MarkRef, 0, len(anchors))
-	for _, mark := range anchors {
-		if !skipped(mark) {
-			keys = append(keys, mark.markRef())
+	anchors := slices.DeleteFunc(append(open, closed...), func(mark anchoredMark) bool {
+		return mark.id == decided && anchorTable(mark.markType) == "comments"
+	})
+	// A document no row is anchored in, which is most of them, has no mark to look for.
+	var found map[pmdoc.MarkRef]pmdoc.MarkFound
+	var blocks []pmdoc.RangeBlock
+	var placed map[pmdoc.MarkRef]int
+	var ids map[string]struct{}
+	if len(anchors) > 0 {
+		// One walk finds every anchor's mark and a second gives each found mark its block, with
+		// the block ids the tree holds. Rows sharing a mark look the same result up.
+		keys := make([]pmdoc.MarkRef, len(anchors))
+		for index, mark := range anchors {
+			keys[index] = mark.markRef()
 		}
-	}
-	found := pmdoc.FindMarks(tree, keys)
-	ranges := make([]pmdoc.Range, 0, len(found))
-	placed := make(map[pmdoc.MarkRef]int, len(found))
-	for _, key := range keys {
-		hit, ok := found[key]
-		if _, done := placed[key]; !ok || done {
-			continue
+		found = pmdoc.FindMarks(tree, keys)
+		var ranges []pmdoc.Range
+		ranges, placed = markRanges(anchors, found)
+		if blocks, ids, err = pmdoc.BlockIDsForRanges(tree, ranges); err != nil {
+			return fmt.Errorf("read the blocks of the anchored marks of %s: %w", artifactID, err)
 		}
-		placed[key] = len(ranges)
-		ranges = append(ranges, hit.Range)
-	}
-	// The same walk gives the block ids the tree holds, which is where a row whose mark is gone
-	// is asked whether its block still stands.
-	blocks, held, err := pmdoc.BlockIDsForRanges(tree, ranges)
-	if err != nil {
-		return fmt.Errorf("read the blocks of the anchored marks of %s: %w", artifactID, err)
 	}
 	removed := removedMarkBlocks(ctx, artifactID)
 	var changed []changedAnchor
 	for _, mark := range anchors {
-		if skipped(mark) {
-			continue
-		}
 		refreshed := mark.anchor
-		if hit, ok := found[mark.markRef()]; ok {
-			if !mark.closed {
-				refreshed.Quote, refreshed.Orphaned = anchorQuote(hit.Quote), false
-			}
-			refreshed.BlockID = blockOfTheFoundMark(blocks[placed[mark.markRef()]], mark.anchor.BlockID, held)
-		} else {
-			if !mark.closed {
-				refreshed.Orphaned = true
-			}
-			if stood, byThisWrite := removed[mark.markRef()]; byThisWrite {
-				// A write of this transaction took the mark out of the tree, so the block that
-				// held the mark when it did decides beside the id the row carries, which a peer's
-				// unsettled split can have left on a block the mark had already left.
-				refreshed.BlockID = blockKeptWhile(mark.anchor.BlockID, stood, held)
-			} else {
-				refreshed.BlockID = blockStillStanding(mark.anchor.BlockID, held)
+		hit, ok := found[mark.markRef()]
+		record := removed[mark.markRef()]
+		if ok {
+			record = markRecord{kind: markFound, at: blocks[placed[mark.markRef()]]}
+		}
+		if !mark.closed {
+			refreshed.Orphaned = !ok
+			if ok {
+				refreshed.Quote = anchorQuote(hit.Quote)
 			}
 		}
+		refreshed.BlockID = anchorBlockAfter(record, mark.closed, mark.anchor.BlockID, ids)
 		if sameAnchor(refreshed, mark.anchor) {
 			continue
 		}

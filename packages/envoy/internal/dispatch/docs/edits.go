@@ -1443,7 +1443,7 @@ type editBatch struct {
 	// removedMarks is where each anchored mark the batch took out of the tree stood when the
 	// operation that removed it ran (recordRemovedMarkBlocks), which finishBatch records on the
 	// write for the anchor refresh that follows it.
-	removedMarks map[pmdoc.MarkRef]string
+	removedMarks map[pmdoc.MarkRef]markRecord
 	// backs is the read-back of each document-level block the batch's checks read
 	// (blockReadBacks), which the batch's settlement of derived attributes reads again rather than
 	// rendering and parsing a changed list or table once more (finishBatch, pmdoc.SettleDerived).
@@ -2118,7 +2118,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	// id, before a later one deletes that block. A document holding no anchored mark pays one
 	// walk of the tree it starts from and no more.
 	markedBefore := anchoredMarkSet(tree.node)
-	var removedMarks map[pmdoc.MarkRef]string
+	var removedMarks map[pmdoc.MarkRef]markRecord
 	for index, op := range ops {
 		// validate and the write read one operation: the one whose text is in line feeds alone.
 		op = withLineFeeds(op)

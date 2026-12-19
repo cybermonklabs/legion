@@ -141,14 +141,26 @@ func (w *anchorCommandWorld) edit(t *testing.T, what string, ops ...model.EditOp
 }
 
 // blockOf is the block the quote stands in now, which a row pinned by its mark or by its quote
-// names.
+// names: the smallest block of the document's text whose rendering holds the quote.
 func (w *anchorCommandWorld) blockOf(t *testing.T, quote string) string {
 	t.Helper()
-	block, err := w.documents.BlockForQuote(context.Background(), w.artifactID, quote)
+	markdown, blocks, err := w.documents.TextWithBlocks(context.Background(), w.artifactID)
 	if err != nil {
-		t.Fatalf("resolve the block of %q: %v", quote, err)
+		t.Fatalf("read the blocks of the document to find %q: %v", quote, err)
 	}
-	return block
+	found := -1
+	for index, block := range blocks {
+		if !strings.Contains(markdown[block.From:block.To], quote) {
+			continue
+		}
+		if found < 0 || block.To-block.From < blocks[found].To-blocks[found].From {
+			found = index
+		}
+	}
+	if found < 0 {
+		t.Fatalf("no block of %q holds %q", markdown, quote)
+	}
+	return blocks[found].ID
 }
 
 // blockNamed is the block id the comment's stored anchor names, "" where it names none.

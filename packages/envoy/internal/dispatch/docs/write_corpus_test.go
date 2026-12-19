@@ -402,7 +402,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 		}
 		blockHolding := func(t *testing.T, quote string) model.ArtifactBlock {
 			t.Helper()
-			id, err := service.BlockForQuote(ctx, artifactID, quote)
+			id, err := quoteBlock(ctx, service, artifactID, quote)
 			if err != nil {
 				t.Fatalf("%s: the block holding %q: %v", mode, quote, err)
 			}

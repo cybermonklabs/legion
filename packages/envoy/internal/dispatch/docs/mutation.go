@@ -120,6 +120,10 @@ type liveOperation struct {
 	//
 	// kept for one release: decisions-step
 	decisionsStep bool
+	// decidedComment is the comment row the operation's caller writes itself in the same
+	// transaction (liveWriteOptions.decidedComment), which the operation's anchor refresh leaves
+	// alone; empty for none.
+	decidedComment string
 	// logger is the logger of the service that opened the operation (Service.logger), which a
 	// panic of its change is logged to (recoverMutation).
 	logger *slog.Logger
@@ -199,7 +203,8 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // write's read point holds ahead of its own (Ledger.flushThrough), appends the update, refuses a
 // write whose room failed before that append, keeps the rendering on the transaction's write for a
 // version it writes later, and refreshes the document's anchors against the tree in the same
-// transaction (writeVersionTx). An upload (liveOperation.upload), or a write of the decisions step
+// transaction (refreshAnchors), leaving the comment row its caller decides to that caller
+// (liveOperation.decidedComment). An upload (liveOperation.upload), or a write of the decisions step
 // (applyDecisionsStep), whose live state refuseUndecodable refuses is stored as a fresh history in
 // place of the append, unless a room of the document may be open (rebuildUpload). Only once all of
 // that is done is op recorded, so a refusal anywhere in it leaves abandon to drop the fork and the
@@ -259,7 +264,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// (captureLiveTextAndAuthors), and a later margin write records it again (applyMargin). Only
 	// the transaction's next operation moves the fork, and it records its own.
 	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
-	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
+	if err := s.refreshAnchors(ctx, op.tx, op.write.artifactID, rendered.tree, actor, op.decidedComment); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
 	op.write.anchorsTree = rendered.tree
@@ -349,6 +354,11 @@ type liveWriteOptions struct {
 	// renderings of the trees on either side of it (pmdoc.NewMisread), so none of them reads the
 	// text the batch stores. An upload judged its rendering as it parsed it, and sets none.
 	refuse *batchWrite
+	// decidedComment is the comment row the caller writes itself in the same transaction - a
+	// suggestion's own comment, which the accept or the reject of that suggestion resolves, or which
+	// its delete clears, building its state event itself - so the operation's anchor refresh leaves
+	// that row alone (refreshAnchors). Every other row anchored to the same mark is refreshed.
+	decidedComment string
 }
 
 // applyLiveOperation is applyLive's body, run by every write applyLive runs, by an upload
@@ -368,6 +378,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	op.upload = opts.upload
 	// kept for one release: decisions-step
 	op.decisionsStep = opts.decisionsStep
+	op.decidedComment = opts.decidedComment
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -1072,14 +1083,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return "", errUnjoined
 	}
 	// The anchored rows of the document this upload decides: the open ones, whose marks it writes
-	// again where its text leaves a place for them, and the closed ones - a resolved comment, an
-	// ask no longer open - whose marks it writes again in no case and whose block ids it keeps
-	// only while the block each mark lay in stands in its text (uploadAnchors).
-	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
-	if err != nil {
-		return "", err
-	}
-	closed, err := s.closedAnchoredMarks(ctx, tx, artifactID)
+	// again where its text leaves a place for them, and the closed ones that name a block id - a
+	// resolved comment, an ask no longer open - whose marks it writes again in no case and whose
+	// block ids it keeps only while the block each mark lay in stands in its text (uploadAnchors).
+	anchors, closed, err := s.anchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -1194,9 +1201,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		reanchors := make([]reanchor, 0, len(anchors))
 		// What the refresh of this write reads for each row the upload leaves the document
-		// holding no mark of: the block whose standing decides the row's own block id
-		// (liveWrite.removedMarkBlocks, refreshAnchors).
-		var decided map[pmdoc.MarkRef]string
+		// holding no mark of: whether the upload keeps the row's block standing for its own
+		// (liveWrite.removedMarkBlocks, anchorBlockAfter).
+		var decided map[pmdoc.MarkRef]markRecord
 		if !repairing && len(anchors)+len(closed) > 0 {
 			// One walk reads every row's mark, where one per row would make an upload cost the
 			// document once per anchored row.
@@ -1330,10 +1337,10 @@ type uploadAnchors struct {
 
 // decide answers, for every anchored row of the document, what the upload leaves it: places
 // holds the range an open row's mark is written again over, for each row the upload leaves a
-// place for, and decided the block whose standing decides the block id of each row the upload
-// leaves the document holding no mark of, which the refresh of the same write reads
-// (liveWrite.removedMarkBlocks, blockKeptWhile): the id the row holds, where the upload keeps
-// it, and the empty string, which names no block, where the row loses it.
+// place for, and decided what the upload knows of the mark of each row it leaves the document
+// holding no mark of, which the refresh of the same write reads (liveWrite.removedMarkBlocks,
+// anchorBlockAfter): kept, where the upload keeps the row's block standing for its own
+// (markKeptByUpload), and lost where it does not (markLostByUpload).
 //
 // An upload writes a mark again only inside the block of its text that stands for the block that
 // held the mark (pmdoc.StandInBlocks), and there only at the occurrence standing for the marked
@@ -1354,23 +1361,13 @@ type uploadAnchors struct {
 // in, which is that row's block (spec: a closed anchor whose mark is found takes its block id by
 // the rules of an open one), and keeps its id only where that block's stand-in holds it.
 func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (
-	map[pmdoc.MarkRef]pmdoc.Range, map[pmdoc.MarkRef]string, error,
+	map[pmdoc.MarkRef]pmdoc.Range, map[pmdoc.MarkRef]markRecord, error,
 ) {
 	stands := pmdoc.StandInBlocks(u.live, u.target, u.written)
 	// The live blocks each mark lies in, in one walk of the document, and where each of their
 	// stand-ins stands in the upload, in one walk of that: a walk per row would cost the upload
 	// the two documents once for each anchor they carry.
-	ranges := make([]pmdoc.Range, 0, len(rows))
-	at := make(map[pmdoc.MarkRef]int, len(rows))
-	for _, row := range rows {
-		ref := row.markRef()
-		found, ok := marks[ref]
-		if _, read := at[ref]; !ok || read {
-			continue
-		}
-		at[ref] = len(ranges)
-		ranges = append(ranges, found.Range)
-	}
+	ranges, at := markRanges(rows, marks)
 	blocks := pmdoc.TextblocksForRanges(u.live, ranges)
 	wanted := make(map[*pmdoc.Node]struct{}, len(ranges))
 	for _, lies := range blocks {
@@ -1400,7 +1397,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 			places[ref] = place
 		}
 	}
-	decided := make(map[pmdoc.MarkRef]string, len(rows))
+	decided := make(map[pmdoc.MarkRef]markRecord, len(rows))
 	held := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
 		if _, placed := places[row.markRef()]; placed || row.anchor.BlockID == nil {
@@ -1505,19 +1502,20 @@ func followsIn(order map[*pmdoc.Node]int, previous, next *pmdoc.Node) bool {
 	return textblock && after && at == before+1
 }
 
-// keptBlock is the block whose standing decides the block id of one row the upload leaves the
-// document holding no mark of: the id the row holds, where the upload keeps it, and the empty
-// string, which names no block, where the row loses it.
+// keptBlock is what the upload knows of the mark of one row it leaves the document holding no
+// mark of: kept (markKeptByUpload) where the block the row's id names has a stand-in in the upload
+// that holds that id, and lost (markLostByUpload) where it has none. An empty id names no block,
+// so there is nothing to lose: such a row keeps what it holds.
 func (u uploadAnchors) keptBlock(row anchoredMark, blocks [][]pmdoc.BlockSpan, at map[pmdoc.MarkRef]int,
 	stands map[*pmdoc.Node]*pmdoc.Node, holders map[string][]*pmdoc.Node,
-) string {
+) markRecord {
+	kept, lost := markRecord{kind: markKeptByUpload}, markRecord{kind: markLostByUpload}
 	id := ""
 	if row.anchor.BlockID != nil {
 		id = *row.anchor.BlockID
 	}
 	if id == "" {
-		// An empty id names no block, so there is nothing to keep or to clear.
-		return ""
+		return kept
 	}
 	// at holds a place for the mark of each row the live document holds one of, and for no other.
 	index, found := at[row.markRef()]
@@ -1529,24 +1527,24 @@ func (u uploadAnchors) keptBlock(row anchoredMark, blocks [][]pmdoc.BlockSpan, a
 	case found:
 		// An open row the upload leaves no place for loses its block id, and a closed row whose
 		// mark lies across blocks has no one block to be decided by.
-		return ""
+		return lost
 	case len(holders[id]) == 1:
 		block = holders[id][0]
 	default:
 		// Two live blocks hold the id, or none does: no block of the upload stands for the one
 		// the row names.
-		return ""
+		return lost
 	}
 	stand, standing := stands[block]
 	if !standing {
-		return ""
+		return lost
 	}
 	if stand.ID() != id {
 		// The carry left the id on another block - two unchanged list items swapped, a block the
 		// upload retyped - so the block standing for the row's own no longer holds it.
-		return ""
+		return lost
 	}
-	return id
+	return kept
 }
 
 // quoteMatchesIn is every range quote matches inside span, which is where one block, or the run
@@ -1589,7 +1587,7 @@ func blocksHoldingIDs(tree *pmdoc.Node, ids map[string]struct{}) map[string][]*p
 	return holders
 }
 
-// anchorKinds names, for a person, each mark type an open anchor carries (openAnchoredMarks).
+// anchorKinds names, for a person, each mark type an open anchor carries (anchoredMarks).
 var anchorKinds = map[string]string{
 	string(MarkAsk):        "ask",
 	string(MarkComment):    "comment",
@@ -3752,8 +3750,7 @@ type renderedTree struct {
 // the document's newest approval to the version by carryApproval's rules (every ask block of the
 // version agrees with its node, and the version holds the approved text byte for byte or every
 // difference from it is one of the carry cases, carryVerdict), refresh anchors, and retain their
-// author capture until the enclosing transaction commits. A nil spec records no version but keeps
-// a transactional tree mutation's anchors in the same path. A settlement's version of a closed
+// author capture until the enclosing transaction commits. A settlement's version of a closed
 // issue's document (versionWrite.closedIssue) neither moves an approval request nor carries an
 // approval: each appends an event that reaches a person, and that settlement wakes nobody.
 //
@@ -3765,9 +3762,6 @@ type renderedTree struct {
 // version as it will stand (latestVersion).
 func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID string, rendered renderedTree, actor model.Actor, spec *versionWrite) (versionWriteResult, error) {
 	markdown, tree := rendered.markdown, rendered.tree
-	if spec == nil {
-		return versionWriteResult{}, s.refreshAnchors(ctx, tx, artifactID, tree, actor)
-	}
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
 	// there serves it rather than rendering the document again (storedText).
@@ -3815,11 +3809,10 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	// The transaction's own live operation already refreshed this tree's anchors
 	// (recordLiveOperation); refreshing the same tree twice reads and re-derives every open anchor
 	// for no change.
-	// Neither call goes: this is the only refresh a version written without a live write of its
-	// own gets - settlement and a standalone named version - and the spec == nil arm above is
-	// the only one a mark-only write, which writes no version, gets at all.
+	// This is the only refresh a version written without a live write of its own gets:
+	// settlement and a standalone named version.
 	if live := joinedLiveWrite(ctx, artifactID); live == nil || live.anchorsTree != tree {
-		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor); err != nil {
+		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

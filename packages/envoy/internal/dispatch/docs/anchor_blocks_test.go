@@ -46,7 +46,7 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 		t.Fatalf("first backfill = %#v, want both rows updated", first)
 	}
 
-	wantBlockID, err := service.BlockForQuote(context.Background(), artifactID, "Target passage")
+	wantBlockID, err := quoteBlock(context.Background(), service, artifactID, "Target passage")
 	if err != nil {
 		t.Fatalf("resolve target block: %v", err)
 	}
@@ -128,10 +128,10 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		artifactID)); err != nil {
 		t.Fatalf("insert the legacy comment the backfill reads: %v", err)
 	}
-	if standing, err := service.BlockForQuote(context.Background(), artifactID, "Other passage"); err != nil || standing == "" {
+	if standing, err := quoteBlock(context.Background(), service, artifactID, "Other passage"); err != nil || standing == "" {
 		t.Fatalf("the legacy comment's quote resolves to %q (%v), so the row cannot show that the backfill passed its quote's block by", standing, err)
 	}
-	wantBlockID, err := service.BlockForQuote(context.Background(), artifactID, "Target passage")
+	wantBlockID, err := quoteBlock(context.Background(), service, artifactID, "Target passage")
 	if err != nil {
 		t.Fatalf("resolve target block: %v", err)
 	}
@@ -292,20 +292,6 @@ func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Own
 		}
 		return waiting, waiting > 0
 	})
-}
-
-func TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, "One.\n\nTwo.\n")
-
-	blockID, err := service.BlockForQuote(context.Background(), artifactID, "One. Two.")
-	if err != nil {
-		t.Fatalf("resolve cross-block quote: %v", err)
-	}
-	if blockID != "" {
-		t.Fatalf("cross-block quote block_id = %q, want empty", blockID)
-	}
 }
 
 // anchorBlockID is the block id the row's stored anchor names, "" where it names none. It is read

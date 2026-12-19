@@ -13,10 +13,17 @@ body: |-
   about one pass. The accept of a suggestion that splits a paragraph leaves
   the paragraph's id on one half, as a `replace` does. Each block of a
   past version that the version routes serve carries an id derived from the artifact and the
-  block's content, the same at every read, and an id the writer wrote is kept. At each refresh
-  an anchor takes the id of the block that holds its mark; an orphan whose block is gone loses
-  its block id, which its row and its `comment.anchor_refreshed` or `ask.anchor_refreshed`
-  event record (`cleared_block_id`, beside `orphaned_before`). An upload marks an anchor again
+  block's content, the same at every read, and an id the writer wrote is kept. Every write,
+  whether a server's, a peer's settled update or an upload, gives an anchor its block by one rule:
+  the block that holds its mark, or, for an open anchor, that last held it where the same write
+  took the mark out, where that block is the first to hold its id; else the id the anchor holds,
+  which is all a resolved comment or an ask no longer open has once its mark is gone. The anchor
+  keeps that id while a block of the document holds it and loses it otherwise, which its row and its
+  `comment.anchor_refreshed` or `ask.anchor_refreshed` event record (`cleared_block_id`, beside
+  `orphaned_before`); a block written under the id before the refresh is not told from the block
+  that stood there. So a comment whose mark lay across two paragraphs keeps its block id while
+  that block stands, and a comment made beside a peer's repeated id names no block until the
+  settlement repairs it. An upload marks an anchor again
   only in the block that stands for its own, a block it moved without change included, and a
   quote across two items of a list or two cells of a table it leaves unchanged keeps its mark,
   but never moves onto words written anew inside one of them.

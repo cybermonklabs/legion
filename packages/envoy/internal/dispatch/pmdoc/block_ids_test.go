@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -110,7 +111,9 @@ func markedText(text string, ids ...string) *Node {
 
 // A batch of ranges gets the block id each range gets alone (BlockIDForRange), and the one walk
 // reads beside it what tells a second holder's range from the first holder's and a range no block
-// holds from one in a block that carries no id.
+// holds from one in a block that carries no id. The batch reads its ranges in the order of their
+// starts, so it is given them in document order and in the reverse of it, and answers each range
+// in its own place either way.
 func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
 	t.Parallel()
 	// Two top-level paragraphs hold one id, as a peer's split leaves them until the settlement
@@ -154,33 +157,101 @@ func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
 		ranges[index] = hit.Range
 	}
 
-	blocks, ids, err := BlockIDsForRanges(tree, ranges)
-	if err != nil {
-		t.Fatalf("BlockIDsForRanges: %v", err)
-	}
-	if want := map[string]struct{}{"b": {}, "list": {}, "item": {}, "delta": {}}; !reflect.DeepEqual(ids, want) {
-		t.Errorf("the tree's block ids = %v, want %v", ids, want)
-	}
-	for index, test := range tests {
-		alone, err := BlockIDForRange(tree, ranges[index])
+	for _, reversed := range []bool{false, true} {
+		given := slices.Clone(ranges)
+		if reversed {
+			slices.Reverse(given)
+		}
+		blocks, ids, err := BlockIDsForRanges(tree, given)
 		if err != nil {
-			t.Fatalf("BlockIDForRange of %s: %v", test.mark, err)
+			t.Fatalf("BlockIDsForRanges: %v", err)
 		}
-		if alone != test.id {
-			t.Errorf("BlockIDForRange of %s = %q, want %q", test.mark, alone, test.id)
+		if reversed {
+			slices.Reverse(blocks)
 		}
-		got := blocks[index]
-		if got.ID != alone {
-			t.Errorf("the batch gives %s the block %q, want %q, the id it gets alone", test.mark, got.ID, alone)
+		if want := map[string]struct{}{"b": {}, "list": {}, "item": {}, "delta": {}}; !reflect.DeepEqual(ids, want) {
+			t.Errorf("the tree's block ids = %v, want %v", ids, want)
 		}
-		if got.FirstHolder != test.firstHolder || got.InsideBlock != test.insideBlock {
-			t.Errorf("the batch reads %s as first holder %t inside a block %t, want %t and %t",
-				test.mark, got.FirstHolder, got.InsideBlock, test.firstHolder, test.insideBlock)
+		for index, test := range tests {
+			alone, err := BlockIDForRange(tree, ranges[index])
+			if err != nil {
+				t.Fatalf("BlockIDForRange of %s: %v", test.mark, err)
+			}
+			if alone != test.id {
+				t.Errorf("BlockIDForRange of %s = %q, want %q", test.mark, alone, test.id)
+			}
+			got := blocks[index]
+			if got.ID != alone {
+				t.Errorf("the batch (reversed %t) gives %s the block %q, want %q, the id it gets alone", reversed, test.mark, got.ID, alone)
+			}
+			if got.FirstHolder != test.firstHolder || got.InsideBlock != test.insideBlock {
+				t.Errorf("the batch (reversed %t) reads %s as first holder %t inside a block %t, want %t and %t",
+					reversed, test.mark, got.FirstHolder, got.InsideBlock, test.firstHolder, test.insideBlock)
+			}
 		}
 	}
 
 	if _, _, err := BlockIDsForRanges(nil, ranges); !errors.Is(err, ErrTargetNotFound) {
 		t.Errorf("BlockIDsForRanges of no document = %v, want %v, the refusal BlockIDForRange gives", err, ErrTargetNotFound)
+	}
+}
+
+// TextblocksForRanges answers each range with the textblocks it lies in, the one that holds it
+// whole or else each one it covers in document order, whatever order the ranges are given in: its
+// one walk reads them in the order of their starts.
+func TestTextblocksForRangesAnswersEachRangeInItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	paragraph := func(text *Node) *Node { return &Node{Type: "paragraph", Children: []*Node{text}} }
+	item := func(text *Node) *Node { return &Node{Type: "list_item", Children: []*Node{paragraph(text)}} }
+	tree := &Node{Type: "doc", Children: []*Node{
+		paragraph(markedText("Alpha", "alpha", "wide")),
+		{Type: "bullet_list", Children: []*Node{
+			item(markedText("One", "items", "wide")),
+			item(markedText("Two", "items", "wide", "two")),
+		}},
+		paragraph(markedText("Omega", "omega")),
+	}}
+	tests := []struct {
+		mark string
+		lies []string
+	}{
+		{mark: "alpha", lies: []string{"Alpha"}},
+		{mark: "wide", lies: []string{"Alpha", "One", "Two"}},
+		{mark: "items", lies: []string{"One", "Two"}},
+		{mark: "two", lies: []string{"Two"}},
+		{mark: "omega", lies: []string{"Omega"}},
+	}
+	keys := make([]MarkRef, len(tests))
+	for index, test := range tests {
+		keys[index] = MarkRef{Type: "proofComment", ID: test.mark}
+	}
+	found := FindMarks(tree, keys)
+	ranges := make([]Range, len(tests))
+	for index, key := range keys {
+		hit, ok := found[key]
+		if !ok {
+			t.Fatalf("the mark %s is not in the tree", key.ID)
+		}
+		ranges[index] = hit.Range
+	}
+	for _, reversed := range []bool{false, true} {
+		given := slices.Clone(ranges)
+		if reversed {
+			slices.Reverse(given)
+		}
+		blocks := TextblocksForRanges(tree, given)
+		if reversed {
+			slices.Reverse(blocks)
+		}
+		for index, test := range tests {
+			var lies []string
+			for _, block := range blocks[index] {
+				lies = append(lies, TextContent(block.Node))
+			}
+			if !slices.Equal(lies, test.lies) {
+				t.Errorf("the ranges given reversed %t: %s lies in %q, want %q", reversed, test.mark, lies, test.lies)
+			}
+		}
 	}
 }
 

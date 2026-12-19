@@ -1,8 +1,10 @@
 package pmdoc
 
 import (
+	"cmp"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -250,17 +252,23 @@ type RangeBlock struct {
 // BlockIDsForRanges is BlockIDForRange for many ranges in one walk, with the set of block ids the
 // tree holds. Each range gets the id BlockIDForRange gives it, with what the one walk reads
 // besides: whether a read of that id reaches the range's own block, and whether a block holds the
-// range at all. A write refreshes every open anchor's block from the range of its mark, and a walk
-// per anchor would make that refresh quadratic in a document carrying many of them.
+// range at all.
 //
-// The ids are the set an anchor's block is looked up in: a row whose mark the tree no longer holds
-// keeps its block id only while a block of the tree carries it.
+// The walk reads the ranges in the order of their starts (rangesByStart) beside the blocks in
+// document order, so each block reads only the ranges that start inside it: the work grows with
+// the blocks plus the ranges times the depth of the blocks that hold them, never with the blocks
+// times the ranges. A write refreshes every anchor's block from the range of its mark, and a
+// document carries thousands of them.
 func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]struct{}, error) {
 	if tree == nil || tree.Type != "doc" {
 		return nil, nil, ErrTargetNotFound
 	}
 	blocks := make([]RangeBlock, len(ranges))
 	ids := make(map[string]struct{})
+	order := rangesByStart(ranges)
+	// started is how many ranges of order start before the block being visited. Those can lie in
+	// no block visited from here on, since the walk visits blocks in the order of their positions.
+	started := 0
 	walk(tree, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) {
 			return true
@@ -273,8 +281,14 @@ func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]str
 				ids[id] = struct{}{}
 			}
 		}
-		for index := range ranges {
-			if ranges[index].From < pos || ranges[index].To > end {
+		for started < len(order) && ranges[order[started]].From < pos {
+			started++
+		}
+		for _, index := range order[started:] {
+			if ranges[index].From > end {
+				break
+			}
+			if ranges[index].To > end {
 				continue
 			}
 			blocks[index].InsideBlock = true
@@ -287,4 +301,15 @@ func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]str
 		return true
 	})
 	return blocks, ids, nil
+}
+
+// rangesByStart is the indexes of ranges in the order of their starts, the earlier index first
+// where two start together: the order in which a walk of the tree reaches them.
+func rangesByStart(ranges []Range) []int {
+	order := make([]int, len(ranges))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(ranges[a].From, ranges[b].From) })
+	return order
 }

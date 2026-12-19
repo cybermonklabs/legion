@@ -34,7 +34,7 @@ type CursorFill struct {
 	// priority_members fill batch", "an issue_resolved fill batch").
 	name, table, article string
 	// gone is the sentinel every read of the progress row wraps an absent row or table in
-	// (progressRowGone).
+	// (ProgressRowGone).
 	gone error
 	// recompute writes the fill's rows for $1, a batch of issue keys, and nothing below them: the
 	// projection's recompute, or the update of the fields priority_members stores from each row's
@@ -98,7 +98,7 @@ func (f *CursorFill) cursorQuery() string {
 func (f *CursorFill) Done(ctx context.Context, s *Store) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select done from "+f.table).Scan(&done); err != nil {
-		return false, fmt.Errorf("read whether the %s fill is finished: %w", f.name, progressRowGone(f.gone, err))
+		return false, fmt.Errorf("read whether the %s fill is finished: %w", f.name, ProgressRowGone(f.gone, err))
 	}
 	return done, nil
 }
@@ -153,7 +153,7 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 			from `+f.table+`
 		`).Scan(&cursor, &past, &done); err != nil {
 			return "", false, fmt.Errorf("check whether transactions older than the %s migration have ended: %w",
-				f.name, progressRowGone(f.gone, err))
+				f.name, ProgressRowGone(f.gone, err))
 		}
 		if done {
 			return cursor, true, nil
@@ -189,7 +189,7 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 	var cursor string
 	var done bool
 	if err := tx.QueryRow(ctx, f.cursorQuery()).Scan(&cursor, &done); err != nil {
-		return 0, false, fmt.Errorf("take the %s fill's cursor: %w", f.name, progressRowGone(f.gone, err))
+		return 0, false, fmt.Errorf("take the %s fill's cursor: %w", f.name, ProgressRowGone(f.gone, err))
 	}
 	if done {
 		if err := tx.Commit(ctx); err != nil {

@@ -694,13 +694,12 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		if comment.Anchor != nil {
 			// The document call leaves this comment's own row to this route, which resolves it
 			// below and builds its state event itself; every other row anchored to the same mark
-			// id is refreshed by the write (docs.SkipAnchorRefreshOfComment).
-			markCtx := docs.SkipAnchorRefreshOfComment(documentCtx, comment.ID)
+			// is refreshed by the write.
 			var markErr error
 			if action == "accept" {
-				markErr = s.deps.Docs.AcceptSuggestion(markCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.deps.Docs.RejectSuggestion(markCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {

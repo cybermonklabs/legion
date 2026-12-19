@@ -655,7 +655,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := s.refreshAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
+	if err := s.refreshAnchors(ctx, tx, room, settled, SettlementActor, ""); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	// The write phase: every statement this settlement decided on, in the order it made them.

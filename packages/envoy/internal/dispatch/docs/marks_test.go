@@ -1938,11 +1938,11 @@ func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]an
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	rows, err := service.openAnchoredMarks(joined, tx, artifactID)
+	rows, _, err := service.anchoredMarks(joined, tx, artifactID)
 	if err != nil {
 		t.Fatalf("list open anchors: %v", err)
 	}
-	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
 		t.Fatalf("refresh anchors: %v", err)
 	}
 	// The refresh's events are appended in the transaction's write phase, at Commit (INFRA-636),
@@ -2011,7 +2011,7 @@ func TestRefreshAnchorsRefreshesEveryRowSharingAMark(t *testing.T) {
 // a write stores is: MarkQuote answers the quote so, and a refresh writes it so, in the row and in
 // its comment.anchor_refreshed event, over a row an earlier write stored with the raw CR. The quote
 // so stored still finds its text where a stored quote is matched again, which reads a line feed and
-// a CR alike: BlockForQuote names the block that holds the CR, and an upload marks the anchor there
+// a CR alike: the quote's block is the block that holds the CR, and an upload marks the anchor there
 // again, leaving the row as it stands.
 func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 	t.Parallel()
@@ -2042,8 +2042,8 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 		t.Errorf("the refreshed row stores quote %q (orphaned %t), want %q", anchor.Quote, anchor.Orphaned, quoted)
 	}
 
-	if blockID, err := service.BlockForQuote(context.Background(), artifactID, quoted); err != nil || blockID != anchored.BlockID {
-		t.Errorf("BlockForQuote(%q) = %q, %v, want the block that holds the CR, %q", quoted, blockID, err, anchored.BlockID)
+	if blockID, err := quoteBlock(context.Background(), service, artifactID, quoted); err != nil || blockID != anchored.BlockID {
+		t.Errorf("the block of %q = %q, %v, want the block that holds the CR, %q", quoted, blockID, err, anchored.BlockID)
 	}
 	if _, err := joinedReplaceText(service, artifactID, "Intro.\n\nOne&#13;two.\n\nAfter.\n", alice); err != nil {
 		t.Fatalf("upload the document again: %v", err)
@@ -2056,72 +2056,87 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 	}
 }
 
-// An accept leaves the one row its route decides - the suggestion it resolves, named on the
-// context (SkipAnchorRefreshOfComment) - as the route leaves it, and refreshes every other row,
-// an ask anchored to the same mark id among them: a browser-made suggestion's mark id is not its
-// row id, so another row can share the mark, and each refresh gives such a row the block its own
-// mark lies in.
-func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
+// Each write of a suggestion - its accept, its reject, and the reject of a deleted comment's
+// suggestion - leaves the one row its caller decides, the suggestion's own comment, named by its
+// row id, as the caller leaves it, and refreshes every other row, an ask anchored to the same mark
+// id among them: a browser-made suggestion's mark id is not its row id, so another row can share
+// the mark, and each refresh gives such a row the block its own mark lies in.
+func TestASuggestionWriteSkipsItsCommentsRowAndRefreshesEveryOtherRowOnItsMark(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	// No settlement may run: it refreshes without the accept's skip.
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "The quick brown fox jumps")
-	by := model.Actor{Kind: "session", ID: "s1"}
-	// The ask's mark shares the suggestion's id, and the refresh reads it as its own row.
-	blocks := map[string]string{}
-	for _, mark := range []struct {
-		spec  MarkSpec
-		quote string
-	}{
-		{MarkSpec{Kind: MarkSuggestion, ID: "s1", By: by}, "brown"},
-		{MarkSpec{Kind: MarkAsk, ID: "s1", By: by}, "quick"},
-		{MarkSpec{Kind: MarkComment, ID: "control", By: by}, "fox"},
-	} {
-		anchored, err := joinedMarkQuote(service, artifactID, mark.spec, mark.quote, nil)
-		if err != nil {
-			t.Fatalf("mark %s %s: %v", mark.spec.Kind, mark.spec.ID, err)
-		}
-		blocks[mark.quote] = anchored.BlockID
-	}
 	const (
 		suggestionID = "00000000-0000-4000-8000-0000000000b1"
 		askID        = "00000000-0000-4000-8000-0000000000b2"
 		controlID    = "00000000-0000-4000-8000-0000000000b3"
 	)
-	insertAnchorRow(t, service, artifactID, "suggestion", suggestionID, "s1", "stale suggestion")
-	insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "stale ask")
-	insertAnchorRow(t, service, artifactID, "comment", controlID, "control", "stale control")
-
-	// The route names the row it decides, as the accept's and the reject's routes do.
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		return service.AcceptSuggestion(SkipAnchorRefreshOfComment(ctx, suggestionID),
-			artifactID, "s1", "red", model.Actor{Kind: "user", ID: "alice"})
-	}); err != nil {
-		t.Fatalf("accept the suggestion: %v", err)
-	}
-	for _, row := range []struct {
-		name    string
-		table   string
-		id      string
-		quote   string
-		block   string
-		cleared string
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, write := range []struct {
+		name  string
+		write func(ctx context.Context, service *Service, artifactID string) error
 	}{
-		{name: "the suggestion row the accept decides", table: "comments", id: suggestionID, quote: "stale suggestion"},
-		{name: "the ask row on the accepted mark id", table: "asks", id: askID, quote: "quick", block: blocks["quick"]},
-		{name: "the control comment on another mark", table: "comments", id: controlID, quote: "fox", block: blocks["fox"]},
+		{name: "an accept", write: func(ctx context.Context, service *Service, artifactID string) error {
+			return service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1", "red", alice)
+		}},
+		{name: "a reject", write: func(ctx context.Context, service *Service, artifactID string) error {
+			return service.RejectSuggestion(ctx, artifactID, suggestionID, "s1", alice)
+		}},
+		{name: "the reject of a deleted comment's suggestion", write: func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := service.RejectDeletedCommentSuggestion(WithCommentMarks(ctx), artifactID, suggestionID, "s1", alice)
+			return err
+		}},
 	} {
-		stored := loadAnchor(t, service, row.table, row.id)
-		if stored.Quote != row.quote || stored.Orphaned {
-			t.Errorf("%s after the accept = quote %q orphaned %t, want quote %q not orphaned",
-				row.name, stored.Quote, stored.Orphaned, row.quote)
-		}
-		block, cleared := anchorBlockAndClear(t, service, row.table, row.id)
-		if block != row.block || cleared != row.cleared {
-			t.Errorf("%s after the accept names the block %q and records the clear %q, want %q and %q",
-				row.name, block, cleared, row.block, row.cleared)
-		}
+		t.Run(write.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			// No settlement may run: its refresh decides every row, the suggestion's among them.
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "The quick brown fox jumps")
+			by := model.Actor{Kind: "session", ID: "s1"}
+			// The ask's mark shares the suggestion's id, and the refresh reads it as its own row.
+			blocks := map[string]string{}
+			for _, mark := range []struct {
+				spec  MarkSpec
+				quote string
+			}{
+				{MarkSpec{Kind: MarkSuggestion, ID: "s1", By: by}, "brown"},
+				{MarkSpec{Kind: MarkAsk, ID: "s1", By: by}, "quick"},
+				{MarkSpec{Kind: MarkComment, ID: "control", By: by}, "fox"},
+			} {
+				anchored, err := joinedMarkQuote(service, artifactID, mark.spec, mark.quote, nil)
+				if err != nil {
+					t.Fatalf("mark %s %s: %v", mark.spec.Kind, mark.spec.ID, err)
+				}
+				blocks[mark.quote] = anchored.BlockID
+			}
+			insertAnchorRow(t, service, artifactID, "suggestion", suggestionID, "s1", "stale suggestion")
+			insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "stale ask")
+			insertAnchorRow(t, service, artifactID, "comment", controlID, "control", "stale control")
+
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				return write.write(ctx, service, artifactID)
+			}); err != nil {
+				t.Fatalf("%s: %v", write.name, err)
+			}
+			for _, row := range []struct {
+				name  string
+				table string
+				id    string
+				quote string
+				block string
+			}{
+				{name: "the suggestion row its caller decides", table: "comments", id: suggestionID, quote: "stale suggestion"},
+				{name: "the ask row on the suggestion's mark id", table: "asks", id: askID, quote: "quick", block: blocks["quick"]},
+				{name: "the control comment on another mark", table: "comments", id: controlID, quote: "fox", block: blocks["fox"]},
+			} {
+				stored := loadAnchor(t, service, row.table, row.id)
+				if stored.Quote != row.quote || stored.Orphaned {
+					t.Errorf("%s after %s = quote %q orphaned %t, want quote %q not orphaned",
+						row.name, write.name, stored.Quote, stored.Orphaned, row.quote)
+				}
+				if block, cleared := anchorBlockAndClear(t, service, row.table, row.id); block != row.block || cleared != "" {
+					t.Errorf("%s after %s names the block %q and records the clear %q, want %q and none",
+						row.name, write.name, block, cleared, row.block)
+				}
+			}
+		})
 	}
 }
 
@@ -2155,8 +2170,8 @@ func TestAnAcceptRefreshesAnotherAnchorOnItsMarkID(t *testing.T) {
 	insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "fox")
 
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		return service.AcceptSuggestion(SkipAnchorRefreshOfComment(ctx, suggestionID),
-			artifactID, "s1", "slow\n\nA second paragraph of", model.Actor{Kind: "user", ID: "alice"})
+		return service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1",
+			"slow\n\nA second paragraph of", model.Actor{Kind: "user", ID: "alice"})
 	}); err != nil {
 		t.Fatalf("accept the splitting suggestion: %v", err)
 	}

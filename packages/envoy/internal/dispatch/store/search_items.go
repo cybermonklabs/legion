@@ -577,7 +577,7 @@ const (
 func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
-		return false, fmt.Errorf("read whether the search items fill is finished: %w", progressRowGone(ErrSearchItemsFillGone, err))
+		return false, fmt.Errorf("read whether the search items fill is finished: %w", ProgressRowGone(ErrSearchItemsFillGone, err))
 	}
 	return done, nil
 }
@@ -603,7 +603,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select kind, id, done from search_items_fill").
 		Scan(&fromKind, &fromID, &done); err != nil {
-		return 0, fmt.Errorf("read the search items fill's progress: %w", progressRowGone(ErrSearchItemsFillGone, err))
+		return 0, fmt.Errorf("read the search items fill's progress: %w", ProgressRowGone(ErrSearchItemsFillGone, err))
 	}
 	if done {
 		slog.Info(searchItemsFillNothingLine)
@@ -682,7 +682,7 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	var kind, id string
 	var done bool
 	if err := tx.QueryRow(ctx, fillSearchItemsCursorQuery).Scan(&kind, &id, &done); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items fill's cursor: %w", progressRowGone(ErrSearchItemsFillGone, err))
+		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items fill's cursor: %w", ProgressRowGone(ErrSearchItemsFillGone, err))
 	}
 	if done {
 		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil

@@ -179,7 +179,7 @@ func (recordedMarksNoRows) Err() error { return nil }
 func (recordedMarksNoRows) Close()     {}
 
 // recordedMarkRefs names its reads one by one, so a table added to anchorTargets is read by
-// openAnchoredMarks but not by recordedMarkRefs until a read of it is written there; until then
+// anchoredMarks but not by recordedMarkRefs until a read of it is written there; until then
 // sweepUnrecordedMarks would take that table's marks for unrecorded ones and remove them. This
 // holds the tables recordedMarkRefs reads to anchorTargets' tables, in order.
 func TestRecordedMarkRefsReadsEveryAnchoredTable(t *testing.T) {

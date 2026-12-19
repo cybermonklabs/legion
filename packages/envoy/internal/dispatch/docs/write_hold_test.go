@@ -109,10 +109,9 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 }
 
 // anchorQueryCounter counts the statements an anchor refresh runs, each by the marker it
-// carries, whether sent alone or in a batch (openAnchoredMarks sends the tables' reads as one):
-// the open read openAnchoredMarks runs over each table, and the one read of the document's
-// closed rows. It is how a second refresh of the same tree in one transaction is visible from
-// outside the package under test.
+// carries, whether sent alone or in a batch (anchoredMarks sends all of them as one): the open
+// read and the closed read it runs over each table. It is how a second refresh of the same tree
+// in one transaction is visible from outside the package under test.
 type anchorQueryCounter struct{ open, closed atomic.Int64 }
 
 func (c *anchorQueryCounter) counts(sql string) {
@@ -224,11 +223,11 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 }
 
 // openAnchorReadsPerRefresh and closedAnchorReadsPerRefresh are the statements one refresh pass
-// runs: openAnchoredMarks reads the open rows of asks and of comments, two statements, and the
-// document's closed rows come from one read of both tables (closedAnchoredMarks).
+// runs: anchoredMarks reads the open rows and the closed rows of asks and of comments, two
+// statements of each.
 const (
 	openAnchorReadsPerRefresh   = 2
-	closedAnchorReadsPerRefresh = 1
+	closedAnchorReadsPerRefresh = 2
 )
 
 // One edit refreshes each anchor once. Both the edit's own mutation and its version snapshot

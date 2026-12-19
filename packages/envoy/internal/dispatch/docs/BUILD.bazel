@@ -173,6 +173,7 @@ _NORACE_TESTS = [
     "TestADocumentReadWeighsAboutTheHeapItHolds",
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
     "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
+    "TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone",
     "TestAnEditedRoomHoldsOneCopyOfItsDocument",
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
     "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",

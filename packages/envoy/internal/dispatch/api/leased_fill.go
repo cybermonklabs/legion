@@ -27,7 +27,7 @@ type fillLoop struct {
 	// one minute for meaning vectors, and unleasedFillRetry for the unleased fills.
 	retry time.Duration
 	// gone is the store's sentinel for the pass's progress row, or a table or function its
-	// statements use, not being there (store's progressRowGone), and table the progress table, which
+	// statements use, not being there (store.ProgressRowGone), and table the progress table, which
 	// the line that says so names as progress_table: the fill's record, not the object found missing,
 	// which the line's error names.
 	gone  error
@@ -143,10 +143,10 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // waitThenDone calls it on a failed completion read; the loop stops when it answers true.
 // What each absence means is the store's to say, or docs' for the anchor artifact spelling fill,
 // in one sentinel, rather than in a SQLSTATE this package would have to match for itself. The
-// store wraps an error in the sentinel only on the statements it passes through its own
-// progressRowGone, and there it wraps the progress row gone (no row), any table gone
+// store wraps an error in the sentinel only on the statements it passes through
+// store.ProgressRowGone, and there it wraps the progress row gone (no row), any table gone
 // (undefined_table) and any function gone (undefined_function), whichever object the error names;
-// docs wraps the anchor artifact spelling fill's record row gone and its table gone. Which
+// docs passes the anchor artifact spelling fill's statements through the same function. Which
 // statements those are, and which absences a fill instead logs and tries again after, each
 // sentinel's comment says (store.ErrSearchItemsFillGone, store.ErrMeaningVectorsFillProgressGone,
 // docs.ErrAnchorArtifactSpellingFillGone).

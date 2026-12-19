@@ -147,30 +147,48 @@ type BlockSpan struct {
 // TextblocksForRanges is, for each of ranges, the textblocks of tree it lies in, in document
 // order and in one walk: the one textblock holding the whole range, where one does, and
 // otherwise every textblock the range covers, which is where a mark across textblocks
-// (TargetSpansBlocks) stands. A walk per range would cost a write once the whole document for
-// each of the anchors it carries over.
+// (TargetSpansBlocks) stands.
+//
+// The walk reads the ranges in the order of their starts (rangesByStart) beside the textblocks in
+// document order, and keeps open only the ranges that have started and not yet ended, so each
+// textblock reads the ranges that reach it and each range is dropped at the first textblock past
+// it: the work grows with the textblocks plus the textblocks each range covers, never with the
+// textblocks times the ranges. An upload carries over every anchor of the document it replaces.
 func TextblocksForRanges(tree *Node, ranges []Range) [][]BlockSpan {
 	blocks := make([][]BlockSpan, len(ranges))
 	if tree == nil || len(ranges) == 0 {
 		return blocks
 	}
-	held := make([]bool, len(ranges))
+	order := rangesByStart(ranges)
+	started := 0
+	var open []int
 	walk(tree, func(node *Node, _ []int, pos, end int) bool {
 		if !isTextblock(node.Type) {
 			return true
 		}
 		span := BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}}
-		for index, r := range ranges {
+		for started < len(order) && ranges[order[started]].From <= span.Content.To {
+			open = append(open, order[started])
+			started++
+		}
+		kept := open[:0]
+		for _, index := range open {
+			r := ranges[index]
 			switch {
-			case held[index]:
 			case span.Content.From <= r.From && r.To <= span.Content.To:
 				// A textblock holds no other, so the one holding the range is the only block the
-				// range lies in.
-				blocks[index], held[index] = []BlockSpan{span}, true
+				// range lies in, and no later textblock reaches it.
+				blocks[index] = []BlockSpan{span}
+				continue
 			case span.Content.From < r.To && r.From < span.Content.To:
 				blocks[index] = append(blocks[index], span)
+			case r.To <= span.Content.From:
+				// The range ended before this textblock, and so before every later one.
+				continue
 			}
+			kept = append(kept, index)
 		}
+		open = kept
 		return true
 	})
 	return blocks

@@ -272,12 +272,9 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & { readonly type: "ask.opened"; readonly payload: AskEventPayload })
   /** A write of the document moved where the ask's anchor stands: the payload is the ask with the
-   *  anchor the write left - its quote, its `orphaned` flag and its `block_id`, the block its mark
-   *  lies in. `cleared_block_id` names the block id the refresh took off the anchor: where no
-   *  block of the document holds it any longer, where the found mark's block has no id yet or
-   *  another block before it holds that id first, where a write took the mark out and the block
-   *  that held it under its own id no longer stands or there was none, and where an upload writes
-   *  the mark nowhere again. `orphaned_before` is the flag the refresh read before it wrote. */
+   *  anchor the write left - its quote, its `orphaned` flag and its `block_id`.
+   *  `cleared_block_id` names the block id the refresh took off the anchor (the payload field
+   *  states the rule), and `orphaned_before` is the flag the refresh read before it wrote. */
   | (DispatchEventBase & {
       readonly type: "ask.anchor_refreshed";
       readonly payload: AskEventPayload;
@@ -360,13 +357,9 @@ export type DispatchEvent =
       readonly payload: CommentEventPayload;
     })
   /** A write of the document moved where the comment's anchor stands: the payload is the comment
-   *  with the anchor the write left - its quote, its `orphaned` flag and its `block_id`, the block
-   *  its mark lies in. `cleared_block_id` names the block id the refresh took off the anchor:
-   *  where no block of the document holds it any longer, where the found mark's block has no id
-   *  yet or another block before it holds that id first, where a write took the mark out and the
-   *  block that held it under its own id no longer stands or there was none, and where an upload
-   *  writes the mark nowhere again. `orphaned_before` is the flag the refresh read before it
-   *  wrote. */
+   *  with the anchor the write left - its quote, its `orphaned` flag and its `block_id`.
+   *  `cleared_block_id` names the block id the refresh took off the anchor (the payload field
+   *  states the rule), and `orphaned_before` is the flag the refresh read before it wrote. */
   | (DispatchEventBase & {
       readonly type: "comment.anchor_refreshed";
       readonly payload: CommentEventPayload;

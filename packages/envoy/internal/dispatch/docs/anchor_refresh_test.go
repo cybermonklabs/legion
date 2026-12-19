@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -367,5 +368,234 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 		t.Errorf("the backfill left the row naming %q, want %q", block, restored.BlockID)
 	case cleared != held:
 		t.Errorf("the backfill left the row recording cleared_block_id %q, want %q", cleared, held)
+	}
+}
+
+// Every path that sets an anchor's block gives the same facts the same block through the one rule
+// (anchorBlockAfter), each from the record it keeps of the anchor's mark: a server write that took
+// the mark out (recordRemovedMarkBlocks), a peer's update at its settlement, which keeps no record
+// since the settlement does not know what the peer removed, and an upload that wrote the mark
+// nowhere again, for a row already orphaned before it (uploadAnchors.keptBlock). Each row is the
+// document before the write, with the mark where the anchor's row stands on b, and the document
+// the write left, b standing or gone; the upload's document before it is the same one without the
+// mark, and each block of the upload holding a live block's id stands in for it. The mark lay in
+// the block the row holds, so an open row and a closed one take the same block.
+func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
+	t.Parallel()
+	ref := pmdoc.MarkRef{Type: string(MarkComment), ID: "c1"}
+	run := func(text string, marked bool) *pmdoc.Node {
+		node := &pmdoc.Node{Type: "text", Text: text}
+		if marked {
+			node.Marks = []pmdoc.Mark{{Type: ref.Type, Attrs: testRecordMarkAttrs(ref.ID, "user:alice")}}
+		}
+		return node
+	}
+	paragraph := func(id string, runs ...*pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: runs}
+	}
+	doc := func(blocks ...*pmdoc.Node) *pmdoc.Node { return &pmdoc.Node{Type: "doc", Children: blocks} }
+	inside := func(marked bool) *pmdoc.Node {
+		return doc(paragraph("b", run("Alpha ", false), run("beta.", marked)), paragraph("c", run("Gamma.", false)))
+	}
+	across := func(marked bool) *pmdoc.Node {
+		return doc(paragraph("b", run("Alpha ", false), run("beta", marked)), paragraph("c", run("gamma", marked), run(" delta.", false)))
+	}
+	for _, row := range []struct {
+		name          string
+		before, after func(marked bool) *pmdoc.Node
+		want          string
+	}{
+		{name: "the mark inside its block, the block standing", before: inside, want: "b",
+			after: func(bool) *pmdoc.Node {
+				return doc(paragraph("b", run("Alpha", false)), paragraph("c", run("Gamma.", false)))
+			}},
+		{name: "the mark inside its block, the block gone", before: inside, want: "",
+			after: func(bool) *pmdoc.Node { return doc(paragraph("c", run("Gamma.", false))) }},
+		{name: "the mark across its block and the next, the block standing", before: across, want: "b",
+			after: func(bool) *pmdoc.Node {
+				return doc(paragraph("b", run("Alpha", false)), paragraph("c", run("delta.", false)))
+			}},
+		{name: "the mark across its block and the next, the block gone", before: across, want: "",
+			after: func(bool) *pmdoc.Node { return doc(paragraph("c", run("delta.", false))) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			held := "b"
+			after := row.after(false)
+			_, ids, err := pmdoc.BlockIDsForRanges(after, nil)
+			if err != nil {
+				t.Fatalf("read the block ids the write left: %v", err)
+			}
+
+			before := row.before(true)
+			removed, err := recordRemovedMarkBlocks(nil, before, anchoredMarkSet(before), anchoredMarkSet(after))
+			if err != nil {
+				t.Fatalf("record the marks the write removed: %v", err)
+			}
+			if removed[ref].kind != markRemoved {
+				t.Fatalf("the write recorded %+v of the mark it took out, want its removal", removed[ref])
+			}
+
+			live := row.before(false)
+			stands := make(map[*pmdoc.Node]*pmdoc.Node)
+			for _, block := range live.Children {
+				for _, kept := range after.Children {
+					if kept.ID() == block.ID() {
+						stands[block] = kept
+					}
+				}
+			}
+			orphan := anchoredMark{id: "00000000-0000-4000-8000-0000000000a1", markType: ref.Type,
+				anchor: model.Anchor{MarkID: ref.ID, BlockID: &held, Orphaned: true}}
+			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, nil, map[pmdoc.MarkRef]int{}, stands,
+				blocksHoldingIDs(live, map[string]struct{}{held: {}}))
+
+			for _, path := range []struct {
+				name   string
+				record markRecord
+			}{
+				{name: "a server write that took the mark out", record: removed[ref]},
+				{name: "a peer's update at its settlement", record: markRecord{}},
+				{name: "an upload over the orphan", record: uploaded},
+			} {
+				for _, closed := range []bool{false, true} {
+					got := ""
+					if block := anchorBlockAfter(path.record, closed, &held, ids); block != nil {
+						got = *block
+					}
+					if got != row.want {
+						t.Errorf("%s gives the anchor the block %q (closed %t), want %q", path.name, got, closed, row.want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// writeCostParagraphs is how many paragraphs the documents of the write-cost row hold, every
+// second one but the last holding the whole mark of one anchored comment on the anchored document
+// (writeCostComments of them), and writeCostSamples how many times each write is timed, the two
+// documents in turn: a busy machine only adds to a write's time, so the shortest of each is its
+// cost.
+const (
+	writeCostParagraphs = 6000
+	writeCostComments   = writeCostParagraphs / 2
+	writeCostSamples    = 3
+)
+
+// A write that changes one paragraph of a document of 6,000 paragraphs holding 3,000 anchored
+// comments takes at most twice the time of the same write on the same text holding none. The
+// write refreshes every anchor of its document: the refresh finds each anchor's mark, and the
+// block that mark lies in, in one ordered walk of the tree, so the anchors add work in proportion
+// to their count. A walk of the tree for each anchored range, 3,000 walks of 6,000 blocks, takes
+// the write past the bound.
+func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t *testing.T) {
+	// Not parallel: it holds one write's wall time to at most twice another's, which the tests
+	// beside it would stretch on either side.
+	if raceEnabled {
+		// The detector's instrumentation changes how long each write takes, so the race build
+		// times nothing of the refresh; docs_norace_test runs this row in a plain build.
+		t.Skip("a timing row runs in the plain build alone")
+	}
+	ctx := context.Background()
+	service, plain := newTestService(t)
+	service.settle = time.Hour
+	anchored := createDocument(t, service.store, "# First")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+
+	var text strings.Builder
+	for index := range writeCostParagraphs - 1 {
+		fmt.Fprintf(&text, "Paragraph %d of the document.\n\n", index)
+	}
+	text.WriteString("Last words 0.\n")
+	for _, document := range []string{plain, anchored} {
+		seedServiceText(t, service, document, text.String())
+	}
+
+	// Each comment's row records its mark's quote and block, so every write's refresh reads all of
+	// them and changes none.
+	ids := make([]string, 0, writeCostComments)
+	anchors := make([]string, 0, writeCostComments)
+	editLiveTree(t, service, anchored, func(tree *pmdoc.Node) *pmdoc.Node {
+		if len(tree.Children) != writeCostParagraphs {
+			t.Fatalf("the seeded document holds %d top-level blocks, want its %d paragraphs", len(tree.Children), writeCostParagraphs)
+		}
+		for index := 0; index < writeCostParagraphs-1; index += 2 {
+			paragraph := tree.Children[index]
+			run := paragraph.Children[0]
+			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
+			run.Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: testRecordMarkAttrs(id, "user:alice")}}
+			block := paragraph.ID()
+			if block == "" {
+				t.Fatalf("the seeded paragraph %q carries no block id", run.Text)
+			}
+			anchor, err := json.Marshal(model.Anchor{ArtifactID: anchored, MarkID: id, Version: 1, Quote: run.Text, BlockID: &block})
+			if err != nil {
+				t.Fatalf("encode the anchor of %q: %v", run.Text, err)
+			}
+			ids = append(ids, id)
+			anchors = append(anchors, string(anchor))
+		}
+		return tree
+	})
+	if _, err := service.store.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body, anchor)
+		select seeded.id, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', seeded.anchor::jsonb
+		from unnest($1::uuid[], $2::text[]) as seeded(id, anchor)
+	`, ids, anchors); err != nil {
+		t.Fatalf("insert the anchored comments: %v", err)
+	}
+	// Both documents are settled, so neither write carries a settlement's work the other does not.
+	for _, document := range []string{plain, anchored} {
+		waitForLandedAppends(t, service, document)
+		service.settleRoom(document, 0)
+	}
+	// placed is how many of the comments read their mark found, on its own paragraph.
+	placed := func() int {
+		t.Helper()
+		var count int
+		if err := service.store.Pool.QueryRow(ctx, `
+			select count(*) from comments
+			where anchor->>'artifact_id' = $1 and not coalesce((anchor->>'orphaned')::boolean, false)
+				and nullif(anchor->>'block_id', '') is not null
+		`, anchored).Scan(&count); err != nil {
+			t.Fatalf("count the placed comments: %v", err)
+		}
+		return count
+	}
+	if count := placed(); count != writeCostComments {
+		t.Fatalf("%d of the %d anchored comments read their mark found on its paragraph before the writes", count, writeCostComments)
+	}
+
+	// write changes the last paragraph, which no mark covers, from its text of round to that of the
+	// next round, and answers the write's wall time.
+	write := func(document string, round int) time.Duration {
+		t.Helper()
+		start := time.Now()
+		if _, err := joinedApplyOps(service, document, []model.EditOp{{
+			Op: "replace", Find: fmt.Sprintf("Last words %d.", round), With: fmt.Sprintf("Last words %d.", round+1),
+		}}, alice, nil); err != nil {
+			t.Fatalf("change the last paragraph of %s in round %d: %v", document, round, err)
+		}
+		return time.Since(start)
+	}
+	var plainTook, anchoredTook time.Duration
+	for sample := range writeCostSamples {
+		atPlain, atAnchored := write(plain, sample), write(anchored, sample)
+		if sample == 0 || atPlain < plainTook {
+			plainTook = atPlain
+		}
+		if sample == 0 || atAnchored < anchoredTook {
+			anchoredTook = atAnchored
+		}
+	}
+	t.Logf("a write changing one paragraph of %d: %v beside no anchored comment, %v beside %d",
+		writeCostParagraphs, plainTook, anchoredTook, writeCostComments)
+	if anchoredTook > 2*plainTook {
+		t.Errorf("the write beside %d anchored comments took %v, more than twice the %v of the same write beside none",
+			writeCostComments, anchoredTook, plainTook)
+	}
+	if count := placed(); count != writeCostComments {
+		t.Errorf("%d of the %d anchored comments read their mark found on its paragraph after the writes, want every one", count, writeCostComments)
 	}
 }
