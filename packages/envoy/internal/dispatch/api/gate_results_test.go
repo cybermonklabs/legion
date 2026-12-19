@@ -23,8 +23,9 @@ const (
 )
 
 // gateRig is an issue of acme/widgets with the Verification document verification, whose pull
-// request #70 is open at headCommit, on a server whose GitHub answers check runs from github, and
-// the merge bot's GateReader on that server's Deps.
+// request #70 is open at headCommit, on a server whose GitHub answers check runs from github and
+// which reads the listener's CI record github.record, and the merge bot's GateReader on that
+// server's Deps.
 type gateRig struct {
 	handler    http.Handler
 	served     *server
@@ -37,8 +38,7 @@ type gateRig struct {
 func newGateRig(t *testing.T, verification string) gateRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	writeHead(t, database, "acme/widgets", 70, headCommit, "open", issue.Key)
@@ -120,6 +120,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		{name: "a check CI proves, whose run passed at the head", verification: ciEachHeadVerification, head: headCommit, ready: true,
 			arrange: func(t *testing.T, r gateRig) {
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
+				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

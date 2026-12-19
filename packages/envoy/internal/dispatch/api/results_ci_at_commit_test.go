@@ -5,7 +5,6 @@ package api
 
 import (
 	"fmt"
-	"net/http"
 	"reflect"
 	"testing"
 
@@ -24,14 +23,15 @@ const ciAtCommitNoHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := issueInRepository(t, handler, "RESCIAT", "acme/widgets", "A check CI proves read at a commit")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
 	github.set("acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", 70, ciEachHeadH1)
 	github.set("acme/widgets", ciEachHeadH2, completedRun(82, "lint", "success"))
+	github.deliver(t, "acme/widgets", 71, ciEachHeadH2)
 
 	atNewest := checkOf(t, readResults(t, handler, issue.Key), "c1").CI
 	want := &model.CheckCI{

@@ -3,7 +3,9 @@
 // checks map gives that name (cichecks.Map.AppOf): the App its `apps` names, else its `app_id`,
 // else GitHub Actions, App 15368. A run of the same name by any other App proves nothing. The heads
 // hold the 143 check runs GitHub listed at af56a33c of cybermonklabs/legion
-// (testdata/check-runs-two-apps.jsonl), 142 of GitHub Actions and CodeQL's of App 57789.
+// (testdata/check-runs-two-apps.jsonl), 142 of GitHub Actions and CodeQL's of App 57789, and the
+// listener's record of each head holds those runs and each GitHub Actions suite of them as a pull
+// request's run (checkRunsFake.deliver).
 package api
 
 import (
@@ -95,6 +97,7 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 			head := fmt.Sprintf("%040x", index+1)
 			writeHead(t, database, "acme/widgets", 100+index, head, "open", key)
 			fake.set(head, test.runs...)
+			fake.deliver(t, 100+index, head)
 
 			check := checkOf(t, readResults(t, handler, key), "c1")
 			if test.run == 0 {
@@ -133,6 +136,7 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	const ciAppID, ciAppSlug = 4242, "acme-ci"
 	fake.set(headCommit, twoAppsRuns(t, completedRun(990001, ciCheckRun, "success"), runOfApp(990002, ciCheckRun, "failure", ciAppID, ciAppSlug))...)
+	fake.deliver(t, 7, headCommit)
 
 	read := readResults(t, handler, issue.Key)
 	codeQL := checkOf(t, read, "q1")

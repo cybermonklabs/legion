@@ -39,13 +39,15 @@ import (
 // is installed on acme/widgets, whose default branch is main and which holds every commit asked
 // about. A commit's pull requests are none until the test names one (pulls); a compare answers
 // that main carries the commit; and every commit's check runs hold one passing run of
-// ciCheckRun. It counts every request, and while it is shut it fails the test on each one.
+// ciCheckRun, which the listener's CI record the server reads (record) holds where the test
+// delivers it. It counts every request, and while it is shut it fails the test on each one.
 type pastResultsGitHub struct {
-	t     *testing.T
-	shut  atomic.Bool
-	asked atomic.Int64
-	mu    sync.Mutex
-	pulls func(repo, sha string) string
+	t      *testing.T
+	shut   atomic.Bool
+	asked  atomic.Int64
+	mu     sync.Mutex
+	pulls  func(repo, sha string) string
+	record *ciRecordRig
 }
 
 func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
@@ -102,10 +104,12 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": []any{completedRun(81, ciCheckRun, "success")}})
 		_, _ = w.Write(body)
 	})
+	github.record = newCIRecordRig(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:         storetest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
+		ciRecords:     github.record.reader,
 	})
 	return handler, github, served
 }
@@ -148,10 +152,17 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	}
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	// The pull request opens at the first result's commit after the record, and nothing tells
-	// Dispatch: no row heads the commit, and the present read asks GitHub.
+	// Dispatch: no row heads the commit, and the present read asks GitHub. The listener's record of
+	// each open head holds c1's passing run.
 	github.mu.Lock()
 	github.pulls = openPullAt(91, issue.Key)
 	github.mu.Unlock()
+	for _, head := range []struct {
+		number int
+		sha    string
+	}{{7, headCommit}, {91, newHeadCommit}} {
+		deliverCIRuns(t, github.record, "acme/widgets", head.number, head.sha, []map[string]any{completedRun(81, ciCheckRun, "success")})
+	}
 	cut := settledResultsCut(t, database, served)
 
 	results := "/api/v1/issues/" + issue.Key + "/results"

@@ -45,18 +45,29 @@ const ciMapCommit = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 var ciMapCheck = ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`)
 
 // storeCIChecksMap stores the version of repo's .dispatch/ci-checks.yaml the architecture
-// importer read at commit as the importer writes it, and makes it the version in force: a row of
-// ci_check_maps with its app_id, nil where the file names none, its apps and its checks, an empty
-// object where either is nil, and no workflows, under a blob id of its own for each distinct text,
-// unless the table holds that text already, and repo's row of ci_check_map_heads pointed at it, at
-// commit. So each later call is the version in force.
+// importer read at commit as the importer writes it, with no workflows (storeCIChecksMapWith).
 func storeCIChecksMap(t *testing.T, database *store.Store, repo, commit string, appID *int64, apps map[string]int64, checks map[string][]string) {
+	t.Helper()
+	storeCIChecksMapWith(t, database, repo, commit, appID, apps, checks, nil)
+}
+
+// storeCIChecksMapWith stores the version of repo's .dispatch/ci-checks.yaml the architecture
+// importer read at commit as the importer writes it, and makes it the version in force: a row of
+// ci_check_maps with its app_id, nil where the file names none, its apps, its checks and its
+// workflows, an empty object where any is nil, under a blob id of its own for each distinct text,
+// unless the table holds that text already, and repo's row of ci_check_map_heads pointed at it, at
+// commit, under the next read of the sequence the importer orders its reads by. So each later call
+// is the version in force.
+func storeCIChecksMapWith(t *testing.T, database *store.Store, repo, commit string, appID *int64, apps map[string]int64, checks map[string][]string, workflows map[string]string) {
 	t.Helper()
 	if apps == nil {
 		apps = map[string]int64{}
 	}
 	if checks == nil {
 		checks = map[string][]string{}
+	}
+	if workflows == nil {
+		workflows = map[string]string{}
 	}
 	appIDJSON, err := json.Marshal(appID)
 	if err != nil {
@@ -70,19 +81,23 @@ func storeCIChecksMap(t *testing.T, database *store.Store, repo, commit string, 
 	if err != nil {
 		t.Fatalf("encode the checks of %s's CI checks map: %v", repo, err)
 	}
-	blob := fmt.Sprintf("blob-%x", sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s", appIDJSON, appsJSON, entriesJSON)))
+	workflowsJSON, err := json.Marshal(workflows)
+	if err != nil {
+		t.Fatalf("encode the workflows of %s's CI checks map: %v", repo, err)
+	}
+	blob := fmt.Sprintf("blob-%x", sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s\x00%s", appIDJSON, appsJSON, entriesJSON, workflowsJSON)))
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries, workflows)
-		values ($1, $2, $3, $4, $5, $6, '{}')
+		values ($1, $2, $3, $4, $5, $6, $7)
 		on conflict (repo, blob_sha) do nothing
-	`, repo, commit, blob, appID, appsJSON, entriesJSON); err != nil {
+	`, repo, commit, blob, appID, appsJSON, entriesJSON, workflowsJSON); err != nil {
 		t.Fatalf("store the CI checks map of %s at %s: %v", repo, commit, err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into ci_check_map_heads (repo, map_id, commit_sha)
-		select repo, id, $3::text from ci_check_maps where repo = $1 and blob_sha = $2
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+		select repo, id, $3::text, nextval('ci_check_map_read_seq') from ci_check_maps where repo = $1 and blob_sha = $2
 		on conflict (repo) do update
-		set map_id = excluded.map_id, commit_sha = excluded.commit_sha, updated_at = now()
+		set map_id = excluded.map_id, commit_sha = excluded.commit_sha, read_seq = excluded.read_seq, updated_at = now()
 	`, repo, blob, commit); err != nil {
 		t.Fatalf("point the CI checks map head of %s at its version at %s: %v", repo, commit, err)
 	}
@@ -160,6 +175,7 @@ func TestACICheckResolvesToItsExactRunWhenTheHeadHasIt(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciMapCheck)
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	fake.set(headCommit, completedRun(41, ciMapOldJob, "failure"), completedRun(42, ciMapUnit, "success"), completedRun(43, ciMapRace, "success"))
+	fake.deliver(t, 7, headCommit)
 	storeCIJobMap(t, database, ciMapUnit, ciMapRace)
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
@@ -179,6 +195,7 @@ func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciMapCheck)
 	writeHead(t, database, "acme/widgets", 8, newHeadCommit, "open", issue.Key)
 	fake.set(newHeadCommit, completedRun(51, ciMapUnit, "success"), completedRun(52, "lint", "success"))
+	fake.deliver(t, 8, newHeadCommit)
 
 	assertNoMappedResult(t, checkOf(t, readResults(t, handler, issue.Key), "c1"), ciCaseAbsent,
 		fmt.Sprintf("No CI run named %s is on %s", ciMapOldJob, newHeadCommit))
@@ -213,6 +230,7 @@ func TestAnInFlightCheckResolvesTheSameAtAnOldHeadBeforeAndAfterTheMap(t *testin
 		old.head = fmt.Sprintf("%040x", index+1)
 		writeHead(t, database, "acme/widgets", 100+index, old.head, "open", old.key)
 		fake.set(old.head, completedRun(old.run, ciMapOldJob, old.conclusion))
+		fake.deliver(t, 100+index, old.head)
 		old.before = checkOf(t, readResults(t, handler, old.key), "c1")
 		assertCI(t, old.before, ciMapOldJob, old.verdict, old.conclusion, ciVerdictLineOf("c1", ciMapOldJob, old.verdict, old.head))
 		assertDerived(t, old.before, old.run, ciMapOldJob, old.conclusion, old.verdict, old.head)
@@ -257,6 +275,7 @@ func readMapRows(t *testing.T, project string, rows []ciMapRow) {
 			head := fmt.Sprintf("%040x", index+1)
 			writeHead(t, database, "acme/widgets", 100+index, head, "open", key)
 			fake.set(head, row.runs...)
+			fake.deliver(t, 100+index, head)
 
 			check := checkOf(t, readResults(t, handler, key), "c1")
 			if len(row.derived) == 0 {
@@ -399,14 +418,19 @@ func ciMapReads(counter *statementCounter, since int) int {
 // same read with the map read taken out. Its GitHub requests, counted at a proxy in front of the
 // stand-in, are those of the same read of the same heads before any map was stored: one page of
 // each head's check runs, as every read made before the rules once the token is minted, though
-// the map then gives the check's name two others, whose runs decide it. An issue whose check is
-// no check CI proves, and one whose check CI proves has no head, send no statement that reads
-// either table and read no check run.
+// the map then gives the check's name two others, whose runs decide it; the facts of each run's
+// suite come from the listener's record, which costs no statement. The read writes nothing while
+// the record holds a run of each listed suite; once GitHub lists a run of a suite the record never
+// got, the read sends one statement more, which asks the CI reconcile for a whole read of the head,
+// and still no GitHub request more. An issue whose check is no check CI proves, and one whose check
+// CI proves has no head, send no statement that reads either table and read no check run.
 func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
+	record := newCIRecordRig(t)
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	options.ciRecords = record.reader
 	statements := &statementCounter{}
 	options.tracer = statements
 	requests := countGitHubRequests(t, &options)
@@ -415,8 +439,11 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
-	github.set("acme/widgets", ciEachHeadH1, completedRun(91, ciMapUnit, "success"), completedRun(92, ciMapRace, "success"))
+	widgetsRuns := []map[string]any{completedRun(91, ciMapUnit, "success"), completedRun(92, ciMapRace, "success")}
+	github.set("acme/widgets", ciEachHeadH1, widgetsRuns...)
+	deliverCIRuns(t, record, "acme/widgets", 70, ciEachHeadH1, widgetsRuns)
 	github.set("acme/infra", ciEachHeadH3, completedRun(93, "go-checks", "success"))
+	deliverCIRuns(t, record, "acme/infra", 9, ciEachHeadH3, []map[string]any{completedRun(93, "go-checks", "success")})
 	plain := issueOfProject(t, handler, "RESMS", "No check CI proves", ciCheckBlock("k1", ciCheckOrdinary))
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", plain)
 	github.set("acme/widgets", ciEachHeadH2, completedRun(94, "go-checks", "success"))
@@ -425,15 +452,16 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	// counted below make only the requests each read makes.
 	readResults(t, handler, issue.Key)
 
-	read := func(key string) (issueResults, int, int) {
+	read := func(key string) (issueResults, int, int, int) {
 		t.Helper()
 		since, before := statements.mark(), requests.count()
 		answer := readResults(t, handler, key)
-		return answer, ciMapReads(statements, since), requests.count() - before
+		return answer, ciMapReads(statements, since), ciWholeReadAsks(statements, since), requests.count() - before
 	}
-	unmapped, mapReads, unmappedRequests := read(issue.Key)
-	if mapReads != 1 {
-		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps, want 1 for both repositories", mapReads)
+	unmapped, mapReads, asks, unmappedRequests := read(issue.Key)
+	if mapReads != 1 || asks != 0 {
+		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
+			mapReads, asks)
 	}
 	if ci := checkOf(t, unmapped, "c1").CI; ci.Case != ciCaseAbsent {
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
@@ -442,9 +470,10 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	storeCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
 	storeCIChecksMap(t, database, "acme/infra", ciMapCommit, new(int64(15368)), nil, nil)
 	widgets, infra := github.requests("acme/widgets", ciEachHeadH1), github.requests("acme/infra", ciEachHeadH3)
-	mapped, mapReads, mappedRequests := read(issue.Key)
-	if mapReads != 1 {
-		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps, want 1 for both repositories", mapReads)
+	mapped, mapReads, asks, mappedRequests := read(issue.Key)
+	if mapReads != 1 || asks != 0 {
+		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
+			mapReads, asks)
 	}
 	if mappedRequests != unmappedRequests || mappedRequests != 2 {
 		t.Errorf("the read with both maps stored sent GitHub %d requests, want the %d of the same read with none: one page of each head's check runs",
@@ -460,14 +489,35 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 		t.Errorf("with the maps stored, c1 reads %+v at #70, want the pass of the result ci-run:91+92 the map's runs derive", *ci)
 	}
 
+	github.set("acme/widgets", ciEachHeadH1, append(widgetsRuns, completedRun(95, ciMapRace, "success"))...)
+	if _, mapReads, asks, requested := read(issue.Key); mapReads != 1 || asks != 1 || requested != 2 {
+		t.Errorf("the read of a head whose record never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",
+			mapReads, asks, requested)
+	}
+
 	for _, key := range []string{plain, headless} {
-		if _, mapReads, _ := read(key); mapReads != 0 {
+		if _, mapReads, _, _ := read(key); mapReads != 0 {
 			t.Errorf("the read of %s sent %d statements that read the CI checks maps, want none", key, mapReads)
 		}
 	}
 	if runs := github.requests("acme/widgets", ciEachHeadH2); runs != 0 {
 		t.Errorf("the reads asked for %d pages of the check runs of %s, whose issue holds no check CI proves, want none", runs, ciEachHeadH2)
 	}
+}
+
+// ciWholeReadAsks is how many statements counter recorded since mark that ask the CI reconcile
+// for a whole read: each that sets ci_read_whole_sha (delivery.RequestCIWholeRead). The read of the
+// attributed heads names the column too, and asks nothing.
+func ciWholeReadAsks(counter *statementCounter, since int) int {
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	asks := 0
+	for _, statement := range counter.sent[since:] {
+		if strings.Contains(statement.sql, "set ci_read_whole_sha = $3") {
+			asks++
+		}
+	}
+	return asks
 }
 
 // TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun: a result derived through the map from
@@ -501,12 +551,13 @@ func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 	}
 }
 
-// TestAStoredMapThatDoesNotDecodeIsAFailedReadOfItsRepositorysChecks: c1 is read at #70 of
-// acme/widgets and #9 of acme/infra, where go-checks passed at each. Where the version of
-// acme/widgets's CI checks map its head row names does not decode, c1 at #70 is unread for
-// read_failed, naming that map, and GitHub is not asked for #70's check runs, whose App no map
-// then gives; c1 at #9 still passes from its own run, and the read answers.
-func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfItsRepositorysChecks(t *testing.T) {
+// TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks: c1 is read at #70 of
+// acme/widgets and #9 of acme/infra, where go-checks passed at each. The CI checks maps of every
+// repository of a read's heads are read in one statement (cichecks.ReadHeads), so where the version
+// of acme/widgets's map its head row names does not decode, that read fails: c1 is unread for
+// read_failed at each head, naming the map's error, GitHub is asked for neither head's check runs,
+// and the read answers.
+func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
@@ -523,7 +574,8 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfItsRepositorysChecks(t *testi
 			values ('acme/widgets', $1, 'blob-undecodable', null, '{"CodeQL": "57789"}', '{}', '{}')
 			returning id
 		)
-		insert into ci_check_map_heads (repo, map_id, commit_sha) select 'acme/widgets', id, $1 from version
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+		select 'acme/widgets', id, $1, nextval('ci_check_map_read_seq') from version
 	`, ciMapCommit); err != nil {
 		t.Fatalf("store a CI checks map of acme/widgets whose apps names an App id that is no number: %v", err)
 	}
@@ -539,11 +591,10 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfItsRepositorysChecks(t *testi
 	}
 	subjects := ciEachHeadRead(t, handler, issue.Key)
 	ciEachHeadWants(t, "the head whose map does not decode", subjects, ciEachHeadH1, "unknown", "read_failed")
-	ciEachHeadWants(t, "the head of another repository", subjects, ciEachHeadH3, "yes", "")
-	if asked := github.requests("acme/widgets", ciEachHeadH1); asked != 0 {
-		t.Errorf("GitHub was asked %d times for #70's check runs, want never: no map gives their App", asked)
-	}
-	if asked := github.requests("acme/infra", ciEachHeadH3); asked == 0 {
-		t.Errorf("GitHub was never asked for #9's check runs, whose repository holds no map")
+	ciEachHeadWants(t, "the head of another repository", subjects, ciEachHeadH3, "unknown", "read_failed")
+	for _, head := range []struct{ repo, sha string }{{"acme/widgets", ciEachHeadH1}, {"acme/infra", ciEachHeadH3}} {
+		if asked := github.requests(head.repo, head.sha); asked != 0 {
+			t.Errorf("GitHub was asked %d times for the check runs of %s at %s, want never: no map was read", asked, head.repo, head.sha)
+		}
 	}
 }

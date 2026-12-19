@@ -87,7 +87,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"in another repository does not hold it back. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +
+			"the head it was read at. One selection decides each check at each head, as the check-state settler " +
+			"decides it from the listener's CI record, from every run of the name and of each name the " +
+			"repository's .dispatch/ci-checks.yaml gives it in its place, with the facts of each GitHub Actions " +
+			"suite that the listener's CI record holds; where runs of two or more workflow files count, ci reads " +
+			"no_result for the case ambiguous, and where the record lacks a needed suite's facts, unread for " +
+			"read_failed. At an open pull request's current head where GitHub lists a GitHub Actions run whose " +
+			"check suite holds no run in that record, a writer's read asks the CI reconcile for a whole read of " +
+			"the head (pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none. ci's line, on " +
+			"the check and on each subject, marks each run of consecutive " +
 			"dropped words with one … in its place. A check that names branches takes these reads only at the " +
 			"heads on its branches, and a check that is not yet due carries no ci. Where Dispatch holds no head of " +
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +

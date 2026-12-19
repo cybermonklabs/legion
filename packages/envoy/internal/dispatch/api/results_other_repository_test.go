@@ -55,6 +55,8 @@ type otherRepositoryGitHub struct {
 	runs        map[string][]map[string]any
 	commitReads map[string]int
 	runReads    map[string]int
+	// record is the listener's CI record the server reads, which serve opens.
+	record *ciRecordRig
 }
 
 func otherRepositoryKey(repo, sha string) string { return repo + "@" + sha }
@@ -152,9 +154,11 @@ func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store)
 		fmt.Fprint(w, `{"status":"diverged"}`)
 	})
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	g.record = newCIRecordRig(t)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
+		ciRecords:     g.record.reader,
 	})
 	return handler, database
 }
@@ -277,6 +281,7 @@ func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 
 	t.Run("a check that CI proves reads the run in acme/infra", func(t *testing.T) {
 		github.setRuns("acme/infra", otherRepositoryJ, completedRun(91, "go-checks", "success"))
+		deliverCIRuns(t, github.record, "acme/infra", 9, otherRepositoryJ, []map[string]any{completedRun(91, "go-checks", "success")})
 		check := otherRepositoryRead(t, handler, issue.Key, "c1")
 		var answered string
 		for _, subject := range check.PassStands.Subjects {

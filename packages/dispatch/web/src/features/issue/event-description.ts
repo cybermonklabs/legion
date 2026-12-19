@@ -103,6 +103,7 @@ const CHECK_CI_CASE_WORDS: Readonly<
   github_unreadable: "GitHub did not answer",
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
+  ambiguous: "the CI runs of its name disagree and no rule chooses one",
 };
 
 /** A `check.state_changed`'s words, in the Pinned tab and the Activity tab alike: the state of

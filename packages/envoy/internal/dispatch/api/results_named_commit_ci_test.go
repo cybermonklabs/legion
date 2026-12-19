@@ -8,7 +8,6 @@ package api
 
 import (
 	"maps"
-	"net/http"
 	"slices"
 	"testing"
 
@@ -35,8 +34,7 @@ const (
 func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := issueInRepository(t, handler, "RESNA", "acme/widgets", "A check CI proves read at a merged head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, namedCIMergedHead, "merged", issue.Key)
@@ -70,6 +68,7 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	atMerged(t, "B unread")
 
 	github.set("acme/widgets", namedCIOpenHead, completedRun(62, "go-checks", "failure"))
+	github.deliver(t, "acme/widgets", 71, namedCIOpenHead)
 	ciEachHeadWants(t, "B failed, read with no commit", ciEachHeadRead(t, handler, issue.Key), namedCIOpenHead, "no", "fail")
 	atMerged(t, "B failed")
 
@@ -85,6 +84,7 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 
 	t.Run("a named commit that heads no pull request", func(t *testing.T) {
 		github.set("acme/widgets", namedCIOpenHead, completedRun(64, "go-checks", "success"))
+		github.deliver(t, "acme/widgets", 71, namedCIOpenHead)
 		ciEachHeadWants(t, "B passed, read with no commit", ciEachHeadRead(t, handler, issue.Key), namedCIOpenHead, "yes", "")
 		before := github.requests("acme/widgets", namedCIBareCommit)
 		c1 := checkOf(t, readResultsAt(t, handler, issue.Key, namedCIBareCommit), "c1")
@@ -101,6 +101,7 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 
 	t.Run("a named commit that is a head the read selects", func(t *testing.T) {
 		github.set("acme/widgets", namedCIOpenHead, completedRun(64, "go-checks", "success"))
+		github.deliver(t, "acme/widgets", 71, namedCIOpenHead)
 		before := github.requests("acme/widgets", namedCIOpenHead)
 		stands := checkOf(t, readResultsAt(t, handler, issue.Key, namedCIOpenHead), "c1").PassStands
 		if stands.Answer != model.PassStandsYes || !slices.Equal(stands.Results, []string{"ci-run:64"}) || stands.Commit != namedCIOpenHead {
@@ -148,8 +149,7 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
 			github := newCIEachHeadGitHub()
-			handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+			handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
 			issue := issueInRepository(t, handler, each.project, "acme/widgets", "A named commit two repositories head")
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 			writeHead(t, database, "acme/widgets", 70, namedCISharedHead, each.widgets, issue.Key)
@@ -157,8 +157,10 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 			if each.widgets == "merged" {
 				writeHead(t, database, "acme/widgets", 71, namedCIOpenHead, "open", issue.Key)
 				github.set("acme/widgets", namedCIOpenHead, completedRun(83, "go-checks", "success"))
+				github.deliver(t, "acme/widgets", 71, namedCIOpenHead)
 			}
 			github.set("acme/widgets", namedCISharedHead, completedRun(81, "go-checks", "success"))
+			github.deliver(t, "acme/widgets", 70, namedCISharedHead)
 			if each.infra != "" {
 				github.set("acme/infra", namedCISharedHead, completedRun(82, "go-checks", each.infra))
 			}
@@ -200,8 +202,7 @@ const namedCILinkedHead = "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
 func TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
 	issue := issueInRepository(t, handler, "RESND", "acme/widgets", "A check CI proves read at a linked merged head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	linkPullRequests(t, handler, issue.Key, "https://github.com/acme/infra/pull/9")
