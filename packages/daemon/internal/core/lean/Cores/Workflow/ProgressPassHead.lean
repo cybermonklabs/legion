@@ -1101,6 +1101,11 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | ancestry => exact h
   | engineMove => exact h
   | wanted => exact h
+  | readyJoin => exact h
+  | moved => exact h
+  | clearHandoff => exact h
+  | stopTask => exact h
+  | childrenHold => exact h
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry
@@ -1120,40 +1125,55 @@ theorem acts_passReadHead {guard : State → Act → Prop} {final : State → Pr
     obtain ⟨-, Q, R, hw, -, -, -, hF⟩ := hF
     exact acts_passReadHead acts s' _ (write_passReadHead hw h) hF
 
-/-- The close of a fact keeps `PassReadHead`: its `Settle`, the engine's acts inside it, its `AgentAvailable`. -/
-theorem close_passReadHead (s : State) («at» : Core.Time) (mid : List Act) (h : PassReadHead s)
-    (hC : CloseOK step «at» mid s) : PassReadHead (closeFact step s «at» mid) := by
+/-- The same over acts whose end reads the starts they still owe (`ActsThen`). -/
+theorem actsThen_passReadHead {guard : State → Act → Prop} {final : State → List (String × Int64) → Prop} :
+    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), PassReadHead s →
+      ActsThen step guard final s P acts →
+        PassReadHead (runActs step s acts) ∧ ∃ P', final (runActs step s acts) P'
+  | [], _, P, h, hF => ⟨h, P, hF⟩
+  | .event e :: acts, s, P, h, hF => by
+    obtain ⟨-, -, -, hF⟩ := hF
+    exact actsThen_passReadHead acts (step s e).1 (pendAfter P e) (step_passReadHead s e h) hF
+  | .write s' :: acts, s, P, h, hF => by
+    obtain ⟨-, Q, R, hw, -, -, -, hF⟩ := hF
+    exact actsThen_passReadHead acts s' _ (write_passReadHead hw h) hF
+
+/-- The close of a fact keeps `PassReadHead`: its `Settle`, the engine's acts before its `AgentAvailable`, the
+`AgentAvailable`, and the engine's acts after it. -/
+theorem close_passReadHead (s : State) («at» : Core.Time) (mid post : List Act) (h : PassReadHead s)
+    (hC : CloseOK step «at» mid post s) : PassReadHead (closeFact step s «at» mid post) := by
   obtain ⟨-, hM⟩ := hC
-  obtain ⟨h2, -⟩ := acts_passReadHead mid _ [] (step_passReadHead s (NewSettle «at») h) hM
-  exact step_passReadHead _ _ h2
+  obtain ⟨h2, P, -, hpost⟩ := actsThen_passReadHead mid _ [] (step_passReadHead s (NewSettle «at») h) hM
+  exact (acts_passReadHead post _ P (step_passReadHead _ _ h2) hpost).1
 
 /-- **Every fact keeps `PassReadHead`.** -/
-theorem factOf_passReadHead {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act}
-    (h : PassReadHead s) (hF : FactActs step «at» mid s [] acts) : PassReadHead (factOf step s acts «at» mid) := by
+theorem factOf_passReadHead {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act}
+    (h : PassReadHead s) (hF : FactActs step «at» mid post s [] acts) :
+    PassReadHead (factOf step s acts «at» mid post) := by
   obtain ⟨h1, hc⟩ := acts_passReadHead acts s [] h hF
-  exact close_passReadHead _ «at» mid h1 hc
+  exact close_passReadHead _ «at» mid post h1 hc
 
 /-- **Every run of facts keeps `PassReadHead`.** -/
 theorem runFacts_passReadHead :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), PassReadHead s → FactsOK step s facts →
-      PassReadHead (runFacts step s facts)
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), PassReadHead s →
+      FactsOK step s facts → PassReadHead (runFacts step s facts)
   | [], _, h, _ => h
-  | (acts, «at», mid) :: facts, s, h, hok => by
-    have hok' : FactActs step «at» mid s [] acts ∧ FactsOK step (factOf step s acts «at» mid) facts := hok
+  | (acts, «at», mid, post) :: facts, s, h, hok => by
+    have hok' : FactActs step «at» mid post s [] acts ∧ FactsOK step (factOf step s acts «at» mid post) facts := hok
     rw [runFacts]
     exact runFacts_passReadHead facts _ (factOf_passReadHead h hok'.1) hok'.2
 
 /-- The facts a run's contract admits, cut at any length, are admitted too. -/
 theorem factsOK_take {stepFn : State → Event → State × List Effect} :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat), FactsOK stepFn s facts →
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat), FactsOK stepFn s facts →
       FactsOK stepFn s (facts.take k)
   | [], _, _, _ => by rw [List.take_nil]; trivial
   | _ :: _, _, 0, _ => trivial
-  | (_, _, _) :: facts, _, k + 1, ⟨hF, hrest⟩ => ⟨hF, factsOK_take facts _ k hrest⟩
+  | (_, _, _, _) :: facts, _, k + 1, ⟨hF, hrest⟩ => ⟨hF, factsOK_take facts _ k hrest⟩
 
 /-- Every state a run of facts reaches, at each of its prefixes (as `RunKeepsProgress` reads them), keeps
 `PassReadHead`. -/
-theorem runFacts_take_passReadHead (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat)
+theorem runFacts_take_passReadHead (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat)
     (h : PassReadHead s) (hok : FactsOK step s facts) : PassReadHead (runFacts step s (facts.take k)) :=
   runFacts_passReadHead _ s h (factsOK_take facts s k hok)
 
@@ -1197,7 +1217,7 @@ theorem coverBad_eq {s : State} {X : Task} {p : Int64} {id : String} (h : PassRe
 /-- **No state a run reaches from a `PassReadHead` state holds a current pass with no read head**
 (`ProgressCloseCx3.noReadHead`'s configuration): `PassReadHead` holds at every prefix of the run
 (`runFacts_take_passReadHead`), and it excludes that configuration (`not_noReadHead`). -/
-theorem run_no_noReadHead (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat)
+theorem run_no_noReadHead (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat)
     (h : PassReadHead s) (hok : FactsOK step s facts) (t : Task) (p : Int64) (id : String) :
     let s' := runFacts step s (facts.take k)
     ¬ ((evidenceOf s'.evidence id t.id p).2 = true ∧

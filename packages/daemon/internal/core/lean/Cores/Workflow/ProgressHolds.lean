@@ -29,8 +29,12 @@ the old reading and the new.
 - (3) `awaiting_children` (R29): `awaiting_cx`, control `planning_impl_control`.
 - (4) `held` (R42): no state that meets `Ledger []` has a task in `held`, `held_for_children` or `awaiting_children`
   (`ledger_unheld`), so these three parts of `NoHolds` add nothing to `Inv`; (2) and (3) reach the last two through
-  `beneath`, `resting` and `openChildren`. No engine write a constructor models, from a state that keeps the invariant
-  within a fact, puts a task in one of those states (`write_keeps_unheld`); #10082's engine review handler
+  `beneath`, `resting` and `openChildren`. The engine's holds of a ready task's start in `startReady` (`HoldWrite`: the
+  stop of a lost role, `EngineWrite.stopTask`, `workflow/engine_phase_start.go:454`, loaded as `held`; a children hold,
+  `EngineWrite.childrenHold`, `workflow/tasks.go:170-183`, loaded as `awaiting_children`) are the writes that put a
+  task in a held state, which no state meeting `NoHolds` admits and the statement's `AtWrites NoHolds` split takes
+  (`ProgressFinal.lean`). No other engine write a constructor models, from a state that keeps the invariant within a
+  fact, puts a task in one of those states (`write_keeps_unheld`); #10082's engine review handler
   (`EngineWrite.reviewWrite`) and the writes no constructor models (`EngineWrite.unlisted`) admit any state, so their
   two cases are `sorry`s naming the stall row and the gap, as in `writeKeeps`. b66fed97's `review_holds_none` read
   that copy's model of the review handler (`ReviewHandler.lean`), which this core does not have; it is gone. No rule
@@ -233,10 +237,10 @@ def awaiting : State := { planning implementStep with openChildren := [openChild
 /-- The control of (1) and (3): from `planning implementStep`, which keeps the invariant, the planner's completion moves
 task `a` to its implementing step and owes its start; the close ends the planning run. Task `a` has M1. -/
 theorem planning_impl_control :
-    Inv (planning implementStep) ∧ FactActs step 300 [] (planning implementStep) [] plannedFact ∧
-    ∀ reaches, Progressing reaches (factOf step (planning implementStep) plannedFact 300 []) := by
+    Inv (planning implementStep) ∧ FactActs step 300 [] [] (planning implementStep) [] plannedFact ∧
+    ∀ reaches, Progressing reaches (factOf step (planning implementStep) plannedFact 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -247,10 +251,10 @@ for nothing, with nothing owed and no run open: no next move. -/
 theorem lingers_cx :
     Contract lingering ∧ Ledger [] lingering ∧ Occupants lingering ∧ ¬ NoHolds lingering ∧
     lingering = { planning implementStep with lingers := true } ∧
-    FactActs step 300 [] lingering [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 []) := by
+    FactActs step 300 [] [] lingering [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -261,10 +265,10 @@ theorem lingers_cx :
 /-- The control of (2): from `planning retroStep`, which keeps the invariant, the planner's completion moves task `a` to
 its retro and owes its start. Task `a` has M1. -/
 theorem planning_retro_control :
-    Inv (planning retroStep) ∧ FactActs step 300 [] (planning retroStep) [] plannedFact ∧
-    ∀ reaches, Progressing reaches (factOf step (planning retroStep) plannedFact 300 []) := by
+    Inv (planning retroStep) ∧ FactActs step 300 [] [] (planning retroStep) [] plannedFact ∧
+    ∀ reaches, Progressing reaches (factOf step (planning retroStep) plannedFact 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -274,10 +278,10 @@ the close's `releaseHeldRetro` holds it again. No next move. -/
 theorem beneath_cx :
     Contract beneathHeld ∧ Ledger [] beneathHeld ∧ Occupants beneathHeld ∧ ¬ NoHolds beneathHeld ∧
     beneathHeld = { planning retroStep with beneath := ["L-8"] } ∧
-    FactActs step 300 [] beneathHeld [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 []) := by
+    FactActs step 300 [] [] beneathHeld [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -286,10 +290,10 @@ theorem beneath_cx :
 theorem resting_cx :
     Contract restingHeld ∧ Ledger [] restingHeld ∧ Occupants restingHeld ∧ ¬ NoHolds restingHeld ∧
     restingHeld = { planning retroStep with resting := [restingRoot] } ∧
-    FactActs step 300 [] restingHeld [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step restingHeld plannedFact 300 []) := by
+    FactActs step 300 [] [] restingHeld [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step restingHeld plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -298,10 +302,10 @@ theorem resting_cx :
 theorem child_retro_cx :
     Contract childOpenRetro ∧ Ledger [] childOpenRetro ∧ Occupants childOpenRetro ∧ ¬ NoHolds childOpenRetro ∧
     childOpenRetro = { planning retroStep with openChildren := [openChild] } ∧
-    FactActs step 300 [] childOpenRetro [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step childOpenRetro plannedFact 300 []) := by
+    FactActs step 300 [] [] childOpenRetro [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step childOpenRetro plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -314,10 +318,10 @@ releases it. No next move. -/
 theorem awaiting_cx :
     Contract awaiting ∧ Ledger [] awaiting ∧ Occupants awaiting ∧ ¬ NoHolds awaiting ∧
     awaiting = { planning implementStep with openChildren := [openChild] } ∧
-    FactActs step 300 [] awaiting [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step awaiting plannedFact 300 []) := by
+    FactActs step 300 [] [] awaiting [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step awaiting plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
+  · simp only [plannedFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -378,48 +382,64 @@ theorem ledger_unheld {s : State} (h : Ledger [] s) : ∀ t ∈ s.tasks, Unheld 
   rcases ((h t ht).2.2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
     (unfold Unheld; rw [hs]; decide)
 
-/-- No engine write that a constructor models, from a state that keeps the invariant within a fact, puts a task in a
-held state: each keeps every task's state, moves one task to running or to verifying or done, or (a fresh
-re-admission) leaves every task running at place 0. The writes of #10082's engine review handler (`reviewWrite`) and
-the writes no constructor models (`unlisted`) admit any state: each is one `sorry` case, as in `writeKeeps`. -/
+/-- A write of the engine's two holds of a ready task's start (`EngineWrite.stopTask`, `EngineWrite.childrenHold`). -/
+def HoldWrite (s s' : State) : Prop :=
+  ∃ i, i < s.tasks.length ∧ Unstarted (s.tasks.getD i default) ∧
+    (s' = withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" } ∨
+      ∃ cw since mf, s' = childrenHeld s i cw since mf)
+
+/-- Every engine write that a constructor models, from a state that keeps the invariant within a fact, puts no task in a
+held state, or is one of the engine's holds of a ready task's start in `startReady` (`HoldWrite`: the stop of a lost
+role, `workflow/engine_phase_start.go:454`; a children hold, `workflow/tasks.go:170-183`). Those two are the writes that
+put a task in a held state, which no state meeting `NoHolds` admits and the statement's `AtWrites NoHolds` split takes
+(`ProgressFinal.lean`). Every other write keeps every task's state, moves one task to running or to verifying or done,
+or (a fresh re-admission) leaves every task running at place 0. The writes of #10082's engine review handler
+(`reviewWrite`) and the writes no constructor models (`unlisted`) admit any state: each is one `sorry` case, as in
+`writeKeeps`. -/
 theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
-    (hI : InvAt P s) : ∀ t ∈ s'.tasks, Unheld t := by
+    (hI : InvAt P s) : (∀ t ∈ s'.tasks, Unheld t) ∨ HoldWrite s s' := by
   have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
     ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
   cases hw with
-  | readAnswer i inputs digest _ _ _ _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
-  | joinAnswer i head inputs _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
-  | startRun r _ _ => exact h
-  | runEnd r _ _ => exact h
+  | readAnswer i inputs digest _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
+  | joinAnswer i head inputs _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
+  | startRun r _ _ => exact Or.inl h
+  | runEnd r _ _ => exact Or.inl h
   | gitHub pr linked rows tasks hg =>
-    refine unheld_pointwise h hg.2.2.2.1 fun k hk => ?_
+    refine Or.inl (unheld_pointwise h hg.2.2.2.1 fun k hk => ?_)
     have he := congrArg Task.state (hg.2.2.2.2 k hk).1
     exact he
-  | snapshot ra _ => exact h
+  | snapshot ra _ => exact Or.inl h
   | readmit s' hr =>
-    refine unheld_pointwise h hr.2.2.1 fun k hk => ?_
+    refine Or.inl (unheld_pointwise h hr.2.2.1 fun k hk => ?_)
     have he := hr.2.2.2.1 k (hr.2.2.1 ▸ hk)
     dsimp only at he
     have he' := congrArg Task.state he.1
     exact he'
   | readmitFresh s' hr =>
-    intro t ht
+    refine Or.inl fun t ht => ?_
     exact running_unheld (hr.2.2.1 t ht).unstarted.1
   | firstPlan s' hr =>
-    intro t ht
+    refine Or.inl fun t ht => ?_
     exact running_unheld (hr.2.1 t ht).1.1
   | runStarted s' hr =>
-    intro t ht
+    refine Or.inl fun t ht => ?_
     exact running_unheld (Writes.runStarted_unstarted hr t ht).1
   | ancestry tasks ha =>
-    refine unheld_pointwise h ha.1 fun k hk => ?_
+    refine Or.inl (unheld_pointwise h ha.1 fun k hk => ?_)
     have he := congrArg Task.state (ha.2 k hk).1
     exact he
   | engineMove i t _ _ _ hf =>
     rcases hf with ⟨hf, _⟩ | ⟨hr, _⟩
-    · exact unheld_set h (isDone_unheld hf)
-    · exact unheld_set h (running_unheld hr)
-  | wanted out => exact h
+    · exact Or.inl (unheld_set h (isDone_unheld hf))
+    · exact Or.inl (unheld_set h (running_unheld hr))
+  | wanted out => exact Or.inl h
+  | readyJoin i _ hu _ _ =>
+    exact Or.inl (unheld_set h (running_unheld (t := joinWaiting (s.tasks.getD i default)) hu.1))
+  | moved m _ => exact Or.inl h
+  | clearHandoff id rows linked _ => exact Or.inl h
+  | stopTask i hi hu => exact Or.inr ⟨i, hi, hu, Or.inl rfl⟩
+  | childrenHold i cw since mf hi hu => exact Or.inr ⟨i, hi, hu, Or.inr ⟨cw, since, mf, rfl⟩⟩
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry
@@ -435,10 +455,10 @@ def heldTask : State := { unheldStart with tasks := unheldStart.tasks.map fun t 
 
 /-- (4)'s control: the close changes nothing of task `a` in `unheldStart`, which has M1. -/
 theorem held_control :
-    Inv unheldStart ∧ FactActs step 300 [] unheldStart [] [] ∧
-    ∀ reaches, Progressing reaches (factOf step unheldStart [] 300 []) := by
+    Inv unheldStart ∧ FactActs step 300 [] [] unheldStart [] [] ∧
+    ∀ reaches, Progressing reaches (factOf step unheldStart [] 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK]
+  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -446,10 +466,10 @@ theorem held_control :
 its step stays open: `stepStanding` reads `held` as standing), and has no next move. -/
 theorem held_cx :
     Contract heldTask ∧ Occupants heldTask ∧ ¬ Ledger [] heldTask ∧ ¬ NoHolds heldTask ∧
-    FactActs step 300 [] heldTask [] [] ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 []) := by
+    FactActs step 300 [] [] heldTask [] [] ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, ?_, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK]
+  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
@@ -481,10 +501,10 @@ def agentHeld : State :=
 /-- (5)'s control: from `waitingAgent`, which keeps the invariant, the close's `AgentAvailable` releases the held start
 (`close`, `started`) and owes task `a`'s start. Task `a` has M1. -/
 theorem agent_free_control :
-    Inv waitingAgent ∧ FactActs step 300 [] waitingAgent [] [] ∧
-    ∀ reaches, Progressing reaches (factOf step waitingAgent [] 300 []) := by
+    Inv waitingAgent ∧ FactActs step 300 [] [] waitingAgent [] [] ∧
+    ∀ reaches, Progressing reaches (factOf step waitingAgent [] 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK]
+  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
@@ -494,11 +514,11 @@ valid and no occupant or earlier held start holds its agent. -/
 theorem agent_held_moves :
     Contract agentHeld ∧ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧
     agentHeld = { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } } ∧
-    FactActs step 300 [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] = agentHeld ∧
-    ∀ reaches, Progressing reaches (factOf step agentHeld [] 300 []) := by
-  have hf : factOf step agentHeld [] 300 [] = agentHeld := by decide +kernel
+    FactActs step 300 [] [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] [] = agentHeld ∧
+    ∀ reaches, Progressing reaches (factOf step agentHeld [] 300 [] []) := by
+  have hf : factOf step agentHeld [] 300 [] [] = agentHeld := by decide +kernel
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, hf, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK]
+  · simp only [FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · rw [hf]
     exact progressing_one (by decide +kernel) (held_unoccupied (by decide +kernel) (by decide +kernel)
@@ -539,7 +559,7 @@ theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
     have hm : s'.agentWaiters.getD i default ∈ s'.agentWaiters := by
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
       exact List.getElem_mem hi
-    exact hw _ hm hg
+    exact (hw _ hm).1 hg
 
 /-- (6)'s control: before a re-admission, `readmit_ends_waits`' conclusion fails. In `staleFree`, which keeps the
 invariant, and in `staleChildren`, task `a` waits for its agent on a held start of its generation (M2's read). -/
@@ -569,15 +589,15 @@ the statement's premises, the loader's contract `InvL` and `Kept` (no evidence),
 `FactActsL`, a hold stands (the tree lingers), and the fact leaves task `a` open with no next move: guarantee 1 is false
 there, so its branch is a `sorry`. -/
 theorem holds_stalls :
-    InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 []) := by
+    InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
   obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
   exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
   obtain ⟨hI, hK, hF, -, hP⟩ := holds_stalls
-  exact hP (fun _ => True) (h (fun _ => True) _ _ _ _ hI hK hF (fun _ _ _ => trivial)).2.2
+  exact hP (fun _ => True) (h (fun _ => True) _ _ _ _ _ hI hK hF (fun _ _ _ => trivial)).2.2
 
 /-! ## The axioms check -/
 

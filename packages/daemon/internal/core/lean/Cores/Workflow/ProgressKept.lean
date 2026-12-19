@@ -31,12 +31,12 @@ theorem kept_empty {s : State} (h : s.evidence = []) : Kept s :=
   ⟨fun a ha => by rw [h] at ha; cases ha⟩
 
 /-- **Every fact keeps `Kept`.** -/
-theorem factOf_kept {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act} (h : Kept s)
-    (hF : FactActs step «at» mid s [] acts) : Kept (factOf step s acts «at» mid) :=
+theorem factOf_kept {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : Kept s)
+    (hF : FactActs step «at» mid post s [] acts) : Kept (factOf step s acts «at» mid post) :=
   ⟨factOf_passReadHead h.passReadHead hF⟩
 
 /-- **Every run of facts keeps `Kept`**, at each of its prefixes. -/
-theorem runFacts_kept (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat) (h : Kept s)
+theorem runFacts_kept (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat) (h : Kept s)
     (hok : FactsOK step s facts) : Kept (runFacts step s (facts.take k)) :=
   ⟨runFacts_take_passReadHead facts s k h.passReadHead hok⟩
 

@@ -3,6 +3,7 @@ import Cores.Workflow.ProgressCloseAvail
 import Cores.Workflow.ProgressWhole
 import Cores.Workflow.ProgressKept
 import Cores.Workflow.AwaitAgentRepeat
+import Cores.Workflow.ProgressWrites
 
 /-!
 # The close of a fact leaves a next move for each open task (INFRA-6532)
@@ -20,23 +21,26 @@ refutes `FactKeepsProgress step`.
 
 The reading: the close is the settle of the attestations (one pass on #10082's copy, `settleFix`), the run end, the
 release of tasks held for their children, the carried joins, the settle's last pass (`returnLacking`), then the
-engine's acts inside the close (`CloseAct`), then the release of the agents (`closeFact_eq`). From an input that keeps
-the invariant the run end and the release keep every task (`release_none`), and the carried joins write only a task's
-`joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task, and writes the rows of the tasks
-it returns alone (`returnLacking_tasks`); each act inside the close keeps each task or moves a running one to a state
+engine's acts before the `AgentAvailable` (`mid`), the release of the agents, then the engine's acts after it (`post`:
+that apply's end and the fact's hand-offs; `closeFact_eq`). From an input that keeps the invariant the run end and the
+release keep every task (`release_none`), and the carried joins write only a task's `joinUnqueued`
+(`settleInput_fix`). The last pass returns, rejoins or keeps each task, and writes the rows of the tasks it returns
+alone (`returnLacking_tasks`); each act of the engine inside the close keeps each task or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
-(`closeAct_keeps`: a run's end or start and the snapshot write no task, the move of a task that has not started puts it
-at place 1, a hand-off, whose task waits for nothing or its agent (`StartMatches`), changes nothing, enters the task
-from its held start, or holds it in a wait for its agent); the release keeps each task or releases it from its wait for
-its agent, and writes that task's rows alone (`agentAvailable_frame`). All three keep the fields the attestation's
-readers read, whether the issue is out of the workflow, and every run (`returnLacking_keeps`, `MidKeeps`,
-`agentAvailable_fields`). So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to
-the settle's stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every
-open task has a next move (`progressing_of_settled`).
+(`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
+task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes the rows
+of a running task alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`), whose task
+waits for nothing or its agent (`StartMatches`), changes nothing, enters the task from its held start, or holds it in a
+wait for its agent; the two holds leave no state the contract on acts admits); the release keeps each task or releases
+it from its wait for its agent, and writes that task's rows alone (`agentAvailable_midKeeps`). All keep the fields the
+attestation's readers read, whether the issue is out of the workflow, and every run (`returnLacking_keeps`,
+`MidKeeps`). So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the settle's
+stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open task has a
+next move (`progressing_of_settled`).
 
-`ProgressCloseActs.lean` is the control that the acts inside the close change the release: the same state and time
-give a held start released with no acts (`no_acts_release`), and kept held, with M2 on the task the engine made ready
-between the settle and the release, where those acts are made (`acts_hold`, `acts_held_move`).
+`ProgressCloseActs.lean` is the control that the acts before the `AgentAvailable` change the release: the same state and
+time give a held start released with no acts (`no_acts_release`), and kept held where the engine's start of a ready task
+holds its agent at the release, its hand-off after the release (`acts_hold`, `acts_held_move`).
 -/
 
 namespace Workflow
@@ -139,8 +143,8 @@ theorem CloseMoved.trans {x y z : Task} (h1 : CloseMoved x y) (h2 : CloseMoved y
 /-! ## The engine's acts inside the close -/
 
 /-- What the engine's acts inside the close keep: the number of tasks, each task as it was or moved (`CloseMoved`), the
-fields the attestation's readers read, whether the issue is out of the workflow, every run, and the rows of an id that
-only attesting tasks bear. -/
+fields the attestation's readers read, whether the issue is out of the workflow, every run, the rows of an id that
+only attesting tasks bear, and the tree's holds. -/
 structure MidKeeps (x y : State) : Prop where
   length : y.tasks.length = x.tasks.length
   moved : ∀ j, CloseMoved (x.tasks.getD j default) (y.tasks.getD j default)
@@ -150,14 +154,18 @@ structure MidKeeps (x y : State) : Prop where
   outOfWorkflow : y.outOfWorkflow = x.outOfWorkflow
   runs : RunsHeld x.runs y.runs
   rows : ∀ id, (∀ u ∈ y.tasks, u.id = id → Attesting u) → ∀ p r, rowOf y.rows id p r = rowOf x.rows id p r
+  beneath : y.beneath = x.beneath
+  resting : y.resting = x.resting
+  openChildren : y.openChildren = x.openChildren
 
 theorem MidKeeps.refl (x : State) : MidKeeps x x :=
-  ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
+  ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
 
 theorem MidKeeps.trans {x y z : State} (h1 : MidKeeps x y) (h2 : MidKeeps y z) : MidKeeps x z := by
   refine ⟨h2.length.trans h1.length, fun j => (h1.moved j).trans (h2.moved j), h2.evidence.trans h1.evidence,
     h2.attests.trans h1.attests, h2.lingers.trans h1.lingers, h2.outOfWorkflow.trans h1.outOfWorkflow,
-    h1.runs.trans h2.runs, fun id hid p r => (h2.rows id hid p r).trans (h1.rows id (fun u hu he => ?_) p r)⟩
+    h1.runs.trans h2.runs, fun id hid p r => (h2.rows id hid p r).trans (h1.rows id (fun u hu he => ?_) p r),
+    h2.beneath.trans h1.beneath, h2.resting.trans h1.resting, h2.openChildren.trans h1.openChildren⟩
   obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu
   have hyj : y.tasks.getD j default = u := by simp [List.getD_eq_getElem?_getD, hj, hju]
   have hzj : j < z.tasks.length := by rw [h2.length]; exact hj
@@ -193,7 +201,28 @@ theorem midKeeps_of_fields {x : State} {at_ : Core.Time} {y : Stepping} (hF : Fi
     (ht : ∀ j, CloseMoved (x.tasks.getD j default) (y.s.tasks.getD j default))
     (hr : ∀ id, (∀ u ∈ y.s.tasks, u.id = id → Attesting u) → ∀ p r, rowOf y.s.rows id p r = rowOf x.rows id p r) :
     MidKeeps x y.s :=
-  ⟨hl, ht, hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2, hr⟩
+  ⟨hl, ht, hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2, hr, hF.2.2.2.1, hF.2.2.2.2.1,
+    hF.2.2.2.2.2.1⟩
+
+/-- Two lists of rows that agree at each index, but where neither row is of the task `id`, give the same row of `id`. -/
+theorem rowOf_pointwise {id : String} (p : Int64) (r : String) :
+    ∀ (l l' : List Row), l'.length = l.length →
+      (∀ k, k < l'.length → l'.getD k default = l.getD k default ∨
+        ((l.getD k default).task ≠ id ∧ (l'.getD k default).task ≠ id)) →
+      rowOf l' id p r = rowOf l id p r
+  | [], [], _, _ => rfl
+  | [], _ :: _, h, _ => by simp at h
+  | _ :: _, [], h, _ => by simp at h
+  | x :: xs, y :: ys, hlen, h => by
+    rw [rowOf_cons, rowOf_cons, rowOf_pointwise p r xs ys (by simpa using hlen) fun k hk => by
+      simpa using h (k + 1) (by simpa using hk)]
+    rcases h 0 (by simp) with he | ⟨hx, hy⟩
+    · simp only [List.getD_cons_zero] at he
+      rw [he]
+    · simp only [List.getD_cons_zero] at hx hy
+      have h1 : (x.task == id) = false := by simpa using hx
+      have h2 : (y.task == id) = false := by simpa using hy
+      simp [h1, h2]
 
 /-- A hand-off's task takes its index: the task `taskIndex` finds for the start is at index `ti`. -/
 theorem takes_index {x : State} {start : Owe} {ti : Nat} {stp : LineStep}
@@ -259,23 +288,63 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
       rw [ht]; unfold putTask; rw [hi]; exact h2 j
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre)
 
-/-- **What an act inside the close keeps**: a run's end or start and the snapshot write no task; the move of a task that
-has not started puts it at its first step, running and waiting for nothing; a hand-off (`awaitAgent`) changes nothing,
-enters the task from its held start (verifying where the step takes the merge), or holds it in a wait for its agent. A
-hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or for its agent, at a step that is no merge
-(`StartMatches`, the event's contract), so it does not attest, and the rows it writes are its own. -/
-theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a = .event e → EventOK x e) :
-    MidKeeps x (applyAct step x a) := by
+/-- **What an act inside the close keeps**: a run's end or start, a `SettleStart` (`endOverRuns`: open runs, owes and
+the effect counter alone), the snapshot and the move time write no task; the start of a task that has not started puts
+it at its first step, running, waiting for nothing or for its join; the clear of a handoff writes the rows of a running
+task that does not attest alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`) changes
+nothing, enters the task from its held start (verifying where the step takes the merge), or holds it in a wait for its
+agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or for its agent, at a step that is no
+merge (`StartMatches`, the event's contract), so it does not attest, and the rows it writes are its own. The stop of a
+lost role and the hold of a start on the issue's children leave a hold, which the contract on acts refuses (`hn`). -/
+theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a = .event e → EventOK x e)
+    (hn : ∀ s', a = .write s' → NoHolds s') : MidKeeps x (applyAct step x a) := by
   cases h with
-  | runEnd r => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
-  | startRun r => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
-  | snapshot ra => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
-  | readyMove i hi hu hn =>
+  | runEnd r => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | startRun r =>
+    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | snapshot ra =>
+    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | moved m => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | settleStart at_ p =>
+    show MidKeeps x (step x (NewSettleStartAgain at_ p.task p.place p.entry p.role)).1
+    rw [ProgressSettle.step_settleStart (rfl : (NewSettleStartAgain at_ p.task p.place p.entry p.role).kind =
+      EventSettleStart)]
+    show MidKeeps x (endOverRuns { s := x, effects := [], «at» := _ } (some _)).s
+    rw [ProgressSettle.endOverRuns_eq]
+    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | readyMove i hi hu _ =>
     have hm : CloseMoved (x.tasks.getD i default) { x.tasks.getD i default with «at» := 1 } :=
       Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hu.1,
         Or.inl ⟨hu.1, fun h => empty_ne_attestation (hu.2.1.symm.trans h)⟩⟩
     obtain ⟨h1, h2⟩ := moved_set hm
-    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
+    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | readyJoin i hi hu _ _ =>
+    have hm : CloseMoved (x.tasks.getD i default) (joinWaiting (x.tasks.getD i default)) :=
+      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hu.1,
+        Or.inl ⟨hu.1, waitJoin_ne_attestation⟩⟩
+    obtain ⟨h1, h2⟩ := moved_set hm
+    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | clearHandoff i rows linked hi hr hw hc =>
+    refine ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun id hid p r => ?_, rfl, rfl, rfl⟩
+    show rowOf rows id p r = rowOf x.rows id p r
+    have hne : (x.tasks.getD i default).id ≠ id := fun he =>
+      not_attesting_of_running hr hw (hid _ (Rows.getD_mem hi) he)
+    obtain ⟨hlen, hpt, -⟩ := hc
+    refine rowOf_pointwise p r _ _ hlen fun k hk => ?_
+    rcases hpt k hk with h | ⟨ht, h⟩
+    · exact Or.inl h
+    · refine Or.inr ⟨fun h' => hne (ht.symm.trans h'), fun h' => hne (ht.symm.trans ?_)⟩
+      rw [h] at h'
+      exact h'
+  | mergeForward i pm tm hi hr hw =>
+    have hm : CloseMoved (x.tasks.getD i default) { (x.tasks.getD i default) with pullMergeForward := tm } :=
+      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hr, Or.inl ⟨hr, hw⟩⟩
+    obtain ⟨h1, h2⟩ := moved_set hm
+    exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl⟩
+  | stop i hi _ => exact absurd (hn _ rfl) (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) (Or.inl rfl))
+  | childrenHold i cw since mf hi _ =>
+    exact absurd (hn _ rfl) (Writes.not_noHolds_of_mem (s := childrenHeld x i cw since mf) (Writes.mem_withTask hi)
+      (Or.inr (Or.inr rfl)))
   | handOff at_ start =>
     have hS : StartMatches x start := (hok _ rfl).1 rfl
     show MidKeeps x (step x (NewAwaitAgent at_ start)).1
@@ -331,28 +400,78 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
       · intro j; rw [htk, hidx, hqt]; exact h2 j
 
 /-- **What the engine's acts inside the close keep**, act by act (`closeAct_keeps`), over acts that meet the contract
-on the close's acts (`ActsOK` with the guard `CloseAct`). -/
+on the close's acts (`ActsOK` with the guard `CloseAct`): the acts after the `AgentAvailable`. -/
 theorem mid_keeps (final : State → Prop) : ∀ (mid : List Act) (x : State) (P : List (String × Int64)),
     ActsOK step CloseAct final x P mid → MidKeeps x (runActs step x mid)
   | [], x, _, _ => MidKeeps.refl x
   | .event e :: mid, x, P, h => by
     simp only [ActsOK] at h
     obtain ⟨hg, hok, -, hrest⟩ := h
-    exact (closeAct_keeps hg fun _ he => by cases he; exact hok).trans (mid_keeps final mid _ _ hrest)
+    exact (closeAct_keeps hg (fun _ he => by cases he; exact hok) (fun _ he => by cases he)).trans
+      (mid_keeps final mid _ _ hrest)
   | .write s' :: mid, x, P, h => by
     simp only [ActsOK] at h
-    obtain ⟨hg, Q, R, -, -, -, -, hrest⟩ := h
-    exact (closeAct_keeps hg fun _ he => by cases he).trans (mid_keeps final mid _ _ hrest)
+    obtain ⟨hg, Q, R, -, -, hn, -, hrest⟩ := h
+    exact (closeAct_keeps hg (fun _ he => by cases he) (fun _ he => by cases he; exact hn)).trans
+      (mid_keeps final mid _ _ hrest)
+
+/-- The same over the acts before the `AgentAvailable`, which may leave starts owed (`ActsThen`): what they keep, and
+the end they reach. -/
+theorem midThen_keeps {final : State → List (String × Int64) → Prop} : ∀ (mid : List Act) (x : State)
+    (P : List (String × Int64)), ActsThen step CloseAct final x P mid →
+      MidKeeps x (runActs step x mid) ∧ ∃ P', final (runActs step x mid) P'
+  | [], x, P, h => ⟨MidKeeps.refl x, P, h⟩
+  | .event e :: mid, x, P, h => by
+    simp only [ActsThen] at h
+    obtain ⟨hg, hok, -, hrest⟩ := h
+    obtain ⟨h1, h2⟩ := midThen_keeps mid _ _ hrest
+    exact ⟨(closeAct_keeps hg (fun _ he => by cases he; exact hok) (fun _ he => by cases he)).trans h1, h2⟩
+  | .write s' :: mid, x, P, h => by
+    simp only [ActsThen] at h
+    obtain ⟨hg, Q, R, -, -, hn, -, hrest⟩ := h
+    obtain ⟨h1, h2⟩ := midThen_keeps mid _ _ hrest
+    exact ⟨(closeAct_keeps hg (fun _ he => by cases he) (fun _ he => by cases he; exact hn)).trans h1, h2⟩
+
+/-- **The close's `AgentAvailable` keeps what the engine's acts keep** (`MidKeeps`), over a state whose task ids are
+distinct and that holds no tree hold: it keeps each task or releases it from its wait for its agent, which leaves it of
+the same view and attesting nothing, and writes the rows of the tasks it releases alone (`agentAvailable_frame`,
+`agentAvailable_fields`). -/
+theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : (X.tasks.map (·.id)).Nodup)
+    (hb : X.beneath = []) (hr : X.resting = []) (hc : X.openChildren = []) :
+    MidKeeps X (agentAvailable X at_ g none).1 := by
+  obtain ⟨hat, hli, hev, hbe, hre, hoc, -, -, hoo, -⟩ := agentAvailable_fields X at_ g
+  obtain ⟨hlen, hall, hrun, hrow⟩ := agentAvailable_frame X at_ g hN hb hr hc
+  refine ⟨hlen, fun j => ?_, hev, hat, hli, hoo, hrun, fun id hid p r => hrow id (fun u hu he => ?_) p r, hbe, hre,
+    hoc⟩
+  · rcases hall j with h | h
+    · rw [h]; exact Or.inl rfl
+    · exact closeMoved_of_released h
+  · obtain ⟨k, hk, hku⟩ := List.getElem_of_mem hu
+    have hXk : X.tasks.getD k default = u := by simp [List.getD_eq_getElem?_getD, hk, hku]
+    have hkY : k < (agentAvailable X at_ g none).1.tasks.length := by rw [hlen]; exact hk
+    have hu' : X.tasks.getD k default = (agentAvailable X at_ g none).1.tasks.getD k default := by
+      rcases hall k with h | h
+      · exact h.symm
+      · refine absurd (hid _ (Rows.getD_mem hkY) ?_) (released_not_attesting h)
+        rw [(released_view h).1.1, hXk]; exact he
+    have ha : Attesting u := by
+      rw [← hXk, hu']
+      exact hid _ (Rows.getD_mem hkY) (by rw [← hu', hXk]; exact he)
+    rintro ⟨hrun, hw⟩
+    rcases ha with hp | ⟨-, hw'⟩
+    · rw [hp] at hrun; exact absurd hrun passed_ne_running
+    · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks: the last pass writes the rows of the tasks it returns, a hand-off those of its task, which
-runs and waits for nothing or its agent, and the release those of the tasks it releases from that wait. -/
-theorem closeRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) (hS : Inv (closeFact step s «at» mid))
-    (hM : CloseOK step «at» mid s) :
-    CloseRel (settleInput s «at»).s (closeFact step s «at» mid) ∧
-      ∀ j, Attesting ((closeFact step s «at» mid).tasks.getD j default) → ∀ p r,
-        rowOf (closeFact step s «at» mid).rows ((closeFact step s «at» mid).tasks.getD j default).id p r =
-          rowOf (settleInput s «at»).s.rows ((closeFact step s «at» mid).tasks.getD j default).id p r := by
+each of its attesting tasks: the last pass writes the rows of the tasks it returns, the engine's acts and the release of
+the agents those of tasks that run and do not attest (`MidKeeps`, over the acts before the `AgentAvailable`, the
+release, and the acts after it). -/
+theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
+    (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
+    CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
+      ∀ j, Attesting ((closeFact step s «at» mid post).tasks.getD j default) → ∀ p r,
+        rowOf (closeFact step s «at» mid post).rows ((closeFact step s «at» mid post).tasks.getD j default).id p r =
+          rowOf (settleInput s «at»).s.rows ((closeFact step s «at» mid post).tasks.getD j default).id p r := by
   have hc5 : Rows.Contract (settleInput s «at»).s := settleInput_contract s «at» hs.1.1
   obtain ⟨hlen6, hall6⟩ := returnLacking_tasks (settleInput s «at») hc5
   have hrows6 : ∀ j < (settleInput s «at»).s.tasks.length,
@@ -363,22 +482,23 @@ theorem closeRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) 
   obtain ⟨hev6, hat6, hli6, -, -, -, -, hrun6⟩ := returnLacking_keeps (settleInput s «at»)
   have hoo6 : (returnLacking (settleInput s «at»)).s.outOfWorkflow = (settleInput s «at»).s.outOfWorkflow :=
     (Fields.returnLacking (Fields.refl _)).2.2.2.2.2.2.2.2.1
-  have hMid : MidKeeps (settleOutput s «at») (runActs step (settleOutput s «at») mid) := by
-    have h2 := hM.2
-    rw [step_settle] at h2
-    exact mid_keeps _ mid _ [] h2
+  -- the engine's acts before the `AgentAvailable`, and the contract on the acts after it
+  have h2 := hM.2
+  rw [step_settle] at h2
+  obtain ⟨hMid, P, -, hpost⟩ := midThen_keeps mid _ [] h2
+  rw [step_agentAvailable] at hpost
+  have hPost := mid_keeps _ post _ P hpost
   rw [closeFact_eq] at hS ⊢
   generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6
   have hA6 : settleOutput s «at» = (returnLacking A5).s := by rw [← hA5]; rfl
-  rw [hA6] at hS hMid ⊢
-  generalize (returnLacking A5).s = A6 at hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid ⊢
-  generalize runActs step A6 mid = X at hS hMid ⊢
-  obtain ⟨hatS, hliS, hevS, hbeS, hreS, hocS, -, -, hooS, -⟩ := agentAvailable_fields X «at» A6.generation
-  generalize hS' : (agentAvailable X «at» A6.generation none).1 = S at hS hatS hliS hevS hbeS hreS hocS hooS ⊢
+  rw [hA6] at hS hMid hPost ⊢
+  generalize (returnLacking A5).s = A6 at hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid hPost ⊢
+  generalize runActs step A6 mid = X at hS hMid hPost ⊢
+  obtain ⟨-, -, -, hbeS, hreS, hocS, -, -, -, -⟩ := agentAvailable_fields X «at» A6.generation
   have hNH := hS.2.1
-  have hb : X.beneath = [] := hbeS ▸ hNH.2.1
-  have hr : X.resting = [] := hreS ▸ hNH.2.2.1
-  have hc : X.openChildren = [] := hocS ▸ hNH.2.2.2.1
+  have hb : X.beneath = [] := hbeS.symm.trans (hPost.beneath.symm.trans hNH.2.1)
+  have hr : X.resting = [] := hreS.symm.trans (hPost.resting.symm.trans hNH.2.2.1)
+  have hc : X.openChildren = [] := hocS.symm.trans (hPost.openChildren.symm.trans hNH.2.2.2.1)
   -- what the last pass leaves of each task
   have hlp : ∀ j, LastPassMoved (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
       (Attesting (A6.tasks.getD j default) → returnsLacking A5.s (A5.s.tasks.getD j default) = false ∧
@@ -416,18 +536,15 @@ theorem closeRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) 
       · rw [h]
       · exact h.1
   have hNX : (X.tasks.map (·.id)).Nodup := by rw [hMid.ids, hids6]; exact hc5.1
-  obtain ⟨hlenS, hallS, hrunS, hrowS⟩ := agentAvailable_frame X «at» A6.generation hNX hb hr hc
-  rw [hS'] at hlenS hallS hrunS hrowS
-  -- what the acts inside the close and the release leave of each task the last pass left
-  have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := fun j => by
-    refine (hMid.moved j).trans ?_
-    rcases hallS j with h6 | h6
-    · rw [h6]; exact Or.inl rfl
-    · exact closeMoved_of_released h6
-  refine ⟨⟨hlenS.trans (hMid.length.trans hlen6), fun j => (closeMoved_of_lastPass (hlp j).1).trans (hXS j),
-    fun j ha => ?_, hevS.trans (hMid.evidence.trans hev6), hatS.trans (hMid.attests.trans hat6),
-    hliS.trans (hMid.lingers.trans hli6), hooS.trans (hMid.outOfWorkflow.trans hoo6),
-    fun id p h => hrunS id p (hMid.runs id p (hrun6 id p h))⟩, fun j ha p r => ?_⟩
+  -- the engine's acts, the release and the acts after it, as one `MidKeeps` from the last pass's result
+  have hM6 := hMid.trans ((agentAvailable_midKeeps X «at» A6.generation hNX hb hr hc).trans hPost)
+  generalize runActs step (agentAvailable X «at» A6.generation none).1 post = S at hS hM6 ⊢
+  have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := hM6.moved
+  have hNS : (S.tasks.map (·.id)).Nodup := by rw [hM6.ids, hids6]; exact hc5.1
+  refine ⟨⟨hM6.length.trans hlen6, fun j => (closeMoved_of_lastPass (hlp j).1).trans (hXS j),
+    fun j ha => ?_, hM6.evidence.trans hev6, hM6.attests.trans hat6,
+    hM6.lingers.trans hli6, hM6.outOfWorkflow.trans hoo6,
+    fun id p h => hM6.runs id p (hrun6 id p h)⟩, fun j ha p r => ?_⟩
   · have he := closeMoved_attesting (hXS j) ha
     rw [he] at ha
     exact (hlp j).2 ha
@@ -437,31 +554,18 @@ theorem closeRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) 
       rw [show S.tasks.getD j default = default by
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]] at ha
       rcases ha with hp | ⟨hp, -⟩ <;> exact absurd hp (by decide)
-    have hjX : j < X.tasks.length := by rw [← hlenS]; exact hjS
-    have hSX : S.tasks.getD j default = X.tasks.getD j default := by
-      rcases hallS j with h | h
-      · exact h
-      · exact absurd ha (released_not_attesting h)
-    have haX : Attesting (X.tasks.getD j default) := hSX ▸ ha
-    have hXA6 : X.tasks.getD j default = A6.tasks.getD j default := closeMoved_attesting (hMid.moved j) haX
-    have haA6 : Attesting (A6.tasks.getD j default) := hXA6 ▸ haX
+    have hSA6 : S.tasks.getD j default = A6.tasks.getD j default := closeMoved_attesting (hXS j) ha
+    have haA6 : Attesting (A6.tasks.getD j default) := hSA6 ▸ ha
     have hA65 : A6.tasks.getD j default = A5.s.tasks.getD j default := by
       rcases (hlp j).1 with h | ⟨-, -, hs, hw⟩
       · exact h
       · exact absurd haA6 (not_attesting_of_running hs hw)
-    have hidS : (S.tasks.getD j default).id = (X.tasks.getD j default).id := by rw [hSX]
-    have honly : ∀ u ∈ X.tasks, u.id = (S.tasks.getD j default).id → u = X.tasks.getD j default := fun u hu he =>
-      C5Frames.eq_of_ids_nodup hNX hu (Rows.getD_mem hjX) (he.trans hidS)
-    have h1 := hrowS (S.tasks.getD j default).id (fun u hu he => by
-      rw [honly u hu he]
-      rintro ⟨hrun, hw⟩
-      rcases haX with hp | ⟨-, hw'⟩
-      · rw [hp] at hrun; exact absurd hrun passed_ne_running
-      · rw [hw] at hw'; exact waitAgent_ne_attestation hw') p r
-    have h2 := hMid.rows (S.tasks.getD j default).id (fun u hu he => by rw [honly u hu he]; exact haX) p r
-    have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hMid.length]; exact hjX
+    have honly : ∀ u ∈ S.tasks, u.id = (S.tasks.getD j default).id → u = S.tasks.getD j default := fun u hu he =>
+      C5Frames.eq_of_ids_nodup hNS hu (Rows.getD_mem hjS) he
+    have h1 := hM6.rows (S.tasks.getD j default).id (fun u hu he => by rw [honly u hu he]; exact ha) p r
+    have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hM6.length]; exact hjS
     have h3 := hrows6 j hj5 ((hlp j).2 haA6).1 p r
-    rw [h1, h2, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSX, hXA6, hA65], h3]
+    rw [h1, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSA6, hA65], h3]
 
 /-- The carried joins' task at each index, as `joinedTask` writes it. -/
 theorem getD_map_joined (l : List Task) (j : Nat) :
@@ -494,10 +598,11 @@ theorem closeMoved_joined (x : Task) : CloseMoved x (SettleKeeps.joinedTask x) :
 attestations) as `FixRel` says, where one more pass would change no task of it (`hfix`, the negation of the SHARED
 stall `SettleUnfixed`): the run end and the release keep every task and the carried joins write only `joinUnqueued`
 (`settleInput_fix`), then the close reads as `closeRel` says. -/
-theorem fixRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) (hS : Inv (closeFact step s «at» mid))
-    (hM : CloseOK step «at» mid s) (hfix : ¬ SettleUnfixed (settleFix s «at»)) :
-    FixRel (settleFix s «at») (closeFact step s «at» mid) := by
-  obtain ⟨hR, hrows⟩ := closeRel s «at» mid hs hS hM
+theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
+    (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
+    (hfix : ¬ SettleUnfixed (settleFix s «at»)) :
+    FixRel (settleFix s «at») (closeFact step s «at» mid post) := by
+  obtain ⟨hR, hrows⟩ := closeRel s «at» mid post hs hS hM
   obtain ⟨ht, hrw, hev, hat, hli, hoo⟩ := settleInput_fix s «at» hs hM.1
   have hmZA : ∀ j, CloseMoved ((settleFix s «at»).s.tasks.getD j default)
       ((settleInput s «at»).s.tasks.getD j default) := fun j => by
@@ -511,87 +616,90 @@ theorem fixRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) (h
 close's result holds none of the stalls #10082's copy leaves (`Excluded`), every open task of the result has a next
 move. One more pass leaves no finish, no rejoin and no move but at a shut gate (`fix_rule`, read through `fixRel`);
 every pass of the result records a read head (`Kept.passReadHead`). -/
-theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s)
-    (hS : Inv (closeFact step s «at» mid)) (hM : CloseOK step «at» mid s) (hK : Kept (closeFact step s «at» mid))
-    (hfix : ¬ SettleUnfixed (settleFix s «at»)) (hX : Excluded (closeFact step s «at» mid))
-    (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid) t n → reaches n) :
-    Progressing reaches (closeFact step s «at» mid) :=
+theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
+    (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
+    (hK : Kept (closeFact step s «at» mid post)) (hfix : ¬ SettleUnfixed (settleFix s «at»))
+    (hX : Excluded (closeFact step s «at» mid post))
+    (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid post) t n → reaches n) :
+    Progressing reaches (closeFact step s «at» mid post) :=
   progressing_of_settled reaches _ hS hX
-    (attestSettled_of_rel hS hK.passReadHead hX (closeRel s «at» mid hs hS hM).1 (fixRel s «at» mid hs hS hM hfix)) hR
+    (attestSettled_of_rel hS hK.passReadHead hX (closeRel s «at» mid post hs hS hM).1
+      (fixRel s «at» mid post hs hS hM hfix)) hR
 
 /-- `CloseProgress stepFn` (`ProgressWhole.lean`) where the close's result keeps `Kept`: the close's part of guarantee 1,
 in full, with no exclusion. -/
 def CloseProgressKept (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s →
-    Inv (closeFact stepFn s «at» mid) → CloseOK stepFn «at» mid s → Kept (closeFact stepFn s «at» mid) →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) → Progressing reaches (closeFact stepFn s «at» mid)
+  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
+    Inv (closeFact stepFn s «at» mid post) → CloseOK stepFn «at» mid post s → Kept (closeFact stepFn s «at» mid post) →
+    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
+    Progressing reaches (closeFact stepFn s «at» mid post)
 
 /-- **The close of a fact leaves a next move for each open task** (`CloseProgressKept step`), split on each stall
 #10082's copy leaves: each stall branch is the SHARED row's `sorry` (or the gap's), and the last branch is the reading
 (`close_progress`). -/
 theorem closeProgress_step : CloseProgressKept step := by
-  intro reaches s «at» mid hs hS hM hK hR
+  intro reaches s «at» mid post hs hS hM hK hR
   by_cases hfix : SettleUnfixed (settleFix s «at»)
   · -- SHARED stall: Settle fixpoint. After-cutover PR: settle fixpoint (`infra-6532/settle-fixpoint`). Reached by:
     -- `Workflow.Progress.Stalls.settleFixpoint_stalls`
     sorry
-  by_cases h1 : ∃ t ∈ (closeFact step s «at» mid).tasks, MergeAtClosedPull (closeFact step s «at» mid) t
+  by_cases h1 : ∃ t ∈ (closeFact step s «at» mid post).tasks, MergeAtClosedPull (closeFact step s «at» mid post) t
   · -- SHARED stall: Merger report with no pull request (ClassifyB). After-cutover PR: p-after-cutover's merger report
     -- with no pull request refused. Reached by: `Workflow.Progress.Stalls.mergeAtClosedPull_stalls`
     sorry
-  by_cases h2 : ∃ t ∈ (closeFact step s «at» mid).tasks, ReviewRoundOpen (closeFact step s «at» mid) t
+  by_cases h2 : ∃ t ∈ (closeFact step s «at» mid post).tasks, ReviewRoundOpen (closeFact step s «at» mid post) t
   · -- SHARED stall: Review round. After-cutover PR: the round's runner effect (`infra-6532/s3-round`). Reached by:
     -- `Workflow.Progress.Stalls.reviewRound_stalls`
     sorry
-  by_cases h3 : StaleOwnEvidence (closeFact step s «at» mid)
+  by_cases h3 : StaleOwnEvidence (closeFact step s «at» mid post)
   · -- SHARED stall: Stale-evidence rerun, its two guards, rules 16 and 20. After-cutover PR: stale evidence
     -- (`infra-6532/stale-evidence`). Reached by: `Workflow.Progress.Stalls.staleEvidence_stalls`
     sorry
-  by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid)
+  by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid post)
   · -- SHARED stall: Stale-evidence rerun, its done-attester rerun. After-cutover PR: stale evidence, its done-attester
     -- rerun incl. on main (`infra-6532/reach-rules` 383d1656). Reached by:
     -- `Workflow.Progress.Stalls.finishedAttester_stalls`, `Workflow.Witnesses.ReachFinishedOnMain.route_stalls` (on
     -- main) and `route_off_main_stalls` (off main)
     sorry
-  by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid)
+  by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
     -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
     -- `Workflow.Progress.Stalls.pullMoved_stalls`
     sorry
-  by_cases h6 : ApprovalNotAtHead (closeFact step s «at» mid)
+  by_cases h6 : ApprovalNotAtHead (closeFact step s «at» mid post)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
     -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
     -- `Workflow.Progress.Stalls.approvalNotAtHead_stalls`
     sorry
-  by_cases h7 : TesterMissingAttestationHead (closeFact step s «at» mid)
+  by_cases h7 : TesterMissingAttestationHead (closeFact step s «at» mid post)
   · -- SHARED stall: Attestation-head scope. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`).
     -- Reached by: `Workflow.Progress.Stalls.attestHeadScope_stalls`
     sorry
-  by_cases h8 : MergeMissingAttestationHead (closeFact step s «at» mid)
+  by_cases h8 : MergeMissingAttestationHead (closeFact step s «at» mid post)
   · -- SHARED stall: p-after-cutover's item, decided 2026-12-18 19:41Z. After-cutover PR: merge task whose read lacks
     -- an attestation head rejoins. Reached by: `Workflow.Progress.Stalls.mergeMissingHead_stalls`,
     -- `Workflow.Witnesses.ReachMergeMissing.route_stalls`
     sorry
-  by_cases h9 : WorkNotStanding (closeFact step s «at» mid)
+  by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).
     -- After-cutover PR: the review handler as an engine write (`infra-6532/review-handler`). Reached by:
     -- `Workflow.Progress.Stalls.workNotStanding_stalls`
     sorry
-  by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid)
+  by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as
     -- an engine write (`infra-6532/review-handler`). Reached by: `Workflow.Progress.Stalls.headsUnrecorded_stalls`
     sorry
-  by_cases h11 : MainGateWaits (closeFact step s «at» mid)
+  by_cases h11 : MainGateWaits (closeFact step s «at» mid post)
   · -- SHARED stall: mainGate stall and the close over an unmerged head. After-cutover PR: mainGate's workflow half
     -- (`infra-6532/main-gate`). Reached by: `Workflow.Progress.Stalls.mainGate_stalls`
     sorry
-  by_cases h12 : OwnAttestationStale (closeFact step s «at» mid)
+  by_cases h12 : OwnAttestationStale (closeFact step s «at» mid post)
   · -- GAP: SelfCovered. Closed by: the self-cover invariant proved over the review writes
     sorry
-  by_cases h13 : FailedAtHead (closeFact step s «at» mid)
+  by_cases h13 : FailedAtHead (closeFact step s «at» mid post)
   · -- GAP: SelfCovered. Closed by: the self-cover invariant proved over the review writes
     sorry
-  exact close_progress reaches s «at» mid hs hS hM hK hfix
+  exact close_progress reaches s «at» mid post hs hS hM hK hfix
     ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 

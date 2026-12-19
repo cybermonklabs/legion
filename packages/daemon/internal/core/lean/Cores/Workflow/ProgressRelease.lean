@@ -44,8 +44,11 @@ it, and what it leaves of the task:
 - M8 `mergeQueued_releases`: GitHub's merge of the task's own queued pull request to main (`EngineWrite.gitHub`) leaves
   the task's take owed where no link holds the close (`mergeTakes`), else the close held is M7's; the engine's take
   (`EngineWrite.engineMove` to verifying) gives it: finished.
-- M9 `startReady_releases`: the engine's start of an unstarted task whose needs are done (`CloseAct.readyMove`, an
-  `EngineWrite.engineMove` to place 1) and its run's start (`EngineWrite.startRun`): idle, started, its run open (M3).
+- M9 `startReady_releases`, `startReadyJoin_releases`: the engine's start of an unstarted task whose needs are done.
+  Where it needs no task and holds the issue's own branch, it waits for no join (`CloseAct.readyMove`, an
+  `EngineWrite.engineMove` to place 1), and its run's start (`EngineWrite.startRun`, after its hand-off) leaves it idle,
+  started, its run open (M3); otherwise it waits for its join at place 1 (`CloseAct.readyJoin`, `EngineWrite.readyJoin`:
+  M5), whose answer (`EngineWrite.joinAnswer`) ends the wait and leaves its start owed to the fact.
 
 `engineMove_releases` is the engine's move to finished that M7's `closeHeld`, M8 and an acceptance at the line's end
 use.
@@ -655,12 +658,13 @@ theorem mergeQueued_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
 
 /-! ## M9 -/
 
-/-- **M9**: the engine's start of an unstarted task whose needs are done is the close's `CloseAct.readyMove`, an
-`EngineWrite.engineMove` to its first step (place 1), running and waiting for nothing, its start left to the fact; the
-start of its run (`EngineWrite.startRun`) gives it: the task is started, idle, its run open (M3). -/
+/-- **M9**: the engine's start of an unstarted task that needs no task (and holds the issue's own branch, so waits for no
+join, `workflow/line.go:616-619`) is the close's `CloseAct.readyMove`, an `EngineWrite.engineMove` to its first step
+(place 1), running and waiting for nothing, its start left to the fact; the start of its run (`EngineWrite.startRun`)
+gives it: the task is started, idle, its run open (M3). -/
 theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hi : i < s.tasks.length)
     (hN : (s.tasks.map (·.id)).Nodup) (hu : Unstarted (s.tasks.getD i default))
-    (hneeds : ∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u)
+    (hnone : (s.tasks.getD i default).needs = [])
     (hstep : (stepAt (s.tasks.getD i default) 1).2 = true)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging →
       (s.tasks.getD i default).pullState = PullRequestMerged →
@@ -687,9 +691,32 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hi : i < s.task
     subst he
     exact ⟨hu.1, hu.2.1, hstep, hM⟩
   rw [hrt, hrp] at hW2
-  exact ⟨CloseAct.readyMove s i hi hu hneeds, hW1, hW2, hget, ⟨hu.1, hu.2.1⟩,
+  exact ⟨CloseAct.readyMove s i hi hu hnone, hW1, hW2, hget, ⟨hu.1, hu.2.1⟩,
     fun h => by have h3 : (1 : Int64) = 0 := h.2.2; exact absurd h3 (by decide),
     ⟨r, List.mem_append_right _ (List.mem_singleton_self _), hrt, hrp, hrg⟩⟩
+
+/-- **M9, a start that waits for its join**: the engine's start of an unstarted task whose needs are done, whose branch
+is not the issue's own or which needs another task (`joinsNeeds`, `workflow/line.go:616-619`), is the close's
+`CloseAct.readyJoin` (`EngineWrite.readyJoin`): the task stands at its first step, running, waiting for its join (M5),
+and the join's answer (`EngineWrite.joinAnswer`) ends the wait and leaves its start owed to the fact, which its
+hand-off or run gives. -/
+theorem startReadyJoin_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
+    (hu : Unstarted (s.tasks.getD i default))
+    (hneeds : ∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u)
+    (hstep : (stepAt (s.tasks.getD i default) 1).2 = true) :
+    let t1 := joinWaiting (s.tasks.getD i default)
+    let s1 := withTask s i t1
+    CloseAct s (.write s1) ∧ EngineWrite s s1 [] [] ∧ s1.tasks.getD i default = t1 ∧ t1.state = TaskRunning ∧
+      t1.wait = WaitJoin ∧ ∀ head inputs,
+        EngineWrite s1 (withTask s1 i { t1 with wait := "", joinedHead := head, joinedInputs := inputs })
+          [(t1.id, 1)] [] := by
+  intro t1 s1
+  have hget : s1.tasks.getD i default = t1 := C5Frames.getD_set_self hi
+  refine ⟨CloseAct.readyJoin s i hi hu hneeds hstep, EngineWrite.readyJoin s i hi hu hneeds hstep, hget, hu.1, rfl,
+    fun head inputs => ?_⟩
+  have h := EngineWrite.joinAnswer s1 i head inputs (by rw [hget]; rfl)
+  rw [hget] at h
+  exact h
 
 /--
 info: 'Workflow.Progress.owed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -755,6 +782,10 @@ info: 'Workflow.Progress.mergeQueued_releases' depends on axioms: [propext, Clas
 info: 'Workflow.Progress.startReady_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms startReady_releases
+/--
+info: 'Workflow.Progress.startReadyJoin_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms startReadyJoin_releases
 /--
 info: 'Workflow.Progress.engineMove_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

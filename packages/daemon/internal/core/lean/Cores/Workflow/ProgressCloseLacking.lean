@@ -11,13 +11,13 @@ import Cores.Workflow.ProgressSettle
 /-!
 # The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
 
-`closeFact step s at mid` is `Settle`, the engine's acts `mid`, then `AgentAvailable` at the generation the settle
-leaves (`Fact.closeFact`). The settle is
+`closeFact step s at mid post` is `Settle`, the engine's acts `mid`, `AgentAvailable` at the generation the settle
+leaves, then the engine's acts `post` (`Fact.closeFact`). The settle is
 `returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))` (`Step.lean:1013-1016`).
 This file reads:
 
 * `closeFact_eq`: the close as the last pass of the settle (`returnLacking`) of the state the passes before it leave,
-  then the acts `mid`, then `agentAvailable` at the settled state's generation;
+  then the acts `mid`, then `agentAvailable` at the settled state's generation, then the acts `post`;
 * `settleInput_contract`: the state `returnLacking` reads keeps the rows' contract (`Rows.Contract`: distinct ids, steps
   of the type implementation at step places, bounded lines), the plan's attests and the tree's lingers of the input;
 * `returnLacking_tasks`: what `returnLacking` leaves of each task: one it returns (`returnsLacking`) stands at its last
@@ -51,11 +51,12 @@ theorem step_agentAvailable (s : State) («at» : Core.Time) (g : Int64) :
     step s (NewAgentAvailable «at» g) = agentAvailable s «at» g none := by
   simp [step, NewAgentAvailable, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable]
 
-/-- **The close** is the engine's acts `mid` on the state the settle leaves, then the release of the agents
-(`agentAvailable`, no work point) at the generation of the state the settle leaves. -/
-theorem closeFact_eq (s : State) («at» : Core.Time) (mid : List Act) :
-    closeFact step s «at» mid =
-      (agentAvailable (runActs step (settleOutput s «at») mid) «at» (settleOutput s «at»).generation none).1 := by
+/-- **The close** is the engine's acts `mid` on the state the settle leaves, the release of the agents
+(`agentAvailable`, no work point) at the generation of the state the settle leaves, then the engine's acts `post`. -/
+theorem closeFact_eq (s : State) («at» : Core.Time) (mid post : List Act) :
+    closeFact step s «at» mid post =
+      runActs step
+        (agentAvailable (runActs step (settleOutput s «at») mid) «at» (settleOutput s «at»).generation none).1 post := by
   unfold closeFact
   simp only [step_settle, step_agentAvailable]
 

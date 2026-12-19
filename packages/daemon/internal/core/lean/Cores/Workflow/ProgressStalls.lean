@@ -92,40 +92,40 @@ macro_rules
   | `(tactic| inv_dec $r) =>
     `(tactic| (unfold Inv; exact ⟨by contract_dec $r, by decide +kernel, by decide +kernel, by decide +kernel⟩))
 
-/-- The fact with no acts, its close with no engine acts (`mid = []`), meets its contract where its `Settle` and its
-`AgentAvailable` each mint ids above 0. -/
+/-- The fact with no acts, its close with no engine acts (`mid = post = []`), meets its contract where its `Settle` and
+its `AgentAvailable` each mint ids above 0. -/
 theorem factActs_nil {s : State} {tm : Core.Time} (h1 : IdsPositive (step s (NewSettle tm)).2)
     (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2) :
-    FactActs step tm [] s [] [] :=
-  ⟨rfl, h1, rfl, h2⟩
+    FactActs step tm [] [] s [] [] :=
+  ⟨rfl, h1, h2, rfl, trivial⟩
 
 /-! ## The control's shape -/
 
 /-- **A control of a stall.** From `s`, which keeps the invariant and `Kept`, the fact `acts`, its close at `tm`
-with the engine's acts `mid`, meets the fact's contract; its result is an issue that wants agents, and `t` is an open
-task of it with no next move, whatever notices reach. -/
-structure Stalls (s : State) (acts : List Act) (tm : Core.Time) (mid : List Act) (t : Task) : Prop where
+with the engine's acts `mid` and `post`, meets the fact's contract; its result is an issue that wants agents, and `t` is
+an open task of it with no next move, whatever notices reach. -/
+structure Stalls (s : State) (acts : List Act) (tm : Core.Time) (mid post : List Act) (t : Task) : Prop where
   inv : Inv s
   kept : Kept s
-  facts : FactActs step tm mid s [] acts
-  wants : (factOf step s acts tm mid).outOfWorkflow = false
-  mem : t ∈ (factOf step s acts tm mid).tasks
+  facts : FactActs step tm mid post s [] acts
+  wants : (factOf step s acts tm mid post).outOfWorkflow = false
+  mem : t ∈ (factOf step s acts tm mid post).tasks
   unfinished : Finished t = false
-  stuck : ∀ reaches, ¬ NextMove reaches (factOf step s acts tm mid) t
+  stuck : ∀ reaches, ¬ NextMove reaches (factOf step s acts tm mid post) t
 
 /-- **Each control refutes guarantee 1 over a fact** (`FactKeepsProgress`, `ProgressStated.lean`), whatever notices
 reach. -/
-theorem Stalls.refutes {s : State} {acts : List Act} {tm : Core.Time} {mid : List Act} {t : Task}
-    (h : Stalls s acts tm mid t) : ¬ FactKeepsProgress step := fun hp =>
-  h.stuck (fun _ => True) ((hp (fun _ => True) s acts tm mid (invL_of h.inv) h.kept (factActsL_of h.facts)
+theorem Stalls.refutes {s : State} {acts : List Act} {tm : Core.Time} {mid post : List Act} {t : Task}
+    (h : Stalls s acts tm mid post t) : ¬ FactKeepsProgress step := fun hp =>
+  h.stuck (fun _ => True) ((hp (fun _ => True) s acts tm mid post (invL_of h.inv) h.kept (factActsL_of h.facts)
     (fun _ _ _ => trivial)).2.2 h.wants t ⟨h.mem, h.unfinished⟩)
 
 /-- A control whose fact has no acts and whose close changes nothing: the state is its own result. -/
-theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step s [] tm [] = s) (hI : Inv s)
+theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step s [] tm [] [] = s) (hI : Inv s)
     (hK : Kept s) (h1 : IdsPositive (step s (NewSettle tm)).2)
     (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2)
     (hw : s.outOfWorkflow = false) (hm : t ∈ s.tasks) (hf : Finished t = false)
-    (hs : ∀ reaches, ¬ NextMove reaches s t) : Stalls s [] tm [] t :=
+    (hs : ∀ reaches, ¬ NextMove reaches s t) : Stalls s [] tm [] [] t :=
   ⟨hI, hK, factActs_nil h1 h2, by rw [hc]; exact hw, by rw [hc]; exact hm, hf, by rw [hc]; exact hs⟩
 
 /-! ## Reading no next move -/
@@ -273,7 +273,7 @@ def mergerReport : Report :=
 def mergeFact : List Act := [.event (NewReport 200 mergerReport)]
 
 /-- The fact's result. -/
-def mergeAtRest : State := factOf step mergeOwed mergeFact 300 []
+def mergeAtRest : State := factOf step mergeOwed mergeFact 300 [] []
 
 /-- **Stall: a task idle at its merge whose own pull request the record does not hold, its report taken**
 (`MergeAtClosedPull` on the task's own pull request; the classification's row "Merger report with no pull request",
@@ -285,7 +285,7 @@ takes it (the row completed at 200) and moves nothing: #10082's `report` has no 
 `NextMove` reads the configuration: the report is taken (M3 needs it owed), M8 needs `m`'s own pull request open, M7's
 merge notices need it merged or closed. -/
 theorem mergeAtClosedPull_stalls :
-    Stalls mergeOwed mergeFact 300 [] mergeTask ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
+    Stalls mergeOwed mergeFact 300 [] [] mergeTask ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
       Inv mergeAtRest ∧ Kept mergeAtRest ∧ Close.MergeAtClosedPull mergeAtRest mergeTask ∧
       ¬ Close.NoMergeAtClosedPull mergeAtRest := by
   refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
@@ -293,7 +293,7 @@ theorem mergeAtClosedPull_stalls :
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), by unfold mergeAtRest; inv_dec (fun _ => 0),
     by decide +kernel, by decide +kernel, by decide +kernel⟩
-  simp only [mergeFact, FactActs, ActsOK, CloseOK]
+  simp only [mergeFact, FactActs, ActsOK, CloseOK, ActsThen]
   decide +kernel
 
 /-! ## An attester not on main whose own evidence went stale (row: Stale-evidence rerun) -/
@@ -339,9 +339,9 @@ stands and lacks nothing) nor rejoins `m` (no read of `m` is due: its need `t` i
 `NextMove` neither has a next move. With the rerun (`ProgressCloseCx.gate_rerun_control` on b66fed97) the close rejoins
 `m` (M5). -/
 theorem staleEvidence_stalls :
-    Stalls gateDeadlock [] 300 [] gateInput ∧ factOf step gateDeadlock [] 300 [] = gateDeadlock ∧ Kept gateDeadlock ∧
-      Close.StaleOwnEvidence gateDeadlock := by
-  have hc : factOf step gateDeadlock [] 300 [] = gateDeadlock := by decide +kernel
+    Stalls gateDeadlock [] 300 [] [] gateInput ∧ factOf step gateDeadlock [] 300 [] [] = gateDeadlock ∧
+      Kept gateDeadlock ∧ Close.StaleOwnEvidence gateDeadlock := by
+  have hc : factOf step gateDeadlock [] 300 [] [] = gateDeadlock := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec gateRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
@@ -381,9 +381,9 @@ reruns no done attester, and `returnLacking` does not return `a` (its read stand
 has no next move. On b66fed97 the close reran `b` (`Faults/FinishedAttesterUncovered.lean` plants this core's settle
 there). -/
 theorem finishedAttester_stalls :
-    Stalls testerDone [] 300 [] inputAgain ∧ factOf step testerDone [] 300 [] = testerDone ∧ Kept testerDone ∧
+    Stalls testerDone [] 300 [] [] inputAgain ∧ factOf step testerDone [] 300 [] [] = testerDone ∧ Kept testerDone ∧
       Close.FinishedAttesterUncovered testerDone ∧ onMain doneTester = false := by
-  have hc : factOf step testerDone [] 300 [] = testerDone := by decide +kernel
+  have hc : factOf step testerDone [] 300 [] [] = testerDone := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, ⟨inputAgain, doneTester, "a", by decide +kernel, by decide +kernel, by decide +kernel,
@@ -413,9 +413,9 @@ only a read that lacks an input or a head no read can serve (`returnsLacking`, `
 so none is due, and it waits for no task. With the rule (`ProgressCloseCx.pullMoved_control` on b66fed97) the settle
 returns `a` to its implementation (M1). -/
 theorem pullMoved_stalls :
-    Stalls pullMoved [] 300 [] movedTask ∧ factOf step pullMoved [] 300 [] = pullMoved ∧ Kept pullMoved ∧
+    Stalls pullMoved [] 300 [] [] movedTask ∧ factOf step pullMoved [] 300 [] [] = pullMoved ∧ Kept pullMoved ∧
       Close.PullMovedAfterPass pullMoved := by
-  have hc : factOf step pullMoved [] 300 [] = pullMoved := by decide +kernel
+  have hc : factOf step pullMoved [] 300 [] [] = pullMoved := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, ⟨movedTask, by decide +kernel⟩⟩
@@ -453,9 +453,9 @@ not at the pull request's head (`Step.lean:500-502`) and enters it nowhere again
 none is due, and `m` waits for no task. With the rule (`ProgressCloseCx.approvalBehind_control` on b66fed97) the settle
 enters the review again (M1). -/
 theorem approvalNotAtHead_stalls :
-    Stalls approvalBehind [] 300 [] approvedMerge ∧ factOf step approvalBehind [] 300 [] = approvalBehind ∧
+    Stalls approvalBehind [] 300 [] [] approvedMerge ∧ factOf step approvalBehind [] 300 [] [] = approvalBehind ∧
       Kept approvalBehind ∧ Close.ApprovalNotAtHead approvalBehind := by
-  have hc : factOf step approvalBehind [] 300 [] = approvalBehind := by decide +kernel
+  have hc : factOf step approvalBehind [] 300 [] [] = approvalBehind := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec approvedRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
@@ -505,8 +505,8 @@ returns only a task that implements (`readLacksInput`), and rejoins one only whe
 are done and nothing attests `t`, so it waits for no task, and its read stands. With the fence's scope
 (`Witnesses/SiblingTesters.sD_finishes` on b66fed97) the close makes `t` done. -/
 theorem attestHeadScope_stalls :
-    Stalls sD [] 5 [] tD ∧ factOf step sD [] 5 [] = sD ∧ Kept sD ∧ Close.TesterMissingAttestationHead sD := by
-  have hc : factOf step sD [] 5 [] = sD := by decide +kernel
+    Stalls sD [] 5 [] [] tD ∧ factOf step sD [] 5 [] [] = sD ∧ Kept sD ∧ Close.TesterMissingAttestationHead sD := by
+  have hc : factOf step sD [] 5 [] [] = sD := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec rankD) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
@@ -536,8 +536,8 @@ waits for the fence (`containsAttestationHeads`); `returnLacking` returns only a
 one only where no read can serve it; the settle rejoins a passed task only where its join is stale. `w` and `v` are
 done, so `t` waits for no task, and its read stands. -/
 theorem mergeMissingHead_stalls :
-    Stalls sM [] 5 [] tM ∧ factOf step sM [] 5 [] = sM ∧ Kept sM ∧ Close.MergeMissingAttestationHead sM := by
-  have hc : factOf step sM [] 5 [] = sM := by decide +kernel
+    Stalls sM [] 5 [] [] tM ∧ factOf step sM [] 5 [] [] = sM ∧ Kept sM ∧ Close.MergeMissingAttestationHead sM := by
+  have hc : factOf step sM [] 5 [] [] = sM := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec rankM) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
@@ -569,9 +569,10 @@ nothing: #10082's settle skips a wait whose work does not stand (`Step.lean:493-
 read is due, and it waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the
 settle rejoins it (M5). -/
 theorem workNotStanding_stalls :
-    Stalls workUnstood [] 300 [] unstoodWait ∧ factOf step workUnstood [] 300 [] = workUnstood ∧ Kept workUnstood ∧
-      Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧ onMain unstoodWait = false := by
-  have hc : factOf step workUnstood [] 300 [] = workUnstood := by decide +kernel
+    Stalls workUnstood [] 300 [] [] unstoodWait ∧ factOf step workUnstood [] 300 [] [] = workUnstood ∧
+      Kept workUnstood ∧ Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧
+      onMain unstoodWait = false := by
+  have hc : factOf step workUnstood [] 300 [] [] = workUnstood := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec unstoodRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
@@ -601,8 +602,8 @@ never ready (`joinInputs`): its finish waits for a current join, no read of its 
 returns it only where its join is ready. The close changes no task. `u` is done, so `t` waits for no task (M6 needs
 `u` open), and no run of `t` stands, so no read is due. -/
 theorem headsUnrecorded_stalls :
-    Stalls sE [] 5 [] tE ∧ factOf step sE [] 5 [] = sE ∧ Kept sE ∧ ¬ Close.HeadsRecorded sE := by
-  have hc : factOf step sE [] 5 [] = sE := by decide +kernel
+    Stalls sE [] 5 [] [] tE ∧ factOf step sE [] 5 [] [] = sE ∧ Kept sE ∧ ¬ Close.HeadsRecorded sE := by
+  have hc : factOf step sE [] 5 [] [] = sE := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec rankE) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel,
@@ -625,9 +626,9 @@ which does not cover it at `h1` and which the settle does not rejoin (its work i
 With the gate open on main (`ProgressCloseCx3.mainGate_control` on b66fed97) the settle moves `m` on to its merge
 (M1). -/
 theorem mainGate_stalls :
-    Stalls mainGate [] 300 [] gateInput ∧ factOf step mainGate [] 300 [] = mainGate ∧ Kept mainGate ∧
+    Stalls mainGate [] 300 [] [] gateInput ∧ factOf step mainGate [] 300 [] [] = mainGate ∧ Kept mainGate ∧
       Close.MainGateWaits mainGate := by
-  have hc : factOf step mainGate [] 300 [] = mainGate := by decide +kernel
+  have hc : factOf step mainGate [] 300 [] [] = mainGate := by decide +kernel
   exact ⟨stalls_static hc (by inv_dec gateRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
@@ -657,7 +658,7 @@ def reviewerReport : Report :=
 def roundFact : List Act := [.event (NewReport 200 reviewerReport)]
 
 /-- The fact's result. -/
-def roundOpen : State := factOf step roundOwed roundFact 300 []
+def roundOpen : State := factOf step roundOwed roundFact 300 [] []
 
 /-- **Stall: a task idle at its review whose reviewer's report was taken, the round open** (the classification's row
 "Review round"; after-cutover PR: the round's runner effect, `infra-6532/s3-round`). From `roundOwed`, where `r`'s
@@ -668,7 +669,7 @@ passes it to no table), so no round notice reaches anyone, and `NoticeOwed` has 
 reads the configuration: the report is taken (M3 needs it owed), no start is owed, and M7 and M8 read an acceptance,
 an implementation or a merge. -/
 theorem reviewRound_stalls :
-    Stalls roundOwed roundFact 300 [] (roundOpen.tasks.getD 0 default) ∧
+    Stalls roundOwed roundFact 300 [] [] (roundOpen.tasks.getD 0 default) ∧
       NextMove (fun _ => True) roundOwed roundTask ∧ Inv roundOpen ∧ Kept roundOpen ∧
       Close.ReviewRoundOpen roundOpen (roundOpen.tasks.getD 0 default) ∧ ¬ Close.NoReviewRoundOpen roundOpen := by
   refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
@@ -676,7 +677,7 @@ theorem reviewRound_stalls :
       (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), by unfold roundOpen; inv_dec (fun _ => 0),
     by decide +kernel, by decide +kernel, by decide +kernel⟩
-  simp only [roundFact, FactActs, ActsOK, CloseOK]
+  simp only [roundFact, FactActs, ActsOK, CloseOK, ActsThen]
   decide +kernel
 
 /-! ## The settle's one pass (row: Settle fixpoint) -/
@@ -738,7 +739,7 @@ def beforeSettle : State := runActs step settleOnce settleFact
 def settledOnce : Stepping := settleAttestations { s := beforeSettle, effects := [], «at» := 5 }
 
 /-- The fact's result. -/
-def settleResult : State := factOf step settleOnce settleFact 5 []
+def settleResult : State := factOf step settleOnce settleFact 5 [] []
 
 /-- `u` needs `w`, `t` needs `u`. -/
 def rankA (x : String) : Nat := if x = "w" then 0 else if x = "u" then 1 else 2
@@ -752,13 +753,13 @@ attestation complete, which one more settle makes done, while the close leaves i
 `t` waits for no task, and its read stands, so it has no next move. With the fixpoint (`Witnesses/SettleAgain.lean` on
 b66fed97) the same close makes `t` done. -/
 theorem settleFixpoint_stalls :
-    Stalls settleOnce settleFact 5 [] tA ∧ Inv settleResult ∧ Kept settleResult ∧ Close.SettleUnfixed settledOnce ∧
+    Stalls settleOnce settleFact 5 [] [] tA ∧ Inv settleResult ∧ Kept settleResult ∧ Close.SettleUnfixed settledOnce ∧
       ((settleAttestations settledOnce).s.tasks.getD 2 default).state = TaskDone ∧
       (settledOnce.s.tasks.getD 2 default).state = TaskPassed := by
   refine ⟨⟨by inv_dec rankA, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩,
     by unfold settleResult; inv_dec rankA, by decide +kernel, by unfold Close.SettleUnfixed; decide +kernel,
     by decide +kernel, by decide +kernel⟩
-  · simp only [settleFact, FactActs, ActsOK, CloseOK]
+  · simp only [settleFact, FactActs, ActsOK, CloseOK, ActsThen]
     decide +kernel
   · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
@@ -792,7 +793,7 @@ step waiting for nothing and carries nothing in generation 4 (its run is of gene
 core owes and starts nothing: `a` has no start owed, no run of the generation (M3), and stands at a test, which no
 notice reads. -/
 theorem readmit_stalls :
-    Stalls beforeReadmit readmitFact 300 [] carriedTask ∧ NextMove (fun _ => True) beforeReadmit carriedTask ∧
+    Stalls beforeReadmit readmitFact 300 [] [] carriedTask ∧ NextMove (fun _ => True) beforeReadmit carriedTask ∧
       Readmitted beforeReadmit readmitted ∧ Writes.ReadmitStalls readmitted := by
   have hre : Readmitted beforeReadmit readmitted := by dsimp only [Readmitted]; decide +kernel
   refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
@@ -802,18 +803,18 @@ theorem readmit_stalls :
     ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
   refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
     by decide +kernel, ?_⟩
-  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩
+  exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
 /-- **The PR-9 split's control at a fact's first state** (`fact_keeps_progress_step`, `ProgressFinal.lean`): `readmitted`,
 the state `readmit_stalls`' re-admission leaves, as the loader gives it after `CarryPlan`, meets the statement's
 premises (`InvL`: the contract and the running steps; `Ledger []` is not read where the PR-9 state stands) and `Kept`,
 the fact with no acts meets `FactActsL`, and it leaves `carriedTask` with no next move. -/
 theorem readmit_start_stalls :
-    InvL readmitted ∧ Kept readmitted ∧ FactActsL step 300 [] readmitted [] [] ∧ Writes.ReadmitStalls readmitted ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 []) := by
+    InvL readmitted ∧ Kept readmitted ∧ FactActsL step 300 [] [] readmitted [] [] ∧ Writes.ReadmitStalls readmitted ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 [] []) := by
   obtain ⟨hS, -, -, hR⟩ := readmit_stalls
   refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
-    kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩, hR, fun reaches hp => ?_⟩
+    kept_empty rfl, ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
 
 /-! ## A re-admission that ends a wait for an agent (row: p-guarantee-reach PR-9) -/
@@ -851,7 +852,7 @@ runs at its step waiting for nothing and carries nothing in generation 4. The cl
 held start of generation 3 and starts nothing: `a` has no start owed, no run, and stands at a test, which no notice
 reads. -/
 theorem readmit_agent_stalls :
-    Stalls beforeAgentReadmit agentReadmitFact 300 [] carriedTask ∧
+    Stalls beforeAgentReadmit agentReadmitFact 300 [] [] carriedTask ∧
       NextMove (fun _ => True) beforeAgentReadmit waitingTask ∧
       Readmitted beforeAgentReadmit agentReadmitted ∧ Writes.ReadmitStalls agentReadmitted := by
   have hre : Readmitted beforeAgentReadmit agentReadmitted := by dsimp only [Readmitted]; decide +kernel
@@ -865,7 +866,50 @@ theorem readmit_agent_stalls :
     ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
   refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
     by decide +kernel, ?_⟩
-  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩
+  exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
+
+/-! ## The control of `NoMergeWaits`: without it a re-admission breaks the ledger outside PR-9's configuration -/
+
+def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
+
+/-- The start of `a`'s merge, as a held start would keep it. -/
+def mergeStart : Owe :=
+  { (default : Owe) with claim := "m", role := Merger, task := "a", place := 1, phase := Merging }
+
+/-- A held start of `a`'s merge (episode 1) in generation 3: a wait the core never makes (`NoMergeWaits`). -/
+def mergeHeld : AgentWaiter :=
+  { generation := 3, task := "a", place := 1, role := Merger, claim := "m", agent := "", claimAgent := "m",
+    since := 100, episode := 1, childrenHeld := false, start := mergeStart }
+
+/-- Task `a` waits for its agent at its merge, its own pull request merged to main, no link holding the close; its start
+is owed at that place. -/
+def mergeWaiting : Task :=
+  { (default : Task) with
+    id := "a", line := [mergeOnly], «at» := 1, state := TaskRunning, wait := WaitAgent,
+    pullState := PullRequestMerged }
+
+def beforeMergeReadmit : State :=
+  { (default : State) with
+    generation := 3, owner := "L-1/architect", tasks := [mergeWaiting], runningAgentsKnown := true,
+    agentWaiters := [mergeHeld], lastEffect := 2,
+    owed := [{ effect := 1, claim := "m", task := "a", place := 1, role := Merger, entry := 0 }] }
+
+def mergeReadmitted : State :=
+  { beforeMergeReadmit with generation := 4, tasks := [{ mergeWaiting with wait := "" }] }
+
+/-- **`NoMergeWaits` is what `ledger_readmit` reads of a task that waited for its agent** (the control of the contract
+part, `Progress.lean`): `beforeMergeReadmit` meets every part of `Contract` but `NoMergeWaits` (its one held start is a
+merge's), no hold, and every task's history; the re-admission into generation 4 leaves `a` idle at its merge with its
+start owed, so outside PR-9's configuration (`ReadmitStalls` false), and its merge is not carried: its own pull request
+merged to main and no link holds the close. So the ledger fails after the write, as `ledger_readmit` without
+`NoMergeWaits` would have to deny. -/
+theorem readmit_needs_noMergeWaits :
+    ¬ NoMergeWaits beforeMergeReadmit ∧
+      (Contract { beforeMergeReadmit with agentWaiters := [{ mergeHeld with start := testStart }] }) ∧
+      NoHolds beforeMergeReadmit ∧ Ledger [] beforeMergeReadmit ∧ Readmitted beforeMergeReadmit mergeReadmitted ∧
+      ¬ Writes.ReadmitStalls mergeReadmitted ∧ ¬ Ledger [] mergeReadmitted :=
+  ⟨by decide +kernel, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
+    by dsimp only [Readmitted]; decide +kernel, by unfold Writes.ReadmitStalls; decide +kernel, by decide +kernel⟩
 
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
@@ -921,6 +965,10 @@ info: 'Workflow.Progress.Stalls.readmit_start_stalls' depends on axioms: [propex
 info: 'Workflow.Progress.Stalls.readmit_agent_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms readmit_agent_stalls
+/--
+info: 'Workflow.Progress.Stalls.readmit_needs_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms readmit_needs_noMergeWaits
 
 end Stalls
 end Progress

@@ -43,7 +43,7 @@ def selfFail : State :=
       task := "a", attester := "a", position := 2, sourceHead := "h1", readHead := "r0", verdict := VerdictFail }] }
 
 /-- The close leaves `selfFail` as it is. -/
-theorem selfFail_close : closeFact step selfFail 300 [] = selfFail := by decide +kernel
+theorem selfFail_close : closeFact step selfFail 300 [] [] = selfFail := by decide +kernel
 
 /-- **Gap `SelfCovered` (an attester that implements failed itself at its current head).** Task `a` passed at `h1`,
 its read standing, while its own test's evidence is a fail of `a` at `h1`. The close changes nothing
@@ -51,7 +51,7 @@ its read standing, while its own test's evidence is a fail of `a` at `h1`. The c
 for a task that implements, and `returnLacking` does not return it. The invariant that excludes it is `SelfCovered`
 (`ProgressSelfCovered.lean`). -/
 theorem cx_selfFail :
-    CloseCx selfFail 300 FailedAtHead ∧ ¬ OwnAttestationStale (closeFact step selfFail 300 []) := by
+    CloseCx selfFail 300 FailedAtHead ∧ ¬ OwnAttestationStale (closeFact step selfFail 300 [] []) := by
   refine ⟨closeCx_static selfFail_close (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) ?_, by rw [selfFail_close]; decide +kernel⟩
   exact not_progressing_of (t := staleSelf) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -67,7 +67,7 @@ def noReadHead : State :=
       task := "t", attester := "m", position := 1, sourceHead := "h1", readHead := "", verdict := VerdictPass }] }
 
 /-- The close leaves `noReadHead` as it is. -/
-theorem noReadHead_close : closeFact step noReadHead 300 [] = noReadHead := by decide +kernel
+theorem noReadHead_close : closeFact step noReadHead 300 [] [] = noReadHead := by decide +kernel
 
 /-- **The control that `Kept` is needed: a current pass with no read head.** As `Stalls.gateDeadlock`, with `m`'s
 evidence a pass of `t` at `h1` that records no read head. The close changes nothing (`noReadHead_close`):
@@ -76,9 +76,9 @@ next move. The result holds none of the stall configurations (`Excluded`: `m`'s 
 `StaleOwnEvidence`), and it is not `Kept`: its pass records no read head (`PassReadHead`), so the guarantee excludes it
 through `Kept`, which every fact keeps (`ProgressPassHead.lean`, `factOf_kept`). -/
 theorem noReadHead_control :
-    Inv noReadHead ∧ Inv (closeFact step noReadHead 300 []) ∧ CloseOK step 300 [] noReadHead ∧
-      Excluded (closeFact step noReadHead 300 []) ∧ ¬ Kept (closeFact step noReadHead 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step noReadHead 300 []) := by
+    Inv noReadHead ∧ Inv (closeFact step noReadHead 300 [] []) ∧ CloseOK step 300 [] [] noReadHead ∧
+      Excluded (closeFact step noReadHead 300 [] []) ∧ ¬ Kept (closeFact step noReadHead 300 [] []) ∧
+      ¬ Progressing (fun _ => True) (closeFact step noReadHead 300 [] []) := by
   rw [noReadHead_close]
   refine ⟨by inv_dec gateRank, by inv_dec gateRank, closeOK_nil (by decide +kernel) (by decide +kernel), ?_,
     by decide +kernel, ?_⟩
