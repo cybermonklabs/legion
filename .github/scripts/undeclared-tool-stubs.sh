@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# undeclared-tool-stubs.sh DIR: writes into DIR, which .bazelrc's `test:ci` PATH names first, a
-# refusing program for each name of undeclared-tools.txt beside this script: the names declared
-# tools of bazel/tools/defs.bzl answer to, jq's aside, and the runner programs no cacheable test may
-# run. Each prints which tool to declare, or that none provides it, and exits 127. A cacheable test
-# that runs one of those names without declaring the tool reaches this refusal instead of the
-# runner image's own copy (the image's node, gh, yq, go, tar, psql...); a declared tool is earlier
-# still on PATH (bazel/tools/with-tools.sh puts it first), so it answers its name. jq is the Ubuntu
-# 24.04 archive's, a program of the platform as bash and python3 are, whose bytes the platform
-# identity keys (platform-identity.sh); the jq tool is for a test that needs the pinned release.
+# undeclared-tool-stubs.sh DIR: writes into DIR, which bazel/rc/ci-test-env.bazelrc's `test:ci`
+# PATH names first, a refusing program for each name of undeclared-tools.txt beside this script: the
+# names declared tools of bazel/tools/defs.bzl answer to, jq's aside, and the runner programs no
+# cacheable test may run. Each prints which tool to declare, or that none provides it, and exits
+# 127. A cacheable test that runs one of those names without declaring the tool reaches this
+# refusal instead of the runner image's own copy (the image's node, gh, yq, go, tar, psql...); a
+# declared tool is earlier still on PATH (bazel/tools/with-tools.sh puts it first), so it answers
+# its name. jq is the Ubuntu 24.04 archive's, a program of the platform as bash and python3 are,
+# whose bytes the platform identity keys (platform-identity.sh); the jq tool is for a test that
+# needs the pinned release.
 # The refusals are one compiled program, copied under each name, not scripts: a test that looks
 # for the real gh past the scripts on PATH (internal/daemon's RefuseScriptGH) finds the refusal.
 # A test leg of a host class (test-arm64, test-x86_64) runs this before its tests; an external
