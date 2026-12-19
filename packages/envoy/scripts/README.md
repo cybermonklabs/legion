@@ -970,18 +970,18 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
-The two linked-server targets name no `-server`, so they hook the version the workspace links: `forced_order_linked_bus_test` runs `./internal/bus/` alone, and `forced_order_linked_test` runs `./internal/testnats/hooktest/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
-Each reserves the leg's four CPUs (`cpu:4`), so Bazel never runs the two at once and starts each beside at most one running one-CPU action; the refusal harness and the other server targets reserve one CPU each, and none is exclusive.
+The refusal harness and the two server targets can run concurrently; none is exclusive.
+The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
-The topology rows run `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers`, `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` and `TestForcedOrderTheRemakeWaitsForAMemberBehindTheMetaLog` on the linked server alone; all three hold `meta.apply`.
-They need no Postgres service.
-The listener row of `forced_order_linked_test` holds `dedupe.reset`.
-Most of `internal/bus`'s rows, and two of `consumernames`', run on one copy, an R1 cluster and R3; the others run on one topology each.
+The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
+It needs no Postgres service.
+The linked target's listener row holds `dedupe.reset`.
+Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
 `forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's two and the daemon's, fail until the hooks are ported.
-Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
+Each forced-order target runs go test under the timeout its `GO_TEST_TIMEOUT` sets, or the script's 10-minute default, and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.

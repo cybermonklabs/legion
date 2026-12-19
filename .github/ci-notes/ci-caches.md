@@ -291,11 +291,11 @@ and for `.github/scripts/pg-connection-ceiling.sh`'s
 
 The following forced-order reader analysis and measurements predate the graph-only job cut.
 The forced-order targets
-(`forced_order_test`, `forced_order_linked_bus_test`, `forced_order_linked_test` and
+(`forced_order_test`, `forced_order_linked_test` and
 `forced_order_v2_10_29_test`) read the race standard library, reusable objects from the fill's
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
-`./internal/bus/` (in `forced_order_linked_bus_test`), `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
+`./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
 directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
@@ -325,9 +325,9 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The four forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
+The three forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
 This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
-The linked targets also compile `./internal/bus/`, `./consumernames/`, `./internal/dispatch/legion/` and `./internal/topology/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
+The linked target also compiles `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./internal/dispatch/legion/` and `./internal/topology/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
 For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
 

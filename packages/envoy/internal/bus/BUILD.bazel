@@ -327,8 +327,8 @@ go_test(
     race = "on",  # keep
     # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
     # (the natslive tag); this build starts no container and runs in the sandbox.
-    # forced-order.sh's run of this package compiles its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_linked_bus_go_srcs).
+    # forced-order.sh's runs of this package compile its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
