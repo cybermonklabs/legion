@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func requireRulesRefusalLikeTarget(t *testing.T, what, code string, target, rules *httptest.ResponseRecorder) {
@@ -63,6 +64,38 @@ func writingRulesCurrentAsk(t *testing.T, handler http.Handler, id string) model
 		t.Fatalf("read ask %s as %+v", id, read)
 	}
 	return read.Ask
+}
+
+// issuesKept is what a write can change on issues: each issue as readP0Issue reads it (status,
+// title, labels, the sequence every write moves, its newest event), and the comments on them.
+type issuesKept struct {
+	issues   map[string]p0IssueState
+	comments int64
+}
+
+func readIssuesKept(t *testing.T, database *store.Store, keys []string) issuesKept {
+	t.Helper()
+	kept := issuesKept{issues: make(map[string]p0IssueState, len(keys))}
+	for _, key := range keys {
+		kept.issues[key] = readP0Issue(t, database, key)
+	}
+	kept.comments = countRows(t, database, `select count(*) from comments where issue_key = any($1)`, keys)
+	return kept
+}
+
+// requireIssuesKept fails unless each issue of keys is as before and has as many comments: the
+// rules computation, and a dry run, write nothing.
+func requireIssuesKept(t *testing.T, database *store.Store, keys []string, before issuesKept) {
+	t.Helper()
+	after := readIssuesKept(t, database, keys)
+	for _, key := range keys {
+		if !after.issues[key].equal(before.issues[key]) {
+			t.Errorf("%s after the call: %s; want it as it was: %s", key, after.issues[key], before.issues[key])
+		}
+	}
+	if after.comments != before.comments {
+		t.Errorf("the issues %v have %d comments after the call, want %d", keys, after.comments, before.comments)
+	}
 }
 
 func TestTheWritingRulesRefuseDeliveryRepliesFromAnotherSession(t *testing.T) {
@@ -402,10 +435,10 @@ func TestTheWritingRulesRefuseAnUnauthorizedResultRetraction(t *testing.T) {
 				if version == "/api/v2" {
 					body["state"] = "retracted"
 				}
-				before := readLegionCall(t, database, []string{issue.Key})
+				before := readIssuesKept(t, database, []string{issue.Key})
 				target := bearerRequest(t, handler, method, path, body)
 				rules := bearerRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{"route": method + " " + path, "body": body})
-				requireLegionCallUnchanged(t, database, []string{issue.Key}, before)
+				requireIssuesKept(t, database, []string{issue.Key}, before)
 				if _, stands := storedRetraction(t, database, results[0]); stands {
 					t.Fatal("the denied retraction or its rules wrote a retraction")
 				}
@@ -429,9 +462,9 @@ func TestTheWritingRulesRefuseAnUnauthorizedResultRetraction(t *testing.T) {
 						}
 						return bearerRequest(t, handler, method, path, body)
 					}
-					before := readLegionCall(t, database, []string{issue.Key})
+					before := readIssuesKept(t, database, []string{issue.Key})
 					requireRulesAllowed(t, who.name, send(http.MethodPost, version+"/writing-rules", map[string]any{"route": method + " " + path, "body": body}))
-					requireLegionCallUnchanged(t, database, []string{issue.Key}, before)
+					requireIssuesKept(t, database, []string{issue.Key}, before)
 					if _, stands := storedRetraction(t, database, results[index]); stands {
 						t.Fatal("the allowed rules computation retracted the result")
 					}
@@ -572,19 +605,22 @@ func TestTheWritingRulesKeepStatusChangeOptionsAuthorization(t *testing.T) {
 			child := rig.issue(t, nil, key, childStatus)
 			issues := []string{parent, key, child}
 			path := "/api/v2/issues/" + key
-			before := readLegionCall(t, rig.database, issues)
+			before := readIssuesKept(t, rig.database, issues)
 			requireRulesAllowed(t, row.name, row.who.send(t, http.MethodPost, "/api/v2/writing-rules", map[string]any{"route": "PATCH " + path, "body": row.body}))
-			requireLegionCallUnchanged(t, rig.database, issues, before)
+			requireIssuesKept(t, rig.database, issues, before)
 			response := row.who.send(t, http.MethodPatch, path, row.body)
 			if response.Code != http.StatusOK {
 				t.Fatalf("the allowed status change: %d %s", response.Code, response.Body.String())
 			}
 			if dryRun, _ := row.body["dry_run"].(bool); dryRun {
-				requireLegionCallUnchanged(t, rig.database, issues, before)
+				requireIssuesKept(t, rig.database, issues, before)
 			} else {
 				status := row.body["status"].(string)
-				hasStatus(status)(t, readLegionIssue(t, rig.database, key))
-				hasStatus(status)(t, readLegionIssue(t, rig.database, child))
+				for _, written := range []string{key, child} {
+					if after := readP0Issue(t, rig.database, written); after.status != status {
+						t.Errorf("the taken write left %s on %s, want status %s", after, written, status)
+					}
+				}
 			}
 		})
 	}

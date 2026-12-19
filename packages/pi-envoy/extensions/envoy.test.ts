@@ -40,7 +40,6 @@ import {
   agentStreamFramesSubject,
   canonicalTopic,
   capAgentStreamText,
-  DISPATCH_GENERATED_TEXT_HEADER,
   type Envelope,
   EnvelopeSchema,
   githubDefaultBranchWorkflowSubject,
@@ -502,7 +501,6 @@ async function bootDirectSession(
   const posts: string[] = [];
   // The session's replies to the direct message's attempts, as Dispatch's reply route took them.
   const replies: { readonly path: string; readonly body: unknown }[] = [];
-  const replyHeaders: Headers[] = [];
   const replyWaiters: { readonly count: number; readonly resolve: () => void }[] = [];
   globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
@@ -541,7 +539,6 @@ async function bootDirectSession(
       posts.push(`${init?.method ?? "GET"} ${url.pathname}`);
       if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/reply")) {
         replies.push({ body: JSON.parse(init?.body?.toString() ?? "null"), path: url.pathname });
-        replyHeaders.push(new Headers(init?.headers));
         for (const waiter of replyWaiters.splice(0)) {
           if (replies.length >= waiter.count) waiter.resolve();
           else replyWaiters.push(waiter);
@@ -677,7 +674,6 @@ async function bootDirectSession(
     recordedWhenDelivered,
     replied,
     replies,
-    replyHeaders,
     sends,
   };
 }

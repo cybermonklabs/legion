@@ -156,7 +156,7 @@ func TestAKeyedWriteBeneathTheWritingChecksWriterKeepsItsCanonicalAnswer(t *test
 	}
 	request.Header.Set("Prefer", recipientPreference)
 	response := httptest.NewRecorder()
-	if err := deliverWriteAnswer(response, request, canonical.finalStatus(), canonical.Header().Clone(), canonical.body.Bytes()); err != nil {
+	if err := deliverWriteAnswer(response, request, canonical.finalStatus(), canonical.Header().Clone(), canonical.body.Bytes(), canonical.recipients); err != nil {
 		t.Fatal(err)
 	}
 	var answer struct {

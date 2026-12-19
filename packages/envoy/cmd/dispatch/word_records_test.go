@@ -255,7 +255,7 @@ func TestWordRecordsUseTheSharedPacerAndAPIHorizon(t *testing.T) {
 	}
 	records.Horizon = horizon
 	job := wordrecords.New(*records)
-	if err := peer.Wait(t.Context(), cfg.WordRecordsModel.TokensPerMinute); err != nil {
+	if _, err := peer.Reserve(t.Context(), 0, cfg.WordRecordsModel.TokensPerMinute); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
