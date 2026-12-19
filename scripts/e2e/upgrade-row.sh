@@ -42,6 +42,11 @@
 #      every other Send by the ordinary gates.
 #   N  as M, with C's plugin and daemon in place of 7.3.0's, so main's own claude-envoy takes the
 #      moved Sends on the old pane (run_case_N).
+#   P  as A, with PT and PC behind S1's held turn, which 7.3.0 accepts and answers with its
+#      moved-Send reply as it closes at the relaunch; the relaunched pane stands for a new pod,
+#      whose claude-envoy starts once the old pane's has exited, on plugin data of its own that
+#      holds no turn file (run_case_P). PT is judged by the ordinary gates and a written receipt,
+#      PC cannot-tell, and the run is UNSTAGED where either was not so moved.
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
 # (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1).
 # The last line is `upgrade row: <case>/<Send> <verdict>, …`, and the exit is 1 where a gate fails;
@@ -49,7 +54,7 @@
 #
 # Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
 # of main's merge base with HEAD), UPGRADE_ROW_LEGACY_TGZ (a published claude-envoy package held to
-# its sha256: 7.3.0 for A, M, R and W, 8.3.3 for E, 9.0.2 for F), UPGRADE_ROW_EVIDENCE (kept),
+# its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F), UPGRADE_ROW_EVIDENCE (kept),
 # UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read only where no tmux is on PATH),
 # LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and drops its databases on).
 set -Eeuo pipefail
@@ -159,11 +164,11 @@ fi
 IFS=, read -r -a wanted <<<"$cases"
 for name in "${wanted[@]}"; do
   case $name in
-    A | C | D | E | F | M | N | O | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
-    *) fail "'$name' is no case; the cases are A, C, D, E, F, M, N, O, R and W" ;;
+    A | C | D | E | F | M | N | O | P | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
+    *) fail "'$name' is no case; the cases are A, C, D, E, F, M, N, O, P, R and W" ;;
   esac
   package=
-  case $name in A | M | R | W) package=7.3.0 ;; E) package=8.3.3 ;; F) package=9.0.2 ;; esac
+  case $name in A | M | P | R | W) package=7.3.0 ;; E) package=8.3.3 ;; F) package=9.0.2 ;; esac
   [ -z "$package" ] || [ "$legacy_version" = "$package" ] ||
     fail "case $name needs UPGRADE_ROW_LEGACY_TGZ, the claude-envoy $package tarball; it is ${legacy_version:-not given}"
 done
@@ -494,6 +499,10 @@ requested() {
 settled() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
     jq -e '.message.deliveries[-1] | (.accepted_as != null or .write_receipt == "written" or .reply_id != null or .state == "failed")' >/dev/null
+}
+accepted() {
+  curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
+    jq -e '.message.deliveries[-1].accepted_as == "user_turn"' >/dev/null
 }
 at_rest() { claim_is '(.state == "idle" or .state == "ready") and .pending == null'; }
 delay() { curl -fsS -X POST -H 'content-type: application/json' -d "{\"token\":\"$1\",\"ms\":$2}" "$provider_url/__ur/delay" >/dev/null; }
@@ -979,6 +988,102 @@ restored_rows() {
   record final
   collect
   end_case "${name}_daemon_head"
+}
+
+# ---- case P: the moved Sends across a pod replacement ---------------------------------------------
+# As A, with PT and PC sent behind S1's held turn while no daemon runs: the old bridges hand a queued
+# line over only at a step of the turn running, so 7.3.0 accepts each and has not handed it to
+# Claude Code when the head daemon's boot relaunches the pane, and as it closes it posts its
+# moved-Send reply and returns the frame. A row of PC's words is written after its creation
+# (append-row); no row holds PT's. The relaunch stands for a pod replacement (pod_wrapper), so the
+# head's claude-envoy finds no turn file that records either Send as handled.
+# pod_wrapper rewrites the case's LEGION_BUN_PATH wrapper for that. A pod's claude-envoy keeps its
+# turn file (turns/<session>.json) and its other records under CLAUDE_PLUGIN_DATA,
+# <configDir>/envoy-plugin-data on the pod's own disk, which dies with the pod, and a new pod starts
+# once the old one is gone. So each server writes its generation, pid and start time to pod/pids,
+# and a server of a generation after the one pod/replaced names waits up to 10 s for the servers of
+# the earlier generations to exit, then runs on pod/data, a directory of its own that starts empty.
+# Every start writes what it ran on to plugin-starts.jsonl: its generation and pid, its plugin
+# data, whether that is the new pod's, whether the old pane's servers were gone, and the files under
+# its turns/.
+pod_wrapper() {
+  mkdir -p "$cdir/pod/data"
+  {
+    printf '#!/usr/bin/env bash\nbun=%q evidence=%q pod=%q jq=%q\n' "$bun_bin" "$cev" "$cdir/pod" "$(command -v jq)"
+    cat <<'EOF'
+# A process's start time, field 22 of its stat read past the last ") ", or nothing once it has exited.
+started() {
+  local stat=
+  { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null
+  set -- ${stat##*) }
+  [ "${1:-Z}" = Z ] || printf '%s' "${20}"
+}
+generation=${LEGION_GENERATION:-0}
+printf '%s %s %s\n' "$generation" "$$" "$(started $$)" >>"$pod/pids"
+new_pod=false old_gone=null
+replaced=$(cat "$pod/replaced" 2>/dev/null)
+if [ -n "$replaced" ] && [ "$generation" -gt "$replaced" ]; then
+  new_pod=true old_gone=true
+  deadline=$((SECONDS + 10))
+  while read -r owner pid start; do
+    [ "$owner" -le "$replaced" ] || continue
+    while [ "$(started "$pid")" = "$start" ]; do
+      [ "$SECONDS" -lt "$deadline" ] || { old_gone=false; break; }
+      sleep 0.1
+    done
+  done <"$pod/pids"
+  export CLAUDE_PLUGIN_DATA=$pod/data
+fi
+"$jq" -cn --arg generation "$generation" --argjson pid "$$" --arg pluginData "${CLAUDE_PLUGIN_DATA-}" \
+  --argjson newPod "$new_pod" --argjson oldPodGone "$old_gone" --arg turns "$(ls -A "${CLAUDE_PLUGIN_DATA-}/turns" 2>/dev/null)" \
+  '{at: (now * 1000 | floor), generation: $generation, pid: $pid, pluginData: $pluginData, newPod: $newPod, oldPodGone: $oldPodGone, turns: ($turns | split("\n") | map(select(. != "")))}' \
+  >>"$evidence/plugin-starts.jsonl"
+exec "$bun" "$@" 2> >(tee -p -a "$evidence/plugin-stderr-gen$generation-$$.log" >&2)
+EOF
+  } >"$cdir/$plugin_wrapper"
+  chmod 0755 "$cdir/$plugin_wrapper"
+}
+run_case_P() {
+  local plugin=$work/plugins/legacy s1 pt pc pc_text gen1 label
+  across_contracts P "$plugin"
+  case_setup P
+  pod_wrapper
+  put_plugin "$plugin"
+  gate_for "$old_root" "$old_contract"
+  start_daemon P_daemon_old "$work/old/legion"
+  the_pane
+  anchor A0
+  gen1=$(generation)
+  stop_daemon P_daemon_old
+  s1=$(token_of P S1)
+  delay "$s1" 120000
+  send_now "$(spec S1 "$s1" "Upgrade row case P, Send S1, whose turn is in flight when the head daemon boots: reply with $s1." "$session")" S1
+  soft_wait 90 "S1's turn to reach the stand-in" requested "$s1" || true
+  pt=$(token_of P PT)
+  send_now "$(spec PT "$pt" "Upgrade row case P, Send PT, moved at the relaunch, whose words no row holds: reply with $pt." "$session")" PT
+  pc=$(token_of P PC)
+  pc_text="Upgrade row case P, Send PC, moved at the relaunch, whose words a row no Legion line names holds: reply with $pc."
+  send_now "$(spec PC "$pc" "$pc_text" "$session")" PC
+  for label in PT PC; do
+    soft_wait 30 "the old pane's claude-envoy to accept $label" accepted "$(jq -r .id "$cev/sends/$label.json")" || true
+  done
+  append_row "$pc_text"
+  put_plugin "$work/plugins/head"
+  gate_for "$root" "$head_contract"
+  printf '%s\n' "$gen1" >"$cdir/pod/replaced"
+  start_daemon P_daemon_head "$work/bin/legion"
+  until_true 600 "the relaunched pane to register on the head plugin" \
+    claim_is "(.generation > $gen1) and (.pluginContract == $head_contract) and (.state == \"ready\" or .state == \"idle\" or .state == \"working\")"
+  delay "$s1" 0
+  record gen2
+  pipe_pane gen2
+  quiet 30 300
+  anchor A1
+  quiet 150 400
+  record final
+  collect
+  cp -a "$cdir/pod/data" "$cev/pod-plugin-data" || true
+  end_case P_daemon_head
 }
 
 # The table is read after each case, so a later case's failure keeps the earlier cases' rows; a gate

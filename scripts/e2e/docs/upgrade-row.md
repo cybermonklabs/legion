@@ -30,6 +30,7 @@ The old daemon then stops, the plugin directory (`LEGION_CLAUDE_PLUGIN_DIR`) tak
 | R | as A | as A, kept in the directory at the head daemon's boot | the boot relaunches the pane onto 7.3.0, the head daemon refuses that start's registration, and this checkout's plugin takes the directory at the refusal (`swap-on-refusal`) |
 | M | as A | as A | as A, with the parts below |
 | N | as C | as C | as M |
+| P | as A | as A | as A, standing for a pod replacement: the head's claude-envoy starts once the old pane's has exited, on plugin data of its own |
 
 Cases M and N stage the parts of the first-start rule after a bridge that kept no journal, M with 7.3.0 and N with `main`'s own claude-envoy:
 
@@ -43,6 +44,22 @@ Cases M and N stage the parts of the first-start rule after a bridge that kept n
 
 - After the relaunch, T0 holds a turn of this checkout's bridge, TR waits behind it, a row of TR's words is written, and the pane's Claude Code is killed: an ordinary restart.
 
+Case P stages the moved Sends of a pod replacement.
+PT and PC wait behind S1's held turn, so 7.3.0 accepts each and has not handed it to Claude Code when the head daemon's boot relaunches the pane.
+As it closes, 7.3.0 posts its moved-Send reply to each and returns the frame.
+The driver writes a row of PC's words after its creation (`append-row`), and no row holds PT's words.
+
+- The device: the case's `LEGION_BUN_PATH` wrapper (`pod_wrapper`).
+  Each claude-envoy server records its generation, pid and start time.
+  A server of a generation after the old pane's waits up to 10 s for the old pane's servers to exit, then runs with `CLAUDE_PLUGIN_DATA` on a directory of its own that starts empty.
+
+- Why it stands for a pod replacement: claude-envoy keeps its turn file (`turns/<session>.json`), which records the Sends it handled, under `CLAUDE_PLUGIN_DATA`.
+  The daemon names that `<configDir>/envoy-plugin-data`, on the pod's own disk, which dies with the pod; the launcher restores only the transcript, which a tmux pane keeps on the host anyway.
+  A new pod starts once the old one is gone, so whatever the old pod's plugin posts as it closes is in Dispatch before the new one asks.
+  The old pane's plugin keeps its own directory, as the old pod keeps its disk, so nothing it writes as it closes reaches the new one, and the order of the two plugins is not a race.
+
+- Each start's record is in `plugin-starts.jsonl`, and the new pod's directory at the end is kept as `pod-plugin-data/`.
+
 Case F keeps its plugin only where the old daemon, the plugin and this checkout speak one contract, and fails before it starts where they do not.
 It also fails UNSTAGED where the resumed Claude Code is not the child of this checkout's `legion claude-bridge` and the parent of the kept package's MCP server (`staging.json`).
 
@@ -54,9 +71,10 @@ Every Send is a person's, posted to Dispatch (`POST /api/v1/agents/<session>/mes
 | :--- | :--- | :--- |
 | `A0` | before the upgrade, at rest | an anchor |
 | `S0` | W and D: before the old daemon stops, its answer held | the turn the relaunch waits for |
-| `S1` | A, C, E: sent while no daemon runs, its answer held 45 s; W, D: during S0's turn; F: taken and in flight when the pane's Claude Code is killed | one that starts a turn as the relaunch fires, or arrives while it waits |
+| `S1` | A, C, E, P: sent while no daemon runs, its answer held 45 s (120 s in P); W, D: during S0's turn; F: taken and in flight when the pane's Claude Code is killed | one that starts a turn as the relaunch fires, or arrives while it waits |
 | `S2` | A, C, E, W, D: the moment the head daemon logs the stale-plugin relaunch; F: right after the kill | one that arrives during the stop grace |
 | `S3` | O: while the old daemon is held stopped from the session's first sight at the listener until the pane has written S3's row and sent its model request | one taken before the refusal |
+| `PT`, `PC` | P: behind S1's held turn | one 7.3.0 accepts and moves at the relaunch: PT's words no row holds, PC's an appended row holds |
 | `A1` | after the relaunch, at rest | an anchor |
 
 ## What it asserts
@@ -66,11 +84,18 @@ Every Send is a person's, posted to Dispatch (`POST /api/v1/agents/<session>/mes
 | gate | judged on |
 | :--- | :--- |
 | no Send is lost | at least one main model request carries the Send as its newest user text |
+| written (PT) | the ordinary gates, and Dispatch holds a `written` receipt of it |
 | no Send reaches the model twice | at most one main model request carries it as its newest user text, no request holds it in two user messages, and the transcript holds at most one user row of it |
 | no Send comes back as a card | every text block that carries the Send's token, in a model request's newest user message or a transcript user row, is the Send's body; any other is the envelope claude-envoy renders for a frame it does not take as the person's own turn, a notice among them |
-| the same session | the claim's session at the first generation (`claim-gen1.json`) is its session at the end (`claim-final.json`); in R the refusal was staged (`watch/swap.jsonl`), and in M and N LF's record is dated more than an hour back |
-| cannot-tell (FM, X, Y, Z) | no main model request carries the Send as its newest user text, Dispatch holds no `written` receipt of it, and the dashboard's outcome of its latest attempt is `not-yet-known`, the cannot-tell reply |
+| the same session | the claim's session at the first generation (`claim-gen1.json`) is its session at the end (`claim-final.json`); in R the refusal was staged (`watch/swap.jsonl`), in M and N LF's record is dated more than an hour back, and in P the move was staged (below) |
+| cannot-tell (FM, X, Y, Z, PC) | no main model request carries the Send as its newest user text, Dispatch holds no `written` receipt of it, and the dashboard's outcome of its latest attempt is `not-yet-known`, the cannot-tell reply; a Send with no such request whose only reply is the moved-Send reply reads LOST |
 | the driver's own rows | a row `append-row` wrote (`appended-rows.jsonl`) is left out of every Send's transcript rows, its card check and its count in one model context, since it stands for another input of the same words |
+
+Case P is UNSTAGED, and so are its PT and PC rows, where the move was not staged:
+
+- the first claude-envoy server of a generation after the old pane's did not run on the new pod's directory, started while a server of the old pane still ran, or found `turns/<session>.json` there (`plugin-starts.jsonl`);
+
+- or 7.3.0 did not accept PT or PC (a 200 to its `accept`, `logs/dispatch.log`), posted no moved-Send reply of it (a 201 to its `reply`, and the reply in the Send's thread), or a later claude-envoy asked Dispatch about it before that reply.
 
 Case O is judged by no Send gate.
 It records the refusal's reason as the old daemon logged it (`api: refused a claim request`, its `reason`), every later refusal, the claim at the end, and S3's model requests, transcript rows and Dispatch record; it fails only UNSTAGED, where S3's row is not earlier than the first refusal and the relaunch it raised.
@@ -108,7 +133,7 @@ It records the plugin once the wrapper has exec'd `bun`, so the record names `bu
 | `UPGRADE_ROW_CASES` | `A,W,R` | the cases, comma-separated |
 | `UPGRADE_ROW_PIN` | required | Claude Code `2.1.310` or `2.1.311` |
 | `UPGRADE_ROW_OLD_ROOT` | required | a checkout of the old daemon's commit; for C, D, N and O, of `main`'s merge base with this checkout |
-| `UPGRADE_ROW_LEGACY_TGZ` | required for A, M, R, W, E and F | the published claude-envoy package: 7.3.0 for A, M, R and W, 8.3.3 for E, 9.0.2 for F |
+| `UPGRADE_ROW_LEGACY_TGZ` | required for A, M, P, R, W, E and F | the published claude-envoy package: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F |
 | `UPGRADE_ROW_EVIDENCE` | a fresh directory under `TMPDIR` | where the evidence is kept |
 | `UPGRADE_ROW_TMUX_SRC` | unset | tmux sources for `lib/build-tmux.sh`, read only where no tmux is on `PATH` |
 | `LEGION_TEST_PG_DSN` | required | a loopback PostgreSQL where the run creates and drops a database for Dispatch and one for each case |
@@ -131,7 +156,7 @@ Three cases with their builds ran in about 12 minutes in such a Job, and one cas
 
 ## Evidence
 
-`UPGRADE_ROW_EVIDENCE` holds `table.md`, `table.json` and `table.txt`; `provider.jsonl`, every model request with its newest user text and each block of it that carries a token; `processes.jsonl`; `build-sha256.txt` and `legacy-sha256.txt`; `logs/`, each daemon's log among them; and per case `case-<name>/`: `case.json`, `sends/`, `watch/`, `claim-*.json` at each generation, `claims.json`, `transcript.jsonl`, `dispatch-thread.json`, `bridge-journal/`, `plugin-data/`, `pane-*.log`, `plugin-stderr-gen<generation>-<pid>.log`, `legion.yaml.txt`, and for F and O `staging.json`.
+`UPGRADE_ROW_EVIDENCE` holds `table.md`, `table.json` and `table.txt`; `provider.jsonl`, every model request with its newest user text and each block of it that carries a token; `processes.jsonl`; `build-sha256.txt` and `legacy-sha256.txt`; `logs/`, each daemon's log among them; and per case `case-<name>/`: `case.json`, `sends/`, `watch/`, `claim-*.json` at each generation, `claims.json`, `transcript.jsonl`, `dispatch-thread.json`, `bridge-journal/`, `plugin-data/`, `pane-*.log`, `plugin-stderr-gen<generation>-<pid>.log`, `legion.yaml.txt`, for F and O `staging.json`, and for P `plugin-starts.jsonl` and `pod-plugin-data/`.
 Each `plugin-stderr-gen<generation>-<pid>.log` is the stderr of one claude-envoy server, its `envoy-channel:` lines, named by the pane's `LEGION_GENERATION` and the server's pid as `processes.jsonl` records it.
 
 Exit status: 0 when every gate passes, 1 when one fails or a step fails (`FAIL <step>: …`).
