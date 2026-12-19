@@ -95,20 +95,6 @@ _TEST_BINARIES = [
     for binary, stamp in _STAMPED.items()
 ]
 
-# What the external two-build scenarios read beyond their inner test's data: the
-# sources of the commands they build with the host go in the checkout (envoy-dispatch, and the
-# broker twobuild_forward_repair_test.go builds) and the module files that go reads, and the
-# dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with the packages it
-# imports.
-# keep
-_TWO_BUILD_DATA = [
-    ":commands_go_srcs",
-    "//:go_work",
-    "//packages/cipher-client:tree",
-    "//packages/envoy-client:dispatch_cli",
-    "//packages/envoy-client:tree",
-]
-
 go_library(
     name = "dispatch_lib",
     # Every .go file of the directory but the tests: a file added later is in the library with no
@@ -596,19 +582,14 @@ harness_test(
 # test, the basebuild one has its own; both inners are ci-inner and manual, so only these public
 # tests run them. Their 1,800 s deadline covers the servers' start and the run.
 #
-# The cacheable scenarios, all but dispatch_twobuild_newest_release_test, hold every build they run
-# as a Bazel output and read nothing else of the machine: the pinned releases
-# (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
-# this tree's servers, CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
+# The cacheable scenarios hold every build they run as a Bazel output and read nothing else of the
+# machine: the pinned releases (//packages/envoy/scripts:dispatch_*_release) and the newest one
+# (dispatch_newest_release), this tree's own build (dispatch_current_build), this tree's servers,
+# CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
 # (dispatch_next_release_builds), a Postgres server of their own and the pinned Bun. No row builds
 # anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change. The
-# newest-release scenario holds its release the same way (dispatch_newest_release), but builds this
-# tree's side with the host go in the checkout (testcheckout), reads the job's Postgres at
-# DISPATCH_TEST_DATABASE_URL, and stays external. It reads _TWO_BUILD_DATA beyond its inner's data.
-# Its current-build receipts (twobuild_consumption_test.go)
-# record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
-# puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
-# records, so a reader compares each receipt with it. No test reads it.
+# newest-release scenario also inherits the commit of its release (DISPATCH_NEWEST_RELEASE_COMMIT),
+# which its key holds with the rest.
 #
 # release-comparison: the release route's population (a two-builds-previous dispatch runs these
 # with the previous build that dispatch names, TWO_BUILDS_PREVIOUS). merge-group-placement: these
@@ -621,7 +602,7 @@ harness_test(
 # (twobuild_migrations_test.go). dispatch_test's data serves its other tests (ci.yaml, the docs, the
 # API's and the merge bot's Go files, the stamped builds), and would rerun the cacheable scenarios on
 # a change to what none of their rows reads. Each scenario adds what it reads beyond that: this
-# tree's builds (_CURRENT), or _TWO_BUILD_DATA for the host go of an external one.
+# tree's builds (_CURRENT).
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
@@ -805,11 +786,9 @@ dispatch_build_test(
 # (.github/scripts/ci-leg.sh prepare). commits makes the runner fail before any row runs unless the
 # previous build is a build of that commit, so a leg that resolved one release and built another,
 # or resolved none, cannot pass; a local run sets the variable and passes
-# --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT. Its current side is the checkout's, as every release
-# comparison's was: the host go builds the server, and build-dispatch-cli.sh bundles the CLI from
-# envoy-client's sources, so its receipts keep their native form (builder, commit and tree status
-# of the checkout). That keeps it external, and a merge group leaves it out (merge-group-excluded):
-# the scheduled run and the release route run it, uncached.
+# --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT. Its current side is the one the cacheable scenarios
+# declare (_CURRENT), so it runs in the sandbox like them. A merge group leaves it out
+# (merge-group-excluded): the scheduled run and the release route run it.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -820,17 +799,17 @@ dispatch_build_test(
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
     },
     commits = {"DISPATCH_PREVIOUS_BUILD": "DISPATCH_NEWEST_RELEASE_COMMIT"},
-    data = _TWO_BUILD_DATA,
+    data = _CURRENT_DATA,
     deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
+    declare = _CURRENT_DECLARE,
+    env = _CURRENT_ENV,
     inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
     tag = "twobuild",
     tags = [
         "merge-group-excluded",
         "merge-group-placement",
-        "no-sandbox",
         "release-comparison",
-        "requires-network",
         "x86_64",
     ],
 )

@@ -2101,10 +2101,11 @@ first-rollout release) and `dispatch_basebuild_test` (`TestNoReadReachesTheDecis
 beside the pinned base release, which `--base-build` links as `$TMPDIR/base-dispatch`) hold every
 build, run in the sandbox with a Postgres server of their own, and are cacheable.
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
-the one a release dispatch names), which it holds as `:dispatch_newest_release`, and runs in the
-schedule and the release route; its current side builds from the checkout with the host go, so it
-runs outside the sandbox. The two builders (`dispatch_previous_build`,
-`dispatch_first_rollout_build`) prepare a build no merge-group target reads, so they run there too.
+the one a release dispatch names), which it holds as `:dispatch_newest_release`, holds the rest the
+same way, runs in the sandbox with a Postgres server of its own, and is cacheable too, keyed also by
+that release's commit; it runs in the schedule and the release route. The two builders
+(`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
+reads, so they run there too.
 
 ## build-released-scalar-client.sh
 

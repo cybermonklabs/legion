@@ -376,11 +376,10 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 // the receipt of the same run_id, component, path and sha256. A receipt of a build in the checkout
 // holds the commit the checkout showed and its tree status, which are what the checkout showed, not
 // a requirement: a changed checkout still builds and runs, its receipt records a non-empty status,
-// and the reader compares commit with the GITHUB_SHA of the CI run whose artifact holds the receipt
-// (the sha of that run's event-fields artifact) and refuses a receipt with a status. A declared
-// receipt (builder bazel, declared true) names the runfile and the commit the target declares
-// (currentCommitVariable): it reads no checkout, so it has no tree status, and the sources it was
-// built from are the target's inputs, which Bazel's key for the target holds.
+// and the reader compares commit with the commit the run tested and refuses a receipt with a
+// status. A declared receipt (builder bazel, declared true) names the runfile and the commit the
+// target declares (currentCommitVariable): it reads no checkout, so it has no tree status, and the
+// sources it was built from are the target's inputs, which Bazel's key for the target holds.
 type twoBuildCurrentBuild struct {
 	Schema           int    `json:"schema"`
 	Kind             string `json:"kind"`
