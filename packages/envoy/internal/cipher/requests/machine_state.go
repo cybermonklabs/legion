@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -406,6 +407,12 @@ type Machine struct {
 	// of that account acts as its account's own at its next call. From then on, its requests are
 	// its own enrollment's alone.
 	PodOperators map[string]string
+	// PersonRules is BROKER_POD_PERSON_RULES with BROKER_PERSON_DOMAIN, the value
+	// enroll.Service.PersonRules takes: a pod enrollment's operator is the person its pod acts for
+	// also while a rule maps the account it recorded, for the issuer it recorded, to that person,
+	// and PodOperators names no person for the account and ServicesByAccount binds it to no
+	// service (unmappedPersonPod). It is read at every call PodOperators is read at.
+	PersonRules personrule.Rules
 	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
 	// and each profile's, needs a person's approval (release), since its minter releases the
 	// broker's own projected token (secrets.AzureLogin.SecretName, the same setting), which any
@@ -3458,8 +3465,10 @@ func personPodGrant(enr enrollmentRow) bool {
 	return enr.Kind == "pod" && enr.Operator != nil
 }
 
-// unmappedPersonPod reports whether enr is a person's pod (personPodGrant) that
-// BROKER_POD_OPERATORS (PodOperators) no longer maps to its operator. The setting must map the
+// unmappedPersonPod reports whether enr is a person's pod (personPodGrant) that neither
+// BROKER_POD_OPERATORS (PodOperators) nor a BROKER_POD_PERSON_RULES rule (PersonRules) maps to
+// its operator any more. The setting, or for an account the setting does not name and
+// BROKER_SERVICES does not bind, a rule of the issuer the enrollment recorded, must map the
 // account the enrollment recorded to that same person, both compared through
 // record.CanonicalLogin. Otherwise the pod acts for no person. It is false for every other
 // enrollment. requester and owner both read this one test, so the person a pod asks as and the
@@ -3471,6 +3480,10 @@ func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	var mapped string
 	if enr.Subject != nil {
 		mapped = record.CanonicalLogin(m.PodOperators[*enr.Subject])
+		if _, bound := m.ServicesByAccount[*enr.Subject]; mapped == "" && !bound {
+			issuer, _ := oidc.IssuerName(m.Issuers, enr.Issuer)
+			mapped = m.PersonRules.PersonOf(issuer, *enr.Subject)
+		}
 	}
 	return mapped == "" || mapped != record.CanonicalLogin(*enr.Operator)
 }

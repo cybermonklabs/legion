@@ -216,6 +216,18 @@ func (s Settings) EntryIssuers(account identity.Account, setting, text, names st
 	return nil, fmt.Errorf("%s names a %s account, and this build of cipherd holds no %s identity provider", setting, account.Kind, account.Kind)
 }
 
+// PodEntryIssuers is EntryIssuers for an entry that names a pod's account by pattern rather than
+// by its subject (BROKER_POD_PERSON_RULES): the pod provider reads names as it reads an account
+// entry's. A build with no pod provider refuses it as PodsServed does.
+func (s Settings) PodEntryIssuers(setting, text, names string) ([]string, error) {
+	for _, e := range entries {
+		if e.parsePodAccount != nil {
+			return s.configOf(e.kind).(identity.IssuerNamingConfig).EntryIssuers(setting, text, names)
+		}
+	}
+	return nil, fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
+}
+
 // PodsServed answers nil when the pod provider trusts a cluster, and its sentence, naming setting
 // and the variables a pod's token needs, when it does not. A build with no pod provider refuses
 // every setting about pods.

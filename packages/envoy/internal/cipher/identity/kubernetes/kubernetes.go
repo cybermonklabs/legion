@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -207,6 +208,10 @@ type Config struct {
 	// either aside, since the Kubernetes API server takes a token whose audience is its issuer.
 	// Unset, the route accepts the listed audiences alone.
 	PodRegistrationAudience string
+	// PersonRules is the broker's BROKER_POD_PERSON_RULES (identity.Shared.PersonRules), which
+	// WithShared stores: Check refuses an account of this provider's exchange entries that a rule
+	// matches.
+	PersonRules personrule.Rules
 }
 
 // Provider is the Kubernetes identity provider of one configuration.

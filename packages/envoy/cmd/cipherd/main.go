@@ -567,7 +567,7 @@ func main() {
 	enr := &enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
-		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
+		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, PersonRules: cfg.PersonRules, Projects: projectAccess,
 	}
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
@@ -1673,6 +1673,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
+		PersonRules:       cfg.PersonRules,
 		AzureLoginSecret:  cfg.AzureLoginSecret,
 		// Each type whose minter calls an endpoint the local stack stands in for carries that
 		// stand-in when the stack named it, and the real one otherwise: a minter left zero mints

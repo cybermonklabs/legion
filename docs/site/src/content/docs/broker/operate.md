@@ -1189,6 +1189,45 @@ setting says. A roll serves the previous release beside this one against one dat
   back only after that. The pods log in again with no person, so no login or enrollment that
   carries a person is left for the earlier release to read.
 
+`BROKER_POD_PERSON_RULES` maps Kubernetes accounts to people by rule, with no entry naming any
+account or any person, in the form of Workload Identity Federation's attribute mapping. It takes
+whitespace-separated `<person template>=<pattern>=<issuer name>[,<issuer name>…]` entries, for
+example
+`$1@example.com=^system:serviceaccount:(?:engineering|research):person-([a-z0-9-]+)$=example-cluster`,
+which maps `person-ada` in `engineering` or `research` of the cluster named `example-cluster` to
+`ada@example.com`. The pattern is RE2, matched against the whole subject of a verified token: it
+opens with `^system:serviceaccount:` and closes with `$`, with any alternation inside a group. The
+template spells the person from the pattern's groups (`$1`, `${name}`). The issuer names are names
+`BROKER_K8S_OIDC_ISSUER` gives, and a rule maps the tokens of those issuers alone, since the same
+account name in another cluster is another account: name only a cluster whose admission lets
+nobody but the person make the person's account and run a pod as it. The first rule, in the
+setting's order, whose issuers hold a token's issuer and whose pattern matches its subject decides
+it. A person the template spells must be a lowercase email of `BROKER_PERSON_DOMAIN`, which the
+rules need; a rule that spells anything else, and a namespace's `default` account, map to nobody.
+
+An account a rule maps acts for its person as an account `BROKER_POD_OPERATORS` maps does, with no
+`BROKER_SERVICE_LOGINS` entry: it logs in under the one login service `person`, which no other
+setting may name, and its pod enrols with `agent-secrets enroll --pod` and no `--service`. Only a
+token bound to its pod logs it in: one bound to no pod is refused `403 ACCOUNT_NOT_LISTED`, and the
+routes a service calls as itself refuse the account `403 PERSON_ACCOUNT`. The pod's session is
+named for the pod, `<namespace>/<pod name>`, from the pod's own token, and its grants are bound to
+the pod's UID: a replacement pod of the same name, a StatefulSet's included, is a new session and
+asks the person again for each human-tier secret, and the same pod enrolling again takes its grants
+back. A session name the pod states is refused `403 POD_SELF_ENROLL_NO_SESSION`. The broker reads
+the rules at each decision, as it reads `BROKER_POD_OPERATORS`, so the removal of a rule acts as
+the removal of an entry above, and the pod's login stops authenticating at its next call. The
+broker refuses to start, naming the setting and the entry, on an entry not of the form, a pattern
+RE2 does not compile, one not anchored at both ends or not opening with `^system:serviceaccount:`,
+an issuer name `BROKER_K8S_OIDC_ISSUER` does not hold, rules beside one bare issuer URL or no issuer,
+rules without `BROKER_PERSON_DOMAIN`, and a rule whose pattern matches an account any other setting
+names (`BROKER_POD_OPERATORS`, `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES`, either side of
+`BROKER_POD_REGISTRARS`, `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_SESSION_ACCOUNT_PAIRS`,
+`BROKER_SESSION_HANDOVERS`, `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_READ_ACCOUNTS` and
+`BROKER_EXCHANGE_JOB_ACCOUNTS`), since such an account is that setting's. On this release the rules
+are for tests alone: a broker in a cluster (`KUBERNETES_SERVICE_HOST` set) refuses to start with
+them, since a running broker maps a rule's person only while the roster group of the person's role
+namespace lists them, a check this release does not make.
+
 `BROKER_PERSON_CONTAINERS` and `BROKER_PERSON_DOMAIN` let each person store their own credentials
 in their own containers through the broker, with no grant on the store
 ([Concepts](/legion/broker/concepts/#a-persons-container)). `BROKER_PERSON_CONTAINERS` is a JSON
@@ -1198,8 +1237,9 @@ list of the kinds of container, each an object with exactly the fields `kind`, `
 `kind` is one word of the letters a to z and must be a kind the profiles file declares; `type` is
 `""` for a stored value, `github-app` (which needs `github_owners`) or `google-login` (which needs
 `scopes`); `tiers` lists the tiers a person may choose, the first the default.
-`BROKER_PERSON_DOMAIN` is the one lowercase domain whose people own containers, such as
-`example.com`. The two are set together. The broker refuses to start on either alone, on a kind it
+`BROKER_PERSON_DOMAIN` is the one lowercase domain whose people own containers, and whose people
+`BROKER_POD_PERSON_RULES` maps, such as `example.com`. The broker refuses to start on containers
+without the domain, on rules without it, on the domain with neither, on a kind it
 cannot read, on a container kind the profiles file does not declare, and on a store it does not
 write: it writes Google Secret Manager and the memory store. On Google Secret Manager the broker's
 own identity then needs `secretmanager.secrets.create`, `secretmanager.secrets.update`,

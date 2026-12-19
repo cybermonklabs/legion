@@ -1333,6 +1333,16 @@ its enrollment (`machine.Service.TokenLogin`, `enroll.Service.PersonPodLogin`). 
 that is bound to no pod, such as one `kubectl create token` mints, logs in for no person and
 enrolls nothing.
 
+A deployment can map people's accounts by rule instead, with no entry for any account or person:
+each `BROKER_POD_PERSON_RULES` rule maps the accounts its pattern matches, in tokens of the clusters
+it names, to the person its template spells, such as `person-<name>` in a role namespace to
+`<name>@example.com` ([Operate](/legion/broker/operate/#what-to-run)). Such an account logs in
+under the one login service `person`, which no setting names, and its pod enrolls with
+`agent-secrets enroll --pod` and no `--service`. Its pod is its person's session as above, under a
+session the broker names for the pod, `<namespace>/<pod name>`, whose grants are bound to the pod's
+UID: a replacement pod is a new session, and asks the person again for each human-tier secret. A
+token of another cluster, or of an account no rule matches, is no person's.
+
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
 person's secrets go to their owner. A `requesters` list that names the person admits the pod too.

@@ -4,15 +4,16 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the
-// services the NATS auth service lists and the airlock's profiles file. config builds it once and
-// stores it once the sign-in domain is read (boot.Settings.WithShared); every question the broker
-// asks a provider that reads any of it is asked of its configuration carrying it
-// (SharingConfig.WithShared), and the providers' checks, which run before the sign-in domain is
+// services the NATS auth service lists, the airlock's profiles file and the person rules. config
+// builds it once and stores it once the sign-in domain is read (boot.Settings.WithShared); every
+// question the broker asks a provider that reads any of it is asked of its configuration carrying
+// it (SharingConfig.WithShared), and the providers' checks, which run before the sign-in domain is
 // read, are asked of one carrying the rest (CheckingConfig).
 type Shared struct {
 	// Callers is the kinds of the broker's API callers: the accounts BROKER_API_ACCOUNTS names and
@@ -27,6 +28,10 @@ type Shared struct {
 	// result entries need: their runs are granted a placeholder that only a profile's proxy block
 	// makes a write.
 	ProfilesFile string
+	// PersonRules is BROKER_POD_PERSON_RULES and BROKER_PERSON_DOMAIN: the pod provider refuses an
+	// account of its own settings that a rule matches, since an account one of its entries names
+	// is that entry's and no rule's.
+	PersonRules personrule.Rules
 }
 
 // NATSService is one listed service of the NATS auth service: the kind of account its token

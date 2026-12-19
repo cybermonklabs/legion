@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "personrule",
+    srcs = ["personrule.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/personrule",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
+    ],
+)
+
+go_test(
+    name = "personrule_test",
+    srcs = ["personrule_test.go"],
+    embed = [":personrule"],
+)

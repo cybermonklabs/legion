@@ -188,17 +188,17 @@ type Subjects interface {
 }
 
 // AccountClaims are a verified service-account token's subject, the pod it is bound to ("" for
-// none), the name of the issuer that signed it (Caller.Issuer), its expiry, and when it was issued
-// (zero for a token with no iat).
+// none) by its UID and its name, the name of the issuer that signed it (Caller.Issuer), its
+// expiry, and when it was issued (zero for a token with no iat).
 type AccountClaims struct {
-	Subject, PodUID, Issuer string
-	Expiry, IssuedAt        time.Time
+	Subject, PodUID, PodName, Issuer string
+	Expiry, IssuedAt                 time.Time
 }
 
-// PodClaims are a verified pod token's subject, the pod it is bound to, and the name of the issuer
-// that signed it (Caller.Issuer).
+// PodClaims are a verified pod token's subject, the pod it is bound to by its UID and its name,
+// and the name of the issuer that signed it (Caller.Issuer).
 type PodClaims struct {
-	Subject, PodUID, Issuer string
+	Subject, PodUID, PodName, Issuer string
 }
 
 // PodVerifier verifies projected service-account tokens, each against the issuer its iss names:

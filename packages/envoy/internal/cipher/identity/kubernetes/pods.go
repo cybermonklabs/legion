@@ -16,11 +16,11 @@ import (
 )
 
 // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
-// of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the pod UID
-// claim from the payload that verification's signature covers (oidc.Verifier.VerifyClaims), never
-// from the token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment
-// needs the token bound to its pod (Verify); a service's token login reads the account and, when
-// the token has one, its pod (VerifyAccount).
+// of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the pod's
+// UID and name claims from the payload that verification's signature covers
+// (oidc.Verifier.VerifyClaims), never from the token's text — the check Hawk's token broker makes
+// (_is_pod_bound). A pod's enrollment needs the token bound to its pod (Verify); a service's token
+// login reads the account and, when the token has one, its pod (VerifyAccount).
 type podVerifier struct{ issuers issuerVerifiers }
 
 // PodVerifier verifies the projected tokens of any audience audiences lists, each against the
@@ -42,7 +42,8 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 	var private struct {
 		Kubernetes struct {
 			Pod struct {
-				UID string `json:"uid"`
+				Name string `json:"name"`
+				UID  string `json:"uid"`
 			} `json:"pod"`
 		} `json:"kubernetes.io"`
 	}
@@ -55,7 +56,7 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 		issuedAt = registered.IssuedAt.Time()
 	}
 	return identity.AccountClaims{
-		Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, Issuer: issuer.Name,
+		Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, PodName: private.Kubernetes.Pod.Name, Issuer: issuer.Name,
 		Expiry: claims.Expiry, IssuedAt: issuedAt,
 	}, nil
 }
@@ -69,7 +70,7 @@ func (v podVerifier) Verify(ctx context.Context, raw string) (identity.PodClaims
 	if claims.PodUID == "" {
 		return identity.PodClaims{}, fmt.Errorf("projected token is not bound to a pod")
 	}
-	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer}, nil
+	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, PodName: claims.PodName, Issuer: claims.Issuer}, nil
 }
 
 // callerVerifier is the pod verifier as an API or NATS caller's: the account is the token's

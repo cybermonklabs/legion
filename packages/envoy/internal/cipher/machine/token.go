@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -51,17 +52,21 @@ type ServiceAccount struct {
 	Service string
 	// Host is the account's <namespace>/<name>.
 	Host string
-	// Person is the person that BROKER_POD_OPERATORS (enroll.Service.PodOperators) maps the
-	// account to, in record.CanonicalLogin's form. It is "" for an account that the setting does
-	// not map. A daemon account that BROKER_EXCHANGE_ACCOUNTS maps to a person is such an
-	// account, because only BROKER_POD_OPERATORS gives an account a person at the broker.
+	// Person is the person that BROKER_POD_OPERATORS (enroll.Service.PodOperators), or a
+	// BROKER_POD_PERSON_RULES rule (enroll.Service.PersonRules), maps the account to, in
+	// record.CanonicalLogin's form. It is "" for an account that neither maps. A daemon account
+	// that BROKER_EXCHANGE_ACCOUNTS maps to a person is such an account, because only those two
+	// settings give an account a person at the broker.
 	//
 	// TokenLogin writes Person as the credential's operator only when the token is bound to a pod
 	// (PodUID). That pod's enrollment then acts as the person, on the terms of the person's dev
-	// box. verifyKubernetes reads the setting at each login. So when the deployment removes the
-	// account's entry, or moves it to another person, the change takes effect at the pod's next
-	// login.
+	// box. verifyKubernetes reads the settings at each login. So when the deployment removes the
+	// account's entry, or moves it to another person, or the rules stop mapping it, the change
+	// takes effect at the pod's next login.
 	Person string
+	// ByRule is an account a person rule maps, which logs in as personrule.LoginService with no
+	// BROKER_SERVICE_LOGINS entry of its own, and only with a token bound to its pod (TokenLogin).
+	ByRule bool
 }
 
 // TokenCredential is what a token login issued: the launcher credential's id and its expiry.
@@ -73,8 +78,9 @@ type TokenCredential struct {
 // VerifyServiceToken verifies a service's projected Kubernetes ServiceAccount token and maps it
 // to the service it logs in as: the token goes to the clusters' verifier (s.Enroll.Pod, the one
 // pod enrollment uses), which checks it against the issuer it names, and its subject must be in
-// BROKER_SERVICE_LOGINS with an entry that names that issuer. It is held to
-// MaxTokenLoginLifetime from its issue, and AuthenticateLauncher reads the same setting for
+// BROKER_SERVICE_LOGINS with an entry that names that issuer, or be an account a
+// BROKER_POD_PERSON_RULES rule of that issuer maps to a person (verifyKubernetes). It is held to
+// MaxTokenLoginLifetime from its issue, and AuthenticateLauncher reads the same settings for
 // every credential a login issues. It is both the check a token login makes and the check the
 // routes whose callers are a deployment's daemons make (api's serviceAuth class,
 // POST /v1/oauth/exchange/pod-sessions and POST /v1/oauth/exchange/pod-sessions/release), so
@@ -86,9 +92,9 @@ type TokenCredential struct {
 // key set's wait where a read of the key set failed (oidc.RetryAfter), since the token may be
 // sound and its caller sends it again.
 //
-// The answer also names the person that BROKER_POD_OPERATORS maps the account to
-// (ServiceAccount.Person), as the setting is at this call. It names no person for an account that
-// the setting does not map. A pod-bound token of a mapped account logs in with that person as the
+// The answer also names the person that BROKER_POD_OPERATORS or a person rule maps the account
+// to (ServiceAccount.Person), as the settings are at this call. It names no person for an account
+// that neither maps. A pod-bound token of a mapped account logs in with that person as the
 // credential's operator (TokenLogin), which makes that pod's enrollment act as the person on the
 // terms of the person's dev box.
 func (s *Service) VerifyServiceToken(ctx context.Context, token string) (ServiceAccount, error) {
@@ -134,23 +140,33 @@ func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 // (ServiceAccount.Person, "" for an account that the setting does not map). A listed subject's
 // token is taken only from an issuer its entry names (oidc.NamesIssuer): the same account name in
 // another cluster is another ServiceAccount, which the entry does not list, so it is
-// ErrAccountNotListed as an unlisted subject is, mapped account or not. It reads both settings at
-// each login, so a removed or moved entry takes effect at the pod's next login.
+// ErrAccountNotListed as an unlisted subject is, mapped account or not. An account that
+// BROKER_SERVICE_LOGINS does not name logs in as personrule.LoginService when a person rule maps
+// it, for its token's issuer, to a person (enroll.Service.RulePerson), and is ErrAccountNotListed
+// otherwise: a rule names its issuers as an entry does. It reads the settings at each login, so a
+// removed or moved entry, or a changed rule, takes effect at the pod's next login.
 func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccount, error) {
 	if problem := s.lifetimeProblem(claims); problem != "" {
 		return ServiceAccount{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
 	}
+	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, "system:serviceaccount:"), ":")
 	login, listed := s.Enroll.ServiceLogins[claims.Subject]
 	if !listed {
-		return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS", ErrAccountNotListed, claims.Subject)
+		person := s.Enroll.RulePerson(claims.Issuer, claims.Subject)
+		if person == "" {
+			return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS, and no BROKER_POD_PERSON_RULES rule of the issuer %q, which signed this token, maps it to a person", ErrAccountNotListed, claims.Subject, claims.Issuer)
+		}
+		return ServiceAccount{
+			AccountClaims: claims, Service: personrule.LoginService, Host: namespace + "/" + name,
+			Person: person, ByRule: true,
+		}, nil
 	}
 	if !oidc.NamesIssuer(login.Issuers, claims.Issuer) {
 		return ServiceAccount{}, fmt.Errorf("%w: %s's BROKER_SERVICE_LOGINS entry does not name the issuer %q, which signed this token", ErrAccountNotListed, claims.Subject, claims.Issuer)
 	}
-	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, "system:serviceaccount:"), ":")
 	return ServiceAccount{
 		AccountClaims: claims, Service: login.Service, Host: namespace + "/" + name,
-		Person: s.Enroll.PodOperator(&claims.Subject),
+		Person: s.Enroll.PersonOf(claims.Issuer, &claims.Subject),
 	}, nil
 }
 
@@ -170,6 +186,11 @@ func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccoun
 // login writes no operator. After the deployment moves the entry to another person, the pod's
 // next login writes that person.
 //
+// An account a person rule maps (account.ByRule) logs in the same way with a pod-bound token, and
+// with no other: its token bound to no pod is ErrAccountNotListed, and nothing is written. Its
+// login service is every such account's, so a login with no operator would be a service that no
+// setting names, shared by every person's account.
+//
 // Refusals: record.ErrRequestInvalid (a request object that does not verify, names no single
 // launcher_credential detail, or repeats a jti), ErrAccountNotListed (it names another service),
 // ErrKeyHoldsLiveCredential (a key another live credential holds), and ErrKeyBindsReadToken (a
@@ -177,6 +198,9 @@ func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccoun
 // issuer enroll.Service.Issuers does not name is an internal error, before the request object is
 // read and with nothing written, since its credential could record no issuer (IssuerURL).
 func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compactRequest string) (TokenCredential, error) {
+	if account.ByRule && account.PodUID == "" {
+		return TokenCredential{}, fmt.Errorf("%w: a BROKER_POD_PERSON_RULES rule maps %s to %s, and its token is bound to no pod; a person's account logs in only with the projected token of its own pod", ErrAccountNotListed, account.Subject, account.Person)
+	}
 	issuer, ok := s.Enroll.IssuerURL(account.Issuer)
 	if !ok {
 		return TokenCredential{}, fmt.Errorf("machine: %s's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its credential cannot record its issuer", account.Subject, account.Issuer)

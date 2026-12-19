@@ -178,6 +178,7 @@ go_test(
         "peer_reread_test.go",
         "person_containers_test.go",
         "person_pod_test.go",
+        "person_rule_pod_test.go",
         "person_signin_test.go",
         "person_subject_test.go",
         "pod_audiences_test.go",

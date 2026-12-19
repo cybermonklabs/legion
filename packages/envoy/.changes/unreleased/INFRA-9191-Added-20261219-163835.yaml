@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The broker maps Kubernetes accounts to people by rule: `BROKER_POD_PERSON_RULES` takes `<person template>=<pattern>=<issuer name>[,<issuer name>…]` entries, such as `$1@example.com=^system:serviceaccount:(?:engineering|research):person-([a-z0-9-]+)$=example-cluster`, in the form of Workload Identity Federation's attribute mapping. A pod whose own projected token, from an issuer the rule names, has a subject the anchored RE2 pattern matches acts for the person the template spells, which must be a lowercase email of `BROKER_PERSON_DOMAIN`: its person's agent-tier secrets at once, the human-tier ones on the person's approval. No `BROKER_POD_OPERATORS` or `BROKER_SERVICE_LOGINS` entry names the account: it logs in under the one login service `person`, only with a token bound to its pod, and `agent-secrets enroll --pod` needs no `--service` for it.
+    Such a pod enrols under a session the broker names for the pod, `<namespace>/<pod name>`, whose grants are bound to the pod's UID: a replacement pod is a new session and asks again for each human-tier secret.
+    The broker refuses to start on a rule it cannot read, a pattern not anchored at both ends, an issuer name `BROKER_K8S_OIDC_ISSUER` does not hold, rules without `BROKER_PERSON_DOMAIN`, and a rule that matches an account any other setting names. `BROKER_PERSON_DOMAIN` may now be set with `BROKER_POD_PERSON_RULES` and no `BROKER_PERSON_CONTAINERS`. No setting may name the service `person`.
+    On this release the rules are for tests alone: a broker in a cluster (`KUBERNETES_SERVICE_HOST` set) refuses to start with `BROKER_POD_PERSON_RULES`, since a running broker maps a rule's person only while the roster group of the person's role namespace lists them, a check this release does not make.
+time: 2026-12-19T16:38:35Z
+custom:
+    Issue: INFRA-9191

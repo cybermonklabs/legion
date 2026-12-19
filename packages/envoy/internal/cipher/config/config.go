@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -943,11 +944,49 @@ type Config struct {
 	// principal, its from, because a handover lets the person's account's session names cross
 	// with another principal's. Unset, the setting maps no account.
 	PodOperators map[string]string
+	// BROKER_POD_PERSON_RULES: rules that map a Kubernetes account to the person its pods act
+	// for, with no entry naming the account, in the form of Workload Identity Federation's
+	// attribute mapping: whitespace-separated <person template>=<pattern>=<issuer name>[,<issuer
+	// name>…] entries, such as
+	// $1@example.com=^system:serviceaccount:(?:engineering|research):person-([a-z0-9-]+)$=example-cluster.
+	// The pattern is RE2, matched against a verified token's subject whole: it must open with
+	// ^system:serviceaccount: and close with $, any alternation inside a group. The template spells
+	// the person from the pattern's groups ($1, ${name}). The issuer names are names
+	// BROKER_K8S_OIDC_ISSUER gives, and a rule maps the tokens of those issuers alone: name only the
+	// clusters where nobody but a person may make that person's account and run a pod as it, since
+	// the same account name in another cluster is another account. The rules keep the setting's
+	// order, and the first rule whose issuers hold a token's issuer and whose pattern matches its
+	// subject decides it (personrule.Rules.PersonOf).
+	//
+	// A person the template spells must be a lowercase email of BROKER_PERSON_DOMAIN, which the
+	// rules need; a rule that spells anything else maps the account to nobody. An account a rule
+	// maps acts for that person as an account BROKER_POD_OPERATORS maps does, with no
+	// BROKER_SERVICE_LOGINS entry: it logs in under the one login service
+	// personrule.LoginService, person, which no other setting may name, and its pod enrols with
+	// `agent-secrets enroll --pod` and no --service. Only a token bound to its pod logs it in. The
+	// broker serves the person's own agent-tier secrets to the pod with no approval, and a request
+	// for one of the person's human-tier secrets waits for the person. The pod's session is named
+	// for the pod, <namespace>/<pod name>, and bound to its UID, so a replacement pod is a new
+	// session that asks again for each human-tier secret. The broker reads the rules at each
+	// decision, as it reads BROKER_POD_OPERATORS.
+	//
+	// The broker refuses to start, naming the setting and the entry: an entry not of the form; a
+	// pattern RE2 does not compile, one not anchored at both ends, and one that does not open with
+	// ^system:serviceaccount:; an issuer name BROKER_K8S_OIDC_ISSUER does not hold, and any while
+	// that setting is one bare URL or unset; rules without BROKER_PERSON_DOMAIN; and a rule whose
+	// pattern matches an account any other setting names (personRuleRefusal, and the pod
+	// provider's own check of its exchange entries), since such an account is that setting's.
+	// Unset, no rule maps an account. On this release the rules are for tests alone: a broker in a
+	// cluster (KUBERNETES_SERVICE_HOST set) refuses to start with them, since a running broker maps
+	// a rule's person only while the roster group of the person's role namespace lists them, a
+	// check this release does not make.
+	PersonRules personrule.Rules
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
-	// (BROKER_PERSON_CONTAINERS), a lowercase domain name such as example.com. A person signed in
-	// as <local>@<this domain> stores a credential in <kind>.<local>; a person of any other domain
-	// stores none, since two domains can hold one local part and a container's name holds only
-	// that part. Required with BROKER_PERSON_CONTAINERS, and refused without it.
+	// (BROKER_PERSON_CONTAINERS) and whose people BROKER_POD_PERSON_RULES may map, a lowercase
+	// domain name such as example.com. A person signed in as <local>@<this domain> stores a
+	// credential in <kind>.<local>; a person of any other domain stores none, since two domains
+	// can hold one local part and a container's name holds only that part. Required with
+	// BROKER_PERSON_CONTAINERS or BROKER_POD_PERSON_RULES, and refused with neither.
 	PersonDomain string
 	// BROKER_PERSON_CONTAINERS: the kinds of a person's container the broker writes for a person
 	// signed in on their own machine (api's PUT /v1/operator/containers/{name}), a JSON list
@@ -1437,12 +1476,14 @@ type serviceAccountEntry struct{ service, subject, issuerNames, text string }
 // settings. A BROKER_SERVICES entry names none: a pod of a listed account enrolls with a token of
 // any issuer BROKER_K8S_OIDC_ISSUER names, so an entry ending in one is not of the form. It
 // refuses, naming the entry: one not of that form or naming the service policy.OwnerShared, an
-// entry ending in "=" with no issuer name after it among them; an account the pod provider refuses
-// (boot.ParsePodAccount: an address of another form, and a namespace's default account, which
-// every pod in that namespace whose spec names no account runs as); and an account given twice,
-// since each account proves one service: named for two services, the refusal names both; named
-// twice for the same service, it names the account and that service. A service named for several
-// accounts is allowed.
+// entry ending in "=" with no issuer name after it among them; an entry naming the service
+// personrule.LoginService, the login service of every account a person rule maps, which no
+// setting names, so no secret names it as its owner and no launcher logs in as it; an account the
+// pod provider refuses (boot.ParsePodAccount: an address of another form, and a namespace's
+// default account, which every pod in that namespace whose spec names no account runs as); and an
+// account given twice, since each account proves one service: named for two services, the refusal
+// names both; named twice for the same service, it names the account and that service. A service
+// named for several accounts is allowed.
 func parseServiceAccounts(setting, value string, namesIssuers bool) ([]serviceAccountEntry, error) {
 	var entries []serviceAccountEntry
 	seen := map[string]string{}
@@ -1462,6 +1503,9 @@ func parseServiceAccounts(setting, value string, namesIssuers bool) ([]serviceAc
 		service, subject, ok := strings.Cut(head, "=")
 		if !ok || !record.ValidService(service) || service == policy.OwnerShared {
 			return nil, entryForm(text)
+		}
+		if service == personrule.LoginService {
+			return nil, fmt.Errorf("%s names the service %q, got %q: it is the login service of every account %s maps, which no setting may name, so a secret never names it as its owner and no launcher logs in as it; name another service", setting, service, text, personrule.Setting)
 		}
 		if _, err := boot.ParseServiceAccount(setting, text, subject); err != nil {
 			if errors.Is(err, boot.ErrAccountForm) {
@@ -2018,11 +2062,12 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 var personDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // parsePersonContainers reads BROKER_PERSON_CONTAINERS (policy.ParseContainerKinds) and
-// BROKER_PERSON_DOMAIN beside it. A domain is required with kinds, since without it any person
-// whose local part is a container's namespace would own it, and refused without them, since it
-// would then say the broker writes containers it does not; one that is no lowercase domain name is
-// refused, since no person's canonical login would end in it.
-func parsePersonContainers(containers, domain string) ([]policy.ContainerKind, string, error) {
+// BROKER_PERSON_DOMAIN beside it; rules is whether BROKER_POD_PERSON_RULES holds a rule. A domain
+// is required with kinds, since without it any person whose local part is a container's namespace
+// would own it, and with rules, since a rule maps people of that domain alone; it is refused with
+// neither, since it would then say the broker writes containers it does not; one that is no
+// lowercase domain name is refused, since no person's canonical login would end in it.
+func parsePersonContainers(containers, domain string, rules bool) ([]policy.ContainerKind, string, error) {
 	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containers)
 	if err != nil {
 		return nil, "", err
@@ -2031,12 +2076,92 @@ func parsePersonContainers(containers, domain string) ([]policy.ContainerKind, s
 	switch {
 	case len(kinds) > 0 && domain == "":
 		return nil, "", errors.New("BROKER_PERSON_CONTAINERS needs BROKER_PERSON_DOMAIN: the domain whose people own the containers, since a container's name holds only the part of a person's email before its @")
-	case len(kinds) == 0 && domain != "":
-		return nil, "", errors.New("BROKER_PERSON_DOMAIN is set and BROKER_PERSON_CONTAINERS declares no kind: the broker writes no person's container without one, so set both or neither")
+	case rules && domain == "":
+		return nil, "", fmt.Errorf("%s needs BROKER_PERSON_DOMAIN: the domain whose people a rule may map, since a rule's template spells a person from an account's name, and only an address of that domain is a person", personrule.Setting)
+	case len(kinds) == 0 && !rules && domain != "":
+		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN is set and neither BROKER_PERSON_CONTAINERS declares a kind nor %s holds a rule: the broker writes no person's container and maps no person without one, so set one of them or unset the domain", personrule.Setting)
 	case domain != "" && !personDomainPattern.MatchString(domain):
 		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN must be one lowercase domain name, such as example.com, got %q", domain)
 	}
 	return kinds, domain, nil
+}
+
+// personRules reads BROKER_POD_PERSON_RULES (personrule.Parse) and the issuer names of each rule,
+// which the pod provider reads as it reads an account entry's (boot.Settings.PodEntryIssuers),
+// refusing a name BROKER_K8S_OIDC_ISSUER does not hold, a name given twice, and any name while
+// that setting is one bare URL or unset. Rules need the pod provider to trust a cluster
+// (PodsServed). No rule answers nil.
+func personRules(identities boot.Settings, value string) ([]personrule.Rule, error) {
+	rules, err := personrule.Parse(value)
+	if err != nil || len(rules) == 0 {
+		return nil, err
+	}
+	if err := identities.PodsServed(personrule.Setting); err != nil {
+		return nil, err
+	}
+	for i, rule := range rules {
+		if rules[i].Issuers, err = identities.PodEntryIssuers(personrule.Setting, rule.Text, strings.Join(rule.Issuers, ",")); err != nil {
+			return nil, err
+		}
+	}
+	return rules, nil
+}
+
+// personRuleRefusal refuses a BROKER_POD_PERSON_RULES rule whose pattern matches an account a
+// setting this package reads names, of whichever issuer (personrule.NamedAccountRefusal): an
+// exact BROKER_POD_OPERATORS entry, a BROKER_SERVICE_LOGINS login, a BROKER_SERVICES binding,
+// either side of a BROKER_POD_REGISTRARS entry, a BROKER_API_ACCOUNTS caller, a
+// BROKER_NATS_SERVICES entry, either side of a BROKER_SESSION_ACCOUNT_PAIRS pair and the pod
+// principal either side of a BROKER_SESSION_HANDOVERS entry names, in that order, each setting's
+// accounts sorted, so one configuration always gets the same refusal first. An account a setting
+// names is that setting's: a person's by an exact entry, a service's, a caller's, or one whose
+// session names another account takes, and a rule maps only accounts no setting names. The pod
+// provider refuses the accounts of its own exchange entries the same way (its Check, which reads
+// the rules through identity.Shared). Load calls it after it reads each setting it checks.
+func personRuleRefusal(cfg *Config) error {
+	if len(cfg.PersonRules.List) == 0 {
+		return nil
+	}
+	type named struct{ setting, account string }
+	var accounts []named
+	add := func(setting string, list ...string) {
+		for _, account := range list {
+			accounts = append(accounts, named{setting, account})
+		}
+	}
+	add("BROKER_POD_OPERATORS", slices.Sorted(maps.Keys(cfg.PodOperators))...)
+	add("BROKER_SERVICE_LOGINS", slices.Sorted(maps.Keys(cfg.ServiceLogins))...)
+	add("BROKER_SERVICES", slices.Sorted(maps.Keys(cfg.ServicesByAccount))...)
+	var registrars, callers []string
+	for pair := range cfg.PodRegistrars {
+		registrars = append(registrars, pair.Registrar, pair.Pod)
+	}
+	for account := range cfg.APIAccounts {
+		callers = append(callers, account.Address)
+	}
+	slices.Sort(registrars)
+	slices.Sort(callers)
+	add("BROKER_POD_REGISTRARS", registrars...)
+	add("BROKER_API_ACCOUNTS", callers...)
+	for _, entry := range cfg.NATS.Services {
+		add(NATSServicesVariable, entry.Account.Address)
+	}
+	for _, pair := range cfg.SessionAccountPairs {
+		add("BROKER_SESSION_ACCOUNT_PAIRS", pair[0], pair[1])
+	}
+	for _, handover := range cfg.SessionHandovers {
+		for _, principal := range []string{handover.To, handover.From} {
+			if account, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", principal, principal); account != "" {
+				add("BROKER_SESSION_HANDOVERS", account)
+			}
+		}
+	}
+	for _, account := range accounts {
+		if rule, matches := cfg.PersonRules.Matching(account.account); matches {
+			return personrule.NamedAccountRefusal(rule, account.setting, account.account)
+		}
+	}
+	return nil
 }
 
 // mappedAccountRefusal refuses an account that BROKER_POD_OPERATORS maps (cfg.PodOperators) when
@@ -3420,6 +3545,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, logins); err != nil {
 		return Config{}, err
 	}
+	if slices.Contains(cfg.Identity.Services(), personrule.LoginService) {
+		return Config{}, fmt.Errorf("BROKER_VM_SERVICES names the service %q, the login service of every account %s maps, which no setting may name: a secret could then name it as its owner, so name another service", personrule.LoginService, personrule.Setting)
+	}
 	if len(cfg.SessionHandovers) > 0 {
 		reserved, err := cfg.Identity.Reservations()
 		if err != nil {
@@ -3507,13 +3635,31 @@ func Load(getenv func(string) string) (Config, error) {
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
+	// The person rules, read once every provider's settings are, so each rule's issuer names are
+	// read against BROKER_K8S_OIDC_ISSUER, and before the providers' checks, since the pod
+	// provider refuses an account of its own entries that a rule matches. The domain the rules map
+	// people of is read with them.
+	if cfg.PersonRules.List, err = personRules(cfg.Identity, getenv(personrule.Setting)); err != nil {
+		return Config{}, err
+	}
+	// A running broker admits a rule's person only while the roster group of the person's role
+	// namespace lists them, a check this release does not make, so no broker in a cluster maps
+	// people by rule yet: the rules are for tests alone, as BROKER_TEST_SECOND is.
+	if len(cfg.PersonRules.List) > 0 && cfg.kubernetesServiceHost != "" {
+		return Config{}, fmt.Errorf("%s is for tests alone on this release and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out: a running broker maps a rule's person only while the roster group of the person's role namespace lists them, which this release does not check", personrule.Setting)
+	}
+	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN"), len(cfg.PersonRules.List) > 0); err != nil {
+		return Config{}, err
+	}
+	cfg.PersonRules.Domain = cfg.PersonDomain
 	// What the broker's own settings know, for the providers. The checks that span a provider's
 	// settings and the broker's own run here, before the settings read below, so that a
 	// configuration with one of their faults and a fault below is refused for this one: the
-	// google provider's, that its audience needs a Google caller, and the github provider's, that
-	// its result entries need the profiles file whose profile makes their placeholder a write.
-	// Neither reads the sign-in domain, which is read below (identity.CheckingConfig).
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	// google provider's, that its audience needs a Google caller, the github provider's, that its
+	// result entries need the profiles file whose profile makes their placeholder a write, and the
+	// pod provider's, that no person rule matches an account its exchange entries name. None reads
+	// the sign-in domain, which is read below (identity.CheckingConfig).
+	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, PersonRules: cfg.PersonRules}
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
@@ -3533,7 +3679,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := mappedAccountRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
-	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN")); err != nil {
+	if err := personRuleRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
 	var sessionSeconds int

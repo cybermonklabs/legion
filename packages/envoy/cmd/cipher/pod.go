@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -154,10 +155,12 @@ func (c *client) CreatePodEnrollment(ctx context.Context, signer proofSigner, ru
 	return result.EnrollmentID, status == http.StatusOK, nil
 }
 
-// cmdEnrollPod implements "enroll --pod --service <name> [--pod-token-file <file>] [--out <dir>]
+// cmdEnrollPod implements "enroll --pod [--service <name>] [--pod-token-file <file>] [--out <dir>]
 // [--projects <keys>]": the whole of a pod's enrollment, from the projected token to the
 // enrollment file the exec form reads next, naming projects (--projects, or
-// AGENT_SECRETS_PROJECTS) as a person's session does. It is idempotent over one directory: it
+// AGENT_SECRETS_PROJECTS) as a person's session does. With no --service the pod logs in as
+// personrule.LoginService, the service every account a BROKER_POD_PERSON_RULES rule maps logs in
+// as, which a person's pod names. It is idempotent over one directory: it
 // keeps key.pem (a new key while the old enrollment is live would be refused ALREADY_ENROLLED),
 // and when the broker answers that this key's enrollment is already live — which it returns
 // without extending the lease — it renews that lease before it answers. Only the enrollment id
@@ -165,11 +168,13 @@ func (c *client) CreatePodEnrollment(ctx context.Context, signer proofSigner, ru
 func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, stderr io.Writer) int {
 	const prefix = "agent-secrets enroll"
 	base := brokerBaseURL()
+	if service == "" {
+		service = personrule.LoginService
+	}
 	for _, missing := range []struct {
 		absent bool
 		say    string
 	}{
-		{service == "", "--service is required: it names the broker-side service this pod's ServiceAccount is bound to"},
 		{tokenFile == "", "--pod-token-file is required: it names the pod's projected service-account token file"},
 		{out == "", "--out (or AGENT_SECRETS_KEY_DIR) is required"},
 		{base.Empty(), brokerURLVar + " is required: it names the secrets broker this pod enrolls at"},
@@ -276,7 +281,7 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		return 1
 	}
 	if err != nil {
-		refuse(podRefusal(prefix, "log in", identity, base, err))
+		refuse(podRefusal(prefix, "log in", identity, base, err) + personLoginRefusal(service, err))
 		return 1
 	}
 	key, err := enrollSessionKey(out)
@@ -461,6 +466,17 @@ func (p podProjects) refusal(err error) string {
 		return ". The list came from --projects: only a person's pod names projects, so a service's pod enrols without --projects"
 	}
 	return ". The list came from " + cipherclient.ProjectsVar + ": only a person's pod names projects, so unset it for a service's pod"
+}
+
+// personLoginRefusal is what a refused login of a pod that named no service adds to its refusal:
+// the pod logged in as a person's pod, which only a rule that maps its account admits, so a pod of
+// a service names its service. Any other answer, and a pod that named a service, add nothing.
+func personLoginRefusal(service string, err error) string {
+	var refused *apiError
+	if service != personrule.LoginService || !errors.As(err, &refused) || refused.Code != "ACCOUNT_NOT_LISTED" {
+		return ""
+	}
+	return ". With no --service the pod logs in as a person's pod (" + personrule.LoginService + "), which only a BROKER_POD_PERSON_RULES rule that maps its account admits: a pod of a service names its service with --service"
 }
 
 // TokenLogin is POST /v1/launcher-credentials/token, the public route a service logs in at with

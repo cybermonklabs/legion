@@ -366,6 +366,12 @@ Dispatch says the person may see every project on it. A restricted member's pod 
 whatever it names (`RESTRICTED_MEMBER_ENROLLS_NOTHING`). Any other pod names no project: the
 broker refuses its list `PROJECTS_NEED_A_PERSON`.
 
+A pod whose account one of the broker's `BROKER_POD_PERSON_RULES` maps to a person runs
+`enroll --pod` with no `--service`: it then logs in as `person`, the one login service of every
+account a rule maps, and acts for its person as above, under a session the broker names for the
+pod (`<namespace>/<pod name>`). Without `--service`, a pod whose account no rule maps is refused
+`ACCOUNT_NOT_LISTED`, and the line says to name its service with `--service`.
+
 **Nothing in the pod ends its enrollment.** `unenroll` goes through the machine's
 `agent-secrets-helper`, which a pod has not, so a pod cannot end its own; and the broker is never
 told the pod is gone, so a pod that dies leaves its enrollment until its lease lapses —

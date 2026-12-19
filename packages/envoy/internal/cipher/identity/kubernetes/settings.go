@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -24,6 +25,8 @@ var (
 	_ identity.MentioningConfig   = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.IssuerNamingConfig = Config{}
+	_ identity.SharingConfig      = Config{}
+	_ identity.CheckingConfig     = Config{}
 )
 
 // AccountForm is how a Kubernetes account is written wherever the broker's settings name one.
@@ -316,6 +319,34 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 		}
 	}
 	return mentions
+}
+
+// WithShared answers this configuration carrying the broker's person rules, which Check reads.
+func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
+	c.PersonRules = shared.PersonRules
+	return c
+}
+
+// Check refuses an account this provider's exchange entries name (BROKER_EXCHANGE_ACCOUNTS,
+// BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS) that a BROKER_POD_PERSON_RULES
+// rule matches, of whichever issuer, in the setting's order: an account an entry names is that
+// entry's, and a rule maps only accounts no setting names (personrule.NamedAccountRefusal).
+func (c Config) Check() error {
+	for _, entry := range c.Accounts {
+		variable := "BROKER_EXCHANGE_ACCOUNTS"
+		if entry.Job.Listed() {
+			variable = "BROKER_EXCHANGE_JOB_ACCOUNTS"
+		}
+		if rule, matches := c.PersonRules.Matching(entry.Account); matches {
+			return personrule.NamedAccountRefusal(rule, variable, entry.Account)
+		}
+	}
+	for _, entry := range c.Reads {
+		if rule, matches := c.PersonRules.Matching(entry.Account); matches {
+			return personrule.NamedAccountRefusal(rule, "BROKER_EXCHANGE_READ_ACCOUNTS", entry.Account)
+		}
+	}
+	return nil
 }
 
 // This provider's entries register no owner of a secret, so it answers no Services: an account
