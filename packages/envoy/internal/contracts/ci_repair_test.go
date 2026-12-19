@@ -111,7 +111,7 @@ func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
 		if want := "repair:workflow_run:octo-org/octo-repo:1000006:1797651667500000000"; item.SourceEventID != want || item.DedupeKey != want {
 			t.Fatalf("message id %q (dedupe key %q), want %q", item.SourceEventID, item.DedupeKey, want)
 		}
-		if item.Topic != "notifications.ci.octo-org.octo-repo.repair" {
+		if item.Topic != "notifications.github.octo-org.octo-repo.ci.repair" {
 			t.Fatalf("topic %q, want the repository's repair subject", item.Topic)
 		}
 	})

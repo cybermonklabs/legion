@@ -1159,9 +1159,9 @@ func dependencyUnavailable(dependency string, err error) string {
 
 // webhookRoute is one configured webhook path and the handler it serves over the only
 // dependencies a webhook uses: the publisher it publishes through, the CI lane the GitHub route
-// stores each workflow_job, workflow_run and check_run delivery on (nil while ENVOY_CI_LANE is
-// unset), and the CI store the GitHub route records checks in, which main opens only when that
-// route is configured.
+// stores each workflow_job and workflow_run delivery on (nil while ENVOY_CI_LANE is unset), and
+// the CI store the GitHub route records checks in, which main opens only when that route is
+// configured.
 //
 // The handler is built here, and not before webhookRoutes is called, because none is open when
 // main registers the paths: the routes answer 503 until they are.
@@ -1744,7 +1744,7 @@ func main() {
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job, workflow_run and check_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"))
+		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1906,9 +1906,9 @@ func main() {
 				os.Exit(1)
 			}
 			ciLane = client
-			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery, and each check_run after its CI record, is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
+			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
 		} else {
-			logger.Info(webhook.CILaneEnvVar + " unset: workflow_job is stored nowhere, workflow_run only on the GitHub lane, and check_run only in the CI record")
+			logger.Info(webhook.CILaneEnvVar + " unset: workflow_job is stored nowhere, and workflow_run only on the GitHub lane")
 		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")

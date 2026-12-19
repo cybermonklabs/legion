@@ -209,7 +209,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.github = startStatesGitHub(t)
 	r.bus = watchStatesBus(t, natsURL)
 	r.ciRecords = r.bus.makeCIBucket(t, statesRecordLifetime)
-	r.bus.makeCIEventsStream(t, natsURL)
 	r.listener = startStatesListener(t, natsURL, evidence)
 	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, evidence)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
@@ -237,8 +236,8 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	o.githubAPI = r.github.url
 	r.daemonLog = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
-	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s, CI lane on into %s); Dispatch %s (database of its own, events on %s, CI reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
-		r.listener.base, statesCIBucket, statesRecordLifetime, statesCIEventsStream, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
+	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, CI reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
+		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
 }
 

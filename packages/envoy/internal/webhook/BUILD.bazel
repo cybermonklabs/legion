@@ -31,7 +31,6 @@ go_test(
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
-        "ci_lane_fold_test.go",
         "ci_lane_lines_test.go",
         "ci_lane_test.go",
         "config_test.go",
@@ -57,7 +56,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",
@@ -69,6 +67,5 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

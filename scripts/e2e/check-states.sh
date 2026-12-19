@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # The live proof of Dispatch's check states on the real-process development stack: the real Envoy
-# listener this checkout builds, with its GitHub webhook route, its CI record in the broker's
-# bucket envoy_ci_state, and its CI lane on (ENVOY_CI_LANE=on), so each check_run delivery is
-# folded into that record and then published on the stream ENVOY_CI_EVENTS, as a deployment's
-# listener does; the real envoy-dispatch, on a database of its own, with its events on the
+# listener this checkout builds, with its GitHub webhook route and its CI record in the broker's
+# bucket envoy_ci_state; the real envoy-dispatch, on a database of its own, with its events on the
 # run's broker, its delivery intake, its CI record watch, its check states settler and its CI
 # reconcile pass running, and a GitHub App of the run's own; and the whole daemon, which consumes
 # Dispatch's events off the broker over the fake runtime and launches no agent. A case drives
@@ -55,13 +53,10 @@
 # would leave its line in the log every row reads; no case reads that route. The listener makes no
 # GitHub request: it is given no GitHub address.
 #
-# Three inputs of the run differ from a deployment's, so a row can see in minutes what a deployment
-# sees in days, and so the CI lane runs on the run's one server. The CI record's bucket is made
-# before the listener starts, with an age limit of three minutes in place of seven days; the
-# listener opens a bucket it finds as it is, and Dispatch reads the limit off the bucket. The CI
-# lane's stream ENVOY_CI_EVENTS is made before the listener starts too, at one copy in place of its
-# topology row's three, which one server refuses; the listener keeps a stream it finds as it is and
-# makes its row's durables on it. And the pull_request deliveries of former-head and
+# Two inputs of the run differ from a deployment's, so a row can see in minutes what a deployment
+# sees in days. The CI record's bucket is made before the listener starts, with an age limit of
+# three minutes in place of seven days; the listener opens a bucket it finds as it is, and Dispatch
+# reads the limit off the bucket. And the pull_request deliveries of former-head and
 # recovered-current carry GitHub's updated_at of eleven minutes ago, past the ten minutes the CI
 # reconcile pass leaves a head's own webhooks before it takes the head up, as a delivery GitHub
 # sends late or again carries the time of the change it reports. Dispatch runs its CI reconcile

@@ -253,11 +253,10 @@ func TestLoadWebhookConfigReadsTheWindowAndBotAppIDs(t *testing.T) {
 	}
 }
 
-// ENVOY_CI_LANE turns the GitHub route's CI lane on: "on" stores each workflow_job, workflow_run and
-// check_run delivery on the lane (a check_run that names a pull request after the CI record folds
-// it, every other after the GitHub lane's publish), unset or blank leaves the route without it, and
-// any other value refuses the start naming the variable and the value, since an operator who wrote
-// one meant a setting.
+// ENVOY_CI_LANE turns the GitHub route's CI lane on: "on" stores each workflow_job and
+// workflow_run delivery on the lane, unset or blank leaves the route without it, and any other
+// value refuses the start naming the variable and the value, since an operator who wrote one meant
+// a setting.
 func TestLoadWebhookConfigReadsTheCILaneSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		value, err string

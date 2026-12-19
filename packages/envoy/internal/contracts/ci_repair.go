@@ -10,10 +10,24 @@ import (
 	"time"
 )
 
-// GithubCIRepair is the kind token of the CI-lane subject Dispatch publishes its repair and backfill
-// answers on, notifications.ci.<owner>.<repo>.repair (GithubCISubject): one subject for every
-// reason, since Dispatch's durable on the lane holds six fixed filter subjects.
+// GithubCheckRun is the GitHub event of a check run.
+const GithubCheckRun = "check_run"
+
+// githubCIToken is the kind token of the GitHub lane's CI subjects,
+// notifications.github.<owner>.<repo>.ci.…, which Dispatch's durable dispatch-ci reads.
+const githubCIToken = "ci"
+
+// GithubCIRepair is the token after githubCIToken on the subject Dispatch publishes its repair and
+// backfill answers on (GithubCIRepairSubject): one subject for every reason, under the filter of
+// Dispatch's durable, beside the GitHub events' notifications.github.<owner>.<repo>.ci.<event>.<action>.
 const GithubCIRepair = "repair"
+
+// GithubCIRepairSubject is the subject of every repair message of the repository owner/repo:
+// notifications.github.<owner>.<repo>.ci.repair, each name made one subject token as the GitHub
+// lane makes them (GithubRepositoryPrefix).
+func GithubCIRepairSubject(owner, repo string) string {
+	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
+}
 
 // CIRepairSource is the envelope source of every repair message (GithubCIRepairEnvelope).
 const CIRepairSource = "dispatch-repair"
@@ -215,7 +229,7 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 		EventID:        in.EventID,
 		Source:         CIRepairSource,
 		SourceEventID:  id,
-		Topic:          GithubCISubject(owner, repo, GithubCIRepair),
+		Topic:          GithubCIRepairSubject(owner, repo),
 		DedupeKey:      id,
 		IssuedAt:       NowMillis(),
 		PayloadSummary: OneLineSummary(summary),

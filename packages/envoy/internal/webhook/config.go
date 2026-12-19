@@ -71,10 +71,9 @@ type GitHubWebhook struct {
 	RepositoryRenames ghrename.Renames
 	// CILane is CILaneEnvVar set to "on": the listener creates the CI events stream and each
 	// consumer its row declares when the hub lacks them, and the route stores each workflow_job and
-	// workflow_run delivery there, after the GitHub lane's publish, and each check_run delivery
-	// after the CI record folds it (WithCILane). Unset or blank, the route takes workflow_job as any
-	// other event it does not record, publishes workflow_run on the GitHub lane alone and folds
-	// check_run into the CI record alone; any other value refuses the start.
+	// workflow_run delivery there, after the GitHub lane's publish (WithCILane). Unset or blank, the
+	// route takes workflow_job as any other event it does not record and publishes workflow_run on
+	// the GitHub lane alone; any other value refuses the start.
 	CILane bool
 }
 

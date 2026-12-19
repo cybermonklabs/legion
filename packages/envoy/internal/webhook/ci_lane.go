@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -22,8 +21,7 @@ type CILane interface {
 }
 
 // GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
-// as any other event it does not record, publishes workflow_run on the GitHub lane alone, and
-// folds check_run into the CI record alone.
+// as any other event it does not record, and publishes workflow_run on the GitHub lane alone.
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {
@@ -31,12 +29,10 @@ type githubOptions struct {
 	ciCounted *metrics.Counter
 }
 
-// WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job, workflow_run or
-// check_run, of every action, on lane, the CI lane, and count each in counted by its event, its
-// action and its result (ciLaneStored and the other results below). A check_run the CI record takes
-// (one that names a pull request) is published after the record folds it; every other delivery,
-// a check_run that names no pull request among them, after the GitHub lane's publish. A check_run's
-// publish is tried ciLaneFoldedTries times. A nil lane leaves the route as it is without the option.
+// WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job or workflow_run, of
+// every action, on lane, the CI lane, after the GitHub lane's publish, and count each in counted
+// by its event, its action and its result (ciLaneStored and the other results below). A nil lane
+// leaves the route as it is without the option.
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciLane = lane
@@ -87,35 +83,15 @@ func githubDeliveryGUID(delivery string) bool {
 	return len(delivery) == 36 && uuid.Validate(delivery) == nil
 }
 
-// ciLaneFoldedTries is how many times the route tries the CI-lane publish of a delivery the CI
-// record has already folded (ciLaneFolded), within the request's deadline, before it answers 503:
-// a 503 makes GitHub's redelivery fold the delivery again, which changes nothing, so a short lane
-// failure is better taken here. Each try after the first waits ciLanePause times its number, or
-// until the request ends.
-const ciLaneFoldedTries = 3
-
-// ciLanePause is the wait before the second try of a folded delivery's publish, and half the wait
-// before its third.
-var ciLanePause = 250 * time.Millisecond
-
-// ciLaneFolded reports whether the route tries a CI-lane publish of event ciLaneFoldedTries times:
-// check_run, which the CI record folds before the publish when the run names a pull request, so a
-// 503 would only fold it again. A check_run that names none is published after the GitHub lane's
-// publish, as a workflow_job or a workflow_run is, and tried the same three times.
-func ciLaneFolded(event string) bool { return event == contracts.GithubCheckRun }
-
-// publishCILane takes a CI-lane delivery of event, workflow_job, workflow_run or check_run, of any
-// action, raw as GitHub sent it and payload decoded, within ctx, after the GitHub lane's publish of
-// it or the CI record's fold of it, counts it by event, action and result, and reports whether the
-// lane stored it, so the route goes on to answer it as any other delivery. One whose id is no
-// GUID, or whose body holds no object named as its event, is refused, and one whose publish the
-// stream did not confirm failed; each is logged and answered as the GitHub route's own publish is,
-// as `github publish` through failures, so the listener's `webhook-refused` and `publish-failure`
-// alarms count the delivery's first refusal or failure, and GitHub's redelivery can send it again,
-// which the stream's duplicate window keeps to one copy. A folded delivery (ciLaneFolded) is tried
-// up to ciLaneFoldedTries times before it fails; a refusal is never tried again, since every try
-// would meet it. Each try that fails before the last logs `github ci lane try failed`, which no
-// alarm counts.
+// publishCILane takes a CI-lane delivery of event, workflow_job or workflow_run, of any action, raw
+// as GitHub sent it and payload decoded, within ctx, after the GitHub lane's publish of it, counts
+// it by event, action and result, and reports whether the lane stored it, so the route goes on to
+// answer it as any other delivery. One whose id is no GUID, or whose body holds no object named as
+// its event, is refused, and one whose publish the stream did not confirm failed; each is logged
+// and answered as the GitHub route's own publish is, as `github publish` through failures, so the
+// listener's `webhook-refused` and `publish-failure` alarms count the delivery's first refusal or
+// failure, and GitHub's redelivery can send it again, which the stream's duplicate window keeps to
+// one copy.
 // Every other is published in the envelope that carries its body whole
 // (contracts.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds. An
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
@@ -138,32 +114,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		failed(errCILaneNoObject)
 		return false
 	}
-	tries := 1
-	if ciLaneFolded(event) {
-		tries = ciLaneFoldedTries
-	}
 	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
-	for try := 1; ; try++ {
-		result, item, ack, err := o.publishCIOnce(ctx, input, raw)
-		if err == nil {
-			if ack.Duplicate && !ack.Resent {
-				result = ciLaneDuplicate
-			}
-			count(result)
-			log.Printf("github ci lane %s delivery=%q subject=%s sequence=%d", result, delivery, item.Topic, ack.Sequence)
-			return true
-		}
-		if outcome, _, _ := failureOutcome(err); try >= tries || outcome == "refused" || !pauseBeforeTry(ctx, try) {
-			failed(err)
-			return false
-		}
-		log.Printf("github ci lane try failed delivery=%q event=%s try=%d of %d: %v", delivery, event, try, tries, err)
-	}
-}
-
-// publishCIOnce publishes input's envelope once, or its marker where the envelope is past the
-// connected server's max payload, and answers the result it is counted under when it is stored.
-func (o githubOptions) publishCIOnce(ctx context.Context, input contracts.GithubEnvelopeInput, raw []byte) (string, contracts.Envelope, bus.StoredAck, error) {
 	result := ciLaneStored
 	item := contracts.GithubCIEnvelope(input, raw)
 	ack, err := o.ciLane.PublishCI(ctx, item)
@@ -172,18 +123,14 @@ func (o githubOptions) publishCIOnce(ctx context.Context, input contracts.Github
 		item = contracts.GithubCIMarkerEnvelope(input, len(raw), err.Error())
 		ack, err = o.ciLane.PublishCI(ctx, item)
 	}
-	return result, item, ack, err
-}
-
-// pauseBeforeTry waits ciLanePause times try before the next try, and reports false where ctx ends
-// first, so the route answers the failure it holds.
-func pauseBeforeTry(ctx context.Context, try int) bool {
-	timer := time.NewTimer(ciLanePause * time.Duration(try))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-ctx.Done():
+	if err != nil {
+		failed(err)
 		return false
 	}
+	if ack.Duplicate && !ack.Resent {
+		result = ciLaneDuplicate
+	}
+	count(result)
+	log.Printf("github ci lane %s delivery=%q subject=%s sequence=%d", result, delivery, item.Topic, ack.Sequence)
+	return true
 }

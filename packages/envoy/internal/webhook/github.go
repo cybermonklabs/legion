@@ -217,13 +217,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logRecorded(o)
 				recorded++
 			}
-			// A check run goes on the CI lane only after the record holds it, so a lane outage
-			// never holds back the listener's settlement. A publish that still fails after its tries
-			// answers 503, and GitHub's redelivery folds the same observation again, which changes
-			// nothing, and publishes it, which the stream keeps to one copy.
-			if contracts.IsCILaneEvent(event) && options.ciLane != nil && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
-				return
-			}
 			effect := "ignored"
 			if recorded > 0 {
 				effect = "ci-recorded"
@@ -270,9 +263,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// The GitHub lane goes first, so a CI-lane failure never holds back an envelope the GitHub
 		// lane's readers take: GitHub's redelivery keeps the delivery's GUID, so its republish there
-		// is a duplicate the stream drops, and the CI lane then stores the delivery. A check run the
-		// CI-record branch above took was folded and published there; one that reaches this point
-		// is one that branch took no observation of, such as a run that names no pull request.
+		// is a duplicate the stream drops, and the CI lane then stores the delivery. The CI-record
+		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
+		// and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
 			return

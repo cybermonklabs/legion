@@ -358,10 +358,9 @@ func githubLaneSubjects(t *testing.T, js natsgo.JetStreamContext) []string {
 // difference. A workflow_job of each action, queued, waiting, in_progress and completed, posted
 // signed to the webhook route lands once on the stream, under GitHub's delivery GUID as its message
 // id, with GitHub's body byte for byte in the envelope's payload; the same delivery sent again
-// leaves one message. A check_run reaches the CI record and lands once on its check_run subject the
-// same way; check_suite and status are answered as before and store nothing on the lane. The
-// notification stream holds what the route published there before the lane, and nothing of a
-// workflow_job.
+// leaves one message. check_run, check_suite and status are answered as before and store nothing
+// on the lane. The notification stream holds what the route published there before the lane, and
+// nothing of a workflow_job.
 func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-callout"
@@ -381,14 +380,10 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 		requireDelivered(t, listener, "workflow_job", delivery, body)
 	}
 	var expected []string
-	checkRunDeliveries := map[string]bool{}
 	for _, name := range []string{"check_run-completed", "check_suite-completed", "pull_request-opened"} {
 		event, _, _ := strings.Cut(name, "-")
 		body, guid := recordedDelivery(t, name), uuid.NewString()
 		requireDelivered(t, listener, event, guid, body)
-		if event == "check_run" {
-			sent[guid], checkRunDeliveries[guid] = body, true
-		}
 		expected = append(expected, baseNotificationTopics(t, event, guid, body)...)
 	}
 	// GitHub documents no status example in the recorded set, so this one carries the check run
@@ -427,7 +422,7 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 
 	held := streamMessages(t, hub.js, ciLaneStreamName)
 	if len(held) != len(sent) {
-		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries of a workflow_job, each sent twice, and of the check_run", ciLaneStreamName, len(held), len(sent))
+		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries, each sent twice", ciLaneStreamName, len(held), len(sent))
 	}
 	for _, msg := range held {
 		delivery := msg.Header.Get(natsgo.MsgIdHdr)
@@ -436,12 +431,8 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Fatalf("decode the stored envelope: %v", err)
 		}
-		kind := ".workflow_job"
-		if checkRunDeliveries[delivery] {
-			kind = ".check_run"
-		}
-		if !known || !bytes.Equal([]byte(item.Payload), body) || item.SourceEventID != delivery || !strings.HasPrefix(msg.Subject, "notifications.ci.") || !strings.HasSuffix(msg.Subject, kind) {
-			t.Errorf("the message at %d is on %s under id %q with delivery %q, want a sent delivery's body whole on notifications.ci.<owner>.<repo>%s under its GUID", msg.Sequence, msg.Subject, delivery, item.SourceEventID, kind)
+		if !known || !bytes.Equal([]byte(item.Payload), body) || item.SourceEventID != delivery || !strings.HasPrefix(msg.Subject, "notifications.ci.") || !strings.HasSuffix(msg.Subject, ".workflow_job") {
+			t.Errorf("the message at %d is on %s under id %q with delivery %q, want a sent delivery's body whole on notifications.ci.<owner>.<repo>.workflow_job under its GUID", msg.Sequence, msg.Subject, delivery, item.SourceEventID)
 		}
 		delete(sent, delivery)
 	}
