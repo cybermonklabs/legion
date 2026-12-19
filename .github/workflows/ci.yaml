@@ -799,9 +799,9 @@ jobs:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml). Its
         # default nats-server.conf opens the client port 4222 and the HTTP monitor port 8222, so
         # the job publishes both and names them as the pair JOB_URLS lists (bazel/go/services.bzl):
-        # an external non-Go test inherits both (job_url_inherit), and no Go test receives either,
-        # since a Go test's NATS starts inside its own target. ghcr.io:443, so the runner pulls it
-        # with no login (check-ci-images.sh rule 4).
+        # an external non-Go test that names no services inherits both (job_url_inherit), and no Go
+        # test receives either, since a Go test's NATS starts inside its own target. ghcr.io:443, so
+        # the runner pulls it with no login (check-ci-images.sh rule 4).
         image: ghcr.io:443/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
         ports: ["4222:4222", "8222:8222"]
     env:

@@ -61,7 +61,8 @@ It starts each server it needs inside itself, from declared, pinned inputs, in o
 
 The URLs of the servers a CI job starts (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target that runs no Go test program and names no `services`: `harness_test`, `tool_harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit` (`bazel/sh/defs.bzl#job_url_inherit`).
 No macro gives one to a target that names `services`, and neither `.bazelrc` nor a configuration's flags pass one to a test.
-An external Go test target inherits the job's `PATH` alone, and each macro that makes a Go test target refuses a job server's URL named in its `env_inherit` (`job_url_refusal`).
+A Go test target inherits no job server URL; an external one that names no `services`, and a service owner that sets `outside_sandbox`, also inherit the job's `PATH`.
+The Go macros (`go_test`, `go_test_part`, `go_tagged_test`), `dispatch_build_test`, and a `harness_test`, `tool_harness_test` or `step_test` that sets `go_program` refuse a job server's URL named in `env_inherit` (`job_url_refusal`).
 
 ## Optional servers for a target
 
@@ -212,7 +213,7 @@ The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DI
 `with_tools_test` drops from a target's `env_inherit` each variable its tools set, since Bazel gives an inherited variable the client's value over `env`: a part that names `omp` and inherits `LEGION_TEST_OMP` from its base still gets the declared runfile where CI's leg sets that variable.
 Tool declaration alone does not install or start a service.
 Under `--config=ci` a test's `PATH` is one constant, `/opt/legion-undeclared-tools` and then the runner image's system directories, so a test whose result may be reused runs a declared tool's program (node, gh, yq, go, jj, bun, tar, patch, psql...) only as that declared tool, keyed by its pin: a host test leg fills that first directory with compiled programs that refuse every such name but jq.
-The image's other programs a test runs (bash, coreutils, python3, jq, git, the C toolchain go's cgo runs, and their libraries) are in `LEGION_PLATFORM`, the digest of their Debian packages' bytes that `setup-bazel` exports (`.github/scripts/platform-identity.sh`), which every test's key holds; an `external` test inherits the job's `PATH` (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
+The image's other programs a test runs (bash, coreutils, python3, jq, git, the C toolchain go's cgo runs, and their libraries) are in `LEGION_PLATFORM`, the digest of their Debian packages' bytes that `setup-bazel` exports (`.github/scripts/platform-identity.sh`), which every test's key holds; an `external` test that names no `services` inherits the job's `PATH` (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 `bazel/rc/ci-test-env.bazelrc`'s `ci` config forwards `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
 The test leg's service step writes them for a container job's own container (test-browser's image and options), and for no job service, into a frozen runtime rc file.
 Both ordinary and fresh test invocations read that file's `test:ci --test_env=NAME=value` lines with `--config=ci`.

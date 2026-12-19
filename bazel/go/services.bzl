@@ -135,11 +135,11 @@ JOB_URLS = [
     "LEGION_TEST_PG_DSN",
 ]
 
-# What an external test inherits from the job besides the variables it names: the job's PATH, which
-# holds every tool the job's steps installed, and, for a test that runs no Go test program, the
-# job's server URLs. A test whose result may be reused takes neither: under --config=ci its PATH is
-# one constant (.bazelrc), so it runs a declared tool's program only as that declared tool
-# (bazel/tools/defs.bzl).
+# What an external test that names no services inherits from the job besides the variables it
+# names: the job's PATH, which holds every tool the job's steps installed, and, for a test that runs
+# no Go test program, the job's server URLs (job_url_inherit). A test whose result may be reused
+# takes neither: under --config=ci its PATH is one constant (.bazelrc), so it runs a declared tool's
+# program only as that declared tool (bazel/tools/defs.bzl).
 EXTERNAL_INHERIT = JOB_URLS + ["PATH"]
 
 def with_job_urls(env_inherit, urls):
