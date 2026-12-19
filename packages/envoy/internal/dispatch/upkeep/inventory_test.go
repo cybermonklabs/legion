@@ -567,6 +567,7 @@ POST /credential-requests/{id}/approve
 POST /credential-requests/{id}/deny
 POST /credential-requests/{id}/dismiss
 POST /definitions
+POST /delivery-rank # a read in one read-only transaction; it writes no row
 POST /delivery/session-groups
 DELETE /delivery/session-groups/{id}
 PATCH /delivery/session-groups/{id}
@@ -657,6 +658,7 @@ POST /comments/{id}/replies
 DELETE /credential-grants/{id}
 PUT /credential-requests/{id}/state
 POST /definitions
+POST /delivery-rank # a read in one read-only transaction; it writes no row
 POST /deploys
 POST /going-requests
 PUT /issues/{key}/claim
