@@ -699,3 +699,10 @@ go_srcs(
         "//packages/envoy/cmd/cipherd",
     ],
 )
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/settings-file-keys.json"],
+    visibility = ["//packages/cipher-client:__pkg__"],
+)
