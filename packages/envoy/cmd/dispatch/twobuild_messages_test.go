@@ -752,9 +752,10 @@ func pullRequestNumbers(first, count int) []int {
 // Messages and subscription settings pass between the two builds with none skipped, and no
 // message handled twice but where at-least-once delivery makes it so. Issues created on either
 // build produce outbox events whose ids are exactly the ids the stream holds, the events the
-// lane's database held before either build of the row started left out: the builds that made it
-// wrote those, the earlier one's seeded rows among them, and published them on a NATS server of
-// their own (laneDatabase). GitHub-shaped messages are each handled, the set of their delivery ids
+// database held once both builds of the row had started left out: the lane's earlier builds wrote
+// some, the earlier one's seeded rows among them, and published them on a NATS server of their own
+// (laneDatabase), and the row's builds wrote others as they started, such as the delivery-rank
+// cutover's project.updated. GitHub-shaped messages are each handled, the set of their delivery ids
 // the set handled, across a graceful stop of the build that holds the intake: this tree first,
 // then the previous build.
 //
