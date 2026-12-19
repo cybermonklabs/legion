@@ -1084,6 +1084,7 @@ step_test(
         "DISPATCH_BUILD_CACHE",
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
+        "LEGION_BASE_SHA",
         "HOME",
         "LANG",
         "LC_ALL",
@@ -1184,6 +1185,7 @@ step_test(
             "DISPATCH_BUILD_CACHE",
             "DISPATCH_E2E_PG_CONNECTIONS",
             "DISPATCH_E2E_PG_IMAGE",
+            "LEGION_BASE_SHA",
             "HOME",
         ],
         tags = [

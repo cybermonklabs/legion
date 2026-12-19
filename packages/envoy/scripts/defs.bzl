@@ -99,6 +99,8 @@ def dispatch_build_test(
     args += ["$(rootpath %s)" % inner] + inner_args
 
     inherited = list(env_inherit)
+    if "LEGION_BASE_SHA" not in inherited:
+        inherited.append("LEGION_BASE_SHA")
     if [build for build in builds.values() if build != "same"] or base:
         inherited.append("DISPATCH_BUILD_CACHE")
     if "previous" in builds.values():

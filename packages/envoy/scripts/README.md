@@ -1989,9 +1989,10 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [-
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
 ```
 
-`--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
-`git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
-builds the current branch the same way.
+`--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
+of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
+of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
+private main ref. `--commit HEAD` builds the current branch the same way.
 Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
@@ -2052,19 +2053,22 @@ restored cache entries (a colon-separated list), it copies the entry whose `COMM
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
 incomplete; with no such entry it builds. `builder` is the step of
 `//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
-read `origin/main`, the release tags and the history that joins them to `HEAD`, and run from the
-checkout, never a runfiles copy. A CI leg fetches those refs before its tests
-(`.github/scripts/fetch-main-history.sh`). Once its arguments are checked, each command locks the
-repository's common directory and reads one snapshot of `origin`'s main and `legion-envoy-v*` tag
-refs with `git ls-remote --refs`. It compares that snapshot with `origin/main` and the local release
-tags. If the checkout is shallow or a ref differs, it fetches the changed refs without files and
-compares again. It refuses a remote it cannot read, an incomplete fetch, or a local-only release
-tag: it never deletes a local tag or selects a release that origin does not advertise.
+run from the checkout, never a runfiles copy. A CI leg fetches the history before its tests
+(`.github/scripts/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
+Each command locks the repository's common directory and reads one snapshot of origin's release-tag
+refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commit as the release
+base and never fetches main. Otherwise it also reads origin's main and fetches it, if needed, into
+`refs/dispatch-build/main`, then freezes its commit as the release base under the lock. It never
+writes `origin/main` (`--refmap=` prevents Git from updating that tracking ref as a side effect).
+It fetches changed tags and missing history without files, then compares again. It refuses a remote it cannot
+read, an incomplete fetch, or a local-only release tag: it never deletes a local tag or selects a
+release that origin does not advertise.
 
 The lock `dispatch-build-history.lock` is in the repository's common directory (`git rev-parse
 --git-common-dir`), shared by its worktrees. Each remote read and fetch is tried up to three times,
-with a 300-second bound per attempt. The fetch prints its exact arguments; Git's error output is
-not printed because it can contain credentials. A whole checkout whose refs match the snapshot
+with a 300-second bound per attempt. The fetch prints its exact arguments; common Git failures are
+reported by class (such as a DNS failure or a ref that origin did not provide) without printing
+Git's potentially credential-bearing diagnostic. A whole checkout whose refs match the snapshot
 fetches no objects, but still needs the remote ref read. A shallow checkout is made whole even
 when all its refs are present: `build-dispatch-build.sh` refuses a shallow checkout.
 

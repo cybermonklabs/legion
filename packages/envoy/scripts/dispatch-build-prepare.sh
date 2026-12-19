@@ -108,7 +108,7 @@ compare_refs() {
   local -A local_refs=()
   refspecs=()
   local_lines=$(git_read for-each-ref --format='%(objectname) %(refname)' \
-    refs/remotes/origin/main 'refs/tags/legion-envoy-v*') ||
+    refs/dispatch-build/main 'refs/tags/legion-envoy-v*') ||
     fail "git could not read the checkout's main and release refs."
   while read -r oid ref; do
     [[ -n "$oid" ]] || continue
@@ -120,7 +120,7 @@ compare_refs() {
   while read -r oid ref; do
     [[ -n "$oid" ]] || continue
     case "$ref" in
-    refs/heads/main) local_ref=refs/remotes/origin/main ;;
+    refs/heads/main) local_ref=refs/dispatch-build/main ;;
     refs/tags/legion-envoy-v*) local_ref=$ref ;;
     *) fail "origin advertised an unexpected ref $ref." ;;
     esac
@@ -136,15 +136,47 @@ words() {
   printf '%s' "${typed% }"
 }
 
-# Resolve against one origin snapshot, never against stale local refs. Every caller takes the
-# common-directory lock, queries the two ref sets once and compares under the lock. Only refs
-# that differ are fetched, followed by the same comparison. In a shallow checkout --unshallow
-# fetches history too. A remote failure or a mismatch after fetching is a refusal, not a stale
-# answer. Git's stderr is not echoed here: it may contain credentials in the origin URL.
+# git_failure <stderr file> <status>: report common Git failures without reproducing a URL or
+# credential from Git's message. Unknown failures retain their exit status but not their text.
+git_failure() {
+  local file=$1 status=$2
+  if [[ "$status" == 124 || "$status" == 137 ]]; then
+    printf 'the remote command timed out'
+  elif grep -qiE 'could not resolve host|name or service not known|temporary failure in name resolution' "$file"; then
+    printf 'DNS lookup failed'
+  elif grep -qiE 'authentication failed|permission denied \\(publickey\\)|could not read username|access denied|returned error: (401|403)' "$file"; then
+    printf 'authentication or access was refused'
+  elif grep -qiE 'not our ref|unadvertised object|no such remote ref|could not find remote ref' "$file"; then
+    printf 'the remote did not provide a requested ref'
+  elif grep -qiE 'cannot lock ref|unable to create.*\\.lock|another git process' "$file"; then
+    printf 'Git reported a lock conflict'
+  elif grep -qiE 'repository .* not found|does not appear to be a git repository' "$file"; then
+    printf 'the remote repository was not found or is inaccessible'
+  elif grep -qiE 'connection timed out|connection refused|failed to connect' "$file"; then
+    printf 'the network connection failed'
+  else
+    printf 'Git exited %s; its diagnostic is suppressed to protect credentials' "$status"
+  fi
+}
+
+# Preserve CI's comparison base: with LEGION_BASE_SHA, use that ancestor and query only the tags.
+# Otherwise, compare origin's main with the private ref refs/dispatch-build/main, never with or
+# into refs/remotes/origin/main. The build script receives the chosen base through
+# DISPATCH_RELEASE_BASE. Under the common-directory lock, fetch differing refs and recheck against
+# one origin snapshot. Common Git failures are classified without reproducing credentials.
 release_history() {
-  local tool common lock attempt start shallow fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen=''
-  local refspecs=() fetch=()
+  local tool common lock attempt start shallow fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen='' first_tag='' error_file error_status last_error=''
+  local refspecs=() fetch=() query=('refs/tags/legion-envoy-v*')
   local -A remote_tags=()
+  if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
+    release_base=$(git_read rev-parse --verify --quiet "${LEGION_BASE_SHA}^{commit}") ||
+      fail "the checkout does not hold the CI change base LEGION_BASE_SHA."
+    git_read merge-base --is-ancestor "$release_base" HEAD ||
+      fail "the CI change base LEGION_BASE_SHA is not an ancestor of HEAD."
+  else
+    release_base=refs/dispatch-build/main
+    query=(refs/heads/main "${query[@]}")
+  fi
   for tool in flock timeout; do
     command -v "$tool" >/dev/null || fail "the command $tool is necessary to check origin's refs. Install it and run this again."
   done
@@ -153,59 +185,84 @@ release_history() {
   lock=$common/dispatch-build-history.lock
   exec 9>"$lock" || fail "could not open the history lock $lock."
   flock 9 || fail "could not take the history lock $lock."
+  error_file=$(mktemp "${TMPDIR:-/tmp}/dispatch-build-git.XXXXXX") ||
+    fail "could not create a private file for Git's error."
+  trap 'rm -f -- "$error_file"' EXIT
   for attempt in 1 2 3; do
     if remote_refs=$(timeout -k 5 "$fetch_seconds" git -C "$here" ls-remote --refs origin \
-      refs/heads/main 'refs/tags/legion-envoy-v*' 2>/dev/null 9>&-); then
+      "${query[@]}" 2>"$error_file" 9>&-); then
       remote_read=1
       break
+    else
+      error_status=$?
+      last_error=$(git_failure "$error_file" "$error_status")
     fi
-    note "attempt $attempt of 3 could not read main and release tags from origin."
+    note "attempt $attempt of 3 could not read origin's refs: $last_error."
   done
-  [[ -n "$remote_read" ]] || fail "could not read main and release tags from origin; check its address, access and network connection."
+  [[ -n "$remote_read" ]] || fail "could not read main and release tags from origin: $last_error."
   while read -r oid ref; do
     [[ -n "$oid" ]] || continue
     [[ "$oid" =~ ^[0-9a-f]{40,64}$ ]] || fail "origin advertised a malformed object ID for $ref."
     case "$ref" in
-    refs/heads/main) main_seen=1 ;;
+    refs/heads/main) main_seen=$oid ;;
     refs/tags/legion-envoy-v*)
       remote_tags["$ref"]=1
       tags_seen=1
+      [[ -n "$first_tag" ]] || first_tag=$ref
       ;;
     *) fail "origin advertised an unexpected ref $ref." ;;
     esac
   done <<<"$remote_refs"
-  [[ -n "$main_seen" ]] || fail "origin did not advertise refs/heads/main."
+  [[ -n "${LEGION_BASE_SHA:-}" || -n "$main_seen" ]] || fail "origin did not advertise refs/heads/main."
   [[ -n "$tags_seen" ]] || fail "origin did not advertise any legion-envoy-v* release tags."
   compare_refs
   shallow=$(git_read rev-parse --is-shallow-repository) ||
     fail "git could not read whether the checkout of $here is shallow."
   if [[ "$shallow" == true ]] || ((${#refspecs[@]} > 0)); then
-    # An unshallow fetch needs a ref even when every advertised ref is already present.
+    # An unshallow fetch needs a ref even when every advertised ref is already present. In CI
+    # fetch a tag, never main; otherwise use the private main ref.
     if [[ "$shallow" == true && ${#refspecs[@]} -eq 0 ]]; then
-      refspecs+=('+refs/heads/main:refs/remotes/origin/main')
+      if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
+        refspecs+=("+$first_tag:$first_tag")
+      else
+        refspecs+=('+refs/heads/main:refs/dispatch-build/main')
+      fi
     fi
     for attempt in 1 2 3; do
-      fetch=(fetch --quiet --no-tags --filter=blob:none)
+      # Disable origin's configured refmap: without this, Git also updates its tracking ref
+      # refs/remotes/origin/main when it fetches main into our private ref.
+      fetch=(fetch --quiet --no-tags --refmap= --filter=blob:none)
       shallow=$(git_read rev-parse --is-shallow-repository) ||
         fail "git could not read whether the checkout of $here is shallow."
       [[ "$shallow" == false ]] || fetch+=(--unshallow)
       fetch+=(origin "${refspecs[@]}")
       start=$SECONDS
-      if timeout -k 5 "$fetch_seconds" git -C "$here" "${fetch[@]}" >/dev/null 2>&1 9>&-; then
+      if timeout -k 5 "$fetch_seconds" git -C "$here" "${fetch[@]}" >/dev/null 2>"$error_file" 9>&-; then
         fetched=1
         note "fetched in $((SECONDS - start)) s, attempt $attempt: git $(words "${fetch[@]}")"
         break
+      else
+        error_status=$?
+        last_error=$(git_failure "$error_file" "$error_status")
       fi
-      note "attempt $attempt of 3 failed or passed $fetch_seconds s, after $((SECONDS - start)) s."
+      note "attempt $attempt of 3 failed after $((SECONDS - start)) s: $last_error."
     done
-    [[ -n "$fetched" ]] || fail "three attempts to fetch the changed refs from origin failed."
+    [[ -n "$fetched" ]] || fail "three attempts to fetch the changed refs from origin failed: $last_error."
     compare_refs
     shallow=$(git_read rev-parse --is-shallow-repository) ||
       fail "git could not read whether the checkout of $here is shallow."
     [[ "$shallow" == false && ${#refspecs[@]} -eq 0 ]] ||
-      fail "the checkout still lacks the origin refs or complete history after the fetch."
+      fail "the checkout still lacks the origin refs or complete history after the fetch: shallow=$shallow; differing refspecs: $(words "${refspecs[@]}")."
+  fi
+  if [[ -z "${LEGION_BASE_SHA:-}" ]]; then
+    release_base=$(git_read rev-parse --verify --quiet 'refs/dispatch-build/main^{commit}') ||
+      fail "the private release base is not a commit."
+    [[ "$release_base" == "$main_seen" ]] ||
+      fail "the private release base changed after the origin snapshot."
   fi
   exec 9>&-
+  rm -f -- "$error_file"
+  trap - EXIT
 }
 
 # known_build <build>: refuses a build name the commands do not know.
@@ -222,7 +279,7 @@ resolve() {
       note "the previous build is $TWO_BUILDS_PREVIOUS (TWO_BUILDS_PREVIOUS), commit $resolved"
       printf '%s\n' "$resolved"
     else
-      "$build_script" --previous-release --resolve
+      DISPATCH_RELEASE_BASE="$release_base" "$build_script" --previous-release --resolve
     fi
     ;;
   first-rollout)

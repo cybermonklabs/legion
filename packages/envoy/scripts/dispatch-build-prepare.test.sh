@@ -22,7 +22,7 @@ readonly work
 trap 'rm -rf "$work"' EXIT
 
 # The fixture's git and the scripts' read no repository and no configuration of the machine's.
-unset "${!GIT_@}" TWO_BUILDS_PREVIOUS DISPATCH_BUILD_CACHE
+unset "${!GIT_@}" TWO_BUILDS_PREVIOUS DISPATCH_BUILD_CACHE LEGION_BASE_SHA DISPATCH_RELEASE_BASE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.com
 export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.com
@@ -105,10 +105,9 @@ by_sha_checkout() {
     fail "the fixture checkout $1 holds origin/main or a tag, so its cases prove nothing"
 }
 
-# holds_refs <clone>: the checkout holds origin/main, the floor and first-rollout tags, and a
-# history that is not shallow.
+# holds_refs <clone>: a non-CI checkout holds the private main ref, release tags, and a whole history.
 holds_refs() {
-  git -C "$work/$1" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null &&
+  git -C "$work/$1" rev-parse --verify --quiet refs/dispatch-build/main >/dev/null &&
     git -C "$work/$1" rev-parse --verify --quiet 'refs/tags/legion-envoy-v30.11.0^{commit}' >/dev/null &&
     git -C "$work/$1" rev-parse --verify --quiet 'refs/tags/legion-envoy-v30.12.0^{commit}' >/dev/null &&
     [[ "$(git -C "$work/$1" rev-parse --is-shallow-repository)" == false ]]
@@ -149,25 +148,72 @@ whole_clone() {
   local clone="$work/$1"
   git clone -q --no-tags "file://$origin" "$clone"
   [[ "$2" == no ]] || git -C "$clone" fetch -q --no-tags origin "$tags_refspec"
+  [[ "$3" == no ]] || git -C "$clone" update-ref refs/dispatch-build/main "$tip"
   [[ "$3" == yes ]] || git -C "$clone" update-ref -d refs/remotes/origin/main
   place_scripts "$clone"
 }
+
+# CI pins origin/main to its comparison base. Updating a missing release tag must not move that
+# ref or choose the newer release that appears on the remote main.
+whole_clone ci-base yes yes
+git -C "$work/ci-base" update-ref refs/remotes/origin/main "$first_rollout"
+git -C "$work/ci-base" update-ref -d refs/dispatch-build/main
+git -C "$work/ci-base" update-ref -d refs/tags/legion-envoy-v30.12.0
+LEGION_BASE_SHA="$first_rollout" resolve ci-base ci-base previous
+resolved ci-base "$first_rollout" || fail "CI's pinned base did not select its own previous release" ci-base
+[[ "$(git -C "$work/ci-base" rev-parse refs/remotes/origin/main)" == "$first_rollout" ]] ||
+  fail "the prepare step changed CI's pinned origin/main" ci-base
+! git -C "$work/ci-base" rev-parse --verify --quiet refs/dispatch-build/main >/dev/null ||
+  fail "the prepare step fetched main despite the CI base" ci-base
+grep -Fq -- '+refs/tags/legion-envoy-v30.12.0:refs/tags/legion-envoy-v30.12.0' "$work/ci-base.err" ||
+  fail "the CI run did not fetch its missing tag" ci-base
+! grep -Fq -- '+refs/heads/main:' "$work/ci-base.err" ||
+  fail "the CI run fetched main" ci-base
+printf 'PASS: CI uses its pinned base, fetches a missing tag and leaves origin/main unchanged\n'
+
+# The selector takes LEGION_BASE_SHA itself, not merely the tracking ref that CI normally pins
+# to that same value. Deliberately make the two disagree to prove which base it reads.
+whole_clone ci-base-disagrees yes yes
+git -C "$work/ci-base-disagrees" update-ref refs/remotes/origin/main "$floor"
+LEGION_BASE_SHA="$first_rollout" resolve ci-base-disagrees ci-base-disagrees previous
+resolved ci-base-disagrees "$first_rollout" ||
+  fail "release selection read origin/main instead of LEGION_BASE_SHA" ci-base-disagrees
+[[ "$(git -C "$work/ci-base-disagrees" rev-parse refs/remotes/origin/main)" == "$floor" ]] ||
+  fail "the prepare step changed the independently pinned origin/main" ci-base-disagrees
+printf 'PASS: LEGION_BASE_SHA, not origin/main, selects the CI release base\n'
 
 # A complete checkout can still have an out-of-date tracking ref or tag set. Each case starts
 # with a real discrepancy against origin and checks both the selected release and the repaired ref.
 whole_clone stale-main yes yes
 git -C "$work/stale-main" update-ref refs/remotes/origin/main "$floor"
+git -C "$work/stale-main" update-ref refs/dispatch-build/main "$floor"
 [[ "$(git -C "$work/stale-main" rev-parse refs/remotes/origin/main)" != "$tip" ]] ||
   fail "the stale-main fixture has no stale ref"
 resolve stale-main stale-main previous
 resolved stale-main "$newest" || fail "a stale origin/main did not resolve the newest release" stale-main
-[[ "$(git -C "$work/stale-main" rev-parse refs/remotes/origin/main)" == "$tip" ]] ||
-  fail "resolve left origin/main stale" stale-main
-grep -Fq -- '+refs/heads/main:refs/remotes/origin/main' "$work/stale-main.err" ||
-  fail "the stale-main fetch did not name main" stale-main
+[[ "$(git -C "$work/stale-main" rev-parse refs/remotes/origin/main)" == "$floor" ]] ||
+  fail "resolve changed origin/main" stale-main
+[[ "$(git -C "$work/stale-main" rev-parse refs/dispatch-build/main)" == "$tip" ]] ||
+  fail "resolve left its private main ref stale" stale-main
+grep -Fq -- '+refs/heads/main:refs/dispatch-build/main' "$work/stale-main.err" ||
+  fail "the stale-main fetch did not name its private main ref" stale-main
 ! grep -Fq -- '+refs/tags/' "$work/stale-main.err" ||
   fail "the stale-main fetch also fetched unchanged tags" stale-main
-printf 'PASS: a stale origin/main is refreshed before choosing the previous release\n'
+printf 'PASS: a stale private main ref is refreshed without changing origin/main\n'
+
+# A second process can update the private ref after the lock is released. The build must resolve
+# the commit that was checked under the lock, rather than reread the mutable ref by name.
+whole_clone snapshot yes yes
+mv "$work/snapshot/packages/envoy/scripts/build-dispatch-build.sh" "$work/snapshot/packages/envoy/scripts/build-real.sh"
+cat >"$work/snapshot/packages/envoy/scripts/build-dispatch-build.sh" <<EOF
+#!/usr/bin/env bash
+git -C "$work/snapshot" update-ref refs/dispatch-build/main "$floor"
+exec bash "$work/snapshot/packages/envoy/scripts/build-real.sh" "\$@"
+EOF
+chmod +x "$work/snapshot/packages/envoy/scripts/build-dispatch-build.sh"
+resolve snapshot snapshot previous
+resolved snapshot "$newest" || fail "the private ref moved after the lock and changed the selected release" snapshot
+printf 'PASS: release selection keeps the checked main snapshot when the private ref moves\n'
 
 whole_clone stale-tags yes yes
 git -C "$work/stale-tags" update-ref -d refs/tags/legion-envoy-v30.13.0
@@ -348,6 +394,27 @@ refused partial "could not read main and release tags from origin" ||
   fail "a failed remote query exposed credentials from Git's error" partial
 printf 'PASS: a ref query that fails after partial output is refused\n'
 
+# Git's error may contain both a useful reason and an origin credential. Report the former only.
+whole_clone dns yes yes
+mkdir "$work/dns-bin"
+cat >"$work/dns-bin/git" <<EOF
+#!/usr/bin/env bash
+for word in "\$@"; do
+  if [[ "\$word" == ls-remote ]]; then
+    echo "fatal: unable to access 'https://token:SECRET-TOKEN@example.invalid/': Could not resolve host: example.invalid" >&2
+    exit 1
+  fi
+done
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$work/dns-bin/git"
+status=0
+PATH="$work/dns-bin:$PATH" "$work/dns/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous \
+  >"$work/dns.out" 2>"$work/dns.err" || status=$?
+refused dns "DNS lookup failed" || fail "a failed DNS lookup did not report its reason" dns
+! grep -qF SECRET-TOKEN "$work/dns.err" || fail "a failed DNS lookup exposed its credential" dns
+printf 'PASS: a failed DNS lookup reports its reason without exposing credentials\n'
+
 # A fetch that exits successfully can still leave a ref different from the advertised snapshot.
 by_sha_checkout incomplete --filter=blob:none
 mkdir "$work/incomplete-bin"
@@ -356,7 +423,7 @@ cat >"$work/incomplete-bin/git" <<EOF
 for word in "\$@"; do
   if [[ "\$word" == fetch ]]; then
     "$(command -v git)" "\$@" || exit \$?
-    exec "$(command -v git)" -C "$work/incomplete" update-ref refs/remotes/origin/main "$floor"
+    exec "$(command -v git)" -C "$work/incomplete" update-ref refs/dispatch-build/main "$floor"
   fi
 done
 exec "$(command -v git)" "\$@"
@@ -405,7 +472,7 @@ if [[ -z "$marked" ]]; then
   fail "a resolve that lacks refs did not wait for the history lock" locked-waiter
 fi
 git -C "$work/locked" fetch -q --no-tags --unshallow "file://$origin" \
-  '+refs/heads/main:refs/remotes/origin/main' "$tags_refspec" 8>&-
+  '+refs/heads/main:refs/dispatch-build/main' "$tags_refspec" 8>&-
 exec 8>&-
 status=0
 wait "$waiter" || status=$?
