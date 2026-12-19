@@ -59,8 +59,9 @@ body: |-
   there on its parent's page, and ends with Claude Code's notice of it, also one its parent took
   mid-turn, where it was only a job of its parent's; and an image a subagent's own row holds now
   goes out on its page with a cursor that answers its bytes, where the page showed `[image]` alone.
-  A result an earlier page drew goes out again when the work its call started ends after the
-  result left the live replay, so a viewer holding that page draws the new status and end.
+  A result that left the live replay, one an earlier page drew or one a watching viewer was sent,
+  goes out again when the work its call started ends, so a viewer holding it draws the new status
+  and end.
 time: 2026-12-18T23:30:00Z
 custom:
   Issue: LINUX-2501
