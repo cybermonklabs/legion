@@ -23,10 +23,13 @@ export interface RigChildren {
   readonly operatorHome: string;
   /** The caller's PATH, which a row puts its stand-ins ahead of. */
   readonly callerPath: string;
-  /** The variables every child gets (below), the mise ones among them from the file's beforeAll. */
+  /** The variables every child gets (below). Its mise ones are added by the file's beforeAll, so it
+   *  is complete only in a test row or a later hook: callerMiseEnvironment makes the children's mise
+   *  state directory, and a directory is made in a hook, never at module scope
+   *  (docs/testing/bun-tests.md). */
   readonly childEnv: Readonly<Record<string, string>>;
-  /** The caller's mise configuration of childEnv (callerMiseEnvironment), which the file's
-   *  beforeAll fills. */
+  /** The caller's mise configuration of childEnv (callerMiseEnvironment), empty until the file's
+   *  beforeAll fills it, for the same reason. */
   readonly mise: Readonly<Record<string, string>>;
   /** Runs ARGV within WAIT's bound (spawnWithin), in the children's cwd, with childEnv and ENV over it. */
   childSpawn(
