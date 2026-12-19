@@ -852,8 +852,13 @@
 // "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
 // its step attests inputs, and T's own row holds no decision (LEGION 2026-12-17 22:48Z, (iv)).
 //
-// The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
-// (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.
+// The round emits no close of its own, and one moot of its own: kind round, NoLongerWanted, for the
+// episode Task.Round holds, where the round comes to wait on GitHub's merge state or the task stops
+// running free at its review (endRound, at waitOnGitHub), and where the attestations' rejoin leaves
+// the round (rejoinAttester), before the join (INFRA-6532 spec R7, revised 2026-12-19). The
+// reviewer's completion clears the episode with no moot: the composed route closes it on that
+// report. The other closes and moots a settled round leads to are the moves' (enter), each naming
+// the episode of an owe effect the core emitted before and still holds in Owed.
 //
 // # Words
 //

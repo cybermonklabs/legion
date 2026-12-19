@@ -145,12 +145,18 @@ func (st *stepping) oweRerun(ti int, why string) {
 	st.s.Tasks = tasks
 }
 
-// holdWhy is why the merger holds (A8): the approval reads no, a stale step runs again, or else
-// (the merger is told to hold only at the first two) the head the approval reads yes at.
+// holdWhy is why the merger holds (A8): the approval reads no, with why it last reset in brackets,
+// none where it never reset (a push before a first approval; the copy's hold_words_never_reset and
+// hold_words_reset), a stale step runs again, or else (the merger is told to hold only at the first
+// two) the head the approval reads yes at.
 func holdWhy(pr PullRequest, t Task) string {
 	switch {
 	case !pr.Approval.Yes:
-		return fmt.Sprintf("its approval reads no (%s); a review that approves the head sets it to yes", pr.ResetWhy)
+		why := ""
+		if pr.ResetWhy != "" {
+			why = " (" + pr.ResetWhy + ")"
+		}
+		return "its approval reads no" + why + "; a review that approves the head sets it to yes"
 	case len(t.Reruns) > 0:
 		return "a step whose pass went stale runs again"
 	}
