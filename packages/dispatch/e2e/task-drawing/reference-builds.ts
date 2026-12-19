@@ -35,6 +35,9 @@ export async function openBuilds(
 }
 
 export async function closeBuilds(builds: Builds): Promise<void> {
+  // A picker can still have a routed search response in flight when its assertion finishes.
+  // Let each route finish reading its response before closing the context that owns it.
+  await builds.reference.unrouteAll({ behavior: "wait" });
   await Promise.all([builds.head.close(), builds.reference.close()]);
 }
 

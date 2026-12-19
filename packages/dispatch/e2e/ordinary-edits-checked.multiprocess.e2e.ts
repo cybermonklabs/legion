@@ -704,6 +704,10 @@ async function deletions(
         outcome.loads[target] = comparableRoom(
           await roomOverSocket(browser, target, id, manifest.version)
         );
+        expect(
+          outcome.loads[target],
+          `Dispatch ${target.toUpperCase()}'s fresh load gives its pre-restart room's answer`
+        ).toEqual(outcome.rooms[target]);
       }
     }
     testInfo.annotations.push({
