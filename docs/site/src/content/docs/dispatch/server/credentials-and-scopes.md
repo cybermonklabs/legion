@@ -127,7 +127,7 @@ Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; bo
 A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker refuses a result entry's request for `read` with `invalid_scope`; it never narrows a [results token](#results-tokens).
-It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide`, `internal/cipher/oauth/exchange.go`).
+It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide`), and on a trade for the approve capability's proxy placeholder, since a trade narrowed to reading approves nothing, before it reads the trade's holder proof (`Provider.exchangeGrant`, `placeholderReadRefused`), all in `internal/cipher/oauth/exchange.go`.
 For every other exchange requesting `read`, the broker keeps the session, person or service, and projects the original exchange would have named.
 It uses the narrowed project scope `read-named`, `read-person` or `read-none` and can include a cut (`as_of`), the past time the token reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
