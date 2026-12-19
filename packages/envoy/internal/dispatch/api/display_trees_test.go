@@ -946,6 +946,8 @@ func TestTheReadShapesThatCopyARowHoldEveryMemberOfIt(t *testing.T) {
 		{artifactReferencesRead{}, model.ArtifactReferences{}, nil},
 		{itemBlocksRead{}, displaymodel.ItemBlocks{}, nil},
 		{displaymodel.SessionAnswerWithTrees{}, model.SessionAnswer{}, map[string]string{"text": "text_tree", "selected": "selected_trees"}},
+		{askRewriteRead{}, model.TextRewrite{}, nil},
+		{rewriteWordingRead{}, model.TextWording{}, map[string]string{"body": "body_tree"}},
 	} {
 		shape, row := reflect.TypeOf(mirror.shape), reflect.TypeOf(mirror.row)
 		if got, want := jsonFieldNames(shape), withTrees(row, mirror.trees); !slices.Equal(got, want) {

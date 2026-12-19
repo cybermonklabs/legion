@@ -178,15 +178,16 @@ type askEditRead struct {
 }
 
 // rewriteWordingRead is model.TextWording as a read shows a rewrite's original wording: the same
-// members in the same order, with the trees of its question and options. The tree stands here
-// rather than on model.TextWording because ask.rewriting and ask.rewrite_failed carry that wording
-// in their payloads, and no payload gains a tree field.
+// members in the same order, the question's tree beside the question and each option carrying the
+// trees of its own texts. The tree stands here rather than on model.TextWording because
+// ask.rewriting and ask.rewrite_failed carry that wording in their payloads, and no payload gains
+// a tree field.
 type rewriteWordingRead struct {
 	Title    string                   `json:"title,omitempty"`
 	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	Options  []askOptionRead          `json:"options,omitempty"`
 	Multiple bool                     `json:"multiple,omitempty"`
-	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
 }
 
 func (w *rewriteWordingRead) treeField(text texttrees.AskText) *displaymodel.DisplayTree {
@@ -698,13 +699,15 @@ type itemBlocksRead struct {
 //
 // Each block's text is a piece of a comment's or a message's body, so it is read in that item's
 // own mode (graphTextMode), the body mode: a block holding the `<!-- legion: … -->` footer an
-// agent appends draws as the body it was cut from draws it, which is as nothing.
+// agent appends draws as the body it was cut from draws it, which is as nothing. It is read as a
+// piece (pmdoc.PieceMarkdown), as newReplyBlockRead reads the excerpt of such a block: a U+FEFF
+// it starts with is text inside the body, not the byte order mark a whole text's read drops.
 func shapeItemBlocks(read *itemBlocksRead, blocks displaymodel.ItemBlocks, reader *displayTreeReader) {
 	read.Revision, read.Indexed, read.Blocks = blocks.Revision, blocks.Indexed, blocks.Blocks
 	shapeNodeRead(&read.Item, blocks.Item, reader)
 	mode := graphTextMode(blocks.Item)
 	for index := range read.Blocks {
-		reader.textIn(mode, &read.Blocks[index].TextTree, read.Blocks[index].Text)
+		reader.textIn(mode, &read.Blocks[index].TextTree, pmdoc.PieceMarkdown(read.Blocks[index].Text))
 	}
 }
 

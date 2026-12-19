@@ -589,16 +589,21 @@ var storedTextReads = map[string]storedTextRead{
 	// root, which replies to none; the reply beside it is the post that names a block. The two
 	// reads of a message by its id alone are not here: each answers the thread's root whatever
 	// message its path names (readableThreadAs), so no target of them answers a reply.
-	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply"}, why: "the drive names a thread root, which answers no reply_block"},
-	"GET /api/v2/comments/{id}": {also: []string{"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks"},
-		why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
+	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply"},
+		why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v2/comments/{id}": {also: []string{
+		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
+		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
+	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
 		why: "the drive names a thread root, which answers no reply_block"},
 	// The blocks and the kept bodies of the comment whose body ends with an agent's footer
 	// (agentFooter), which a body draws as nothing and a document keeps: the drive names a
-	// comment holding none, whose every block and kept body reads the same in either mode.
-	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks"},
-		why: "the drive names a comment whose body holds no HTML, which reads alike in both modes"},
+	// comment holding none, whose every block and kept body reads the same in either mode. The
+	// blocks of the comment whose second block starts with a U+FEFF, too, which a piece reads as
+	// text (pieceFields).
+	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks", "/api/v1/comments/$pieceComment/blocks"},
+		why: "the drive names a comment whose body holds no HTML and no U+FEFF, which reads alike in both modes and as a whole text or a piece"},
 	"GET /api/v1/comments/{id}/history": {also: []string{"/api/v1/comments/$footerComment/history"},
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
@@ -903,11 +908,13 @@ func (w *driveWorld) storedTextAnswer(t *testing.T, route apiRoute, target strin
 }
 
 // storedTextPlace is one stored text an answer holds, with the tree the answer carries beside it
-// and the display mode that text is read in (storedTextField.mode).
+// and the display mode that text is read in (storedTextField.mode). piece is whether the text is
+// a piece cut from inside a whole text (pieceFields).
 type storedTextPlace struct {
-	text string
-	tree json.RawMessage
-	mode pmdoc.DisplayMode
+	text  string
+	tree  json.RawMessage
+	mode  pmdoc.DisplayMode
+	piece bool
 	// trees, on a handoff's body and on an event, is every tree the answer carries for the texts
 	// that body or that payload holds, keyed as the answer keys them, and want what those keys
 	// and trees must be.
@@ -1097,6 +1104,32 @@ var snippetFields = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.WriteSuggestion{}): "Snippet",
 }
 
+// pieceField names one registry field whose text is a piece cut from inside a whole text where
+// of answers true for the object holding it.
+type pieceField struct {
+	field string
+	of    func(holder map[string]any) bool
+}
+
+// pieceFields are the registry fields whose text is a piece of a comment's or a message's body,
+// read as a piece (pmdoc.PieceMarkdown): a block's text, which an item's blocks read answers
+// (shapeItemBlocks), and the excerpt of the block a reply answers where that block is one of a
+// comment's or a message's body rather than a part of an ask (newReplyBlockRead, itemBodyBlock).
+// A U+FEFF such a piece starts with is text inside the body, where the leading U+FEFF of a whole
+// text is the byte order mark its read drops. Every other field's text is a whole text.
+var pieceFields = map[reflect.Type]pieceField{
+	reflect.TypeOf(displaymodel.ItemBlock{}): {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(model.ReplyBlock{}): {"Text", func(holder map[string]any) bool {
+		return itemBodyBlock(replyBlockOwner(memberString(holder, "node")))
+	}},
+}
+
+// isPiece is whether the text path's entry names, held by holder, is a piece (pieceFields).
+func isPiece(path storedTextPath, holder map[string]any) bool {
+	rule, held := pieceFields[reflect.TypeOf(path.entry.row)]
+	return held && rule.field == path.entry.field && rule.of(holder)
+}
+
 // snippetSentinels writes the marks a snippet carries back as the sentinels ts_headline left
 // around the match, which markSnippet (search.go) turned into <mark> and </mark>.
 var snippetSentinels = strings.NewReplacer("<mark>", markStart, "</mark>", markEnd)
@@ -1110,10 +1143,10 @@ func snippetMarkdown(snippet string) string {
 }
 
 // check holds one place to the rule: the tree beside the text is the tree pmdoc.DisplayJSON makes
-// of exactly that text, in the mode that place's text is read in (storedTextField.mode) - or,
-// beside a snippet, the tree that snippet's own rule makes in that mode (snippetFields) - and the
-// keyed trees of a handoff's body and of an event's payload are the trees of exactly the texts
-// they hold.
+// of exactly that text, read as a piece where it is one (pieceFields), in the mode that place's
+// text is read in (storedTextField.mode) - or, beside a snippet, the tree that snippet's own rule
+// makes in that mode (snippetFields) - and the keyed trees of a handoff's body and of an event's
+// payload are the trees of exactly the texts they hold.
 func (place storedTextPlace) check(t *testing.T, read string, path storedTextPath) {
 	t.Helper()
 	switch path.entry.form {
@@ -1124,7 +1157,11 @@ func (place storedTextPlace) check(t *testing.T, read string, path storedTextPat
 		}
 		return
 	}
-	want := sameShape(t, pmdoc.DisplayJSON(place.text, place.mode))
+	markdown, as := place.text, "a whole text"
+	if place.piece {
+		markdown, as = pmdoc.PieceMarkdown(place.text), "a piece"
+	}
+	want := sameShape(t, pmdoc.DisplayJSON(markdown, place.mode))
 	if snippetFields[reflect.TypeOf(path.entry.row)] == path.entry.field {
 		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), markStart, markEnd, place.mode))
 	}
@@ -1133,8 +1170,8 @@ func (place storedTextPlace) check(t *testing.T, read string, path storedTextPat
 		return
 	}
 	if !bytes.Equal(place.tree, want) {
-		t.Errorf("%s %s %s is\n\t%s\nwant the tree of %q read in %v\n\t%s",
-			read, place.where, path.treeMember(), place.tree, place.text, place.mode, want)
+		t.Errorf("%s %s %s is\n\t%s\nwant the tree of %q read as %s in %v\n\t%s",
+			read, place.where, path.treeMember(), place.tree, place.text, as, place.mode, want)
 	}
 }
 
@@ -1217,7 +1254,7 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 				return
 			}
 			places = append(places, storedTextPlace{
-				text: text, tree: tree(holder, path.treeMember()), mode: mode, where: path.at(),
+				text: text, tree: tree(holder, path.treeMember()), mode: mode, piece: isPiece(path, holder), where: path.at(),
 			})
 		}
 	})
@@ -1696,6 +1733,30 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 			"body": "Answering the message's **block**.", "in_reply_to": w.values["message"], "in_reply_to_block": "b1",
 		}, http.StatusCreated))
 	w.values["blockReplyMessage"] = blockReplyMessage.ID
+	// A comment whose second block starts with a U+FEFF, and a reply answering that block, so the
+	// blocks reads and the block a reply answers carry a piece of a body that starts with one
+	// (pieceFields): read as the piece it is, the U+FEFF is text and the `_a_` after it no
+	// emphasis; read as a whole text, it is the byte order mark the read drops and `_a_` is
+	// emphasis. The block is found by its text, so the seed fails here if no block starts so.
+	pieceComment := decodeBody[model.Comment](t, write("a comment with a block that starts with a U+FEFF", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A note on **pieces**.\n\n\uFEFF_a_ b"}, http.StatusCreated))
+	w.values["pieceComment"] = pieceComment.ID
+	pieceBlocks := decodeBody[displaymodel.ItemBlocks](t, write("the blocks of the comment with a U+FEFF block", http.MethodGet,
+		"/api/v1/comments/"+pieceComment.ID+"/blocks", nil, http.StatusOK))
+	pieceBlock := ""
+	for _, block := range pieceBlocks.Blocks {
+		if strings.HasPrefix(block.Text, "\uFEFF") {
+			pieceBlock = block.ID
+		}
+	}
+	if pieceBlock == "" {
+		t.Fatalf("seed: no block of the comment %s starts with a U+FEFF: %+v", pieceComment.ID, pieceBlocks.Blocks)
+	}
+	pieceReply := decodeBody[model.Comment](t, write("a reply answering the block that starts with a U+FEFF", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Answering the **piece**.", "reply_to": pieceComment.ID, "reply_to_block": pieceBlock,
+		}, http.StatusCreated))
+	w.values["pieceReply"] = pieceReply.ID
 
 	// The document's own asks, which the document ask reads answer: one with two described
 	// options, reworded over them and answered with a text and a chosen label, with a comment in
