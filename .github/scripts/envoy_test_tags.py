@@ -148,16 +148,21 @@ above the array makes (a function's body is read where it is written), an in-pla
 element (cmd[2]=e2e, which it reads as a plain assignment of the whole array), the appends of an
 array whose expansion starts the words of an array read at its calls (it reads the calls of
 e2e=("${go_test[@]}" ./e2e/...) with go_test's assigned words, without go_test+=(-tags e2e)), or
-a reassignment that expands the array itself (go_test=("${go_test[@]}" -tags e2e)). It reads a
-command that only lists the words of an array read at its calls (printf '%q ' "${go_test[@]}",
-for w in "${go_test[@]}") as a call of it, which fails closed. It judges an array that no call
-passes a -tags where the array is defined, and each assignment but the one its calls spread where
-that assignment is made, so a definition that a later plain assignment of the same name replaces
-before any read fails on its own words: a false failure, which fails closed (cmd=(go test ./...),
-then cmd=(go test -tags testhooks ./...); go_test=(go test -tags e2e), then go_test=(go test
--count=1) and a call that passes testhooks). Arrays that expand one another in a cycle are solved
-in rounds that need not settle on one answer, so their verdict can turn on the order of the file; a
-long chain of arrays, each expanding the next, raises a RecursionError, which fails closed.
+a reassignment that expands the array itself (go_test=("${go_test[@]}" -tags e2e)). An expansion
+of an array read at its calls that is not a whole word (a slice "${go_test[@]:0}", a word joined to
+other text, an eval) is no call of it, and the assignment its calls spread is not read for that
+command; a go command held in a plain string (go_test="go test -count=1"; $go_test ./...) is not
+read either. It reads a command that only lists the words of an array read at its calls (printf
+'%q ' "${go_test[@]}", for w in "${go_test[@]}") as a call of it, which fails closed. It judges an
+array that no call passes a -tags where the array is defined, so a definition that a later plain
+assignment of the same name replaces before any read fails on its own words: a false failure,
+which fails closed (cmd=(go test ./...), then cmd=(go test -tags testhooks ./...)). It judges each
+assignment of an array read at its calls other than the one the calls spread on its own words, so
+such an assignment fails even where every call passes testhooks (go_test=(go test -tags e2e), then
+go_test=(go test -count=1) and a call that passes testhooks: the second assignment fails). Arrays
+that expand one another in a cycle are solved in rounds that need not settle on one answer, so
+their verdict can turn on the order of the file; a long chain of arrays, each expanding the next,
+raises a RecursionError, which fails closed.
 
 --base REV compares the tree with REV, a revision of the root's git history, in place of the check.
 CI does not run it: a later change that drops a tag on purpose would fail it, and a CI checkout's

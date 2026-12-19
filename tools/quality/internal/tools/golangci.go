@@ -604,8 +604,8 @@ func golangciLoadable(call golangciCall, list []byte, ignored map[string]bool) (
 	return keep, nil
 }
 
-// golangciRunCall runs golangci-lint for one call through golangciCall's run, in the tree root, and
-// reads its JSON report.
+// golangciRunCall runs golangci-lint for one call through golangciCall's run, under the tree root,
+// and reads its JSON report.
 func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string, call golangciCall) ([]diag.Finding, error) {
 	report, err := os.CreateTemp(env.Temp, "golangci-lint-*.json")
 	if err != nil {

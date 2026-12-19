@@ -75,12 +75,12 @@ func TestGolangciReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *t
 		}
 		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
 		dir, argv := lines[0], lines[1:]
-		want, err := filepath.EvalSymlinks(filepath.Join(repo, call.Module))
+		wantDir, err := filepath.EvalSymlinks(filepath.Join(repo, call.Module))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if dir != want {
-			t.Errorf("%s: golangci-lint ran in %s, want %s", call.Module, dir, want)
+		if dir != wantDir {
+			t.Errorf("%s: golangci-lint ran in %s, want %s", call.Module, dir, wantDir)
 		}
 		if argv[len(argv)-1] != "./..." {
 			t.Errorf("%s: golangci-lint ran with %q, want the whole module ./... last", call.Module, argv)

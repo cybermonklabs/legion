@@ -428,12 +428,7 @@ A `DISPATCH_TEST_` variable that is no setting of either build, such as the test
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line (`cmd/dispatch/settings_testhooks.go`).
 The docs site's configuration reference is generated from `envoy-dispatch settings`, so it lists the production build's settings alone.
 
-`DISPATCH_TEST_RUM_INTAKE_ORIGIN` is one of those settings: a loopback HTTP origin for a test receiver, with no credentials, query, fragment or path other than `/`.
-Only a loopback listener with trusted-header identity, or dev sign-in that passes the fences of `DISPATCH_DEV_SIGNIN` (above), may use it.
-Ordinary cookie mode, including OIDC, refuses it at boot.
-With all four browser RUM settings present and the site supported, Dispatch sends batches to this origin instead of Datadog.
-The browser still posts to Dispatch's `/api/v2/rum/forward` route and never receives the receiver's origin.
-`scripts/e2e/envoy-session-delivery.sh --serve` and the browser suite's `run-server.sh` pass it to the `dispatchd-test` they start.
+`scripts/e2e/envoy-session-delivery.sh --serve` and the browser suite's `run-server.sh` pass `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, the loopback origin of a test's RUM capture, to the `dispatchd-test` they start.
 
 A test hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment.
 The [test hooks' OpenAPI document](../../../contracts/schemas/dispatch-openapi-test-hooks/) lists every hook.
