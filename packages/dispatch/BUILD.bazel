@@ -168,7 +168,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
     deadline = 1620,
-    git_index = True,
+    git_index = "objects",
     script = "test:harness",
     tags = ["cpu:8"],
 )
@@ -343,7 +343,7 @@ bun_script_test(
         "**/*.test.ts",
         "**/*.test.tsx",
     ]) + ["//packages/proof-editor:all_files"],
-    git_index = True,
+    git_index = "objects",
     script = "check:programs",
 )
 
@@ -402,7 +402,7 @@ bun_script_test(
         "//packages/design:srcs",
         "//packages/proof-editor:srcs",
     ],
-    git_index = True,
+    git_index = "objects",
     script = "census:ui",
 )
 

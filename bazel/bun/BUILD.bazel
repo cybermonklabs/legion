@@ -40,7 +40,7 @@ bun_test(
     srcs = ["service.test.ts"],
     before = 'printf "%s %s\\n" "$(printf ran)" "$LEGION_TEST_NATS_URL" > bazel/bun/before.out',
     deadline = 300,
-    git_index = True,
+    git_index = "objects",
     install = False,
     script = None,
     services = [
@@ -56,19 +56,19 @@ bun_test(
     name = "git_index_deadline_test",
     srcs = ["git-index-deadline.test.ts"],
     deadline = 120,
-    git_index = True,
+    git_index = "objects",
     install = False,
     script = None,
 )
 
-# A `git_index = True` target whose `before` commits its copy, as pi-legion's lanes do
+# A `git_index = "objects"` target whose `before` commits its copy, as pi-legion's lanes do
 # (git-index-commit.test.ts): the commit holds every file the index lists, which needs the objects
 # git add writes.
 bun_test(
     name = "git_index_commit_test",
     srcs = ["git-index-commit.test.ts"],
     before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
-    git_index = True,
+    git_index = "objects",
     install = False,
     script = None,
 )

@@ -37,9 +37,9 @@
 #                         from the index and the copy's files (ls-files, ls-files -s, a work-tree
 #                         grep, status, diff-files) works; what reads a blob back (show, cat-file,
 #                         diff of a changed file in any form, grep --cached, stash, write-tree, a
-#                         commit) fails. For a target that only lists or greps a large tree: git
-#                         add's compressed object of each of //:tree's 36,836 files took 232 s of a
-#                         starved run where this took 21 s (INFRA-7852)
+#                         commit) fails. For a target that only lists or greps a large tree, where
+#                         git add's compressed object of each file is the setup's largest cost
+#                         (INFRA-7852)
 #   --runfile-kinds PATH  the runfiles file PATH lists, a line each, `<rlocationpath>\t<kind>` of
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
