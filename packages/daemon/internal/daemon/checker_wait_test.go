@@ -413,7 +413,7 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 const idleRigCopyHold = 9 * time.Second
 
 // checkerWaitRedelivery observes the listener's answer to this exact Dispatch message on its first
-// delivery, which takes one of two paths. On the no-record path the listener answers with its
+// delivery, which takes one of three paths. On the no-record path the listener answers with its
 // delayed NAK of the agent wait, which this checks, and asks JetStream to redeliver the message
 // after the server applied that NAK: the listener still takes that path whole, including the first
 // wait; only the server's wall-clock wait is driven.
@@ -424,6 +424,13 @@ const idleRigCopyHold = 9 * time.Second
 // reports the session's agent wake under the message's own key, the consumer of a process that
 // ended having taken nothing. Its check is that report, by its key, within idleRigHoldBound; the
 // caller's awaitResumed then waits for the role that wake brings back.
+//
+// Either wait takes a slot in the listener's deferral set, which holds unplaceableDeferralCap (64)
+// messages at once. A first delivery that finds the set full waits for nothing: the listener
+// reports the session's agent wake under the message's own key at once and acknowledges the
+// message (cmd/listener's noRecordAgentDelivery and decideConsumerCopy). The cases of this test
+// run at once, and their messages fill the set at times, so that acknowledgement is an answer
+// too, checked by the same report within idleRigHoldBound.
 func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string) func() {
 	t.Helper()
 	conn := testnats.Connect(t, r.natsURL)
@@ -457,8 +464,8 @@ func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, mes
 		}
 		var first *nats.Msg
 		var metadata *nats.MsgMetadata
-		var held *listenerwire.Envelope
-		idleRigEventually(t, "the listener's delayed NAK of "+message+": its agent wait, or its hold for the session's consumer", func() bool {
+		var held, decided *listenerwire.Envelope
+		idleRigEventually(t, "the listener's answer to "+message+" at its first delivery: the delayed NAK of its agent wait or of its hold for the session's consumer, or its acknowledgement of a message it decided at once", func() bool {
 			answer, err := answers.NextMsg(100 * time.Millisecond)
 			if errors.Is(err, nats.ErrTimeout) {
 				return false
@@ -467,15 +474,24 @@ func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, mes
 				t.Fatal(err)
 			}
 			meta, err := (&nats.Msg{Reply: answer.Subject, Sub: answer.Sub}).Metadata()
-			if err != nil || !strings.HasPrefix(meta.Consumer, "listener-idlerig") || meta.NumDelivered != 1 || !bytes.HasPrefix(answer.Data, []byte("-NAK")) {
+			nak := bytes.HasPrefix(answer.Data, []byte("-NAK"))
+			if err != nil || !strings.HasPrefix(meta.Consumer, "listener-idlerig") || meta.NumDelivered != 1 || !nak && !bytes.Equal(answer.Data, []byte("+ACK")) {
 				return false
 			}
 			stored, err := stream.GetMsg(t.Context(), meta.Sequence.Stream)
 			if err != nil {
-				t.Fatalf("read the NAKed stream message %d: %v", meta.Sequence.Stream, err)
+				t.Fatalf("read the answered stream message %d: %v", meta.Sequence.Stream, err)
 			}
 			if !strings.HasSuffix(stored.Subject, "."+r.session(issue)) || !strings.Contains(string(stored.Data), message) {
 				return false
+			}
+			if !nak {
+				var item listenerwire.Envelope
+				if err := json.Unmarshal(stored.Data, &item); err != nil {
+					t.Fatalf("decode the acknowledged stream message %d: %v", meta.Sequence.Stream, err)
+				}
+				decided = &item
+				return true
 			}
 			var delay struct {
 				Delay time.Duration `json:"delay"`
@@ -497,8 +513,15 @@ func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, mes
 			first, metadata = answer, meta
 			return true
 		})
+		if decided != nil {
+			idleRigAwaitCopyWake(t, wakes, r.session(issue), *decided, "the listener decided "+message+" at its first delivery with no NAK, as it does once its deferral set is full,")
+			// CAP-PATH is a test-only mark of a message the listener decided at its first delivery,
+			// which a planted run that fills the deferral set counts to show that path was taken.
+			t.Logf("CAP-PATH the listener decided %s at its first delivery, and its wake for %s followed", message, r.session(issue))
+			return
+		}
 		if held != nil {
-			idleRigAwaitCopyWake(t, wakes, r.session(issue), *held, message)
+			idleRigAwaitCopyWake(t, wakes, r.session(issue), *held, "the listener held "+message+" for the consumer of "+r.session(issue)+", which it still read live,")
 			// LIVE-PATH is a test-only mark of a message the listener held for the session's
 			// consumer while it still read the receiver live, which the planted controls count to
 			// show the window was exercised.
@@ -556,12 +579,14 @@ func idleRigStoredCopy(t *testing.T, r *idleWakeRig, session, message string) li
 }
 
 // idleRigAwaitCopyWake waits on wakes, within idleRigHoldBound and the test's own deadline, for
-// the agent wake report of session the listener raises for copied, a copy it held for the
-// session's consumer and found untaken, and returns it. Only that report ends the wait: it is
-// keyed on the copy's own dedupe key (cmd/listener's agentWakeID,
+// the agent wake report of session the listener raises for copied, a copy on the session's agent
+// subject it decided as untaken: one it held for the session's consumer, or one it decided at its
+// first delivery once its deferral set was full. It returns that report. Only the report ends the
+// wait: it is keyed on the copy's own dedupe key (cmd/listener's agentWakeID,
 // legion.wake.agent.<session>.<dedupe key>), where a followed topic's report and another
-// message's name the session too. A copy the listener acknowledged with no report fails here.
-func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string, copied listenerwire.Envelope, what string) listenerwire.Envelope {
+// message's name the session too. A copy the listener acknowledged with no report fails here, its
+// failure starting with decided, what the listener did with the copy.
+func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string, copied listenerwire.Envelope, decided string) listenerwire.Envelope {
 	t.Helper()
 	key := "legion.wake.agent." + session + "." + copied.DedupeKey
 	var event listenerwire.Envelope
@@ -575,8 +600,7 @@ func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string
 		}
 		return event.DedupeKey == key
 	}) {
-		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no wake report keyed %s followed within %s",
-			what, session, key, idleRigHoldBound)
+		t.Fatalf("%s and no wake report keyed %s followed within %s", decided, key, idleRigHoldBound)
 	}
 	return event
 }

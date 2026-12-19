@@ -342,7 +342,7 @@ func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigI
 	} else {
 		session := r.session(issue)
 		copied := idleRigStoredCopy(t, r, session, message)
-		event = idleRigAwaitCopyWake(t, sub, session, copied, "held role message "+message)
+		event = idleRigAwaitCopyWake(t, sub, session, copied, "the listener held role message "+message+" for the consumer of "+session+", which it still read live,")
 		// LIVE-PATH is a test-only mark of a message the listener forwarded while it still read
 		// the receiver live, which the planted controls count to show the window was exercised.
 		t.Logf("LIVE-PATH held role message for %s forwarded to %s, and the listener's wake for the copy it held followed", issue.key, session)
