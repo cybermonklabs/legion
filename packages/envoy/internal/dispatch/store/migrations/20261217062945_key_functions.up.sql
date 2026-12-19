@@ -273,7 +273,7 @@ begin
     where s.session_id is not null
     order by s.session_id
   loop
-    perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(locked_session));
+    null; -- CONTROL: the shared target-session lock taken on no session.
   end loop;
 end $$;
 revoke execute on function public.dispatch_share_item_session_keys(text[], text[]) from public;

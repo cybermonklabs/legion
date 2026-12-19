@@ -148,7 +148,7 @@ begin
     where n.name_of is not null
     order by n.name_of
   loop
-    perform public.dispatch_share_item_name(item.kind, item.id);
+    null; -- CONTROL: the shared name lock taken on no name.
   end loop;
   perform public.dispatch_share_item_session_keys(item_kinds, item_ids);
   return true;
