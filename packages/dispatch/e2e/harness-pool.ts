@@ -532,19 +532,25 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         // An events run's throwaway webhook secret, which the real listener verifies each
         // delivery with and a row signs each delivery it posts with (e2e/github-events.ts).
         if (githubEventsRun) own[webhookSecretVariable] = randomBytes(32).toString("base64url");
-        // Under DISPATCH_E2E_SIGNIN=oidc, a directory each Dispatch process of the stack copies its
-        // log into (e2e/run-server.sh), so a row can read that no token reached either log, as
-        // it reads a page and a stored row. It is under the stack's own directory of the run's,
-        // which the pool removes, or keeps with the other logs.
-        if (harnessSignIn === "oidc") {
+        // A directory each Dispatch process of the stack copies its log into (e2e/run-server.sh):
+        // under DISPATCH_E2E_SIGNIN=oidc, so a row can read that no token reached either log, as
+        // it reads a page and a stored row, and in witness mode, the runs that register rollback
+        // rows (`witnessMode`, e2e/witness/rows.ts), so such a row reads what the previous
+        // release's server logged (e2e/witness/run.ts). It is under the stack's own directory of
+        // the run's, which the pool removes, or keeps with the other logs.
+        if (
+          harnessSignIn === "oidc" ||
+          env.DISPATCH_E2E_WITNESS === "1" ||
+          env.DISPATCH_E2E_WITNESS_MERGE_BASE === "1"
+        ) {
           const serverLogs = join(runDir, `worker-${index}`, "server-log");
           mkdirSync(serverLogs, { recursive: true });
           own.DISPATCH_E2E_SERVER_LOG_DIR = serverLogs;
-          // The run's one cookie and sealing key (e2e/harness-listeners.ts), which Dispatch A and
-          // B get as their DISPATCH_SIGNING_KEY: a row that starts processes of its own over this
-          // stack's database (e2e/iap-pair.ts's shared mode) takes it from here.
-          own.DISPATCH_E2E_SIGNING_KEY = harnessSigningKey;
         }
+        // The run's one cookie and sealing key (e2e/harness-listeners.ts), which Dispatch A and B
+        // get as their DISPATCH_SIGNING_KEY: a row that starts processes of its own over this
+        // stack's database (e2e/iap-pair.ts's shared mode) takes it from here.
+        if (harnessSignIn === "oidc") own.DISPATCH_E2E_SIGNING_KEY = harnessSigningKey;
         harness = await startHarness({
           env: own,
           listeners: options.listeners,

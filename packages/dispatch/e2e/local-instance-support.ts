@@ -334,6 +334,8 @@ export function startCheck(
       await Promise.race([watched.drained, sleep(1000)]);
       throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
     }
+    // scripts/e2e/structural-witness-job.sh reads this wording to tell a wait that ran out from
+    // another start failure.
     if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
     // A starter's pause before it reads the output of the process it launched again, which the
     // deadline above bounds and no row of the suite spends.

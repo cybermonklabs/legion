@@ -1,0 +1,299 @@
+{
+  "document": "witness-list-kind-and-tab-two-processes-2-md",
+  "heading": "K-shift-tab both-local, 2 process(es)",
+  "seed": "012595e8e7910f0007010b70726f73656d6972726f720309706172616772617068070095e8e7910f0006040095e8e7910f0105496e74726f280095e8e7910f0007626c6f636b496401772436346666333264312d656134372d343233312d393866392d3438656630373238663935318795e8e7910f00030b62756c6c65745f6c697374070095e8e7910f0803096c6973745f6974656d070095e8e7910f090309706172616772617068070095e8e7910f0a06040095e8e7910f0b064b4649525354280095e8e7910f0a07626c6f636b496401772461343562373062392d303961302d343330302d626639642d6338666136666336386332648795e8e7910f0a030b62756c6c65745f6c697374070095e8e7910f1303096c6973745f6974656d070095e8e7910f140309706172616772617068070095e8e7910f1506040095e8e7910f16074b544152474554280095e8e7910f1507626c6f636b496401772435396232616231332d613964312d346165332d626330382d323334633432313437353066280095e8e7910f1407626c6f636b496401772461336666353134632d363238382d346233352d613962332d363563616566383166613662280095e8e7910f14056c6162656c017703e280a2280095e8e7910f14086c6973745479706501770662756c6c6574280095e8e7910f14067370726561640179280095e8e7910f1307626c6f636b496401772432363362623530362d333936392d346635612d396139362d373561393533366433353766280095e8e7910f13067370726561640179280095e8e7910f0907626c6f636b496401772435653036613362632d306334342d346365652d626262362d306364303535373961623863280095e8e7910f09056c6162656c017703e280a2280095e8e7910f09086c6973745479706501770662756c6c6574280095e8e7910f090673707265616401798795e8e7910f0903096c6973745f6974656d070095e8e7910f290309706172616772617068070095e8e7910f2a06040095e8e7910f2b054b4c415354280095e8e7910f2a07626c6f636b496401772433363439353232392d383861652d343534392d386533622d666161643832326530313564280095e8e7910f2907626c6f636b496401772462326161396632372d373466392d346536302d383736342d646131643239613535373062280095e8e7910f29056c6162656c017703e280a2280095e8e7910f29086c6973745479706501770662756c6c6574280095e8e7910f29067370726561640179280095e8e7910f0807626c6f636b496401772439626337343832372d633937352d346162362d623031632d306562643131623863336262280095e8e7910f0806737072656164017900",
+  "pages": {
+    "A": {
+      "client": 3739389490,
+      "frames": [
+        {
+          "direction": "out",
+          "at": 1796916479135,
+          "fate": "released",
+          "hex": "0109b29c8af70d00c795e8e7910f0995e8e7910f2903096c6973745f6974656d0700b29c8af70d0003097061726167726170680700b29c8af70d01060400b29c8af70d02074b5441524745542800b29c8af70d0107626c6f636b496401772435396232616231332d613964312d346165332d626330382d3233346334323134373530662800b29c8af70d00056c6162656c017703e280a22800b29c8af70d00086c6973745479706501770662756c6c65742800b29c8af70d000673707265616401792800b29c8af70d0007626c6f636b496401772461336666353134632d363238382d346233352d613962332d3635636165663831666136620195e8e7910f011312"
+        },
+        {
+          "direction": "in",
+          "at": 1796916480344,
+          "fate": "released",
+          "hex": "0106cddbdab80d0000010001000100010001000100"
+        }
+      ]
+    },
+    "B": {
+      "client": 3608587725,
+      "frames": [
+        {
+          "direction": "out",
+          "at": 1796916479735,
+          "fate": "released",
+          "hex": "0103cddbdab80d008495e8e7910f1d014bc695e8e7910f1dcddbdab80d000d70726f6f66417574686f7265641c7b226279223a2268756d616e3a626f62222c226964223a6e756c6c7d86cddbdab80d000d70726f6f66417574686f726564046e756c6c00"
+        },
+        {
+          "direction": "out",
+          "at": 1796916479753,
+          "fate": "released",
+          "hex": "0101cddbdab80d03c4cddbdab80d00cddbdab80d02014500"
+        },
+        {
+          "direction": "out",
+          "at": 1796916479767,
+          "fate": "released",
+          "hex": "0101cddbdab80d04c4cddbdab80d03cddbdab80d02015000"
+        },
+        {
+          "direction": "out",
+          "at": 1796916479778,
+          "fate": "released",
+          "hex": "0101cddbdab80d05c4cddbdab80d04cddbdab80d02015400"
+        },
+        {
+          "direction": "in",
+          "at": 1796916480340,
+          "fate": "released",
+          "hex": "0109b29c8af70d00c795e8e7910f0995e8e7910f2903096c6973745f6974656d0700b29c8af70d0003097061726167726170680700b29c8af70d01060400b29c8af70d02074b5441524745542800b29c8af70d0107626c6f636b496401772435396232616231332d613964312d346165332d626330382d3233346334323134373530662800b29c8af70d00056c6162656c017703e280a22800b29c8af70d00086c6973745479706501770662756c6c65742800b29c8af70d000673707265616401792800b29c8af70d0007626c6f636b496401772461336666353134632d363238382d346233352d613962332d3635636165663831666136620295e8e7910f011312cddbdab80d010006"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "at": 1796916473728,
+      "what": "seeded the fixture as an agent",
+      "detail": {
+        "issue": "WIT-1",
+        "seed": "witness-K-nested"
+      }
+    },
+    {
+      "at": 1796916478689,
+      "what": "stored the seed",
+      "detail": {
+        "head": 1,
+        "rows": 1
+      }
+    },
+    {
+      "at": 1796916478690,
+      "what": "held every writer's frames both ways"
+    },
+    {
+      "at": 1796916479394,
+      "what": "A made its step",
+      "detail": {
+        "producer": "keyboard-shift-tab",
+        "updates": 1
+      }
+    },
+    {
+      "at": 1796916480048,
+      "what": "B made its step",
+      "detail": {
+        "producer": "keyboard-type",
+        "updates": 4
+      }
+    },
+    {
+      "at": 1796916480138,
+      "what": "took the document's advisory lock",
+      "detail": {
+        "gate": [
+          {
+            "at": 1796916480070,
+            "what": "started"
+          },
+          {
+            "at": 1796916480138,
+            "what": "acquired"
+          },
+          {
+            "at": 1796916480329,
+            "what": "committed"
+          },
+          {
+            "at": 1796916480334,
+            "what": "ended",
+            "detail": "code 0, signal null"
+          }
+        ]
+      }
+    },
+    {
+      "at": 1796916480148,
+      "what": "released A's outgoing frames",
+      "detail": {
+        "sent": 4
+      }
+    },
+    {
+      "at": 1796916480155,
+      "what": "released B's outgoing frames",
+      "detail": {
+        "sent": 6
+      }
+    },
+    {
+      "at": 1796916480328,
+      "what": "observed both rooms under the lock",
+      "detail": {
+        "aHoldsB": false,
+        "aHoldsOwn": true,
+        "bHoldsA": false,
+        "bHoldsOwn": true,
+        "lockedHead": 1,
+        "lockedRows": 1,
+        "seedHead": 1,
+        "seedRows": 1,
+        "storedAtSeed": true
+      }
+    },
+    {
+      "at": 1796916480335,
+      "what": "committed the lock holder's transaction",
+      "detail": {
+        "gate": [
+          {
+            "at": 1796916480070,
+            "what": "started"
+          },
+          {
+            "at": 1796916480138,
+            "what": "acquired"
+          },
+          {
+            "at": 1796916480329,
+            "what": "committed"
+          },
+          {
+            "at": 1796916480334,
+            "what": "ended",
+            "detail": "code 0, signal null"
+          }
+        ]
+      }
+    },
+    {
+      "at": 1796916480358,
+      "what": "both appends",
+      "detail": {
+        "A": {
+          "head": 6,
+          "stored": true
+        },
+        "B": {
+          "head": 6,
+          "stored": true
+        }
+      }
+    },
+    {
+      "at": 1796916480362,
+      "what": "released A's incoming frames",
+      "detail": {
+        "sent": 6
+      }
+    },
+    {
+      "at": 1796916480368,
+      "what": "released B's incoming frames",
+      "detail": {
+        "sent": 8
+      }
+    }
+  ],
+  "tree": {
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {
+          "blockId": "64ff32d1-ea47-4231-98f9-48ef0728f951"
+        },
+        "content": [
+          {
+            "text": "Intro",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "type": "bullet_list",
+        "attrs": {
+          "blockId": "9bc74827-c975-4ab6-b01c-0ebd11b8c3bb",
+          "spread": false
+        },
+        "content": [
+          {
+            "type": "list_item",
+            "attrs": {
+              "blockId": "5e06a3bc-0c44-4cee-bbb6-0cd05579ab8c",
+              "label": "•",
+              "listType": "bullet",
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "a45b70b9-09a0-4300-bf9d-c8fa6fc68c2d"
+                },
+                "content": [
+                  {
+                    "text": "KFIRST",
+                    "type": "text"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "list_item",
+            "attrs": {
+              "label": "•",
+              "listType": "bullet",
+              "spread": false,
+              "blockId": "a3ff514c-6288-4b35-a9b3-65caef81fa6b"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "59b2ab13-a9d1-4ae3-bc08-234c4214750f"
+                },
+                "content": [
+                  {
+                    "text": "KTARGET",
+                    "type": "text"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "list_item",
+            "attrs": {
+              "blockId": "b2aa9f27-74f9-4e60-8764-da1d29a5570b",
+              "label": "•",
+              "listType": "bullet",
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "36495229-88ae-4549-8e3b-faad822e015d"
+                },
+                "content": [
+                  {
+                    "text": "KLAST",
+                    "type": "text"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "type": "doc"
+  }
+}

@@ -32,6 +32,72 @@ bun_test(
     git_index = True,
 )
 
+# The collab file's generator of other writers' typing beside a structural edit, at 1,500 seeds:
+# :bun_test runs its first 60 and its stated self-tests, and the merge group runs seeds 61 to
+# 1,500 here before each merge. Pull requests leave it out by its tag. Its script is bun test
+# itself, with the package script's timeout and preload, since that script names every test
+# directory.
+bun_test(
+    name = "bun_test_structural_carry_sweep",
+    timeout = "long",
+    srcs = ["tests/structural-carry-collab.test.ts"],
+    bun_args = [
+        "--timeout",
+        "47000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "tests/structural-carry-collab.test.ts",
+        "-t",
+        # One word with no space and $$ for $: Bazel tokenizes args and expands Make variables.
+        "generated:.other.writers.type.beside.*seed.[0-9]+$$",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    env = {
+        "STRUCTURAL_CARRY_SEEDS": "1500",
+        "STRUCTURAL_CARRY_SEEDS_FROM": "61",
+    },
+    script = None,
+    tags = ["merge-group-placement"],
+)
+
+# The collab file's break generator at 1,150 seeds: :bun_test runs its first 150 and its pinned
+# seeds, and the merge group runs seeds 151 to 1,150 here before each merge, leaving out the
+# pinned 1038 and 1040, which :bun_test plays, as the target above does for the other writers'
+# generator.
+bun_test(
+    name = "bun_test_structural_carry_break_sweep",
+    timeout = "long",
+    srcs = ["tests/structural-carry-collab.test.ts"],
+    bun_args = [
+        "--timeout",
+        "47000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "tests/structural-carry-collab.test.ts",
+        "-t",
+        "generated:.Bob.deletes.letters.and.inserts.or.deletes.hard.breaks.*seed.[0-9]+$$",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    env = {
+        "STRUCTURAL_CARRY_BREAK_SEEDS": "1150",
+        "STRUCTURAL_CARRY_BREAK_SEEDS_FROM": "151",
+    },
+    script = None,
+    tags = ["merge-group-placement"],
+)
+
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
 # tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
@@ -54,10 +120,11 @@ bun_script_test(
 )
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map
-# names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
-# re-exports, and tests/pending-raw.ts, which that fixture imports, the manifest, its
-# tsconfig.json, and @legion/contracts, which they import. The upstream modules the tarball beside
-# the manifest installs are the install's (//:bun_install_inputs holds the tarball).
+# names (src/), tests/pending-fixture.ts and tests/carry-timing-page.ts, whose helpers and page
+# type the `./testing` entry (src/testing.ts) re-exports, and tests/pending-raw.ts, which that
+# fixture imports, the manifest, its tsconfig.json, and @legion/contracts, which they import. The
+# upstream modules the tarball beside the manifest installs are the install's
+# (//:bun_install_inputs holds the tarball).
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -65,6 +132,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
+        "tests/carry-timing-page.ts",
         "tests/pending-fixture.ts",
         "tests/pending-raw.ts",
         "tsconfig.json",

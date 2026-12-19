@@ -206,6 +206,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { type DeliberateDeleteReporter, installStructuralCarry } from "./structural-carry-plugin";
 import {
   liveTableCellSchemas,
   noneInHeaderCells,
@@ -286,6 +287,10 @@ export type {
   ReferencePickerCaret,
 } from "./reference-picker";
 export type { ScrollerLabels } from "./scroller-names";
+export type {
+  DeliberateDeleteCase,
+  DeliberateDeleteReporter,
+} from "./structural-carry-plugin";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -421,6 +426,11 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** Where the page reports each delete its log of deliberate deletes makes of another writer's
+   *  character or pasted item, and each replaced element whose alignment the size bound sends to
+   *  the fallback (./structural-carry-plugin.ts): asked first whether it is enabled, and told the
+   *  case and, for a fallback, the two lengths alone. Without one, nothing is reported. */
+  deliberateDeleteReporter?: DeliberateDeleteReporter;
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
    *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
@@ -1041,6 +1051,9 @@ async function theConstruction(
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
   relaxTableContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
+  // Carries the text another person's structural edit took from this page
+  // (./structural-carry-plugin.ts).
+  const structuralCarry = installStructuralCarry(view, opts.ydoc, opts.deliberateDeleteReporter);
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
   });
@@ -1264,6 +1277,7 @@ async function theConstruction(
         delete root.dataset.writePath;
       }
       unregisterPopoverHook();
+      structuralCarry.destroy();
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
@@ -1313,6 +1327,7 @@ async function theConstruction(
           collabService.mergeOptions({ ySyncOpts });
           if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
           else connectWithLocalUndo(collabService, fragment);
+          structuralCarry.adopted();
         },
         betweenBatches: opts.betweenBatches,
         fragment,

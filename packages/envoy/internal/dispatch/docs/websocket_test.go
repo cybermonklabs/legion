@@ -32,7 +32,7 @@ import (
 // connectPeer connects login's browser to artifactID's room through the document server at
 // serverURL, at the schema version the dashboard presents. The socket joins read-only and sends
 // no token: the room applies none of its updates until the answer to one (connectWriter).
-func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
+func connectPeer(t testing.TB, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID +
 		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())

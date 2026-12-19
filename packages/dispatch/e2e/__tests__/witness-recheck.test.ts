@@ -33,7 +33,9 @@ function rig(
   const read = spyOn(shadow, "readStored").mockImplementation(async () => {
     reads++;
     now += 500;
-    return { head: 1, state: "unchanged" } as StoredState & { doc: Y.Doc };
+    return { doc: { destroy: () => undefined }, head: 1, state: "unchanged" } as StoredState & {
+      doc: Y.Doc;
+    };
   });
   const text = spyOn(surfaces, "readText").mockResolvedValue({
     markdown: "unchanged",
@@ -67,6 +69,7 @@ function rig(
       commits: { harness: otherSource ? "harness" : "source", processes: {}, source: "source" },
       order: { events: [] },
     },
+    retiredProbes: new Set(),
   } as unknown as Driving;
   return { called, driving, reads: () => reads, waits };
 }
@@ -200,7 +203,7 @@ test("a writer's close after the settle's start holds it a whole quiet window pa
   const close = { at: Date.now() + 1_000, by: "page", code: 1000, connection: "writer#1" };
   const wire = quietWire({ closes: [{ ...close, page: "A", unsent: 0 } as WireClose] });
   row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
-  await settle(row.driving, "the row", Date.now());
+  await settle(row.driving, "the row", { since: Date.now() });
   expect(row.reads()).toBeGreaterThanOrEqual(5);
 });
 
@@ -209,7 +212,7 @@ test("a writer's navigation after the settle's start holds it a whole quiet wind
   const navigation = { at: Date.now() + 1_000, by: "page", url: "http://dispatch/WIT-1" };
   const wire = quietWire({ navigations: [navigation] as unknown as DocWire["navigations"] });
   row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
-  await settle(row.driving, "the row", Date.now());
+  await settle(row.driving, "the row", { since: Date.now() });
   expect(row.reads()).toBeGreaterThanOrEqual(5);
 });
 
@@ -221,7 +224,7 @@ test("a room observer's close after the settle's start holds it a whole quiet wi
     state: () => new Uint8Array(),
   } as unknown as RoomProbe;
   row.driving.probes.set("a", probe);
-  await settle(row.driving, "the row", Date.now());
+  await settle(row.driving, "the row", { since: Date.now() });
   expect(row.reads()).toBeGreaterThanOrEqual(5);
 });
 
@@ -235,7 +238,7 @@ test("a writer's admission that changes between reads keeps the settle from endi
     return { connection: reads <= 4 ? `writer#${reads}` : "writer#5", synced: true };
   });
   restores.push(() => admission.mockRestore());
-  await settle(row.driving, "the row", Date.now());
+  await settle(row.driving, "the row", { since: Date.now() });
   expect(row.reads()).toBeGreaterThanOrEqual(6);
 });
 

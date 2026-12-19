@@ -5491,7 +5491,7 @@ func settleNow(service *Service, artifactID string) {
 
 // appendBlocks returns a live edit that appends the blocks parsed from markdown, stamped with
 // block ids as the browser editor would.
-func appendBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {
+func appendBlocks(t testing.TB, markdown string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	parsed, err := pmdoc.Parse(markdown)
 	if err != nil {
@@ -6343,7 +6343,7 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	s.unlockState(room, state)
 }
 
-func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
+func seedServiceText(t testing.TB, service *Service, artifactID, markdown string) {
 	t.Helper()
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
@@ -6590,7 +6590,7 @@ func removeBlockIDs(node *pmdoc.Node) {
 	}
 }
 
-func persistedProofTree(t *testing.T, database *store.Store, artifactID string) *pmdoc.Node {
+func persistedProofTree(t testing.TB, database *store.Store, artifactID string) *pmdoc.Node {
 	t.Helper()
 	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
 	if err != nil {

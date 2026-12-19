@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  An API `move` of a list item that keeps it a list item now removes the moved item and writes it
+  again in its new place, as the editor's own move does, instead of rewriting the blocks it passes
+  over.
+  Before, moving a list item past a sibling gave the sibling the moved item's live text, so text
+  another person was typing into the moved item at the same time ended up in the sibling. Every
+  other block keeps its live text, and the moved block keeps its block ids, attributes and marks.
+  Any other move, such as a move of a paragraph or a heading, or a move of a list item's only
+  paragraph to a place outside every list, still rewrites the blocks it passes over, as before:
+  text typed into it at the same time stays in the element it was typed in, which then holds the
+  sibling's text.
+  What a browser tab of the previous release does while it stays open is outside this change.
+time: 2026-12-11T03:09:51Z
+custom:
+    Issue: LINUX-3417

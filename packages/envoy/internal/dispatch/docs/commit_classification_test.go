@@ -1308,8 +1308,24 @@ const (
 	directPeerOrigin = "peer"
 )
 
-// publishedWriteRows is what the rows of a published live write exercise.
-var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishLiveUpdate", "Service.applyCaptured"}
+// publishedWriteRows is what the rows of a published live write exercise. publishLiveUpdate, which
+// publishInOrder calls for each of the write's updates in version order, stopping at the first
+// the room does not take, commits that update into the room as one ApplyUpdateV1 inside
+// Server.Apply (applyCaptured) under liveWriteOrigin, whose suppression slot keeps the room's
+// persistence from storing again what the write's transaction stored; in the same callback, just
+// before that apply, the room's instance takes the update's version into its hold and its cursor.
+// An update the room already held commits nothing. What the commit changed goes to the room's
+// peers through BroadcastUpdate, since ygo's Apply sends only its own origin's commits. The order
+// is what keeps it safe. Before the first of these commits catchUpBeforePublish has sent the
+// room's peers every stored row through the version before the write's first, or found the
+// room's cursor already there, which a catch-up moves only once its batch is sent; a room that
+// loads instead reads those rows, and the write, from the store. From the write's commit until
+// its publish ends (unfence, after the last of these commits) the fence keeps every catch-up of an
+// instance the write was fenced on from applying a row above that version
+// (roomCursor.belowFence), and an instance that loaded after the commit read the write from the
+// store. So the write reaches the room's peers after every stored row it was built on, and no
+// catch-up sends them a row stored after the write before it.
+var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishInOrder", "Service.publishLiveUpdate", "Service.applyCaptured"}
 
 // repairRows is what every repair row exercises: applySuppressed and its applyCaptured, and the
 // rewrite under it (rewriteLiveWith, which a row names beside rewriteLive where its repair writes
@@ -1495,7 +1511,22 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the catch-up", exercises: []string{"Service.catchUpRoom", "Service.applyRemoteBatch"}, run: func(t *testing.T) classifiedRow {
+		// applyRemoteBatch, which catchUpLocked calls, commits into the room the stored rows past
+		// the room's cursor that the cursor does not hold already, up to upTo and never above
+		// roomCursor.belowFence, one below the lowest version a committed live write of this
+		// process has not published yet. The rows' unguarded parts, merged, are one ApplyUpdateV1
+		// under remoteUpdateOrigin, whose suppression slot keeps the room's persistence from storing
+		// them again; a batch that changes nothing commits nothing. What it changed goes to the
+		// room's peers (sendCaughtUp) before the rows' guarded parts are restored
+		// (ApplyGuardedUpdateV1), whose landing is ygo's commit of its own (originLanding), and the
+		// cursor advances only after both. The publish's catch-up reaches the same call through
+		// catchUpToBase, with upTo the version before its write's first, and commits the same way
+		// under the same origin, so this row, which runs catchUpRoom with no upTo and no guarded
+		// part, classifies that commit too. The fence is what keeps it safe: every row the commit
+		// holds was stored before the lowest unpublished write, so no browser gets a row stored
+		// after that write before the write; a row above the fence waits for the catch-up that the
+		// write's unfence asks for.
+		{name: "the catch-up", exercises: []string{"Service.catchUpRoom", "Service.catchUpLocked", "Service.applyRemoteBatch"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")

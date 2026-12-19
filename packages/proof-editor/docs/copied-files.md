@@ -344,6 +344,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
+93. The structural carry.
+    `src/lib.ts` installs `installStructuralCarry` from `./structural-carry-plugin`, legion's own, right after `collabService.bindDoc`, with a comment naming the module, and hands it the new `deliberateDeleteReporter` option of `CreateProofEditorOptions`, whose doc comment says what it reports.
+    The reporter names compensating deletes and replaced elements the alignment's size bound sends to the fallback; the option's comment names the two lengths a fallback reports.
+    It calls that carry's `adopted` in the build's `adopt`, once the collab service has connected, and its `destroy` in `destroy`, right after the popover hook is unregistered.
+    It re-exports the `DeliberateDeleteCase` and `DeliberateDeleteReporter` types from that module.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

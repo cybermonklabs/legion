@@ -64,22 +64,28 @@ export const binaryB = process.env.DISPATCH_E2E_BINARY_B
   : undefined;
 
 /** The web dist each process's server serves, which is where a page of that process comes from.
- *  A's is this tree's: `DISPATCH_E2E_WEB_DIST` where a Bazel browser target names the dist it built
- *  (`//packages/dispatch:web_dist`), and `web/dist`, which a local run builds, where it is unset or
- *  empty. B's is the `web/` beside `binaryB` when a previous build runs, which
- *  build-dispatch-build.sh wrote into that build's one directory; with no previous build it is
- *  what the harness was told to serve (`DISPATCH_E2E_WEB_DIST_B`, as e2e/harness-listeners.ts
- *  hands it to run-server.sh), and A's dist where that is unset, which is the default run-server.sh
- *  itself takes. Each variable is a path from packages/envoy, as run-server.sh hands it to the
- *  server. One place decides this, so a spec that reads a page's own build reads the same answer
- *  as the one the harness was told, where the caller gave the harness that same value: it is the
- *  rule both follow, not a check that they agree, and a caller that hands run-server.sh some other
- *  dist is what the cross-build spec's own assertion catches. */
+ *  A's is the dist the harness's own environment names for every server
+ *  (`DISPATCH_E2E_SERVER_WEB_DIST`, which e2e/harness-listeners.ts leaves on both servers'
+ *  environment), such as a build of the merge base a negative control serves; where that is unset
+ *  or empty it is this tree's: `DISPATCH_E2E_WEB_DIST` where a Bazel browser target names the dist
+ *  it built (`//packages/dispatch:web_dist`), and `web/dist`, which a local run builds, where that
+ *  is unset or empty too. That is the order run-server.sh reads them in. B's is the `web/` beside
+ *  `binaryB` when a previous build runs, which build-dispatch-build.sh wrote into that build's one
+ *  directory; with no previous build it is what the harness was told to serve B
+ *  (`DISPATCH_E2E_WEB_DIST_B`, as e2e/harness-listeners.ts hands it to run-server.sh), and A's
+ *  where that is unset. Each variable is a path from packages/envoy, as run-server.sh hands it to
+ *  the server. One place decides this, so a spec that reads a page's own build reads the same
+ *  answer as the one the harness was told, where the caller gave the harness that same value: it
+ *  is the rule both follow, not a check that they agree, and a caller that hands run-server.sh
+ *  some other dist is what the cross-build spec's own assertion catches. */
 export function webDistOf(target: DispatchProcess): string {
-  const treeDist = process.env.DISPATCH_E2E_WEB_DIST || "../dispatch/web/dist";
-  if (target === "a") return resolve(envoyDirectory, treeDist);
+  const shared =
+    process.env.DISPATCH_E2E_SERVER_WEB_DIST ||
+    process.env.DISPATCH_E2E_WEB_DIST ||
+    "../dispatch/web/dist";
+  if (target === "a") return resolve(envoyDirectory, shared);
   if (binaryB !== undefined) return resolve(dirname(binaryB), "web");
-  return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || treeDist);
+  return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || shared);
 }
 
 /** The entry chunk a dist's `index.html` names, `/assets/index-*.js`: the file a page of that

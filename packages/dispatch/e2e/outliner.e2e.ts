@@ -17,85 +17,16 @@ import {
   selectEditorText,
 } from "./editor";
 import { type Item, listItems } from "./list-items";
+import { blockControl, dragBlock, outlinerKeys } from "./outliner";
 import { settledValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
-
-async function keys(page: Page) {
-  // The context's user agent is fixed at creation; document loading cannot change this platform.
-  const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
-  return {
-    move: mac ? "Meta+Shift" : "Alt+Shift",
-    mod: mac ? "Meta" : "Control",
-  };
-}
 
 async function openOutliner(page: Page, spec: string, last: string) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec, title: "Outliner actions" });
   await openSpec(page, issue.key, last);
   return { editor: documentEditor(page), issue };
-}
-
-async function blockControl(
-  page: Page,
-  source: Locator,
-  name?: string,
-  { click = true }: { click?: boolean } = {}
-) {
-  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop,
-  // where a row may leave the click out and keep the caret where it was.
-  if (click) await source.click();
-  await source.hover();
-  const controls = page.locator(".proof-outline-controls:visible");
-  const id = await settledValue("source block ID", () =>
-    source.evaluate((element) => (element.closest("li") ?? element).getAttribute("data-block-id"))
-  );
-  if (!id) throw new Error("The target block has no stable ID");
-  await expect(controls).toHaveAttribute("data-outline-block-id", id);
-  return name === undefined
-    ? controls.locator('button[draggable="true"]')
-    : controls.getByRole("button", { name, exact: true });
-}
-
-async function dragBlock(page: Page, source: Locator, target: Locator, edge: "before" | "after") {
-  const handle = await blockControl(page, source);
-  await expect(handle).toHaveCount(1);
-  const start = await settledValue("source handle geometry", () => handle.boundingBox());
-  const end = await settledValue("destination block geometry", () => target.boundingBox());
-  if (!start || !end) throw new Error("Missing visible drag endpoints");
-  // This context's pointer capabilities are fixed at creation; document layout cannot change them.
-  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
-  expect(start.x).toBeGreaterThanOrEqual(0);
-  expect(start.width).toBe(24);
-  expect(start.height).toBe(coarse ? 44 : 24);
-  const destination = await settledValue("destination line geometry", () =>
-    target.evaluate((element) => {
-      const rect = (element.closest("li") ?? element).getBoundingClientRect();
-      return { top: rect.top, bottom: rect.bottom };
-    })
-  );
-  // The handle is entirely to the left of its text, not an overlay on the words.
-  const text = await settledValue("source text geometry", () => source.boundingBox());
-  if (!text) throw new Error("Missing source text");
-  expect(start.x + start.width).toBeLessThanOrEqual(text.x);
-  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(start.x + start.width / 2 + 10, start.y + start.height / 2, { steps: 3 });
-  await page.mouse.move(
-    end.x + end.width / 2,
-    edge === "before" ? end.y + 2 : end.y + end.height - 2,
-    { steps: 12 }
-  );
-  const line = page.locator(".proof-outline-drop-line");
-  await expect(line).toBeVisible();
-  const indicator = await settledValue("drop indicator geometry", () => line.boundingBox());
-  if (!indicator) throw new Error("Missing drop indicator");
-  expect(
-    Math.abs(indicator.y - (edge === "before" ? destination.top : destination.bottom))
-  ).toBeLessThan(3);
-  await page.mouse.up();
-  await expect(line).toBeHidden();
 }
 
 // SLOW(>=2s): Two real readers exchange a move, a peer edit, undo and redo through the document server.
@@ -121,7 +52,7 @@ test("selected blocks move by platform key, sync with their IDs, and undo withou
       nodes.map((node) => node.getAttribute("data-block-id"))
     );
     expect(ids.every(Boolean)).toBe(true);
-    const key = await keys(page);
+    const key = await outlinerKeys(page);
     await selectEditorQuote(page, "HeadingThird");
     await page.keyboard.press(`${key.move}+ArrowUp`);
     await expect
@@ -187,7 +118,7 @@ test("nested items move with their children by selection and by the gutter, neve
   const second = editor.locator("li > p", { hasText: "Second" });
   const id = await second.getAttribute("data-block-id");
   expect(id).toBeTruthy();
-  const key = await keys(page);
+  const key = await outlinerKeys(page);
   await selectEditorQuote(page, "SecondChildThird");
   await page.keyboard.press(`${key.move}+ArrowUp`);
   expect(await listItems(editor)).toEqual([
@@ -249,7 +180,7 @@ test("a root gutter drag shows its exact destination, syncs, and has one undo st
     const rows = editor.locator(":scope > p, :scope > h2");
     const peerRows = documentEditor(other).locator(":scope > p, :scope > h2");
     let omega = "Omega";
-    const key = await keys(page);
+    const key = await outlinerKeys(page);
     for (const edge of ["before", "after"] as const) {
       await dragBlock(
         page,
@@ -303,7 +234,7 @@ test("heading sections move by key and drag whether folded or open, and keep the
     const peerRows = peer.locator(":scope > h1, :scope > p");
     const beta = editor.locator("h1", { hasText: "Beta" });
     const body = editor.locator(":scope > p", { hasText: "Beta body" });
-    const key = await keys(page);
+    const key = await outlinerKeys(page);
     for (const closed of [true, false]) {
       await (await blockControl(page, beta, closed ? "Fold block" : "Unfold block")).click();
       for (const method of ["key", "drag"]) {
@@ -348,7 +279,7 @@ test("heading and list folds are reader-local and preserve remote edits", async 
     const other = await bob.newPage();
     await openSpec(other, issue.key, "Visible");
     const peer = documentEditor(other);
-    const key = await keys(page);
+    const key = await outlinerKeys(page);
     const before = await getArtifactText(issue.primary_artifact_id);
     await placeCaret(page, "after", "Parent");
     await page.keyboard.press(`${key.mod}+Alt+f`);
@@ -405,7 +336,7 @@ test("a list item folded on its own by the gutter or by key shows its child list
   // the server holds the heading ids the editor writes as it opens the document.
   await openSpecAndAwaitHeadingIds(page, issue.key, issue.primary_artifact_id, "Visible tail");
   const editor = documentEditor(page);
-  const key = await keys(page);
+  const key = await outlinerKeys(page);
   const before = await getArtifactText(issue.primary_artifact_id);
   // The reader is alone until every unfold is read: a second reader's caret adds decorations of
   // its own, and a change to them would redraw such a list too.
@@ -467,7 +398,7 @@ test("Mod-K and URL paste link selected text, cancel restores focus, and empty-s
     const other = await bob.newPage();
     await openSpec(other, issue.key, "Peer text");
     const peer = documentEditor(other);
-    const key = await keys(page);
+    const key = await outlinerKeys(page);
     const dialog = page.getByRole("dialog", { name: "Link address", exact: true });
     await selectEditorQuote(page, "these words");
     await page.keyboard.press(`${key.mod}+k`);
@@ -530,7 +461,7 @@ test("task marker input and Mod-Enter reuse the live checkbox, sync and undo one
     const other = await bob.newPage();
     await openSpec(other, issue.key, "Other item");
     const peer = documentEditor(other);
-    const key = await keys(page);
+    const key = await outlinerKeys(page);
     await placeCaret(page, "before", "Work item");
     await page.keyboard.type("[ ] ");
     const checkbox = editor.locator('input[data-task-checkbox="true"]');
@@ -580,7 +511,7 @@ test("a closed issue cannot be changed by the new shortcuts, paste or gutter but
   const before = await getArtifactText(issue.primary_artifact_id);
   await editor.locator("h1").hover();
   await expect(page.getByRole("button", { name: "Move block", exact: true })).toHaveCount(0);
-  const key = await keys(page);
+  const key = await outlinerKeys(page);
   await selectEditorQuote(page, "Task");
   for (const chord of [`${key.move}+ArrowDown`, `${key.mod}+Enter`, `${key.mod}+k`]) {
     await page.keyboard.press(chord);

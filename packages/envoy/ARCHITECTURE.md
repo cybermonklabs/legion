@@ -22,6 +22,15 @@ The three share one module, which pins their dependency versions, and one image;
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
 
+- The editor carries text a page typed into an element another writer replaced by finding the new element by block ID (`packages/proof-editor/ARCHITECTURE.md`), so a write keeps what that search needs.
+  A Markdown replace that changes only a list's type keeps the block IDs of its items, and an API move after which a list item still stands, under its block ID, as a list item is written as a cut of its element and a paste in the edit's one transaction, where a final-tree diff would hand the moved item's live text to a sibling's block ID.
+  The server never writes a page's carried text itself: only the page that typed it writes it back.
+
+- A document room sends its browsers an update after the updates it was made over, which that carry needs (`internal/dispatch/docs`).
+  Updates the other process stored reach a room through its catch-up, in version order, one batch at a time, each batch before the guarded part it lands.
+  An API write's publish waits for a room still loading, then catches the room up to the version before the write behind any catch-up still sending, all within one bound; no catch-up sends a row stored after the write until the write is sent.
+  Two gaps remain: an update made from the room's own state (a browser's keystroke, a block-ID backfill, a mark's removal) can reach the browsers before a batch the room has applied and not yet sent, and ygo sends two writers' updates in the order they reach each browser's queue, not always the order the room committed them.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

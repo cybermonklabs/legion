@@ -28,13 +28,24 @@ const maxMessageBytes = 64 << 20
 // It is 70 MiB, 73,400,320 bytes: the message floor and 6 MiB more. A frame arriving while the
 // budget or more waits closes a socket whatever it is doing, so a budget at or under the largest
 // frame a room can send one socket would close an honest reader holding one such frame for the
-// next, which it could not have avoided. That frame is a SyncStep2 or Update ygo relays from
-// another browser of the room as it arrived (broadcastSync, peer.go), which the floor holds to
-// maxMessageBytes, 67,108,864 bytes, with Hocuspocus's framing of the room's name, a document's
-// UUID, and the two message tags under 64 bytes; an update the server sends a room itself is held
-// to the same 64 MiB (Server.MaxUpdateBytes' default). The 6,291,456 bytes beyond it are what a
-// reader may fall behind past one such frame before it is closed; a reader of a document whose
-// frames are far smaller may fall nearly the whole budget behind.
+// next, which it could not have avoided. The budget is sized for a frame of one browser's own
+// structs: the update ygo relays for another browser's SyncStep2 or Update of the room, which
+// under RelayIntegratedOnly is the room's commit of its apply (crdt.ApplyOutcome.Integrated,
+// relayed by applySyncUpdate through broadcastUpdate, peer.go). Where the apply's drain of the
+// room's pending queue lands nothing, that commit holds the structs the frame integrated and runs
+// about as long as the frame, which the floor holds to maxMessageBytes, 67,108,864 bytes, with
+// Hocuspocus's framing of the room's name, a document's UUID, and the two message tags under 64
+// bytes; an update the server sends through BroadcastUpdate or Apply is held to the same 64 MiB
+// (Server.MaxUpdateBytes' default), which ygo's relay of a browser's frame does not check. A
+// drain can carry more: the same commit holds every struct the drain landed, which earlier
+// applies parked in the queue. A guarded landing's own commit is sent to every peer without that
+// size check too (observeGuardedLandings, guarded.go); it holds the guarded structs that landed
+// and the ordinary parked structs and deletions the landing unblocked. Ordinary and guarded
+// parked structs share Server.MaxPendingItems (maxUpdateItems), a count of items, with a separate
+// count of parked delete ranges, not bytes, so neither commit is held under the floor or the budget.
+// The 6,291,456 bytes beyond the floor are what a reader may fall behind past one frame of a
+// browser's own structs before it is closed; a reader of a document whose frames are far smaller
+// may fall nearly the whole budget behind.
 //
 // ygo logs the close at Warn, "peer queued bytes over budget; closing peer", with the room, the
 // path that offered the frame, the socket's queued bytes, this budget, the refused frame and the
@@ -90,12 +101,13 @@ const slowestReaderBytesASecond = syncFrameTargetBytes * 4
 //	73,400,320 / 262,144 = 280 s
 //
 // and the frame count says the same, 1,121 frames at 250 ms each being 280.25 s. The deadline is
-// armed on each write, and no one write is larger than the budget: the largest frame a room can
-// send one socket, a relayed message at the floor, takes 256 s at that rate, inside the deadline
-// with 24 s over. ygo's own 10 s (defaultPeerWriteTimeout, server.go) is 2,621,440 bytes at that
-// rate, a twenty-eighth of the budget, and drops a reader the budget admits while the room keeps
-// it fed: in Dispatch's drive, a reader taking one frame every 250 ms and holding 1.5 MB of its
-// 70 MiB budget was dropped as 1006 (Server.PeerWriteTimeout's doc, server.go).
+// armed on each write, and no frame of one browser's own structs is larger than the budget: the
+// largest, a relayed message at the floor, takes 256 s at that rate, inside the deadline with 24 s
+// over. A relayed drain or a guarded landing's commit can be larger and take longer
+// (peerWriteQueueBytes). ygo's own 10 s (defaultPeerWriteTimeout, server.go) is 2,621,440 bytes at
+// that rate, a twenty-eighth of the budget, and drops a reader the budget admits while the room
+// keeps it fed: in Dispatch's drive, a reader taking one frame every 250 ms and holding 1.5 MB of
+// its 70 MiB budget was dropped as 1006 (Server.PeerWriteTimeout's doc, server.go).
 //
 // It buys a silent socket no memory: what one socket can make the server hold is
 // peerWriteQueueBytes' bound whatever the deadline, and the deadline is only how long a socket

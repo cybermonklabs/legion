@@ -596,7 +596,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 					}
 					_, _, checkErr := s.prevalidateTableEditAnchor(ctx, artifactID, current, operation)
 					return checkErr
-				}, retry.batch.before, nil)
+				}, retry.batch.before, nil, nil)
 				if checkErr != nil {
 					return checkErr
 				}
@@ -642,7 +642,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if forkErr != nil {
 				return forkErr
 			}
-			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch.beforeTree)
+			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch)
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
@@ -2588,8 +2588,9 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			}
 			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
-				// Judged against tree, which carries the ids the stamp minted (finishBatch).
-				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); err != nil {
+				// Judged against tree, the batch's start (editBatch.beforeTree), which carries the
+				// ids the stamp minted (finishBatch).
+				if err := write.batch.write(transaction, fragment, write.valid); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2694,6 +2695,99 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
+// write gives each move that keeps a list item a list item its cut and paste (editBatch.moves)
+// before writing the rest of the batch, whose other moves the final-tree diff writes. A
+// final-tree-only diff pairs same-kind siblings across a move and gives their live text types to
+// different block ids. Cutting the removal root first replaces only the moved subtree, just as the
+// page's dispatchMove does. Every step is on applyLive's private fork in the caller's one Yjs
+// transaction, judged against the document the batch started from (beforeTree), which carries the
+// ids the stamp minted. The batch's final validation and pre-write refusals run first; no observer
+// sees a cut state, and an error leaves the fork for its operation to drop (liveOperation.abandon).
+//
+// The trees on either side of each such move are read off a run of the batch again (rerun),
+// which keeps only the tree it stands at, rather than kept from the batch's first run. The fork
+// is brought to the tree a move starts from unless it holds that tree already, and to the tree
+// the move leaves once a later operation changes it; where none does, the batch's final tree is
+// what the fork takes next.
+func (b editBatch) write(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, written pmdoc.ValidDocument) error {
+	if len(b.moves) == 0 || b.tree.EqualWithBlockIDs(b.beforeTree) {
+		return pmdoc.UpdateDocument(transaction, fragment, written, b.beforeTree)
+	}
+	held, moves := b.beforeTree, b.moves
+	var pasted *batchTree
+	err := b.rerun(func(index int, prior, next *batchTree) (bool, error) {
+		if pasted != nil && next.node != pasted.node {
+			after, err := pasted.validated("UpdateDocument")
+			if err != nil {
+				return false, err
+			}
+			if err := pmdoc.UpdateDocument(transaction, fragment, after, b.beforeTree); err != nil {
+				return false, err
+			}
+			held, pasted = pasted.node, nil
+		}
+		if len(moves) > 0 && moves[0] == index {
+			moves = moves[1:]
+			before, err := prior.validated("BlockRemoval")
+			if err != nil {
+				return false, err
+			}
+			if held != prior.node {
+				if err := pmdoc.UpdateDocument(transaction, fragment, before, b.beforeTree); err != nil {
+					return false, err
+				}
+			}
+			path, err := before.BlockRemoval(b.ops[index].Block, nil)
+			if err != nil {
+				return false, err
+			}
+			if err := cutBatchMove(transaction, fragment, path); err != nil {
+				return false, err
+			}
+			pasted = next
+		}
+		// No later tree of the run is one it has moved past, so the write keeps no tree for the
+		// fork's sake once the run leaves it.
+		if held != next.node {
+			held = nil
+		}
+		return len(moves) > 0 || pasted != nil, nil
+	})
+	if err != nil {
+		return err
+	}
+	return pmdoc.UpdateDocument(transaction, fragment, written, b.beforeTree)
+}
+
+// cutBatchMove removes the element at BlockRemoval's path, including any list, item or quote the
+// move empties. Every parent on such a path holds blocks, not inline content. Empty Y texts at
+// those levels read as no pmdoc child, so count elements rather than raw Yjs child indexes.
+func cutBatchMove(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, path []int) error {
+	for depth, index := range path {
+		var element *crdt.YXmlElement
+		at, block := -1, 0
+		fragment.EachChild(func(raw int, child crdt.XMLNode) bool {
+			if candidate, ok := child.(*crdt.YXmlElement); ok {
+				if block == index {
+					element, at = candidate, raw
+					return false
+				}
+				block++
+			}
+			return true
+		})
+		if element == nil {
+			return fmt.Errorf("%w: no element at move removal path %v", pmdoc.ErrSchema, path)
+		}
+		if depth == len(path)-1 {
+			fragment.Delete(transaction, at, 1)
+			return nil
+		}
+		fragment = &element.YXmlFragment
+	}
+	return fmt.Errorf("%w: empty move removal path", pmdoc.ErrSchema)
+}
+
 // applyOpsUnconditional preserves the precondition-free edit path's existing
 // validation and live-mutation behavior. Its mutate callback below reads and writes applyLive's
 // own fork, never the live room directly: applyLive refuses an unjoined context (errUnjoined) and
@@ -2728,8 +2822,9 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				// Judged against tree, which carries the ids the stamp minted (finishBatch).
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); updateErr != nil {
+				// Judged against tree, the batch's start (editBatch.beforeTree), which carries the
+				// ids the stamp minted (finishBatch).
+				if updateErr = write.batch.write(transaction, fragment, write.valid); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)

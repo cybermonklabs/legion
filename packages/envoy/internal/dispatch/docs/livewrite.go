@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // liveWrite is one transaction's writes to one live document. They run on a fork of the room's
@@ -111,6 +114,10 @@ type liveWrite struct {
 	// the publish of its last update names it, so the drain that hands that update over closes
 	// its window (reachShadow).
 	shadow *roomShadow
+	// fences are where the write's versions are held unpublished from its commit until its
+	// publish ends (Service.fenceWrite, Service.unfence): the cursors of the instances that take
+	// them in, and the record of a load whose instance will.
+	fences []versionFence
 	// tree and markdown are the document as this transaction's latest operation left it,
 	// rendered once for the version its transaction may write - by applyLive, or by a margin
 	// write (applyMargin) that found none kept - and offsets each identified block's byte range
@@ -998,16 +1005,18 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 // service's own mark (withOwnerVerified), which allowInject admits, and the settlement saves the
 // write as it saves any closed issue's document (settleRoomWithin). A load already under way when
 // the write committed was told of the write's versions before the commit (Ledger.takeRoomCursors)
-// and is listed by ygo from before its read of the store, so it is found here and published into:
-// Server.Apply waits for its load. A room that retires between this check and the publish's
-// Apply is loaded again by that Apply, from a store that holds the write, and idles out like any
-// room a write loads.
+// and is listed by ygo from before its read of the store, so it is found here and published into,
+// once the load has ended and the instance it left is caught up (catchUpBeforePublish). A room
+// that retires between this check and the publish's Apply is loaded again by that Apply, from a
+// store that holds the write, and idles out like any room a write loads.
 //
 // A room that cannot take an update is failed - but not one that refused the publish because it
 // had already failed (ErrServiceUnavailable). By the time such a refusal is handled the recovery
 // may have finished and registered a replacement room, which holds this write: its append
 // committed. Failing that room by name would fail a healthy replacement for the predecessor's
-// error, and every write to the document until it recovered again would be refused.
+// error, and every write to the document until it recovered again would be refused. For the same
+// reason a catch-up that gave up against an instance the room no longer holds fails nothing
+// (errCatchUpRoomReplaced).
 func (s *Service) publishLiveWrite(write *liveWrite) {
 	defer s.finishLiveWrite(write)
 	s.hooks.parkLiveWrite(s.logger, write.artifactID, PauseAfterCommit)
@@ -1022,32 +1031,284 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	// installShadowLocked) and applies the room's later commits to it as it measures them, so from
 	// the commit on the fork is the shadow's and describes no state of the write's.
 	write.releaseFork()
+	if s.publishFenced(write) {
+		s.recordPublishedLoss(write)
+	}
+}
+
+// publishFenced is publishLiveWrite's publish, which lifts the write's fence however it ends
+// (unfence), before the lost-edit check, whose catch-up must reach the rows stored after the
+// write. It reports whether that check is owed: not after a publish the room refused.
+func (s *Service) publishFenced(write *liveWrite) bool {
+	defer s.unfence(write)
 	if !s.roomHeld(write.artifactID) {
 		if len(write.updates) > 0 {
 			s.scheduleSettle(write.artifactID)
 		}
-		s.recordPublishedLoss(write)
+		return true
+	}
+	if err := s.publishInOrder(write); err != nil {
+		s.log().Error("dispatch: publish committed live document write", "room", write.artifactID, "error", err)
+		if s.afterPublishRefused != nil {
+			s.afterPublishRefused(write.artifactID)
+		}
+		if !errors.Is(err, ErrServiceUnavailable) && !errors.Is(err, errCatchUpRoomReplaced) {
+			s.failRoom(write.artifactID, err)
+		}
+		return false
+	}
+	return true
+}
+
+// errCatchUpRoomReplaced marks a publish's catch-up, or its wait for a load, that failed while the
+// room held an instance other than the one the publish was for (catchUpBeforePublish): that
+// instance loaded from the store, which holds the write, and failing the room by name would fail
+// it.
+var errCatchUpRoomReplaced = errors.New("the room's instance the catch-up was for has gone")
+
+// versionFence holds a committed live write's versions back from every catch-up until the write's
+// publish ends: a room instance's cursor (roomCursor.fence), or the record of a load, which hands
+// them to the instance it leaves (roomLoad.take). unfence reports whether a catch-up left a row
+// the fence held back.
+type versionFence interface {
+	unfence(versions []persistence.Version) bool
+}
+
+// addFence lists fence as one write's versions are held back on, once.
+func (write *liveWrite) addFence(fence versionFence) {
+	if !slices.Contains(write.fences, fence) {
+		write.fences = append(write.fences, fence)
+	}
+}
+
+// loadedSince reports whether write's room holds an instance, resident or still loading, that
+// write's versions were never fenced on: on its cursor, on the record of the load that left it,
+// or on the record of the load under way. Every committed write that is to be published fences
+// the instance resident at its commit and the load under way then (tookResidentVersions), so any
+// other began its load after the commit and reads the write from the store.
+func (s *Service) loadedSince(write *liveWrite) bool {
+	if instance := s.instanceOf(s.srv.GetDoc(write.artifactID)); instance != nil {
+		for _, fence := range write.fences {
+			switch fence := fence.(type) {
+			case *roomCursor:
+				if fence == &instance.cursor {
+					return false
+				}
+			case *roomLoad:
+				if fence.leftBehind() == instance {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if loading, ok := s.roomLoads.Load(write.artifactID); ok {
+		return !slices.Contains(write.fences, versionFence(loading.(*roomLoad)))
+	}
+	return false
+}
+
+// fenceWrite fences write's versions on the cursor of the instance its fork read before the commit
+// advances that cursor (Ledger.takeRoomCursors). The resident instance and a load under way are
+// fenced where their cursors take the versions in (tookResidentVersions). From here to the
+// publish's end those instances' cursors name the versions while their documents may not hold
+// them, so a catch-up skips their rows; the fence keeps it from applying, and sending, the rows
+// stored after them first.
+func (s *Service) fenceWrite(write *liveWrite) {
+	if len(write.versions) == 0 || write.point.cursor == nil {
 		return
+	}
+	write.point.cursor.fence(write.versions)
+	write.addFence(write.point.cursor)
+}
+
+// unfence lifts write's fence, once, and asks for a catch-up of its room where one left a row the
+// fence held back: no notification will ask again for a row whose own already woke a catch-up.
+// Every way a committed write's publish ends must reach it - a fence left standing would stop its
+// room's catch-ups for good - so publishFenced and Ledger.CommitReading both run it deferred.
+func (s *Service) unfence(write *liveWrite) {
+	fences := write.fences
+	write.fences = nil
+	for _, fence := range fences {
+		if fence.unfence(write.versions) {
+			s.catchUps.request(write.artifactID, catchUpAsked)
+		}
+	}
+}
+
+// publishInOrder publishes write's updates into the room this process holds for its document,
+// after the room's peers have been sent every stored update the write was built on
+// (catchUpBeforePublish). It stops at the first update the room does not take.
+func (s *Service) publishInOrder(write *liveWrite) error {
+	if err := s.catchUpBeforePublish(write); err != nil {
+		return err
 	}
 	for index, update := range write.updates {
 		var shadow *roomShadow
 		if index == len(write.updates)-1 {
 			shadow = write.shadow
 		}
-		err := s.publishLiveUpdate(write.artifactID, update, write.versions[index], write.renderings[index], shadow)
-		if err == nil {
-			continue
+		if err := s.publishLiveUpdate(write.artifactID, update, write.versions[index], write.renderings[index], shadow); err != nil {
+			return err
 		}
-		s.log().Error("dispatch: publish committed live document write", "room", write.artifactID, "error", err)
-		if s.afterPublishRefused != nil {
-			s.afterPublishRefused(write.artifactID)
-		}
-		if !errors.Is(err, ErrServiceUnavailable) {
-			s.failRoom(write.artifactID, err)
-		}
-		return
 	}
-	s.recordPublishedLoss(write)
+	return nil
+}
+
+// publishCatchUpTimeout bounds the catch-up a committed write's publish runs first
+// (catchUpBeforePublish): the wait for a catch-up in flight, its read of the store and the batch
+// it applies and broadcasts.
+const publishCatchUpTimeout = 10 * time.Second
+
+// catchUpBeforePublish sends the room's peers every stored update below write's first version
+// before the write's own broadcast. A write made over an update the room lacks would otherwise
+// reach the room's browsers without it: the room parks the write's items that name that update's
+// and sends the rest, such as a structural edit's copy of a paragraph holding that update's text,
+// and a page's structural carry (packages/proof-editor) meeting that copy without the text it
+// copies can delete a letter of it. Three things send such a write. A write made while the room
+// stands behind the head forks the stored document (coldFork), which holds the other process's
+// rows that the room's catch-up has not taken in yet, and nothing orders its publish against that
+// catch-up. A room still loading can have read the store before such a row, and its own first
+// catch-up (keepInstance) is not ordered against the publish either. And a catch-up broadcasts its
+// batch only after applying it, so a write forked warm from the room in between could broadcast
+// first.
+//
+// So this waits for a room still loading to finish (awaitRoomLoad). A room whose cursor stands
+// at the version before the write's first reads nothing, takes no lock and asks for no pool, so a
+// closed pool fails no write such a room can take: a catch-up advances the cursor only once its
+// batch is sent (catchUpLocked), so nothing at or below that version is applied and unsent, and a
+// publish that waited for the mutex there would wait, up to its bound, behind a follower catch-up
+// that has nothing to give it. A room short of that version takes the
+// instance's catch-up mutex, which waits for a catch-up in flight to finish its broadcast, and
+// applies the rows up to that version and broadcasts them (catchUpToBase), reading the store
+// once, on the rooms pool, since writers waiting for this write's slot hold the shared pool's
+// connections (recordPublishedLoss says the same). Rows stored after the write wait for the write
+// (the fence, fenceWrite). The mutex is released before the publish, whose Server.Apply can wait
+// on a failed room's eviction, which the catch-up mutex must never be held across (catchUpRoom).
+// A catch-up that finds the stored history replaced under the room (catchUpReplaced) is logged
+// and confirmed under the document's advisory lock, with the mutex released, as the lock order
+// asks (historyReplacedUnderLock): a confirmed one leaves a room that cannot hold the write's
+// base, so the caller fails the room rather than publish into it. A verdict the lock does not
+// confirm came from a catch-up that applied nothing, which leaves the room short of the write's
+// base, so the room is caught up to that base once more, as the follower asks for its room again
+// (closeReplaced), and a second catch-up that finds the history replaced fails the room too.
+//
+// It takes no request context: the write is committed, and an unkeyed request's context ends when
+// its client hangs up (api's outlivingTheClient). The wait for a load runs on context.Background(),
+// as the publish's own Apply does, since a load this wait starts is every waiter's
+// (onLoadDocument), on a goroutine of its own that the publish waits for no longer than
+// publishCatchUpTimeout: a wait that gives up leaves the load to its other waiters. The same bound
+// covers the rest, since a follower catch-up reads with no deadline of its own. A catch-up that
+// fails or gives up leaves the write unpublishable in order, so the caller fails the room, as it
+// fails one that cannot take the update: its browsers reconnect and sync the stored document,
+// which holds both. It fails nothing where the room no longer holds the instance the catch-up was
+// for (errCatchUpRoomReplaced), nor where a wait for a load gives up while the room holds an
+// instance whose load began after the commit (loadedSince). The load under way at the commit
+// can have read the store before the write, so a wait for it that gives up fails the room.
+func (s *Service) catchUpBeforePublish(write *liveWrite) error {
+	if len(write.versions) == 0 || s.skipPublishCatchUp {
+		return nil
+	}
+	ctx, cancel := s.clock.WithTimeout(context.Background(), publishCatchUpTimeout)
+	defer cancel()
+	live := s.srv.GetDoc(write.artifactID)
+	if live == nil {
+		if err := s.awaitRoomLoad(ctx, write); err != nil {
+			return err
+		}
+		live = s.srv.GetDoc(write.artifactID)
+	}
+	instance := s.instanceOf(live)
+	if live == nil || instance == nil {
+		return nil
+	}
+	base := int64(write.versions[0]) - 1
+	if instance.cursor.heldThrough() >= base {
+		return nil
+	}
+	gaveUp := func(err error) error {
+		if s.srv.GetDoc(write.artifactID) != live {
+			return fmt.Errorf("%w: %w", errCatchUpRoomReplaced, err)
+		}
+		return err
+	}
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		return gaveUp(fmt.Errorf("reach the document store to catch the room up before the write: %w", err))
+	}
+	outcome, err := s.catchUpToBase(ctx, rooms, write.artifactID, live, instance, base)
+	if err != nil {
+		return gaveUp(err)
+	}
+	if outcome != catchUpReplaced {
+		return nil
+	}
+	s.log().Warn("dispatch: a committed write's catch-up found the stored history replaced under its room", "room", write.artifactID)
+	replaced, err := s.historyReplacedUnderLock(ctx, rooms, write.artifactID, live)
+	if err != nil {
+		return gaveUp(fmt.Errorf("confirm the stored history was replaced under the room before the write: %w", err))
+	}
+	if replaced {
+		return gaveUp(errors.New("the stored history was replaced under the room the write would be published into"))
+	}
+	outcome, err = s.catchUpToBase(ctx, rooms, write.artifactID, live, instance, base)
+	if err != nil {
+		return gaveUp(err)
+	}
+	if outcome == catchUpReplaced {
+		return gaveUp(errors.New("the room's catch-up found the stored history replaced again, short of the stored updates the write was built on"))
+	}
+	return nil
+}
+
+// awaitRoomLoad waits for the load under way of write's room to end, until ctx ends
+// (catchUpBeforePublish). The wait itself runs on context.Background(), so a load it starts is not
+// cancelled when this gives up, and other waiters still have it. A wait that gives up, or whose
+// load fails, is errCatchUpRoomReplaced where the room by then holds an instance whose load began
+// after the write's commit (loadedSince), and a plain failure otherwise.
+func (s *Service) awaitRoomLoad(ctx context.Context, write *liveWrite) error {
+	loaded := make(chan error, 1)
+	go func() { loaded <- s.warmLiveDocument(withOwnerVerified(context.Background()), write.artifactID) }()
+	var err error
+	select {
+	case err = <-loaded:
+	case <-ctx.Done():
+		select {
+		case err = <-loaded:
+		default:
+			err = ctx.Err()
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("wait for the room's load before the write: %w", err)
+	if s.loadedSince(write) {
+		return fmt.Errorf("%w: %w", errCatchUpRoomReplaced, err)
+	}
+	return err
+}
+
+// catchUpToBase is catchUpBeforePublish's catch-up of live, its room's instance, through base. It
+// checks the cursor before it waits for the mutex: a catch-up moves the cursor only after it sends
+// its batch, so a room already at base has nothing for this write. Under the mutex it checks again,
+// since the catch-up it waited for can have sent those rows.
+func (s *Service) catchUpToBase(ctx context.Context, rooms store.Queryer, room string, live *crdt.Doc, instance *roomInstance, base int64) (catchUpOutcome, error) {
+	if instance.cursor.heldThrough() >= base {
+		return catchUpCurrent, nil
+	}
+	if err := instance.catchUp.lockBefore(ctx); err != nil {
+		return 0, fmt.Errorf("wait for the room's catch-up in flight before the write: %w", err)
+	}
+	defer instance.catchUp.Unlock()
+	if instance.cursor.heldThrough() >= base {
+		return catchUpCurrent, nil
+	}
+	outcome, err := s.catchUpLocked(ctx, rooms, room, live, instance, base)
+	if err != nil {
+		return 0, fmt.Errorf("catch the room up to the stored updates the write was built on: %w", err)
+	}
+	return outcome, nil
 }
 
 // publishLiveUpdate applies one committed update to the room and broadcasts it. It reads nothing

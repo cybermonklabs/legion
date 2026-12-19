@@ -1,7 +1,7 @@
 /** The cases whose one-process record on `main` is a measured loss, each with the link to the
- *  record document and the heading of its record there (`report.ts`): at ecd20586, and for
- *  `T-repair-promote-type`, at 47db6179. A row of such a case is
- *  `test.fixme` outside witness mode; the fix that keeps a case's content takes its entry out. */
+ *  record document and the heading of its record there (`report.ts`), at ecd20586. A row of such a
+ *  case is `test.fixme` outside witness mode; the fix that keeps a case's content takes its entry
+ *  out. */
 export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "A-checked-delete-p2",
@@ -14,22 +14,6 @@ export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "A-unchecked-delete-p2",
     "dispatch://LINUX-3300/artifact/witness-api-delete-one-process-1-md, under the heading `A-unchecked-delete-p2 api-while-held, 1 process(es)`",
-  ],
-  [
-    "K-markdown-replace",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-markdown-replace api-while-held, 1 process(es)`",
-  ],
-  [
-    "K-set-markup",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-set-markup a-first, 1 process(es) — programmatic (A: programmatic-set-node-markup)`",
-  ],
-  [
-    "K-shift-tab",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-shift-tab a-first, 1 process(es)`",
-  ],
-  [
-    "K-tab",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-tab a-first, 1 process(es)`",
   ],
   [
     "L-checked-bullet-list-only",
@@ -198,17 +182,5 @@ export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "L-unchecked-table-siblings",
     "dispatch://LINUX-3300/artifact/witness-list-items-one-process-8-md, under the heading `L-unchecked-table-siblings a-first, 1 process(es)`",
-  ],
-  [
-    "T-api-delete-row",
-    "dispatch://LINUX-3300/artifact/witness-tables-one-process-md, under the heading `T-api-delete-row api-while-held, 1 process(es)`",
-  ],
-  [
-    "T-menu-delete-type",
-    "dispatch://LINUX-3300/artifact/witness-tables-one-process-md, under the heading `T-menu-delete-type a-first, 1 process(es)`",
-  ],
-  [
-    "T-repair-promote-type",
-    "dispatch://LINUX-3300/artifact/witness-repair-promotion-47db6179-one-process-md, under the heading `T-repair-promote-type a-first, 1 process(es) — programmatic (A: programmatic-header-row-delete)`",
   ],
 ]);

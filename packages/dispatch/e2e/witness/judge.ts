@@ -13,7 +13,8 @@
  *  duplicated fragment, not a lost `A1` and a new word. So a word is kept where a surface's text
  *  holds it, inside a longer run or not, and whatever is left over once every kept word is taken
  *  out is a whole word again (duplicated), a piece of a fixture word (a duplicated fragment) or
- *  text of no fixture word (extra).
+ *  text of no fixture word (extra). Which block a word stands in, and whether `AA1` is the text
+ *  that block must read, is the placement's question (`placement.ts`), not the judge's.
  *
  *  Everything here is pure over its arguments, so the unit rows of
  *  `e2e/__tests__/witness-judge.test.ts` read it with no browser. */
@@ -141,7 +142,7 @@ export function judgeNotProducible(
 }
 
 /** One block of text of a tree: its text, and for each character the marks it carries. */
-interface TextBlock {
+export interface TextBlock {
   readonly text: string;
   readonly marks: readonly (readonly string[])[];
 }
@@ -164,23 +165,34 @@ function tokens(text: string): string[] {
   return text.split(WHITESPACE).filter((token) => token !== "");
 }
 
-/** Reads `tree` into its text blocks and its list items. A node whose children hold text is a
- *  text block (a paragraph, a heading, a code block); a hard break reads as a space. */
+/** Whether `node` is a text block: a node whose children hold text (a paragraph, a heading, a
+ *  code block). */
+export function isTextBlock(node: DocumentJSON): boolean {
+  return (node.content ?? []).some((child) => child.type === "text");
+}
+
+/** The text of the text block `node`, with the marks of each of its characters; a hard break
+ *  reads as a space. */
+export function textBlockOf(node: DocumentJSON): TextBlock {
+  let text = "";
+  const marks: string[][] = [];
+  for (const child of node.content ?? []) {
+    const piece = child.type === "text" ? (child.text ?? "") : " ";
+    const names = (child.marks ?? []).map((mark) => mark.type);
+    text += piece;
+    for (let index = 0; index < piece.length; index += 1) marks.push(names);
+  }
+  return { marks, text };
+}
+
+/** Reads `tree` into its text blocks (`isTextBlock`) and its list items. */
 function readTree(tree: DocumentJSON): TreeRead {
   const blocks: TextBlock[] = [];
   const items: ItemRead[] = [];
   const visit = (node: DocumentJSON): TextBlock[] => {
     const children = node.content ?? [];
-    if (children.some((child) => child.type === "text")) {
-      let text = "";
-      const marks: string[][] = [];
-      for (const child of children) {
-        const piece = child.type === "text" ? (child.text ?? "") : " ";
-        const names = (child.marks ?? []).map((mark) => mark.type);
-        text += piece;
-        for (let index = 0; index < piece.length; index += 1) marks.push(names);
-      }
-      const block = { marks, text };
+    if (isTextBlock(node)) {
+      const block = textBlockOf(node);
       blocks.push(block);
       return [block];
     }
@@ -243,13 +255,19 @@ function without<T>(from: readonly T[], taken: readonly T[], same: (a: T, b: T) 
   return left;
 }
 
+/** Whether two boxes name the same state of the same words. */
+function sameBox(a: BoxExpectation, b: BoxExpectation): boolean {
+  return a.checked === b.checked && a.words.join(" ") === b.words.join(" ");
+}
+
 /** What every surface must still hold: the fixture, less what each writer deleted on purpose, and
- *  with the words each writer added. A mark whose word was deleted goes with it, and a box keeps
- *  the words of its item that no writer deleted. */
+ *  with the words each writer added and each box a writer toggled flipped. A mark whose word was
+ *  deleted goes with it, and a box keeps the words of its item that no writer deleted. */
 export function expected(
   fixture: FixtureExpectation,
   deleted: readonly Deletion[],
-  added: readonly string[]
+  added: readonly string[],
+  toggled: readonly BoxExpectation[] = []
 ): FixtureExpectation {
   const deletedWords = deleted.flatMap((deletion) => deletion.words);
   const words = [...without(fixture.words, deletedWords, (a, b) => a === b), ...added];
@@ -258,15 +276,54 @@ export function expected(
     deleted.flatMap((deletion) => deletion.marks),
     (a, b) => a.word === b.word && a.mark === b.mark
   ).filter((mark) => words.includes(mark.word));
+  const flipped = [...fixture.boxes];
+  for (const toggle of toggled) {
+    const at = flipped.findIndex((box) => sameBox(box, toggle));
+    const box = flipped[at];
+    if (box !== undefined) flipped[at] = { ...box, checked: !box.checked };
+  }
   const boxes = without(
-    fixture.boxes,
+    flipped,
     deleted.flatMap((deletion) => deletion.boxes),
-    (a, b) => a.checked === b.checked && a.words.join(" ") === b.words.join(" ")
+    sameBox
   ).map((box) => ({
     checked: box.checked,
     words: without(box.words, deletedWords, (a, b) => a === b),
   }));
   return { boxes, marks, words };
+}
+
+/** What one step does to the text, as the judge counts it. */
+export interface StepChange {
+  readonly deletes: Deletion;
+  readonly adds: readonly string[];
+  readonly toggles?: readonly BoxExpectation[];
+}
+
+/** What `steps`, in the order they were made, change in sum: a word one step adds and a later step
+ *  deletes is neither added nor deleted, so an Undo of typed text takes that text out of what every
+ *  surface must hold, not out of the fixture, and a Redo after it adds it back once. A word a
+ *  step deletes that no earlier step added is the fixture's, deleted on purpose. */
+export function netChange(steps: readonly StepChange[]): {
+  readonly deleted: readonly Deletion[];
+  readonly added: readonly string[];
+  readonly toggled: readonly BoxExpectation[];
+} {
+  const added: string[] = [];
+  const deleted: Deletion[] = [];
+  const toggled: BoxExpectation[] = [];
+  for (const step of steps) {
+    const fromFixture: string[] = [];
+    for (const word of step.deletes.words) {
+      const at = added.indexOf(word);
+      if (at >= 0) added.splice(at, 1);
+      else fromFixture.push(word);
+    }
+    deleted.push({ ...step.deletes, words: fromFixture });
+    added.push(...step.adds);
+    toggled.push(...(step.toggles ?? []));
+  }
+  return { added, deleted, toggled };
 }
 
 /** One run of a surface's text the judge takes words out of: the token it came from and what of
@@ -430,15 +487,17 @@ function judgeSurface(
   }
 }
 
-/** The judgement of `surfaces` against the fixture, less each writer's deletions and with each
- *  writer's added words. A surface that answered no tree loses everything it should hold. */
+/** The judgement of `surfaces` against the fixture, less each writer's deletions, with each
+ *  writer's added words and each box a writer toggled flipped (`netChange` gives all three for a
+ *  run's steps). A surface that answered no tree loses everything it should hold. */
 export function judge(input: {
   readonly fixture: FixtureExpectation;
   readonly deleted: readonly Deletion[];
   readonly added: readonly string[];
+  readonly toggled?: readonly BoxExpectation[];
   readonly surfaces: readonly SurfaceRead[];
 }): ContentJudgement {
-  const want = expected(input.fixture, input.deleted, input.added);
+  const want = expected(input.fixture, input.deleted, input.added, input.toggled);
   const lost: Loss[] = [];
   const duplicated: Duplicate[] = [];
   const extra: Extra[] = [];

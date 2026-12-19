@@ -273,3 +273,43 @@ test("each frame decodes strictly: a byte past its message, a field past its end
   expect(server.sent).toEqual([trailing]);
   expect(wire.frames).toMatchObject([{ frame: { kind: "malformed" } }]);
 });
+
+test("a harness sever closes every open link with 1012, never a server refusal, drops its queued frames and leaves the reconnect held", async () => {
+  const wire = new DocWire("B", () => 2_000);
+  const first = opened(wire);
+  const second = opened(wire);
+  wire.hold("out");
+  wire.hold("in");
+  first.connection.pageFrame(update("first local"));
+  first.connection.serverFrame(update("never received"));
+  second.connection.pageFrame(update("second local"));
+  expect(await wire.sever()).toBe(2);
+  const close = { code: 1012, reason: "witness transport blip" };
+  for (const { page, server } of [first, second]) {
+    expect(page.closed).toEqual([close]);
+    expect(server.closed).toEqual([{}]);
+  }
+  expect(wire.closes).toEqual([
+    { ...close, at: 2_000, by: "harness", connection: "B#1", page: "B", unsent: 2 },
+    { ...close, at: 2_000, by: "harness", connection: "B#2", page: "B", unsent: 1 },
+  ]);
+  expect(wire.closes.filter(({ by }) => by === "server")).toEqual([]);
+  expect(wire.frames.map(({ fate }) => fate)).toEqual(["never sent", "never sent", "never sent"]);
+  expect(wire.queued("out")).toEqual([]);
+  expect(wire.queued("in")).toEqual([]);
+  // The close callbacks can follow the sever; neither side gets relabelled.
+  first.connection.serverClosed(1012, "witness transport blip");
+  second.connection.pageClosed(1006, undefined);
+  expect(wire.closes).toHaveLength(2);
+  expect(await wire.sever()).toBe(0);
+  const reconnected = opened(wire);
+  const typed = update("typing retained on reconnect");
+  reconnected.connection.pageFrame(typed);
+  expect(reconnected.server.sent).toEqual([]);
+  expect(wire.queued("out")).toMatchObject([{ connection: "B#3", fate: "queued" }]);
+  expect(wire.holding("in")).toBe(true);
+  expect(wire.release("out")).toBe(1);
+  expect(reconnected.server.sent).toEqual([typed]);
+  expect(first.server.sent).toEqual([]);
+  expect(second.server.sent).toEqual([]);
+});

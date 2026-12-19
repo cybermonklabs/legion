@@ -1082,6 +1082,17 @@ export function getArtifactBlocks(id: string, options: ApiOptions = {}) {
   return get("/api/v1/artifacts/{id}/blocks", { params: { id } }, options);
 }
 
+/** The path of the document's block `blockId`: each node from the top-level block that holds it
+ *  down to the block itself, with its type, its block id and its index among its parent's
+ *  children, and its place in a table where one holds it. */
+export function getArtifactBlockPath(id: string, blockId: string, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/artifacts/{id}/blocks/{block_id}",
+    { params: { block_id: blockId, id } },
+    options
+  );
+}
+
 /** `GET /api/v1/references/questions` for a document's own text: each question block the
  *  document's latest version declares, with the ask the server settled for it and that ask's
  *  address, which is what a `#id` in a text of that document's scope names. */

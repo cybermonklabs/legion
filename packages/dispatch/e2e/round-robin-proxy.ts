@@ -25,11 +25,13 @@
  *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
- *    `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
+ *    `GET /_proxy/rum-events` every RUM event the receiver below kept, in the order it received
+ *    them, `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
  *    serving again (while a process is stopped, every pinned or unpinned request and websocket
  *    upgrade that would go to it goes to the other, and logs name the process that answered),
- *    and `POST /_proxy/reset` empties both lists, disarms the answer capture below and starts
- *    both alternations over at A while leaving the stopped set as it is.
+ *    and `POST /_proxy/reset` empties the request and socket lists, stops the RUM keeping and
+ *    disarms the answer capture below, and starts both alternations over at A while leaving the
+ *    stopped set as it is.
  *  - `POST /_proxy/answers/start` arms the answer capture and empties it. From then on the proxy
  *    reads each HTTP answer an upstream gives whole before it answers with it, and records it:
  *    the upstream request no longer ends when its client leaves, so the record does not depend on
@@ -44,10 +46,14 @@
  *    armed when it was forwarded. While armed, an answer reaches its client only once the
  *    upstream has ended it, so an event stream does not stream, and an answer whose body broke
  *    off is answered 502. A websocket upgrade is not captured.
- *  - In the local RUM fixture, `POST /api/v2/rum` receives batches from Dispatch itself.
+ *  - In the local RUM fixture, `POST /api/v2/rum` receives batches from Dispatch itself. From
+ *    `POST /_proxy/rum-events/start`, which empties what it kept, until `POST
+ *    /_proxy/rum-events/stop` or a reset, it keeps each parsed event, with its context, for `GET
+ *    /_proxy/rum-events`, which refuses with 409 while no keeping is started; otherwise it keeps
+ *    nothing, so a run holds only the events of the row that asked for them.
  *  The relay is e2e/http-relay.ts, which e2e/plain-http-proxy.ts shares. A spec reads the lists'
- *  rows as `ProxiedRequest`, `ProxiedSocket` and `CapturedAnswers`, imported as types only:
- *  importing this file's values starts the listener. */
+ *  rows as `ProxiedRequest`, `ProxiedSocket`, `CapturedAnswers` and the RUM SDK's `RumEvent`,
+ *  imported as types only: importing this file's values starts the listener. */
 import type { RumEvent } from "@datadog/browser-rum-slim";
 
 import { harnessPorts } from "./harness-ports";
@@ -135,6 +141,9 @@ const upstreams: Record<DispatchProcess, { readonly name: string; readonly origi
 
 let requests: ProxiedRequest[] = [];
 let sockets: ProxiedSocket[] = [];
+/** The RUM events the receiver kept since `POST /_proxy/rum-events/start`, or undefined while no
+ *  row keeps them. */
+let rumEvents: RumEvent[] | undefined;
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
 const stopped = new Set<DispatchProcess>();
@@ -342,9 +351,37 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
     answer: () => {
       requests = [];
       sockets = [];
+      rumEvents = undefined;
       capture = undefined;
       turns.http = 0;
       turns.websocket = 0;
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/rum-events": {
+    answer: () =>
+      rumEvents === undefined
+        ? Response.json(
+            {
+              code: "E2E_RUM_EVENTS_NOT_KEPT",
+              error: "no RUM events are kept; POST /_proxy/rum-events/start keeps them",
+            },
+            { status: 409 }
+          )
+        : Response.json(rumEvents),
+    method: "GET",
+  },
+  "/_proxy/rum-events/start": {
+    answer: () => {
+      rumEvents = [];
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/rum-events/stop": {
+    answer: () => {
+      rumEvents = undefined;
       return new Response(null, { status: 204 });
     },
     method: "POST",
@@ -401,7 +438,7 @@ function answerOwn(request: Request, path: string): Response {
 }
 
 // A status only this receiver returns for the SDK's app-created Inbox view. That status travels
-// back through Dispatch's forward and tells the walk that the beacon arrived, without retaining it.
+// back through Dispatch's forward and tells the walk that the beacon arrived.
 async function receiveRum(request: Request): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(null, { headers: { Allow: "POST" }, status: 405 });
@@ -409,17 +446,22 @@ async function receiveRum(request: Request): Promise<Response> {
   if (["origin", "sec-fetch-mode", "cookie", "authorization"].some((h) => request.headers.has(h))) {
     return new Response(null, { status: 403 });
   }
+  let events: RumEvent[];
   try {
-    const hasInboxView = (await request.text()).split("\n").some((line) => {
-      if (!line) return false;
-      const event = JSON.parse(line) as RumEvent;
-      const view = event?.type === "view" ? event.view : undefined;
-      return view?.name === "/" && typeof view.id === "string";
-    });
-    return new Response(null, { status: hasInboxView ? 202 : 204 });
+    events = (await request.text())
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as RumEvent);
   } catch {
     return new Response(null, { status: 400 });
   }
+  // Parse the whole batch before keeping any event; a malformed line refuses the whole batch.
+  rumEvents?.push(...events);
+  const hasInboxView = events.some((event) => {
+    const view = event?.type === "view" ? event.view : undefined;
+    return view?.name === "/" && typeof view.id === "string";
+  });
+  return new Response(null, { status: hasInboxView ? 202 : 204 });
 }
 
 const listener = Bun.serve<RoundRobinSocket>({

@@ -1,12 +1,15 @@
 package docs
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -487,4 +490,154 @@ func preconditionCoverage(tree *pmdoc.Node, ops []model.EditOp, ids ...string) (
 		blocks = append(blocks, model.EditBlockPrecondition{ID: id, Token: "token"})
 	}
 	return requirePreconditionCoverage(newBatchTree(tree), ops, model.EditPrecondition{Blocks: blocks}, "")
+}
+
+// An API block anchor, or a comment's anchor, follows the block it is on across a retype of its
+// list and the retype back.
+func TestAnchorsFollowARetypedList(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		wantType string
+		comment  bool
+	}{
+		// An API block anchor on an item's paragraph resolves to that paragraph after either retype.
+		{name: "ABlockAnchorFollowsARetypedItem", wantType: "paragraph"},
+		// An API block anchor on the item's own block resolves to that item after either retype.
+		{name: "ABlockAnchorFollowsARetypedItemsOwnBlock", wantType: "list_item"},
+		// A comment spanning two paragraphs of one item stays pinned to the item after either retype.
+		{name: "ACommentAnchorFollowsARetypedItem", wantType: "list_item", comment: true},
+		// An API block anchor follows a nested list even when the outer retype adds a nested item.
+		{name: "ABlockAnchorFollowsAChangedNestedList", wantType: "bullet_list"},
+		// A comment spanning nested items stays pinned to their list when either retype adds an item.
+		{name: "ACommentAnchorFollowsAChangedNestedList", wantType: "bullet_list", comment: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			checkAnchorAcrossListRetypes(t, row.wantType, row.comment)
+		})
+	}
+}
+
+// checkAnchorAcrossListRetypes places an anchor on the block of wantType before either replace:
+// the first item's paragraph, that item, or the list nested in it. Cross-paragraph quotes select
+// the item or nested list through BlockIDForRange rather than naming one of its leaves.
+func checkAnchorAcrossListRetypes(t *testing.T, wantType string, comment bool) {
+	t.Helper()
+	const seed = "- Alpha item\n\n  More item text\n\n  - Nested alpha\n  - Nested beta\n\n- Beta item\n"
+	ordered := "1. Alpha item\n\n   More item text\n\n   - Nested alpha\n   - Nested beta\n\n2. Beta item\n"
+	back := seed
+	var quote string
+	switch wantType {
+	case "paragraph":
+		quote = "Alpha item"
+	case "list_item":
+		quote = "Alpha item More item text"
+	case "bullet_list":
+		quote = "Nested alpha Nested beta"
+		ordered = strings.Replace(ordered, "   - Nested beta\n", "   - Nested beta\n   - Nested gamma\n", 1)
+		back = strings.Replace(seed, "  - Nested beta\n", "  - Nested beta\n  - Nested gamma\n  - Nested delta\n", 1)
+	default:
+		t.Fatalf("no quote of the seed selects a %s", wantType)
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, seed)
+	before := liveTree(t, service, artifactID)
+	held := blockIDOfText(t, before, quote)
+	var target *pmdoc.Node
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if node.ID() == held {
+			target = node
+		}
+		return true
+	})
+	if target == nil || target.Type != wantType {
+		t.Fatalf("quote %q selects %v, want a %s", quote, target, wantType)
+	}
+	var commentID string
+	readComment := func() model.Anchor {
+		t.Helper()
+		var encoded []byte
+		if err := service.store.Pool.QueryRow(context.Background(),
+			"select anchor from comments where id = $1", commentID).Scan(&encoded); err != nil {
+			t.Fatal(err)
+		}
+		var anchor model.Anchor
+		if err := json.Unmarshal(encoded, &anchor); err != nil {
+			t.Fatal(err)
+		}
+		return anchor
+	}
+	if comment {
+		commentID = insertAnchoredComment(t, service, artifactID, quote)
+		if _, err := service.BackfillAnchorBlocks(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if anchor := readComment(); anchor.BlockID == nil || *anchor.BlockID != held {
+			t.Fatalf("new comment anchor = %+v, want it pinned to %s %q", anchor, wantType, held)
+		}
+	}
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	for step, markdown := range []string{ordered, back} {
+		if _, err := joinedReplaceText(service, artifactID, markdown, actor); err != nil {
+			t.Fatalf("retype %d: %v", step, err)
+		}
+		after := liveTree(t, service, artifactID)
+		if got := after.Children[0].ID(); got == before.Children[0].ID() {
+			t.Errorf("retype %d: outer list kept id %q, want a fresh one", step, got)
+		}
+		if got := blockIDOfText(t, after, quote); got != held {
+			t.Errorf("retype %d: anchored %s now has id %q, want old id %q", step, wantType, got, held)
+		}
+		if comment {
+			settleCurrentGeneration(t, service, artifactID)
+			anchor := readComment()
+			if anchor.BlockID == nil || *anchor.BlockID != held || anchor.Orphaned {
+				t.Errorf("retype %d: stored comment anchor = %+v, want the live block %q", step, anchor, held)
+			}
+			if anchor.BlockID != nil {
+				valid, err := pmdoc.ValidateDocument(after, "comment anchor after retype")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := valid.BlockRange(*anchor.BlockID); err != nil {
+					t.Errorf("retype %d: comment's pinned block %q no longer resolves: %v", step, *anchor.BlockID, err)
+				}
+			}
+			if anchored, err := readAnchored(after, MarkComment, commentID); err != nil || anchored.BlockID != held {
+				t.Errorf("retype %d: comment mark anchors to %+v (%v), want block %q", step, anchored, err, held)
+			}
+		} else if wantType == "list_item" {
+			// List content anchored on the item's own block joins the outer list beside the item,
+			// and a move naming that block takes the item past its sibling.
+			inserted, err := applyAlone(after, model.EditOp{Op: "insert", After: "block:" + held, Markdown: "- Anchor landed."})
+			if err != nil {
+				t.Errorf("retype %d: API block anchor %q no longer resolves: %v", step, held, err)
+			} else if landed := inserted.Children[0].Children[1]; landed.Type != "list_item" || pmdoc.TextContent(landed) != "Anchor landed." {
+				t.Errorf("retype %d: block anchor inserted %s holding %q, want the item beside its target", step, landed.Type, pmdoc.TextContent(landed))
+			}
+			moved, err := applyAlone(after, model.EditOp{Op: "move", Block: held, After: "Beta item"})
+			if err != nil {
+				t.Errorf("retype %d: API move of the item %q: %v", step, held, err)
+			} else if got := moved.Children[0].Children[1].ID(); got != held {
+				t.Errorf("retype %d: the move left block %q after Beta item, want the item %q", step, got, held)
+			}
+		} else {
+			inserted, err := applyAlone(after, model.EditOp{Op: "insert", After: "block:" + held, Markdown: "Anchor landed."})
+			if err != nil {
+				t.Errorf("retype %d: API block anchor %q no longer resolves: %v", step, held, err)
+			} else {
+				index := 1
+				if wantType == "bullet_list" {
+					index = 3
+				}
+				landed := inserted.Children[0].Children[0].Children[index]
+				if landed.Type != "paragraph" || pmdoc.TextContent(landed) != "Anchor landed." {
+					t.Errorf("retype %d: block anchor inserted %s holding %q, want the paragraph beside its target", step, landed.Type, pmdoc.TextContent(landed))
+				}
+			}
+		}
+		before = after
+	}
 }

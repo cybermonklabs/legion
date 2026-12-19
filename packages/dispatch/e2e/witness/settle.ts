@@ -32,7 +32,7 @@ const QUIET_MS = 1_500;
 /** How long a process of a build without the schema-admission re-check's hook gets to run a pass
  *  of its own: the re-check runs every live window of the registry (`RunSchemaAdmission`,
  *  `processes.LiveWindow`), and 2 s more lets that pass end. */
-const RECHECK_WINDOW_MS = (liveWindowSeconds + 2) * 1_000;
+export const RECHECK_WINDOW_MS = (liveWindowSeconds + 2) * 1_000;
 
 /** What settling and the re-check read of a run, all of which the run's `Driving` (`run.ts`)
  *  holds. */
@@ -42,8 +42,12 @@ export interface Settling {
   readonly deadline: number;
   readonly pages: Map<"A" | "B", DocumentPage>;
   readonly probes: Map<DispatchProcess, RoomProbe>;
+  /** The processes the run observes and reads: a alone in a rollback run, which stops b first. */
   readonly processes: readonly DispatchProcess[];
   readonly record: WitnessRecord;
+  /** Probes explicitly closed before stopping their process: keep their earlier evidence, not
+   *  their intentional shutdown as an observer failure, and settling reads no room of theirs. */
+  readonly retiredProbes: Set<DispatchProcess>;
 }
 
 /** What is left of the run's deadline, at most `cap` and at least one second. */
@@ -82,18 +86,28 @@ function endedByRecheck(close: WireClose): boolean {
 }
 
 /** Waits until nothing moves: no sync, close or navigation for `QUIET_MS` since `since`, and the
- *  store, each process's live text, each room and each writer's admission the same on two reads in
- *  a row. Where `connections` names each writer's connection from before a re-check, a writer whose
- *  connection that re-check ended (`endedByRecheck`) must have its replacement answered, admitted
- *  or refused, before the quiet read counts. */
+ *  store, the live text on each of `targets` (by default each process the run reads), each room
+ *  the run still observes and each writer's admission the same on two reads in a row. Where
+ *  `connections` names each writer's connection from before a re-check, a writer whose connection
+ *  that re-check ended (`endedByRecheck`) must have its replacement answered, admitted or refused,
+ *  before the quiet read counts. */
 export async function settle(
   driving: Settling,
   what: string,
-  since = 0,
-  connections?: ReadonlyMap<DocWire, string | undefined>
+  {
+    connections,
+    since = 0,
+    targets = driving.processes,
+  }: {
+    readonly connections?: ReadonlyMap<DocWire, string | undefined>;
+    readonly since?: number;
+    readonly targets?: readonly DispatchProcess[];
+  } = {}
 ): Promise<void> {
   const wires = [...driving.pages.values()].map((page) => page.wire);
-  const probes = [...driving.probes.values()];
+  const probes = [...driving.probes.values()].filter(
+    (probe) => !driving.retiredProbes.has(probe.process)
+  );
   let last: string | undefined;
   await expect
     .poll(
@@ -111,7 +125,7 @@ export async function settle(
         }
         const stored = await readStored(driving.artifactId);
         const texts = await Promise.all(
-          driving.processes.map((target) => readText(driving.artifactId, target))
+          targets.map((target) => readText(driving.artifactId, target))
         );
         const rooms = probes.map((probe) => Buffer.from(probe.state()).toString("base64"));
         const moved = Math.max(
@@ -129,6 +143,7 @@ export async function settle(
         const fingerprint = JSON.stringify([stored.head, stored.state, texts, rooms, admissions]);
         const same = fingerprint === last;
         last = fingerprint;
+        stored.doc.destroy();
         return same && Date.now() - moved >= QUIET_MS;
       },
       {
@@ -185,5 +200,5 @@ export async function recheckEachProcess(driving: Settling): Promise<void> {
       processes: withoutHook,
     });
   }
-  await settle(driving, "the re-check", answeredAt, connections);
+  await settle(driving, "the re-check", { connections, since: answeredAt });
 }

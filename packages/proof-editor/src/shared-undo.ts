@@ -80,23 +80,72 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
   };
 }
 
-/** Step `index` of the move `tr` as a transaction of its own on `state`. */
-function movePart(
+/** One transaction of an edit made of several, built on the state the parts before it left. It
+ * throws `PartTargetGone` where what it writes into is gone there, which refuses the whole edit. */
+export type EditPart = (state: EditorState) => Transaction;
+
+/** What an `EditPart` throws where what it writes into is gone on the state it is built on. */
+export class PartTargetGone extends Error {}
+
+/** `part` on `state`: the first of its edit closes ProseMirror's history group and each later one
+ * is appended to `first`, so the parts make one history event. */
+function buildPart(
   state: EditorState,
-  tr: Transaction,
-  index: number,
-  localHistory: boolean,
+  part: EditPart,
   first: Transaction | undefined
 ): Transaction {
-  const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
-  if (first) part.setMeta("appendedTransaction", first);
-  else closeHistory(part);
-  if (index === tr.steps.length - 1) {
-    part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
-    // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
-    if (tr.scrolledIntoView) part.scrollIntoView();
+  const tr = part(state);
+  if (first) tr.setMeta("appendedTransaction", first);
+  else closeHistory(tr);
+  return tr;
+}
+
+/** Whether every one of `parts` finds what it writes into, and a host's filter, such as the issue
+ * page's row hold, lets it through, each built and applied on a probe state after the ones
+ * before it. Any error but `PartTargetGone` that a part throws reaches the caller. */
+function partsApply(state: EditorState, parts: readonly EditPart[]): boolean {
+  let probe = state;
+  let first: Transaction | undefined;
+  for (const part of parts) {
+    let tr: Transaction;
+    try {
+      tr = buildPart(probe, part, first);
+    } catch (error) {
+      if (error instanceof PartTargetGone) return false;
+      throw error;
+    }
+    const applied = probe.applyTransaction(tr);
+    if (applied.transactions.length === 0) return false;
+    probe = applied.state;
+    first ??= tr;
   }
-  return part;
+  return true;
+}
+
+/** Close the shared typing group, then dispatch each of `parts`, built on the editor's own state:
+ * a plugin view, such as the derived heading IDs, can dispatch between two of them, and an
+ * appended transaction, such as a table repair, can move what follows. */
+function dispatchParts(view: EditorView, parts: readonly EditPart[]): void {
+  closeSharedUndoStep(view);
+  let first: Transaction | undefined;
+  for (const part of parts) {
+    const tr = buildPart(view.state, part, first);
+    view.dispatch(tr);
+    first ??= tr;
+  }
+}
+
+/** Each step of the move `tr` as a part of its own; the last holds `tr`'s selection. */
+function moveParts(tr: Transaction, localHistory: boolean): EditPart[] {
+  return tr.steps.map((step, index) => (state) => {
+    const part = state.tr.step(step).setMeta("addToHistory", localHistory);
+    if (index === tr.steps.length - 1) {
+      part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
+      // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
+      if (tr.scrolledIntoView) part.scrollIntoView();
+    }
+    return part;
+  });
 }
 
 /** Cut and paste must reach Yjs separately. Its same-name diff otherwise rewrites the
@@ -112,28 +161,13 @@ function dispatchMove(
   tr: Transaction,
   localHistory: boolean
 ): MoveBack[] | undefined {
-  let probe = view.state;
-  let probeFirst: Transaction | undefined;
-  for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(probe, tr, index, localHistory, probeFirst);
-    const applied = probe.applyTransaction(part);
-    if (applied.transactions.length === 0) return undefined;
-    probe = applied.state;
-    probeFirst ??= part;
-  }
+  const parts = moveParts(tr, localHistory);
+  if (!partsApply(view.state, parts)) return undefined;
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
   const folds = captureFolds(view.state);
   // Only a move that applies closes the shared typing group before its writes.
-  closeSharedUndoStep(view);
-  // Each part is built again on the editor's own state: a plugin view, such as the derived
-  // heading IDs, can dispatch between the cut and the paste.
-  let first: Transaction | undefined;
-  for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(view.state, tr, index, localHistory, first);
-    view.dispatch(part);
-    first ??= part;
-  }
+  dispatchParts(view, parts);
   // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
   restoreFolds(view, folds);
   return inverse;
@@ -570,13 +604,19 @@ export function separateUndoStep(view: EditorView): void {
  *  such as the cells a table repair appends while ySync applies the step under that mux; written
  *  now, it would be a change no stack holds, and the next Redo would replay over it. The mux
  *  keeps the repair out of this step's publish only; how and when a table repair reaches Yjs is
- *  `./table-repair.ts`'s rule. Where the mux is already held, lib0's mutex runs the fallback,
- *  the same function, so the step still closes. */
+ *  `./table-repair.ts`'s rule. yUndo's stack-item-popped listener also leaves the popped step's
+ *  selection in the binding after Yjs has finished drawing the Undo/Redo. Clear that consumed
+ *  selection when no transaction is open, since this mux-held publish runs no Yjs cleanup to
+ *  clear it: the next remote edit must save the current selection, not reuse the popped step's.
+ *  Where the mux is already held, lib0's mutex runs the fallback, the same function, so the step
+ *  still closes. */
 function publishStacks(view: EditorView): void {
   const binding = ySyncPluginKey.getState(view.state)?.binding;
   const run = () => separateUndoStep(view);
-  if (binding) binding.mux(run, run);
-  else run();
+  if (binding) {
+    if (binding.doc._transaction === null) binding.beforeTransactionSelection = null;
+    binding.mux(run, run);
+  } else run();
 }
 
 /** Record the action apart from typing on either side in both histories. A move a host's
@@ -593,6 +633,23 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
     view.dispatch(closeHistory(tr));
   }
   separateUndoStep(view);
+}
+
+/** `dispatchAsOwnUndoStep` for an edit whose parts must reach Yjs one at a time: each of `parts`
+ * a transaction of its own, and all of them one step of both histories, the shared one however long
+ * they run. Where what a part writes into is gone (`PartTargetGone`) or a host's filter refuses a
+ * part, nothing is dispatched. */
+export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly EditPart[]): void {
+  if (view.isDestroyed || !view.editable || !partsApply(view.state, parts)) return;
+  const manager = sharedManagerOf(view);
+  const timeout = manager?.captureTimeout;
+  if (manager !== undefined) manager.captureTimeout = Number.POSITIVE_INFINITY;
+  try {
+    dispatchParts(view, parts);
+  } finally {
+    if (manager !== undefined && timeout !== undefined) manager.captureTimeout = timeout;
+    separateUndoStep(view);
+  }
 }
 
 /**

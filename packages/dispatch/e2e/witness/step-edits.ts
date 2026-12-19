@@ -19,6 +19,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import type { StepEdit, WitnessStep } from "./cases";
 import { expectationOf, holdsWord } from "./judge";
+import type { ListType } from "./placement";
 
 /** The cell types of a table, header cells included. */
 const CELLS: Readonly<Partial<Record<string, true>>> = { table_cell: true, table_header: true };
@@ -58,11 +59,24 @@ export function paragraphReading(tree: DocumentJSON, text: string): DocumentJSON
   return found?.node;
 }
 
+/** The first top-level list of `tree` whose first item's first paragraph starts with `text`. */
+export function topLevelList(tree: DocumentJSON, text: string): DocumentJSON | undefined {
+  return (tree.content ?? []).find(
+    (node) =>
+      Object.hasOwn(LISTS, node.type) && textOf(node.content?.[0]?.content?.[0]).startsWith(text)
+  );
+}
+
 /** The first list item of `tree` whose first child's text holds `text`, with the nodes above it. */
 function itemPlaced(tree: DocumentJSON, text: string): Placed | undefined {
   return placedNodes(tree).find(
     ({ node }) => node.type === "list_item" && textOf(node.content?.[0]).includes(text)
   );
+}
+
+/** The first list item of `tree` whose first paragraph's text holds `text`. */
+export function itemHolding(tree: DocumentJSON, text: string): DocumentJSON | undefined {
+  return itemPlaced(tree, text)?.node;
 }
 
 /** The first list item of `tree` whose first paragraph's whole text is `text`. */
@@ -71,6 +85,68 @@ export function itemReading(tree: DocumentJSON, text: string): DocumentJSON | un
     ({ node }) => node.type === "list_item" && textOf(node.content?.[0]) === text
   );
   return found?.node;
+}
+
+/** The type of the innermost list holding the first item of `tree` whose first child's text holds
+ *  `text`, or undefined where no list item holds it. */
+export function listTypeHolding(tree: DocumentJSON, text: string): string | undefined {
+  const found = itemPlaced(tree, text);
+  return [...(found?.above ?? [])].reverse().find((node) => Object.hasOwn(LISTS, node.type))?.type;
+}
+
+/** A list item line of Markdown: its indent, its marker, and the space after the marker. */
+const ITEM_LINE = /^(\s*)([-*+]|\d+[.)])(\s+)/u;
+
+/** `markdown` with only the markers of the list holding the item line that holds `text` changed to
+ *  `type`'s: `1.`, `2.` and on for an ordered list, `-` for a bullet list. Each item's box and its
+ *  text stay as they are, and every line nested under an item keeps its place under it: where the
+ *  item's marker grows or shrinks, its nested lines move by as many spaces, since CommonMark nests
+ *  a line under an item only past the width of the item's marker. The list is the run of item
+ *  lines at the indent of the line holding `text`, with the lines indented deeper among them; a
+ *  blank line, or a line at that indent or less that is no item, ends it. Refuses Markdown with no
+ *  item line holding `text`. */
+export function withListMarkers(markdown: string, text: string, type: ListType): string {
+  const lines = markdown.split("\n");
+  const at = lines.findIndex((line) => ITEM_LINE.test(line) && line.includes(text));
+  const indent = ITEM_LINE.exec(lines[at] ?? "")?.[1];
+  if (indent === undefined) throw new Error(`no list item line of the Markdown holds ${text}`);
+  const inList = (line: string) => {
+    if (line.trim() === "") return false;
+    const own = /^\s*/u.exec(line)?.[0] ?? "";
+    return own.length > indent.length || (own === indent && ITEM_LINE.test(line));
+  };
+  let first = at;
+  while (first > 0 && inList(lines[first - 1] ?? "")) first -= 1;
+  let number = 0;
+  let shift = 0;
+  for (let index = first; index < lines.length && inList(lines[index] ?? ""); index += 1) {
+    const line = lines[index] ?? "";
+    const item = ITEM_LINE.exec(line);
+    if (item === null || item[1] !== indent) {
+      lines[index] = shift >= 0 ? `${" ".repeat(shift)}${line}` : line.slice(-shift);
+      continue;
+    }
+    number += 1;
+    const marker = type === "ordered_list" ? `${number}.` : "-";
+    shift = marker.length - (item[2] ?? "").length;
+    lines[index] = `${indent}${marker}${item[3]}${line.slice(item[0].length)}`;
+  }
+  return lines.join("\n");
+}
+
+/** `markdown` with an item reading `text` added right after the item line that holds `after`, at
+ *  its indent and with its kind of marker (`-` for a bullet, the next number for an ordered one).
+ *  Refuses Markdown with no item line holding `after`. */
+export function withItemAfter(markdown: string, after: string, text: string): string {
+  const lines = markdown.split("\n");
+  const at = lines.findIndex((line) => ITEM_LINE.test(line) && line.includes(after));
+  const item = ITEM_LINE.exec(lines[at] ?? "");
+  if (item === null) throw new Error(`no list item line of the Markdown holds ${after}`);
+  const [, indent = "", marker = "-", space = " "] = item;
+  const number = /^(\d+)([.)])$/u.exec(marker);
+  const next = number === null ? marker : `${Number(number[1]) + 1}${number[2]}`;
+  lines.splice(at + 1, 0, `${indent}${next}${space}${text}`);
+  return lines.join("\n");
 }
 
 /** The first cell of `tree` whose text holds `text`. */
@@ -320,6 +396,26 @@ function itemDepth(tree: DocumentJSON, text: string): number | undefined {
   return found?.above.filter((node) => node.type === "list_item").length;
 }
 
+/** The text of each item's first paragraph in the list that directly holds `placed`. */
+function siblingTexts(placed: Placed): string[] {
+  return (placed.above.at(-1)?.content ?? []).map((item) => textOf(item.content?.[0]));
+}
+
+/** Whether `node` is the list item whose first paragraph's whole text is `text`, or a table row
+ *  holding a cell whose whole text is `text`: the node a kept copy names (`node-saved`). */
+export function itemOrRowReading(node: DocumentJSON, text: string): boolean {
+  if (node.type === "list_item") return textOf(node.content?.[0]) === text;
+  return (
+    Object.hasOwn(ROWS, node.type) && (node.content ?? []).some((cell) => textOf(cell) === text)
+  );
+}
+
+/** The box of a list item, `null` for a plain item. */
+function boxOf(node: DocumentJSON): boolean | null {
+  const checked = node.attrs?.checked;
+  return typeof checked === "boolean" ? checked : null;
+}
+
 /** The words that directly show a step: its deleted words absent and its added words present. */
 function stepWordsShown(step: WitnessStep, words: readonly string[]): string | undefined {
   const kept = step.deletes.words.filter((word) => holdsWord(words, word));
@@ -328,7 +424,9 @@ function stepWordsShown(step: WitnessStep, words: readonly string[]): string | u
   return missing.length > 0 ? `the tree holds no ${missing.join(", ")}` : undefined;
 }
 
-/** A page producer's isolated local edit must also keep every word it did not delete. */
+/** A page producer's isolated local edit must also keep every word it did not delete, and every
+ *  part of a word that is left once the words it deleted are cut out of it, as an Undo leaves
+ *  `KTARGET` of `KTARGETKEPT`. */
 function wordsShown(
   step: WitnessStep,
   before: DocumentJSON,
@@ -338,9 +436,31 @@ function wordsShown(
   const has = expectationOf(after).words;
   const why = stepWordsShown(step, has);
   if (why !== undefined) return why;
-  const deleted = new Set(step.deletes.words);
-  const lost = had.filter((word) => !deleted.has(word) && !holdsWord(has, word));
+  const lost = had.filter((word) => {
+    const left = step.deletes.words.reduce((rest, deleted) => rest.replace(deleted, ""), word);
+    return left !== "" && !holdsWord(has, left);
+  });
   return lost.length > 0 ? `the tree lost ${lost.join(", ")}` : undefined;
+}
+
+/** Why `after` does not read `before`'s words with `edit`'s text typed against the first word
+ *  holding its quote, or undefined. */
+function typedWordsShown(
+  edit: Extract<StepEdit, { kind: "typed" }>,
+  before: DocumentJSON,
+  after: DocumentJSON
+): string | undefined {
+  const had = expectationOf(before).words;
+  const at = had.findIndex((token) => token.includes(edit.quote));
+  if (at < 0) return `the tree before holds no ${edit.quote}`;
+  const wanted = had.map((token, index) => {
+    if (index !== at) return token;
+    return edit.edge === "after" ? `${token}${edit.text}` : `${edit.text}${token}`;
+  });
+  const has = expectationOf(after).words;
+  return JSON.stringify(has) === JSON.stringify(wanted)
+    ? undefined
+    : `the tree reads ${has.join(" ")} where ${wanted.join(" ")} was wanted`;
 }
 
 /** Why `after` does not show the shape of `step`'s edit over `before`, or undefined. */
@@ -361,6 +481,40 @@ function editShapeShown(
       return difference === undefined
         ? undefined
         : `the tree is not the one before less the paragraph ${edit.text}: ${difference}`;
+    }
+    case "paragraph-moved": {
+      const had = (before.content ?? []).map(textOf);
+      const at = had.indexOf(edit.text);
+      if (at < 0) return `the tree before holds no top-level paragraph reading ${edit.text}`;
+      const rest = had.filter((_, index) => index !== at);
+      const anchor = rest.findIndex((text) => text.includes(edit.after));
+      if (anchor < 0) return `the tree before holds no top-level block holding ${edit.after}`;
+      const wanted = [...rest.slice(0, anchor + 1), edit.text, ...rest.slice(anchor + 1)];
+      // An agent's read-back may hold text a page typed after a block's words since.
+      const has = (after.content ?? []).map(textOf);
+      const same =
+        has.length === wanted.length &&
+        has.every((text, index) => text.startsWith(wanted[index] ?? ""));
+      return same
+        ? undefined
+        : `the top-level blocks read ${has.join(" | ")} where ${wanted.join(" | ")} was wanted`;
+    }
+    case "list-moved": {
+      // A page's typing and box changes since may stand in the read-back, so the lists are named
+      // by their first items' starts and the other blocks are only counted.
+      const blocks = after.content ?? [];
+      const moved = topLevelList(after, edit.text);
+      const anchor = topLevelList(after, edit.after);
+      if (moved === undefined || anchor === undefined) {
+        return `the tree holds no top-level list starting with ${moved === undefined ? edit.text : edit.after}`;
+      }
+      const had = (before.content ?? []).length;
+      if (blocks.length !== had) {
+        return `the tree holds ${blocks.length} top-level blocks where ${had} were`;
+      }
+      return blocks.indexOf(moved) === blocks.indexOf(anchor) + 1
+        ? undefined
+        : `the list starting with ${edit.text} does not stand right after the one starting with ${edit.after}`;
     }
     case "row-removed": {
       const was = tableHolding(before, edit.text);
@@ -396,17 +550,8 @@ function editShapeShown(
         : `the header row reads ${textOf(first)}, not ${textOf(body)}, the first body row's text`;
     }
     case "typed": {
-      const had = expectationOf(before).words;
-      const at = had.findIndex((token) => token.includes(edit.quote));
-      if (at < 0) return `the tree before holds no ${edit.quote}`;
-      const wanted = had.map((token, index) => {
-        if (index !== at) return token;
-        return edit.edge === "after" ? `${token}${edit.text}` : `${edit.text}${token}`;
-      });
-      const has = expectationOf(after).words;
-      if (JSON.stringify(has) !== JSON.stringify(wanted)) {
-        return `the tree reads ${has.join(" ")} where ${wanted.join(" ")} was wanted`;
-      }
+      const why = typedWordsShown(edit, before, after);
+      if (why !== undefined) return why;
       const difference = firstDifference(shapeOf(after, false), shapeOf(before, false));
       return difference === undefined
         ? undefined
@@ -429,7 +574,7 @@ function editShapeShown(
       const difference = firstDifference(shapeOf(after, false), shapeOf(before, false));
       return difference === undefined
         ? undefined
-        : `the cut changed the table's cells: ${difference}`;
+        : `the cut changed the tree's blocks: ${difference}`;
     }
     case "dragged-to-new-cell": {
       const made = draggedTableShape(edit, before, after);
@@ -443,13 +588,26 @@ function editShapeShown(
         ? undefined
         : `the cell holding ${edit.text} holds ${children.join(", ") || "nothing"}`;
     }
-    case "list-retyped": {
-      const found = itemPlaced(after, edit.text);
-      if (found === undefined) return `no item reads ${edit.text}`;
-      const list = [...found.above].reverse().find((node) => Object.hasOwn(LISTS, node.type));
-      return list?.type === edit.type
+    case "list-retyped":
+    case "list-retyped-in-turn": {
+      // A retype in turn shows only its last type: the one before it is the producer's to check,
+      // on the read-back of each write (`gestures.ts`).
+      const type = edit.kind === "list-retyped" ? edit.type : edit.types.at(-1);
+      if (itemPlaced(after, edit.text) === undefined) return `no item reads ${edit.text}`;
+      const added = edit.kind === "list-retyped-in-turn" ? edit.added : undefined;
+      if (added !== undefined) {
+        const placed = itemPlaced(after, added.text);
+        if (placed === undefined) return `no item reads ${added.text}`;
+        const siblings = siblingTexts(placed);
+        const at = siblings.findIndex((text) => text.includes(added.text));
+        if (at < 1 || !(siblings[at - 1] ?? "").includes(added.after)) {
+          return `the item reading ${added.text} does not follow the one reading ${added.after}`;
+        }
+      }
+      const list = listTypeHolding(after, edit.text);
+      return list === type
         ? undefined
-        : `the list holding ${edit.text} is a ${list?.type ?? "no list"}, not a ${edit.type}`;
+        : `the list holding ${edit.text} is a ${list ?? "no list"}, not a ${type}`;
     }
     case "item-sunk":
     case "item-lifted": {
@@ -461,6 +619,169 @@ function editShapeShown(
       return is === wanted
         ? undefined
         : `the item reading ${edit.text} has ${is} items above it where ${wanted} were wanted`;
+    }
+    case "item-moved": {
+      const was = itemPlaced(before, edit.text);
+      const is = itemPlaced(after, edit.text);
+      if (was === undefined) return `the tree before holds no item reading ${edit.text}`;
+      if (is === undefined) return `no item reads ${edit.text}`;
+      const moved = textOf(was.node.content?.[0]);
+      const rest = siblingTexts(was).filter((text) => text !== moved);
+      const anchor = rest.findIndex((text) => text.includes(edit.of));
+      if (anchor < 0) return `the item reading ${edit.text} has no sibling reading ${edit.of}`;
+      const wanted = [...rest];
+      wanted.splice(edit.edge === "before" ? anchor : anchor + 1, 0, moved);
+      // An agent's read-back may hold a page's edits since: text typed among an item's words (a
+      // rewrite in place can put it anywhere in them), text cut from their end, or a whole item
+      // deleted. Each item it holds still reads, in order, as an item of the wanted list.
+      const typedInto = (text: string, want: string) => {
+        for (let at = 0; at <= want.length; at += 1) {
+          if (text.startsWith(want.slice(0, at)) && text.endsWith(want.slice(at))) return true;
+        }
+        return false;
+      };
+      const has = siblingTexts(is);
+      let next = 0;
+      const same = has.every((text) => {
+        for (; next < wanted.length; next += 1) {
+          const want = wanted[next] ?? "";
+          if (typedInto(text, want) || (text !== "" && want.startsWith(text))) break;
+        }
+        next += 1;
+        return next <= wanted.length;
+      });
+      if (!same) {
+        return `the list holding ${edit.text} reads ${has.join(", ")} where ${wanted.join(", ")} was wanted`;
+      }
+      const depth = { is: itemDepth(after, edit.text), was: itemDepth(before, edit.text) };
+      return depth.is === depth.was
+        ? undefined
+        : `the item reading ${edit.text} has ${depth.is} items above it where ${depth.was} were wanted`;
+    }
+    case "task-toggled": {
+      const was = itemPlaced(before, edit.text)?.node;
+      if (was === undefined) return `the tree before holds no item reading ${edit.text}`;
+      const box = boxOf(was);
+      if (box === null) return `the item reading ${edit.text} is no task`;
+      const wanted = replaced(
+        before,
+        new Map<DocumentJSON, DocumentJSON>([
+          [was, { ...was, attrs: { ...was.attrs, checked: !box } }],
+        ])
+      );
+      const difference = firstDifference(shapeOf(after), shapeOf(wanted));
+      return difference === undefined
+        ? undefined
+        : `the tree is not the one before with the box of ${edit.text} flipped: ${difference}`;
+    }
+    case "typed-and-toggled": {
+      const typed = { edge: "after", kind: "typed", quote: edit.quote, text: edit.text } as const;
+      const why = typedWordsShown(typed, before, after);
+      if (why !== undefined) return why;
+      const was = itemPlaced(before, edit.toggled)?.node;
+      if (was === undefined) return `the tree before holds no item reading ${edit.toggled}`;
+      const box = boxOf(was);
+      if (box === null) return `the item reading ${edit.toggled} is no task`;
+      const wanted = replaced(
+        before,
+        new Map<DocumentJSON, DocumentJSON>([
+          [was, { ...was, attrs: { ...was.attrs, checked: !box } }],
+        ])
+      );
+      const difference = firstDifference(shapeOf(after, false), shapeOf(wanted, false));
+      return difference === undefined
+        ? undefined
+        : `the tree is not the one before with the box of ${edit.toggled} flipped: ${difference}`;
+    }
+    case "untyped":
+    case "character-deleted": {
+      const typed =
+        edit.edge === "after" ? `${edit.quote}${edit.text}` : `${edit.text}${edit.quote}`;
+      const had = expectationOf(before).words;
+      const at = had.findIndex((token) => token.includes(typed));
+      if (at < 0) return `the tree before holds no ${typed}`;
+      const wanted = had.map((token, index) =>
+        index === at ? token.replace(typed, edit.quote) : token
+      );
+      const has = expectationOf(after).words;
+      if (JSON.stringify(has) !== JSON.stringify(wanted)) {
+        return `the tree reads ${has.join(" ")} where ${wanted.join(" ")} was wanted`;
+      }
+      const difference = firstDifference(shapeOf(after, false), shapeOf(before, false));
+      return difference === undefined
+        ? undefined
+        : `${edit.kind === "untyped" ? "the Undo" : "the delete"} changed the tree's blocks: ${difference}`;
+    }
+    case "item-sunk-typed": {
+      const at = edit.text.indexOf(edit.quote);
+      if (at < 0) return `the step's text ${edit.text} holds no ${edit.quote}`;
+      const split = edit.edge === "after" ? at + edit.quote.length : at;
+      const reads = `${edit.text.slice(0, split)}${edit.typed}${edit.text.slice(split)}`;
+      const was = placedNodes(before).find(
+        ({ node }) => node.type === "list_item" && textOf(node.content?.[0]) === edit.text
+      );
+      const is = placedNodes(after).find(
+        ({ node }) => node.type === "list_item" && textOf(node.content?.[0]) === reads
+      );
+      if (was === undefined) return `the tree before holds no item reading ${edit.text}`;
+      if (is === undefined) return `no item reads ${reads}`;
+      const wantedDepth = was.above.filter((node) => node.type === "list_item").length + 1;
+      const depth = is.above.filter((node) => node.type === "list_item").length;
+      if (depth !== wantedDepth) {
+        return `the item reading ${reads} has ${depth} items above it where ${wantedDepth} were wanted`;
+      }
+      const wanted = expectationOf(before).words.map((token) =>
+        token === edit.text ? reads : token
+      );
+      const has = expectationOf(after).words;
+      return JSON.stringify(has) === JSON.stringify(wanted)
+        ? undefined
+        : `the tree reads ${has.join(" ")} where ${wanted.join(" ")} was wanted`;
+    }
+    case "node-saved": {
+      if (!placedNodes(before).some(({ node }) => itemOrRowReading(node, edit.text))) {
+        return `the tree before holds no list item or row reading ${edit.text}`;
+      }
+      const difference = firstDifference(shapeOf(after), shapeOf(before));
+      return difference === undefined
+        ? undefined
+        : `keeping a copy changed the tree: ${difference}`;
+    }
+    case "saved-node-inserted": {
+      const pasted = placedNodes(after).filter(({ node }) => itemOrRowReading(node, edit.text));
+      const [only] = pasted;
+      if (only === undefined || pasted.length > 1) {
+        return `the tree holds ${pasted.length} items or rows reading ${edit.text} where one was wanted`;
+      }
+      const siblings = only.above.at(-1)?.content ?? [];
+      const previous = siblings[siblings.indexOf(only.node) - 1];
+      if (
+        previous === undefined ||
+        previous.type !== only.node.type ||
+        !itemOrRowReading(previous, edit.after)
+      ) {
+        return `the ${only.node.type} reading ${edit.text} does not stand right after the one reading ${edit.after}`;
+      }
+      const rest = withoutFirst(after, (node) => node === only.node);
+      const difference =
+        rest === undefined
+          ? "the pasted node is not in the tree"
+          : firstDifference(shapeOf(rest), shapeOf(before));
+      return difference === undefined
+        ? undefined
+        : `the tree less the pasted ${only.node.type} is not the one before: ${difference}`;
+    }
+    case "item-restored": {
+      const reading = (tree: DocumentJSON) =>
+        placedNodes(tree).filter(
+          ({ node }) => node.type === "list_item" && textOf(node.content?.[0]) === edit.text
+        ).length;
+      // Both trees are the run's recorded documents, fixed once it ended, so one reading answers.
+      const [held, count] = [reading(before), reading(after)];
+      if (held > 0) return `the tree before already holds an item reading ${edit.text}`;
+      return count === 1
+        ? undefined
+        : `the tree holds ${count} items reading ${edit.text} where one was wanted`;
     }
     case "table-removed":
       return tablesOf(after).length === tablesOf(before).length - 1
@@ -496,6 +817,8 @@ export function apiEditShown(
 ): string | undefined {
   const why = stepWordsShown(step, expectationOf(after).words);
   if (why !== undefined) return why;
+  // An agent's read-back may hold a page's replacement of the element it typed into, made since.
+  if (step.edit.kind === "typed") return typedWordsShown(step.edit, before, after);
   if (step.edit.kind !== "paragraph-removed") return editShapeShown(step, before, after);
   const { text } = step.edit;
   const id = blockIdOf(paragraphReading(before, text), text);

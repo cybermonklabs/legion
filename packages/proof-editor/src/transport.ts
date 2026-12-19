@@ -8,7 +8,7 @@
  * the connection's `doc` and `awareness`.
  */
 
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
   DOCUMENT_DELETED_CLOSE_CODE,
@@ -17,9 +17,12 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
+import { createDecoder, readVarUint } from "lib0/decoding";
 import type { Awareness } from "y-protocols/awareness";
+import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import { Doc } from "yjs";
 
+import { AnswerSeries } from "./answer-series";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
   NOTHING_DROPPED,
@@ -28,6 +31,7 @@ import {
   type RefusalOutcome,
   startPendingSync,
 } from "./pending-sync";
+import { readField } from "./sync-wire";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {
@@ -166,6 +170,17 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+/** The y-protocols sync message a document frame carries, or undefined for any other frame. */
+function syncMessageOf(frame: Uint8Array): number | undefined {
+  try {
+    const decoder = createDecoder(frame);
+    readField(decoder); // the document name
+    return readVarUint(decoder) === MessageType.Sync ? readVarUint(decoder) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Opens a document's live connection: a fresh Yjs document, a Hocuspocus provider over a socket of
  * its own, and the pending sync that stores what the server has not taken yet. It connects
@@ -180,9 +195,13 @@ export function createDocumentConnection({
   // `connect: false` below means this class cannot instantiate a socket until `sync` is assigned
   // after the provider exists; the explicit `websocket.connect()` is deliberately last.
   let sync: PendingSync | undefined;
+  let series: AnswerSeries | undefined;
   // Yjs keeps the content an edit of this page deleted until the server answers that edit, so a
-  // refusal can take the deletion back (`PendingSync.mayCollect`).
-  const doc = new Doc({ gcFilter: () => sync?.mayCollect() ?? true });
+  // refusal can take the deletion back (`PendingSync.mayCollect`), and what a message of a state
+  // answer deleted, so a later message of it reads that content (`AnswerSeries.mayCollect`).
+  const doc = new Doc({
+    gcFilter: () => (sync?.mayCollect() ?? true) && (series?.mayCollect() ?? true),
+  });
   let destroyed = false;
   // Whether any admission has been handed to the pending sync: the first one's restore ends in
   // the host's `onSynced`.
@@ -208,8 +227,10 @@ export function createDocumentConnection({
         // `connect()` keep the provider's own jittered backoff.
         websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
         sync?.socketOpened();
+        series?.closed();
       });
       this.addEventListener("close", (event) => {
+        series?.socketClosed();
         if (isUpdateRefusedClose(event)) {
           // The websocket's own close listener runs before the provider's onClose and may open
           // its retry synchronously. Stop it before it can send this document a second time.
@@ -231,6 +252,7 @@ export function createDocumentConnection({
       }
       super.send(outgoing);
       sync?.frameWritten(outgoing);
+      if (syncMessageOf(outgoing) === messageYjsSyncStep1) series?.opened();
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates
@@ -332,10 +354,20 @@ export function createDocumentConnection({
         callbacks.onDeletedSinceOpened();
       }
     },
+    // The provider hands this hook each message before it applies it, in the order they came.
     onMessage: ({ event }) => {
-      if (event.data instanceof ArrayBuffer) {
-        void sync?.frameReceived(new Uint8Array(event.data));
+      if (!(event.data instanceof ArrayBuffer)) {
+        series?.otherFrame();
+        return;
       }
+      const frame = new Uint8Array(event.data);
+      const kind = syncMessageOf(frame);
+      if (kind === messageYjsUpdate || kind === messageYjsSyncStep2) {
+        series?.arriving(kind === messageYjsSyncStep2);
+      } else {
+        series?.otherFrame();
+      }
+      void sync?.frameReceived(frame);
     },
     // The server sends its refusal message before its SyncStatus(0) and its close.
     onStateless: ({ payload }) => {
@@ -369,6 +401,8 @@ export function createDocumentConnection({
     doc.destroy();
     throw new Error("Dispatch document provider did not create awareness.");
   }
+  // The provider applies each message it receives in a transaction of its own origin.
+  series = new AnswerSeries(doc, provider);
   sync = startPendingSync({
     artifactId,
     doc,
@@ -394,6 +428,7 @@ export function createDocumentConnection({
       }
       destroyed = true;
       sync?.destroy();
+      series?.destroy();
       provider.destroy();
       websocket.destroy();
       doc.destroy();

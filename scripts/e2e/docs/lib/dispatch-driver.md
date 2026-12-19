@@ -22,6 +22,7 @@ It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60
 It unsets inherited database URLs, deployed-server selection and alternate-process builds.
 It defaults an empty `pg_bin` to `pg_config --bindir` and exports it as `DISPATCH_E2E_PG_BIN`.
 The task-form driver saves its optional Go database URL before this call, and separately unsets `DISPATCH_E2E_WITNESS`.
+Each Job of `scripts/e2e/structural-witness-job.sh` runs this call first, before it clones, from the library's text the driver writes into the Job's script and holds to its blob; it unsets `CI` itself, which this call leaves.
 
 `dispatch_driver_log_check NAME COMMAND...` writes the command's output to `$out/NAME.log`, appends `NAME=exit` to `statuses` and returns that exit status.
 Each driver's own check function applies its failure policy: the task-form driver records any step failure as final status `1`; the witness driver preserves the first failed step's status.

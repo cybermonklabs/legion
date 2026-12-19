@@ -356,6 +356,49 @@ Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
 Chromium draws every screen in a fallback, and each picture differs from the
 demo's in every line of text.
 
+`bun e2e/tools/carry-timing.ts` times the structural carry of `@legion/proof-editor` in headless Chromium.
+Its page side is `packages/proof-editor/tests/carry-timing-page.ts`, whose path (`CARRY_TIMING_PAGE`) and type (`CarryTimingPage`) it takes from `@legion/proof-editor/testing`, and which it bundles in memory with `Bun.build`.
+It times one full alignment at the alignment's size bound (999 by 999 and 9 by 99,999 tokens), the band's attempts up to its cell limit (1,000 by 1,000 and 600 by 1,800 tokens of two independent random texts), and `explainLogged` alone on an item of 999 letters, one of which the page deleted deliberately beside an equal one, so it places that letter by the unique embedding of the copy into the item's 999 members (1,000,000 entries), 15 times each after a run it does not time.
+It times three whole `planCarry` cases 7 times each, every run building its documents anew:
+that 999-letter item, which the planner aligns by its whole table (999,000 entries) before the embedding;
+the fallback on a 1,048,000-character item, the largest a server write makes, where the page typed `KEPT`;
+and the same fallback where the page typed 1,000 letters under the authorship mark, each of which the plan looks for among the update's spare characters.
+It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64), never in CI or an issue pod, where the load of other work would read as the carry's.
+The Job's spot class makes several types of node, such as e2-highmem, on which one timing Job read the same code about twice as slow as on e2-standard, and GKE's admission on the build workers refuses the node selectors that would tell them apart (`node.kubernetes.io/instance-type`, and `cloud.google.com/machine-family` beside a custom compute class, as the running-heavy-jobs skill's `references/admission.md` states; that label reads `e2` on both e2 kinds of node).
+So the Job hands the tool its pod's node name, and its container's CPU request and limit in millicores, through the downward API, in its container's `env`:
+
+```yaml
+env:
+  - name: CARRY_TIMING_NODE
+    valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+  - name: CARRY_TIMING_CPU_REQUEST
+    valueFrom: { resourceFieldRef: { resource: requests.cpu, divisor: 1m } }
+  - name: CARRY_TIMING_CPU_LIMIT
+    valueFrom: { resourceFieldRef: { resource: limits.cpu, divisor: 1m } }
+```
+
+The tool reads the machine type from the node's name, which holds as much of it as fits for a node of a pool GKE made itself (`gk3-<cluster>-nap-e2-standard--<hash>-<suffix>`; a c2d-highcpu-112 reads `c2d-highcp` and a c2d-highcpu-56 `c2d-highcpu`), and reads `unknown` from any other name, such as a node of a pool with hashed names (`gk3-<cluster>-nap-<hash>-<suffix>`) or no name at all.
+It times only in the pod and browser the e2 gates were measured in, since more cores hide a slowdown that garbage collection causes: a machine type that is no shared-core type (e2-micro, e2-small, e2-medium, f1-micro or g1-small), a CPU request and limit of 4000 and 8000 millicores, an x64 process (`process.arch`), and a Chromium that sees 8 cores (`navigator.hardwareConcurrency`, read in every pass, so a run that breaks it stops after its first pass).
+It holds what the Job states to what the pod can read itself: the limit to the quota the pod's cgroup enforces (cgroup v2's `cpu.max`, else cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`; neither readable is a refusal), and the type the node's name holds to the machine type the metadata server names (`instance/machine-type` at 169.254.169.254, asked with `Metadata-Flavor: Google` straight to that address, past any proxy `HTTP_PROXY` names), which must begin with the name's type and be no shared-core type.
+Where the metadata server names no machine type within 2 s of the request, whatever its connection does meanwhile (a server that trickles its answer, an address that drops packets), the run goes on with the name alone and records the type as unverified.
+Otherwise it prints `CARRY-TIMING not run: <reason>` on stderr and exits 2, and the Job's run is no c-limits result; these conditions hold on e2-standard as on every other type.
+A timing result recorded from a run carries the Job's manifest, which shows `spec.nodeName` and the downward API's `resourceFieldRef` entries the tool read; one whose line marks the type unverified also carries the node's `node.kubernetes.io/instance-type` label, read with `kubectl get node <name> -o json` at the time of the run.
+
+Only where the node's name reads exactly e2-standard and the metadata server confirms an e2-standard machine type does the tool time the page once and hold each case to Verification's gates: 50 ms for the median of each alignment, band and embedding case, 1,000 ms for each whole `planCarry`'s, and 1.5 times that for the slowest run.
+The spot class ranks e2 last of its machine families, so it seldom makes an e2-standard node.
+On any other node, an e2-standard name the metadata server does not confirm, a cut name or `unknown` included, the run is paired: the tool also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names, against gates that are never looser than the fixed ones.
+Before it times anything there, it checks that the file is that commit's page (`baselineProvenance`): `git rev-parse --show-toplevel HEAD`, run from the file's directory, finds a checkout at c04d7c22 (`C04D_COMMIT`), `git status --porcelain -- packages/proof-editor` prints nothing there, `git ls-files -v -- packages/proof-editor` marks no entry assume-unchanged (a lower-case tag) or skip-worktree (`S`), whose edits `git status` does not read, and the file's real path is that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
+It then bundles that real path, not the name it was given, so a link retargeted after the check does not change what it times.
+With no file named, or one that fails the check, such as the head's own page or a checkout that failed and left the head's tree, it times nothing: it prints `CARRY-TIMING not run: …` on stderr and exits 2.
+It runs `PASSES` passes, each timing every case of c04d7c22's page and of the head's in turn, c04d7c22's first on odd passes, in a fresh Chromium for each page.
+Each case's ratio is c04d7c22's median there over its median on e2-standard (`C04D_E2_MEDIANS`, from the Job its comment names), at most 1 (`RATIO_CAP`), since the budget is e2-standard's.
+The head's median of its per-pass medians is held to the e2 gate times the ratio from c04d7c22's median of its per-pass medians, and each pass's slowest run to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too, gets its own gate.
+So the head passes where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard, a rule that asks nothing of the node's type.
+It prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name, type (the metadata server's machine type, else the name's, `type_verified` saying which), cores, CPU request and limit and architecture (`node`), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
+It exits 1 naming each gate a case is over, with the node's type and whether it is unverified, and 0 otherwise; it writes nothing.
+
+To run it on a node other than e2-standard, the Job checks out c04d7c22 beside the head, installs both, and sets `CARRY_TIMING_BASELINE` to that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
+
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
@@ -951,12 +994,16 @@ Browser resource timing is not server time; a one-stack run writes the server's 
 `runWitness` (`e2e/witness/run.ts`) takes a case of the table in `e2e/witness/cases.ts`, its topology (`topologyOf`, `e2e/witness/run-plan.ts`), one of the case's orders (`ordersOf`) and each writer's step prepared with a producer, a gesture on the writer's page or a write through the API.
 It seeds the case's corpus fixture as an agent and opens a raw room observer on each process (`e2e/witness/room-probe.ts`).
 It opens each writer's page in a context pinned to the writer's process, with its document socket on a wire that holds and logs both directions (`e2e/witness/doc-wire.ts`).
-It holds every writer's frames, makes each step, and requires the writer's own tree to show it.
+A case can make unheld steps before its held steps and after the run has settled (`before`, `after`), each checked on its writer's own tree and settled before the next.
+The record keeps these in `sequence`, with the phase, edit, producer and checked tree.
+The seed state stored for frame replay is the state after the `before` steps.
+It then holds every writer's frames, makes each held step, and requires the writer's own tree to show it.
 Before releasing a writer, the harness waits for a content-changing update relative to the stored seed, not merely any queued sync reply or derived-attribute update.
 Yjs formatting cleanup can emit further empty transactions after that update; those transactions do not erase the update's content classification.
 A derived prerequisite is retained when later content depends on its client clocks.
 It then releases the frames in the order the case names.
-A run that reaches the end judges every surface by the fixture's words, marks and box states, less what each writer deleted on purpose (`e2e/witness/judge.ts`).
+A run that reaches the end judges every surface by the fixture's words, marks and box states, less what each writer deleted on purpose, with what the writers added and each box they deliberately toggled flipped (`e2e/witness/judge.ts`).
+It counts the steps' net words (`netChange`): typing undone is not still expected, and Redo brings it back once.
 It writes the record under the row's `testInfo.outputPath()` and attaches it before it returns (`e2e/witness/record.ts`).
 Every read is made inside the row, before the next row's reset quiesces the rooms.
 A run that met an error, such as a producer that did not make its step, an order whose precondition failed, a malformed frame or a surface it could not read, throws `WitnessError` once its record is attached, so an error never reads as a loss or as no loss.
@@ -973,18 +1020,30 @@ A process of this run's own build has the hook, so a 404 or 405 from it fails th
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
+Under that lock `both-local` releases both outgoing queues and proves, before the lock holder's transaction commits, that each room holds exactly the stored seed and every update its own writer's release sent (`exactStateOf`, `e2e/witness/shadow.ts`).
+That expected state takes a derived-only update the release sent too, though the content barrier above leaves it out of the writer's content updates.
+It compares the room's state vector and its delete set with those of that state, each on its own, records both comparisons in the order's events, and fails the row where either differs: the other writer's structs in a room, or a deletion of the other writer's that the room's own updates do not make.
+Yjs merges delete sets by union, so where the other writer's updates insert nothing and delete only clocks the room's own updates delete, they change nothing in that room whether they reached it or not.
+The record names that overlap `deletion-only` (`overlapOf`), and it lets the order through; updates that no room's state could show otherwise fail the order before the lock.
 
 A later check uses it in one of three ways:
 
 - With one process, the default run, every writer and the API are on Dispatch A, and a case runs in the orders `ordersOf(case, 1)` gives.
   `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 <spec>`
 
-- With two processes, page A is on Dispatch A, page B on Dispatch B and the API on Dispatch A, and a two-page case also runs `both-local`, both rooms applying before either stores.
+- With two processes, the default placement keeps page A on Dispatch A, page B on Dispatch B and the API on Dispatch A.
+  Structural cases also run the named placements below in witness mode.
+  A two-page case runs `both-local`, both rooms applying before either stores.
   `DISPATCH_E2E_PROCESSES=2 bunx playwright test --config e2e/playwright.config.ts --workers=1 <spec>.multiprocess.e2e.ts`
 
-- With two builds, Dispatch B serves a previous release that `packages/envoy/scripts/build-dispatch-build.sh` built, so page B runs that build's page against that build's server.
-  `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B=<build>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<build>/web bunx playwright test --config e2e/playwright.config.ts --workers=1 <spec>.multiprocess.e2e.ts`
-  Each record names the commit each process reports on its `/healthz` and the dashboard build it serves, so a record across two builds says which build served which page.
+- With two builds, Dispatch B serves a previous release built with
+  `packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <previous>`.
+  Set `DISPATCH_E2E_BINARY_B=<previous>/envoy-dispatch` and
+  `DISPATCH_E2E_WEB_DIST_B=<previous>/web`, both absolute paths, with
+  `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1`.
+  Only `@typist-on-b`, `@replacer-on-b`, `@api-b` and the rollback rows run (below): every page is this release's, loaded from Dispatch A.
+  Each record names the commits, web dists and dashboard entries the two processes serve, and
+  separately records each page's assets process and socket/API process.
 
 Every command runs from this package, after `bun run build:contracts` and a built `web/dist`.
 The rows need Chromium: a writer's tree is read through its ProseMirror view over Chromium's DevTools protocol (`keepDocumentView`, `e2e/unread-caret.ts`).
@@ -1002,6 +1061,8 @@ A block is labelled as deleted on purpose only where steps deleted every word it
 A block whose kept words the surface holds in a block of another type names that block, such as a body row a repair promoted into the header.
 An agent's inserted paragraph names where each of its words landed in the stored tree, and a step that left a table with no header row names the promotion table repair made on its writer's view.
 Then `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's records on each process count, and `witness-cross-build.md` holds the runs whose two processes served two commits or two dashboard builds.
+Named placements add `-<topology>` to those document names, the record names and the summary groups.
+Their headings and test titles include `@<topology>`; default names and headings stay unchanged.
 Every document opens with the source, harness and serving commits, the Job, the command and the `--whole-records` text, which names where the whole records are kept: the Jobs' `results.tgz`.
 A record document then has a table of each case, topology and order with its verdict and what its summary row names, and then each record as one line of compact JSON under its heading, with every field but `logs.frames`, every frame of every page's wire, which is replaced by its count, `logs.frameCount`.
 A record document holds its records by case, then topology, then order.
@@ -1014,13 +1075,100 @@ It exits 1 when any record holds an error.
 `concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, and only in a run that names it with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or in witness mode (`DISPATCH_E2E_WITNESS=1`), so CI runs it in the full browser lane's multiprocess-witness job and in no other two-process run.
 The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
 Neither file takes `@pr`.
-Outside witness mode, the one-process file's negative controls use one seed shape per class (`oneShapeControls`).
-The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
-The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
-Witness mode runs every control, and every case in every order, in both files.
-Each content-measuring row asserts `no loss` after attaching its record.
+Outside witness mode, the one-process file keeps every original case array and every order in their original order: the list-item, API-delete, table, cell-producer and list-kind cases.
+It then runs only the five new scenario/order pairs in `oneProcessCiScenarios` (`witness/cases.ts`).
+Its negative controls use one seed shape per original class (`oneShapeControls`), without adding the variants' single-writer controls.
+The two-process file keeps its two real-stack controls, two controls of each original class's one shape (`twoProcessCiControls`), and its five original case/order pairs in order (`twoProcessCiCases`).
+It adds three measured fixes across the relay and two production-reporter rows.
+The selection is explicit and bounded; it is not the full scenario/order matrix.
+Witness mode still runs every control and every case in every applicable order and topology, plus all fourteen reporter rows where the fixture is available.
+
+| New default-CI row | Why this row |
+| --- | --- |
+| One process: `K-undo-delete-retype a-first` | Undo must clear the logged item delete before a peer retypes it; the item stays once |
+| One process: `K-redo-delete-retype a-first` | Redo must log the item delete again and remove the peer's retyped copy |
+| One process: `K-api-move api-while-held` | Carry beside an agent's move, not only a page's move |
+| One process: `T-menu-delete-type-strong a-first` | Typed text inside a strong run stays strong through header promotion |
+| One process: `K-tab-checked a-first` | A checked task keeps its box through the Tab's copy |
+| Two processes: `T-menu-delete-type both-local` | Typed text survives page promotion when both rooms apply before storage |
+| Two processes: `T-two-header-deletes both-local` | Concurrent page promotions keep one copy, not `AA1` and `AA2` |
+| Two processes: `K-markdown-replace page-before-api` | Both API replaces precede the page's carry; the typing still survives |
+| Two processes: `c-report:fresh-character-at-end` | The production delete report of the end-of-text case crosses the real SDK and receiver with case-only context |
+| Two processes: `c-report:alignment-fallback` | The production fallback report sends whole-element and target lengths once |
+
+Each content-measuring row asserts its classified result after attaching its record.
+With this release's writers, that is no loss, or exactly the word its order deletes on purpose.
+Cross-build rows assert their one-build result; merge-base rows use main's classification.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
-A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.
+The main-results table for the merge-base controls is separate (`witness/expectations.ts`), so it never skips a fixed case.
+
+The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
+A case whose step replaces the block a word is typed in (a header-row delete, the promotion table repair makes after a delete that promotes no row, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
+`placementOf` (`e2e/witness/placement.ts`) reads one tree against one placement.
+A placement names its target, a table cell by its row and column or a list item by the text its first paragraph starts with, which no step changes.
+It requires the target to stand once, to read exactly the expected text, to carry on each character of each of its words exactly the formatting marks that word names, and, for an item, to hold the expected box.
+The editor's authorship mark (`proofAuthored`), which it puts on what a person types, is not compared:
+the stored Markdown does not write it, so the Markdown surfaces never carry it (`PROVENANCE_MARKS`).
+It requires the table's header rows and every other cell's text, or the list's type, items, boxes and nesting with the target in its place, to be as named.
+No word it names may stand in the tree more often than its table or list holds it, inside the target or outside it, and no word the order deletes on purpose may stand anywhere.
+Each failure names its kind (`missing target`, `duplicated target`, `wrong target`, `order`, `text`, `mark`, `checked`, `header rows`, `table shape`, `list shape`, `duplicate` or `deleted word kept`) and what the tree holds instead.
+`witnessRow` (`e2e/witness/rows.ts`) holds the order's placement after the judge's verdict, on each surface the record keeps:
+the stored state, each process's live text and newest version, parsed again as `markdownTree` parsed them for the judge, each writer's page before its reload (`page:<writer>`) and after it, and each fresh reader.
+The room observers keep frames and not a tree, so the judge alone reads the rooms.
+Where a row carries a typed word, each surface read as a tree also holds the word in the textblock, and in the list item, that holds the block ID of the seed's element the word was typed into (`carriedIdFailures`, `e2e/witness/control-ids.ts`); Markdown carries no block ID.
+T-two-header-deletes requires its header cells to read exactly `A1` and `A2`, with `A1` strong.
+`K-markdown-replace`'s fixture producer writes item 2 as `KTARGET` alone, but both orders are loss rows that expect `KEPT` carried into item 2 with its block ID, not deletion controls.
+In `page-before-api`, the first replace is appended before the page's outgoing frames reach the room, with the API paused after that append.
+The page's incoming frames, and with them its carry, stay held until the API's write answers for both replaces.
+Neither replace reads visible `KEPT`, so it is concurrent with both, just as in `api-while-held`.
+The order events record that the API appended every replace (`replaces: 2`) before the incoming release; a write that has not answered fails the row.
+
+The variants of the structural and ordinary cases run in witness mode on one process and two, each with its writer-alone controls:
+
+| Cases | What the row requires |
+| --- | --- |
+| `T-menu-delete-type-strong`, `T-api-delete-row-strong`, `K-tab-strong`, `K-shift-tab-strong`, `K-markdown-markers-strong`, `K-markdown-replace-strong`, `K-set-markup-strong`, `K-list-order-strong`, `K-drag-strong`, `K-move-up-strong`, `K-move-down-strong`, `K-api-move-strong`, `K-api-move-nested-strong` | KEPT typed after A1 or KTARGET inside a strong run that continues through STRONGTAIL, carried in that cell or item, strong on every character; the fixture producer's replace writes `witness-K-strong-run-ordered` and then `witness-K-strong-run` |
+| `K-tab-checked`, `K-tab-unchecked`, `K-shift-tab-checked`, `K-shift-tab-unchecked` | The target task moved with its checked state; the items beside it have the opposite state |
+| `K-markdown-markers`, `K-markdown-markers-checked`, `K-markdown-markers-unchecked` | The list retyped to ordered and back, KEPT and each box kept, including in `page-before-api` |
+| `K-markdown-replace-delete-item`, `K-markdown-replace-rewrite` | A corpus fixture replaces the list with one missing item 2 or rewriting it as KREWRITTEN; the item's KEPT stays deleted in both orders |
+| `T-two-header-deletes-api` | The API deletes row 0 beside the page's header-row delete; one A1 and one A2 in the header, A1 strong |
+| `K-tab-delete-word`, `K-tab-delete-item`, `K-tab-toggle`, `K-api-move-delete-word`, `K-api-move-delete-item`, `K-api-move-toggle`, `K-markdown-markers-delete-word`, `K-markdown-markers-delete-item`, `K-markdown-markers-toggle`, `K-list-order-delete-word`, `K-list-order-delete-item`, `K-list-order-toggle` | A Tab, the API's move after KLAST, the marker-only producer's retype to ordered and back, or page A's list-order plugin retyping the list to ordered, replaces item 2 while the other page cuts KDROP, deletes the item or checks its box; the delete or toggle holds in the replacement, and after the retype back in the replacement of that replacement |
+| `T-menu-delete-cut`, `T-api-delete-cut` | Page B cuts A1 from the first body cell while the table menu or the API deletes the header row, which promotes that row; the cut holds, and the header's own `1`, which the promotion's text diff keeps and marks strong, stays, as at `main`: the header reads `**1**` and A2, which the judge reads as a fragment of H1, A1 and B1, so each row requires exactly that fragment (`keptFragments` in `witness/cases.ts`); a rollback read judges the stored tree against its own words, where `1` is a word, and requires no duplicate |
+| `K-tab-undo`, `K-tab-redo` | One Undo after the carry removes KEPT without undoing the Tab; Redo puts KEPT back once |
+| `K-undo-delete-tab`, `K-undo-delete-drag`, `K-undo-delete-retype` | A page deliberately deletes item 2 and undoes it before a peer moves or retypes it; the item stays once |
+| `K-redo-delete-tab`, `K-redo-delete-drag`, `K-redo-delete-retype` | The same delete and Undo before the hold, then the page's Redo beside the peer's move; the peer's copy is deleted |
+| `K-drag`, `K-move-up`, `K-move-down`, `K-api-move` | The outliner's handle drag, its platform up and down chords and the API's move, beside the typist; each move also runs as a single-writer `alone` control |
+| `K-api-move-nested` | The API moves KFIRST, which holds the nested KTARGET, after KLAST while the typist types KEPT into KTARGET; KEPT stays in the nested item under the moved KFIRST |
+| `K-api-move-paragraph` | On `witness-P-paragraphs`, the API moves the top-level paragraph PTARGET after PLAST while the typist types KEPT into it; the server rewrites the paragraphs in place, as `main`'s does, so the row is an ordinary edit (line 6) whose document is `main`'s on every surface: `PFIRST`, `PLASTKEPT`, `PTARGET` |
+| `K-tab-api-word` | On `witness-K-drop`, page B's Tab replaces item 2 while page A types KEPT after KTARGET and the API writes KAPI after KDROP; A carries KEPT into the element holding item 2's block id, and KAPI goes as `main` leaves it (`asAtMain`): lost on every surface, and the write refused with `409 EDIT_LOST_TO_CONCURRENT_CHANGE` in `page-before-api` |
+| `K-api-move-list`, `K-api-move-list-adjacent` | On `witness-K-two-lists` (a paragraph between the lists) and `witness-K-two-lists-adjacent` (none), the API moves the whole list AFIRST, ASECOND, ATHIRD past the shorter list BFIRST, BSECOND while page B types KEPT after AFIRST and checks ASECOND's box (one held step, `keyboard-type-toggle`) and page A types KNEW after ATHIRD; with the paragraph, both servers write the moved list again with its block ids and the carry keeps every edit in its own item, which `main` loses, and a typist page of the previous release carries nothing (D1); with the lists side by side, both servers keep the moved list's element and its first two items and write BFIRST and BSECOND into them, so B's word and box stay there as at `main` (`asAtMain`), and ATHIRD, written again with its block id, carries KNEW, which `main` loses; those kept items need no carry, so the row is the same beside a page of the previous release |
+| `K-api-move-list-delete-second`, `-delete-third`, `-delete-word` | R7 in the same move: on `witness-K-two-lists`, page B deletes the item ASECOND or the item ATHIRD while the API moves list A, and on `witness-K-two-lists-drop` it cuts ADROP from the item ASECOND ADROP; `main` brings each deleted item or word back; the deletes of ATHIRD and ADROP hold, while the deleted ASECOND, which the rewrite writes into an element it keeps, comes back as at `main` in every run (`keepsMainResult` in `witness/cases.ts`, class `lost as at main`); each row asserts its whole document |
+| `K-list-order` | A programmatic transaction sets the first item's `listType` to ordered and the items' labels; Milkdown's list-order plugin appends the transaction that retypes the list, beside the typist |
+| `T-menu-delete-last-row`, `T-api-delete-last-row`, `K-delete-last-item`, `K-api-delete-last-item` | A deliberate delete of the last body row or last list item, by a page and by the API, beside a page typing elsewhere; the row or item gone, the typing kept |
+
+`K-markdown-markers` uses `api-markdown-markers`, not the fixture producer.
+Before each replace it reads the text and token on the API's process, changes only the list's markers and writes with that token as its precondition.
+Its `list-retyped-in-turn` edit names both types and the producer reads back each write's type, so a final bullet list alone cannot qualify an omitted ordered write.
+In `page-before-api`, the marker-only producer's first read precedes the first append and shows no `KEPT`.
+The page's incoming frames stay held through its second write, so that read cannot show carried `KEPT` either.
+Its rows, including the strong and task variants, therefore expect `KEPT` carried with the change, as `K-markdown-replace` does.
+The fixture producer remains `K-markdown-replace`, whose `page-before-api` row requires `KEPT` carried as described above.
+Only its `-rewrite` and `-delete-item` variants are deletion controls.
+Each Markdown shape is a corpus file; adding a seed requires regenerating the shared fixtures with the pmdoc generator, not writing a shape into a spec.
+
+The outliner spec and witness share the handle drag and platform chords in `e2e/outliner.ts`.
+The move chord is Alt+Shift+ArrowUp/Down on Linux, Meta+Shift+ArrowUp/Down on macOS (`outliner-keys.ts`), not Alt+Arrow alone.
+The Undo-only deliberate-delete cases have one held step, the peer's move.
+They run `a-first` on both process counts: the other page's outgoing queue has no held edit, so reversing its empty release is the same schedule.
+The Redo cases have two held steps and run all three page schedules where two processes permit `both-local`.
+
+`K-tab` also runs `b-offline` on one process and two.
+B types while held, and `DocWire.sever()` closes its open links with code 1012 while leaving the holds in force on the reconnect.
+Each close is recorded as `by: "harness"` in `logs.severed`, never as a server refusal in `refusals.closes`, and each queued frame on the old link becomes `never sent`.
+After A's Tab reaches the room, the harness releases B's outgoing frames, waits for the reconnect's incoming SyncStep2 and then releases B's incoming frames.
+The room's SyncStep1 lets B send its unsent text back; the room's SyncStep2 brings the replacement to B, where it must be carried.
+Its captured frames are `packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json`, which the row `carries through a captured SyncStep2` replays.
+That directory's README gives the capture filter; keep its `step` field and never-sent frames.
 
 `gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.
 The record keeps each attempted producer's tree and the reason it did not make the step.
@@ -1042,6 +1190,129 @@ Intro inside B1's cell, a cell of two paragraphs, the new cell anywhere else or 
 The record names that change of the table's shape in the drag's producer entry (`tableShape`): each row's cell count before and after, the new cell, B1's cell and each padded cell.
 It is no part of the judgement, which counts words, marks and box states as for every case, never cells.
 
+### Named placements
+
+`default` keeps the existing titles and placements.
+In witness mode, the two-process file also runs each structural case and each order in every placement that applies:
+
+| Suffix | Page assets | Socket/API process |
+| --- | --- | --- |
+| `@replacer-b` | Replacing page b, other page a | Replacing page b, other page a; API a |
+| `@api-b` | Pages a | API b, pages a; only cases whose held steps hold an API write, and in a cross-build run only those whose API writes are neither a list-type replace nor a move |
+| `@old-page-new-server` | Replacing page b, typist a | Replacing page a, typist b; API a |
+| `@typist-on-b` | Pages a | Each page that types, deletes or toggles beside the structural edit b; replacing page and API a; cross-build only |
+| `@replacer-on-b` | Pages a | Replacing page b; every other page and API a; cross-build only, for a case whose structural edit a page makes |
+
+`@old-page-new-server`, `@typist-on-b` and `@replacer-on-b` split `pagePinCookie` from `apiPinCookie`, including in producer trials.
+The raw observer used to prove a writer's release follows its socket, not its assets.
+Keeping those sockets on different processes lets `both-local` prove the same two-room schedule.
+The replacing writer normally makes the first held step: its delete, move, retype or promotion.
+For API-plus-page header promotions, page variants place the page promoter; `api-b` places the API promoter, and `@typist-on-b` and `@replacer-on-b` put the page promoter on b.
+Either page promoter can remove duplicates.
+Single-writer controls keep their default placement and run on one process and on two.
+
+With `DISPATCH_E2E_BINARY_B` set, b serves the previous release's server, and the file registers only `@typist-on-b`, `@replacer-on-b`, `@api-b` and `@rollback` rows.
+Every page is this release's, loaded from a, and no list-type replace or move by the API goes to b: no requirement covers what a page of the previous release shows or does, and the previous server's results for those two API writes are read from that release's code, not asserted by a row.
+Each of the first three asserts the result its case asserts on one build, while b's server applies and relays the frames of the page or the API it serves, the carry's among them.
+
+`mainResults` in `witness/expectations.ts` keeps the words `main` lost in each case, order and process count that the witness's recorded runs at `main` hold, with each source record.
+A merge-base row with such a record asserts exactly those losses on every judged surface, and the placement measured at the merge base.
+A merge-base limit row with neither a record nor a measured result asserts that the typist's net added words are absent (`typed-word loss asserted; rest recorded`), and a row that would assert nothing so fails before it runs.
+An after step that acts on the carried text, such as `K-tab-undo`'s Undo of `KEPT`, finds nothing where `main` loses that text, so the record keeps it with why (`notMade`) and the run is judged without it.
+Deliberate-deletion controls still assert the same delete.
+
+### Rollback
+
+A cross-build collection adds `witness <id> <order> @rollback` for every structural case and order but `both-local`, whose two rooms need the pages on two processes.
+The row reads what this release stored with the previous release's server alone: no page of the previous release loads, and no page or reader connects to b.
+It stops b before it seeds and runs its case on a alone, every page and the API on a (`all-on-a`), which each record's `topology.placement` names.
+Once it has read a's result, it closes a's raw observer, every reader and every writer page, stops a, and reads the stored state.
+It then takes the length in bytes of b's log, starts b on the same database, attaches a raw room observer to b, waits one schema-admission re-check of b's own, and waits for b to settle.
+It reads b's live Markdown, newest version and blocks (`GET /api/v1/artifacts/{id}/blocks`), and the path of each stored list item's first block (`GET /api/v1/artifacts/{id}/blocks/{block_id}`), each pinned to b, then the stored state again and each line b wrote to its log since it started.
+The stopped process's intentional observer shutdown is not a probe error.
+No process-local hook runs against a stopped process.
+The driver's `finally` starts both processes again before the next row (`restoreProcesses`), including when an assertion fails or the row stops between stopping b and starting it.
+
+The rollback judgement requires every stored word, formatting mark and checked state still present on b's room observer, in the stored document and in b's live and version Markdown, with placement checked again for carried rows.
+Its findings must be empty.
+Every close of the observer on b is a finding, whatever its code, and the stored state vector must not change across the rollback.
+Every block of the stored tree read before b started must read back from b's blocks.
+A block b lists by its id must cover, in b's live Markdown, the letters and digits of its stored text where it is a text block.
+A table's rows and cells must be in that table's block, each cell with its opening words, and a task item must hold its box just before its first block.
+b's blocks list no list item, so a list item's own block ID is read through b's block path of its first block: the node that path puts directly above that block must be a list item with the stored item's ID, and a stored list item whose first block has no block ID is a finding.
+The blocks read and the paths give findings only, not a judged surface: the blocks' ranges index the live Markdown the judgement already reads.
+No line b logged since it started may report a schema or admission refusal, a deletion, a repair of a document's stored history or a failed document room; `witness/rollback.ts` lists the messages of each kind that the files of `packages/envoy/internal/dispatch/docs` it names log, in this tree and in legion-envoy-v40.2.0, each by the start of its `msg`.
+b's log is `dispatch-b.log` in `DISPATCH_E2E_SERVER_LOG_DIR`, which `e2e/harness-pool.ts` sets for each stack in witness mode, and a rollback row fails where the stack names no such directory.
+Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
+
+### Merge-base controls and ordinary edits
+
+`DISPATCH_E2E_WITNESS_MERGE_BASE=1` classifies each row by main's result and selects the full inventory within the spec.
+Also set `DISPATCH_E2E_WITNESS=1` so Playwright selects the witness file.
+The record's `expectation` and the list reporter's title (`[main: <class>]`) say which class:
+
+- `lost as at main`: exactly the word losses `mainResults` records, on every judged surface, with the placement measured at the merge base, including
+  `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
+  for a case `mainResults` does not record, exactly the losses and the whole document measured at the merge base (`atMergeBase` in `witness/cases.ts`), as in `K-api-move-list` and `K-api-move-list-adjacent`;
+  for every other case and order, exactly the losses, the target's text, marks, boxes and list or table, the whole document around a list item, the runs of fixture words the judge reads inside other text (in `K-api-move-strong`, `K` and `LAST` within `KKEPTLAST`), and main's refusal of the API's write where it refused, that `witness/merge-base-results.ts` holds, which `bun e2e/witness/measure-merge-base.ts <merge-base records dir>...` reads from the merge base's records, single-build and cross-build alike, refusing a case and order whose records disagree;
+  the marker-only producer's `page-before-api` rows, whose first read holds no typed word, are among them: `KEPT` lost;
+  a case this release leaves as `main` gives it (`keepsMainResult`), such as `K-api-move-list-delete-second`, asserts that measured result at the head too;
+
+- `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
+
+- `deletion control`: the same delete as with the change, including `K-markdown-replace-rewrite`,
+  `K-markdown-replace-delete-item` and the body-row/list-item deletes beside typing elsewhere;
+
+- `recorded only`: a single-writer control, whose stored document and Markdown `compare-controls.ts` holds to the head's instead, and every row of a class the structural driver does not run, records its verdict and passes.
+
+Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
+Where main's server refuses the parked API write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as in `K-api-move-delete-item page-before-api`, whose page deletes the item that main's move rewrites, the row requires that refusal and then the document as the page left it.
+Any other harness error still fails the row.
+
+Build the merge base's server and dashboard, but run this checkout's harness and tests:
+
+```bash
+# From the repository root, in a build Job; BASE is the PR's merge-base commit.
+packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE" --out "$BASE_BUILD"
+# From packages/dispatch; HEAD and previous builds use absolute paths too.
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch" DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-base/one e2e/concurrent-witness.e2e.ts
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch" DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-base/two e2e/concurrent-witness.multiprocess.e2e.ts
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$PREVIOUS/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$PREVIOUS/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-head/cross e2e/concurrent-witness.multiprocess.e2e.ts
+# Cross-build negative control: keep B's previous build, serve A's merge-base build.
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch" DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" DISPATCH_E2E_BINARY_B="$PREVIOUS/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$PREVIOUS/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-base/cross e2e/concurrent-witness.multiprocess.e2e.ts
+```
+
+Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
+`webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
+The preservation witness inventory is 590 rows on one process, 975 on two of one build, and 442 across builds: 174 rows of `@typist-on-b`, 116 of `@replacer-on-b`, 14 of `@api-b` and 138 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes.
+Two-process variants add 294 rows to the 679 defaults.
+Observer/store-gate controls are included in those totals and must pass before collection.
+The two-process file also defines fourteen reporter rows in witness mode, described below.
+A cross-build collection registers none of them, and they skip with an explicit restriction in a merge-base collection; they do not change the preservation inventory's orders or topologies.
+
+Every ordinary control asserts no loss and that deliberately deleted words stay gone.
+Move controls also assert the item's order/nesting through placement.
+Retype controls compare the kept items' IDs, their unchanged descendants' IDs and paired changed untyped containers' IDs unmasked with that row's stored seed (`control-ids.ts`).
+After the API's replace that changes only a list's type, the list holds no other ID of the seed: the new outer list takes a fresh one (`d-retype-ids`).
+The whole-table and whole-list delete controls are held to the document they leave, `Intro` alone.
+The outer retyped list is not a kept ID.
+The four deliberate body-row/list-item deletes beside typing elsewhere live in the case table and run with their single-writer controls on both process counts.
+`control:K-tab:api-move-paragraph` moves the top-level paragraph Intro after the list through the API alone.
+This release's server cuts and pastes only a move that keeps a list item a list item, and rewrites every other moved block in place, as `main`'s does, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
+
+After head and merge-base collections, compare the ordinary rows (line 6: the controls and `K-api-move-paragraph`; and the four deliberate deletes beside typing elsewhere, `deliberateDeletes` in `witness/expectations.ts`) from the matching run directories:
+
+```bash
+bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/one e2e/test-results/witness-base/one
+bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/two e2e/test-results/witness-base/two
+```
+
+The command prints one line per ordinary row (`same` or its first differing path/byte), and exits 1 on any difference, missing row or missing/error record.
+It compares stored final trees with every `blockId` masked and each process's live/version Markdown bytes exactly.
+The head's kept retype IDs are checked separately and unmasked against that head's seed, never against random IDs from another run.
+Base has no ID check: fresh IDs there are the intended behaviour change.
+Attachment copies are excluded; for reruns the newest record of each key wins.
+
 Before baseline collection, run the observer and store-gate controls alone, on each topology.
 A Playwright run empties its output directory when it starts, so each run below writes under a directory of its own (`--output`, resolved from this package), and no run deletes another's records:
 
@@ -1057,18 +1328,193 @@ Both use the default settlement delay.
 After those controls pass, collect every case without stopping at the first preservation assertion:
 
 ```bash
-DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/one e2e/concurrent-witness.e2e.ts
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/two e2e/concurrent-witness.multiprocess.e2e.ts
+DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-head/one e2e/concurrent-witness.e2e.ts
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-head/two e2e/concurrent-witness.multiprocess.e2e.ts
 ```
 
 The report reads both collection runs' records, and none of the controls':
 
 ```bash
-bun e2e/witness/report.ts --records e2e/test-results/witness --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>
+bun e2e/witness/report.ts --records e2e/test-results/witness-head --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>
 ```
 
 Preservation assertions alone may make a baseline run exit nonzero.
 Keep that exit status and every corresponding loss record; any missing record or other error prevents the witness check from passing.
+
+### The production deliberate-delete reporter
+
+`witness/report-rows.ts` reuses `prepareSteps` and `runWitness`.
+It watches the original live pages through wrappers around `PreparedStep.run`; it creates no model editor or mock SDK.
+The pages run production `createEditor` → `createDeliberateDeleteReporter` → `rumMark` → the real Datadog SDK → Dispatch's `/api/v2/rum/forward` → the loopback receiver.
+`deliberate-delete-report.json` attaches the actions the receiver retained, with their full contexts, how many events of each type it retained, the observed SDK forward batches and answers, page warnings, Yjs identities, and delete-to-delivery times.
+The witness record alongside it holds the source/harness/serving commits, transport frames, final stored tree, Markdown and reloaded/fresh readers.
+The Job name and uploaded results are supplied by the caller, not invented by the row.
+
+From a row's start of its keeping (`POST /_proxy/rum-events/start`) to its stop, the receiver retains every event of each batch Dispatch forwards, and the row reads the deliberate-delete actions among them.
+The positive rows require `type=action`, `action.type=custom`, and `action.target.name=dispatch.editor.deliberate-delete`.
+Their context, minus the `web_build` the web app adds to every event, must deep-equal `{case}`, or `{case,element_length,target_length}` for a fallback.
+That `web_build` must equal `entryChunkOf(webDistOf(the reporting page's process))`, read independently.
+The action must contain none of the recorded document block IDs, words of the case and characters a step deletes or types (`caseText`, `witness/report-evidence.ts`), whatever their length.
+One of four characters or more must be nowhere in the event, and a shorter one nowhere as a word of its own, with no letter or digit beside it; the page's build is masked first, since a run of its hash can read as a short word.
+The action must contain no Yjs client of an item a frame of the run names (`clientsOf`), so no item ID, as `client:clock` or as `{client,clock}`.
+Counts are per compensating delete of the pasted element, not per descendant.
+
+| Exact row title after `witness ` | What it checks |
+| --- | --- |
+| `c-report:fresh-character-at-end` | The end-of-text case, on the azb seed's last letter: B deletes the b at the end of azb; A takes the delete, so its copy reads az, Tabs and types a fresh A-owned b at the copy's end; B takes the copy and fresh b together, deletes that b, and B's page reports one `fresh-character` action; final nested item is az |
+| `c-report:paste-list-item` | A saves KTARGET with its item block ID, takes B's intentional delete, then reinserts the saved item with that ID and a fresh Yjs element; B deletes the stale paste once |
+| `c-report:paste-row` | The same for the last body row B1/B2, not a header promotion; the final table retains only the header and A1/A2 |
+| `c-report:alignment-fallback` | B's K+999a element against A's 999a+1002q copy, made in one programmatic transaction, takes the fallback once with lengths 1000/2001; final text is exactly K+999a+1002q |
+| Each of those four with ` @tracking-off` | Identical document and transport assertions after the SDK's real consent is set to not-granted; no action after the flush boundary |
+| Each of those four with ` @no-user` | Identical document and transport assertions after the app clears its RUM user, so the page's own tracking is off; no action after the flush boundary |
+| `c-report:no-report-fresh-inside` | B deletes z from azb; A takes the delete, Tabs and types a fresh A-owned z right after the copy's a; B takes the copy and fresh z together and keeps that z, which is no copy of B's logged delete; B sends no delete of it, neither page sends a deliberate-delete action, and the final nested item is azb |
+| `c-report:no-report-carry` | Normal K-tab carry keeps KTARGETKEPT in the nested item and sends no deliberate-delete action |
+| `c-report:no-report-own-delete` | A's own deliberate KLAST deletion stays deleted and sends no deliberate-delete action |
+
+The two azb rows differ only in where A types: a letter typed at the end of the copy has no right origin, so Yjs can merge it into the copy's item, and the carry reads it as the copy's own letter, which B deleted; a letter typed inside the copy is a later letter, not a copy (`packages/proof-editor/tests/structural-carry.test.ts` case 8).
+`no-report-fresh-inside` runs through the report rows' own assertions with tracking on alone, since it sends nothing with tracking on.
+The saved item and saved row producers, and the fallback's one-transaction append-and-nest producer (`programmatic-sink-type`), are explicitly **programmatic**.
+The saved item and saved row producers save the live node JSON before deletion, refuse to paste while its logical ID is still present, and insert through the mounted view's own schema and transaction.
+A normal table clipboard paste drops the row wrapper, so it cannot prove preservation of the row ID.
+A person's 1,002 keystrokes leave as many updates, so the fallback row's copy and typing would reach B's carry in pieces; one transaction of A's mounted view makes the one remote transaction with one element that the fallback needs.
+The two azb rows and the fallback row use the existing `b-offline` reconnect schedule, not a fabricated SyncStep2.
+Their frame checks require the first incoming frame that holds any of the other writer's held step to hold all of it, including its fresh copy.
+That frame may be the room's broadcast update on the reconnected connection or the reconnect's SyncStep2: the carry accepts either merged delivery, as `packages/proof-editor/tests/structural-carry.test.ts` case 8 does.
+The end-of-text check also identifies the fresh A-owned b and B's outgoing deletion of its exact Yjs item; the inside check identifies the fresh z and requires no outgoing deletion of it.
+Each deliberate-delete-to-remote-delivery interval must be below 60000 ms; where B deletes nothing, the first frame it took of A's step, or the release of its held frames where later, is the delivery.
+The generic word judge may call the removed fresh b a loss; these rows assert the stated limitation and exact placement instead of calling `witnessRow`'s generic no-loss assertion or adding a known loss.
+
+The rows require two same-build processes, dev sign-in, and the harness's RUM fixture.
+They explicitly skip under OIDC, with `DISPATCH_E2E_BINARY_B`, with a separate B web dist, or in merge-base mode.
+A same-build run missing the fixture fails while waiting for the real SDK's issue route view and Alice/Bob user; it does not pass with an empty receiver.
+`@tracking-off` takes the SDK's consent away: the page's own tracking, `rumTracking()`, which checks loading and login, still holds, so the reporter builds its action and the SDK drops it.
+`@no-user` posts the sign-in channel's word that the writer signed out in another tab (`{signedOut, tab}` on `dispatch-sign-in`), on which the app clears its RUM user.
+The session cookie stays, so the page keeps editing with `rumTracking()` false until its reload, and the row requires the SDK to track no session and no user before the page's first step.
+The page-code unit tests (`web/src/lib/deliberate-delete-report.test.ts`) hold the disabled reporter to no context and no reporting function for each kind, one row each.
+They also run a real fallback through the page's editor (`createEditor`), with tracking off to one `enabled()` and no `report`, and with tracking on to one report of both lengths.
+
+The driver's real writer reload is the page-exit flush boundary.
+No synthetic `PageTransitionEvent` is used: SDK 7.19.0 ignores an untrusted one.
+Listeners are installed before edits; receiver reads wait until all writer contexts are closed and the proxy/receiver have stayed quiet for 6000 ms, longer than Dispatch's 5-second intake timeout.
+An immediate empty GET is not the tracking-off oracle.
+Each row requires every watched page's flush (`flushFailures`): the run reloaded the page after it took the other writer's step, a page whose SDK tracked it posted a batch from that step to the reload, and the reloaded page's SDK posted a batch Dispatch forwarded.
+So a tracking-off row's empty receiver is not a forward that delivered nothing.
+
+The two new corpus seeds are `witness-R-azb.md` and `witness-R-fallback.md`; the end-of-text row takes the azb seed's last letter in place of a seed of its own.
+Regenerate the shared fixtures in a build Job before running the tests; never hand-edit `fixtures.json`.
+From the repository root, then `packages/dispatch`, respectively:
+
+```bash
+(cd packages/envoy/internal/dispatch/pmdoc/gen && bun run gen && bun run check)
+```
+
+```bash
+# From packages/dispatch, with contracts and web/dist already built.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/all e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:'
+# Each positive row alone; replace fresh-character-at-end by paste-list-item, paste-row or alignment-fallback.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-on e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end$'
+# Each consent-off row alone, with the same four row-name choices.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-off e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end @tracking-off$'
+# Each no-user row alone, with the same four row-name choices.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-no-user e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end @no-user$'
+# The three no-report rows.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/no-report e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:no-report-'
+```
+
+#### Reporter negative controls
+
+Run each mutation in a **fresh disposable source checkout** in a build Job, from the repository root, after its unmodified counterpart passes.
+Each control below names the file and the code it changes, and you write that change by hand in the checkout.
+Each mutates production code or the real SDK consent path; the validator unit tests are not substitutes for these browser controls.
+Build the mutated web bundle before the browser command.
+Keep the failed run's output and attachments, then discard that checkout rather than reusing its mutated bundle.
+
+Remove both production report calls in the carry's plugin (`packages/proof-editor/src/structural-carry-plugin.ts`): the fallback's report of its two lengths after its warning, with the `enabled()` check around it, and the loop that reports each compensating delete the page made (`reporter.report(each.kind)`).
+Each of the four positive rows must fail its receiver action-count assertion.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-removed e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character-at-end|paste-list-item|paste-row|alignment-fallback)$')
+```
+
+Add to `reportRuns` (`witness/cases.ts`) a copy of the `fresh-character-at-end` run named `fresh-character-at-end-kept`, whose expectation adds `kept: true`.
+That row must fail its frame assertion (`B deleted A's fresh b, which it keeps`): a page that deletes a fresh character fails the assertions of `no-report-fresh-inside`.
+
+```bash
+(cd packages/dispatch && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-kept e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end-kept$')
+```
+
+Leak a short word of the document into the real action: the reporter's `report` (`packages/dispatch/web/src/lib/deliberate-delete-report.ts`) adds `text: "b"` to the context it hands `rumMark`.
+The positive row of each word must fail its no-content assertion (`holds the document's <word>`) beside its context assertion: `text: "b"` the fresh-character-at-end row, `text: "B1"` the paste-row row and `text: "K"` the alignment-fallback row.
+For a block-ID leak, add `block_id: document.querySelector(".ProseMirror li[data-block-id]")?.getAttribute("data-block-id")` in place of `text`, which reads a real item's ID from the mounted document; the fresh-character-at-end row must fail the same way.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end$')
+```
+
+Leak a Yjs item ID.
+In the carry's plugin, the loop that reports each compensating delete hands the reporter the deleted item's client and clock (`[each.id.client, each.id.clock]`) as a second argument, and the fallback's report names the page's own client (`this.doc.clientID`) in place of the element's length.
+In the reporter, the context of a `fresh-character` or `paste` report that comes with those two numbers adds them as `item: "<client>:<clock>"`.
+Each of the four positive rows must fail its item-ID assertion (`holds the Yjs client`).
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak-item e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character-at-end|paste-list-item|paste-row|alignment-fallback)$')
+```
+
+Add a field beside the case: the reporter's `report` adds `source: "carry"` to the context it hands `rumMark`.
+Each of the four positive rows must fail its context assertion (`holds the context … beside web_build`) and nothing else.
+Reporting the element's length as the target's (`target_length: lengths[0]` in `contextOf`) must fail the alignment-fallback row the same way.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-field e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character-at-end|paste-list-item|paste-row|alignment-fallback)$')
+```
+
+Send while the row has withdrawn consent.
+Removing the reporter's tracking check alone cannot do this: `rumTracking()` remains true, but SDK consent rejects the action.
+This control deliberately breaks the SDK-consent safeguard at the production send boundary, `rumMark` in `packages/dispatch/web/src/lib/rum.ts`.
+After its tracking check, a `dispatch.editor.deliberate-delete` mark with the SDK loaded sets the SDK's consent to granted and returns, and a timer sends the action once the SDK's `getInternalContext()` reports a renewed session, trying every 20 ms at most 100 times.
+It fabricates no RUM event and posts nothing directly to the receiver.
+Each of the four consent-off rows must fail its no-action assertion, not its initial consent precondition.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-consent e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:.* @tracking-off$')
+```
+
+Send while the app has no signed-in user for its RUM.
+The reporter's `enabled()` answers true and its `report` drops its tracking check, and `rumMark` makes the previous control's consent grant and send before its own tracking check.
+Each of the four no-user rows must fail its no-action assertion, not its precondition.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-no-user e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:.* @no-user$')
+```
+
+Point the SDK at a path Dispatch does not forward, so no batch of any page reaches the receiver: in `rum.ts`, the SDK's `datadogRum.init` takes as `proxy` the configured forward's path with `-unrouted` appended.
+Every row must fail its flush assertion (`each watched page's flush`), the tracking-off and no-user rows among them, whose receiver is empty in a passing run too.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-no-forward e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:')
+```
+
+Allocate the context before the production reporter's tracking check, without sending while disabled: the reporter's `report` builds its context first, and hands that context to `rumMark` after the check.
+This builds both delete contexts and the fallback context containing its two lengths.
+The reporter's three off-path unit rows must fail, one for each of `fresh-character`, `paste` and `alignment-fallback`: each hands the reporter a context builder that records its calls, and a browser's empty receiver cannot observe an allocation.
+
+```bash
+(cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'with tracking off, the reporter of')
+```
+
+Report a fallback without asking `enabled()` first: in the carry's plugin, the fallback's report runs without the `enabled()` check around it.
+The page-code unit rows that run a real fallback through the page's editor must fail: with tracking off `report` is called, and with tracking on `enabled()` is not asked.
+
+```bash
+(cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'a real fallback on the page')
+```
+
+Keep only the actions of each batch in the receiver: `receiveRum` in `packages/dispatch/e2e/round-robin-proxy.ts` keeps only the events whose `type` is `action`.
+The receiver's harness rows must fail.
+
+```bash
+(cd packages/dispatch && bun run test:harness e2e/__tests__/round-robin-proxy.test.ts -t "the RUM fixture's receiver")
+```
 
 ## The task-comment drawing rows
 

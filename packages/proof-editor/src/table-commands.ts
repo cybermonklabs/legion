@@ -23,6 +23,7 @@ import {
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { addRowWithAlignment, createTable } from "@milkdown/preset-gfm";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
+import { markPromotionWrite, PROMOTION_TR_META } from "./structural-carry-plugin";
 
 const ITEMS = [
   "add-row-above",
@@ -185,6 +186,8 @@ export function tableItemTransaction(
           tableStart + header.nodeSize + body.nodeSize,
           promotedHeader(body, header)
         );
+        // A promotion: `run` marks its Yjs write for the promotion yield (./promotion-yield.ts).
+        tr.setMeta(PROMOTION_TR_META, true);
       } else {
         tr = capture(deleteRow, state);
         row = Math.min(top, map.height - 2);
@@ -198,10 +201,15 @@ export function tableItemTransaction(
   return tr && selectCell(tr, tableStart, row, column);
 }
 
-/** Dispatches `tr`, where there is one, as an undo step of its own. */
+/** Dispatches `tr`, where there is one, as an undo step of its own; a header-row delete's write
+ *  marked as a promotion (`PROMOTION_TR_META`). */
 export function run(view: EditorView, tr: Transaction | undefined): boolean {
   if (!tr) return false;
-  dispatchAsOwnUndoStep(view, tr);
+  if (tr.getMeta(PROMOTION_TR_META) === true) {
+    markPromotionWrite(view, () => dispatchAsOwnUndoStep(view, tr));
+  } else {
+    dispatchAsOwnUndoStep(view, tr);
+  }
   return true;
 }
 

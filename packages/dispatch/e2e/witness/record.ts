@@ -24,7 +24,9 @@ import type { DispatchProcess } from "../harness-processes";
 import type { SurfaceBlocks, WordPlace } from "./blocks";
 import type { OrderId, StepEdit, WitnessCase, Writer } from "./cases";
 import type { WireAdmission, WireClose, WireFrame, WireNavigation } from "./doc-wire";
+import type { RowExpectation } from "./expectations";
 import type { Judgement } from "./judge";
+import type { BlocksRead, ItemPathRead, ServerLogRead } from "./rollback";
 import type { ElementChange, StoredState } from "./shadow";
 import { draggedTableShape, type TableShapeChange } from "./step-edits";
 import type { GateEvent } from "./store-gate";
@@ -146,6 +148,23 @@ export interface MarkdownRead {
   readonly newest: VersionRead | null;
 }
 
+/** A step the run makes before the held steps or after it has settled: which edit, which producer
+ *  made it, and the writer's tree once it was checked (null for an API step, whose producer reads
+ *  back the store). Each entry is made only once the producer's own-tree check holds, except the
+ *  after step of a row that holds main's result, which records why its tree did not show it. */
+export interface SequenceRecord {
+  readonly at: number;
+  readonly phase: "before" | "after";
+  readonly writer: Writer;
+  readonly edit: StepEdit;
+  readonly producer: string;
+  readonly does: string;
+  readonly tree: DocumentJSON | null;
+  /** Why the writer's tree did not show this after step; the run makes no later after step and
+   *  judges without this one. */
+  readonly notMade?: string;
+}
+
 export interface WitnessRecord {
   readonly witness: 1;
   readonly startedAt: number;
@@ -160,8 +179,33 @@ export interface WitnessRecord {
     readonly expected: WitnessCase["expected"];
     /** The edit each writer's step names (`StepEdit`, `cases.ts`). */
     readonly edits: Partial<Record<Writer, StepEdit>>;
+    readonly before: readonly { readonly writer: Writer; readonly edit: StepEdit }[];
+    readonly after: readonly { readonly writer: Writer; readonly edit: StepEdit }[];
+  };
+  /** The classification used by the row; merge-base titles print this class too. */
+  expectation?: RowExpectation;
+  /** What a rollback read with a stopped and b, the previous release, serving alone, with no
+   *  page or reader on b (`rollBack`, `run.ts`): the stored state before b started and after its
+   *  reads, each close of the room observer on b, b's live Markdown, newest version and blocks,
+   *  b's path of each stored list item's first block, its log over the rollback, what the reads
+   *  violate (`rollbackFindings`) and their judgement. */
+  rollback?: {
+    readonly before: string;
+    readonly after: string;
+    readonly stored: StoredState;
+    readonly closes: readonly WireClose[];
+    readonly markdown: MarkdownRead;
+    readonly blocks: BlocksRead;
+    readonly paths: readonly ItemPathRead[];
+    readonly log: ServerLogRead;
+    readonly findings: readonly string[];
+    readonly judgement: Judgement;
   };
   topology: {
+    readonly name?: string;
+    /** A rollback row's placement of its case before a stopped (`all-on-a`, `run-plan.ts`). */
+    readonly placement?: string;
+    readonly pages?: Partial<Record<"A" | "B", DispatchProcess>>;
     readonly processes: 1 | 2;
     readonly writers: Partial<Record<Writer, DispatchProcess>>;
     readonly builds: Partial<Record<DispatchProcess, ProcessBuild>>;
@@ -184,10 +228,13 @@ export interface WitnessRecord {
   held: readonly WireFrame[];
   merged: { readonly tree: DocumentJSON | null; readonly updates: number };
   afterMerge: readonly AfterMergeFrame[];
+  readonly sequence: SequenceRecord[];
   verdict: { settled: VerdictRead | null; rechecked: VerdictRead | null };
   refusals: { readonly closes: readonly WireClose[]; readonly reloads: readonly WireNavigation[] };
   stored: { seed: StoredState | null; final: StoredState | null };
   markdown: Partial<Record<DispatchProcess, MarkdownRead>>;
+  /** Each writer page's own editor, read once the run settled and before its reload. */
+  live: { pages: Partial<Record<Writer, PageRead>> };
   reloaded: {
     pages: Partial<Record<Writer, PageRead>>;
     readers: Partial<Record<DispatchProcess, PageRead>>;
@@ -200,6 +247,7 @@ export interface WitnessRecord {
     frames: readonly WireFrame[];
     navigations: readonly WireNavigation[];
     gate: readonly GateEvent[];
+    readonly severed: readonly WireClose[];
     sockets: readonly unknown[];
   };
   judgement: Judgement | null;
@@ -214,7 +262,7 @@ export interface WitnessRecord {
 export const recordFields: Readonly<Record<string, readonly string[]>> = {
   admitted: [],
   afterMerge: [],
-  case: ["id", "className", "seed"],
+  case: ["id", "className", "seed", "before", "after"],
   commits: ["source", "harness", "processes"],
   fixture: ["markdown", "words", "marks", "boxes"],
   held: [],
@@ -225,6 +273,7 @@ export const recordFields: Readonly<Record<string, readonly string[]>> = {
   producer: [],
   refusals: ["closes", "reloads"],
   reloaded: ["pages", "readers"],
+  sequence: [],
   stored: ["seed", "final"],
   topology: ["processes", "writers"],
   verdict: ["settled", "rechecked"],
@@ -251,6 +300,8 @@ export function emptyRecord(
       expected: witnessCase.expected,
       id: witnessCase.id,
       line: witnessCase.line,
+      before: (witnessCase.before ?? []).map(({ edit, writer }) => ({ edit, writer })),
+      after: (witnessCase.after ?? []).map(({ edit, writer }) => ({ edit, writer })),
       seed: witnessCase.seed,
     },
     commits: { harness: null, processes: {}, source: null },
@@ -259,7 +310,8 @@ export function emptyRecord(
     fixture: { ...witnessCase.fixture, markdown, seed: witnessCase.seed },
     held: [],
     judgement: null,
-    logs: { frames: [], gate: [], navigations: [], sockets: [] },
+    live: { pages: {} },
+    logs: { frames: [], gate: [], navigations: [], severed: [], sockets: [] },
     markdown: {},
     merged: { tree: null, updates: 0 },
     observers: {},
@@ -267,6 +319,7 @@ export function emptyRecord(
     producer: {},
     refusals: { closes: [], reloads: [] },
     reloaded: { pages: {}, readers: {} },
+    sequence: [],
     startedAt: Date.now(),
     stored: { final: null, seed: null },
     topology: { builds: {}, processes: 1, writers: {} },
@@ -327,7 +380,12 @@ export function withoutCredentials(
 /** The file name of `record`'s run: its case and order, each run of characters a path would read
  *  otherwise replaced. */
 export function recordName(record: WitnessRecord): string {
-  return `witness-${record.case.id}-${record.order.id}.json`.replace(/[^A-Za-z0-9._-]+/gu, "_");
+  const topology = record.rollback === undefined ? (record.topology.name ?? "default") : "rollback";
+  const suffix = topology === "default" ? "" : `-${topology}`;
+  return `witness-${record.case.id}-${record.order.id}${suffix}.json`.replace(
+    /[^A-Za-z0-9._-]+/gu,
+    "_"
+  );
 }
 
 /** Names, in the producer entry of each page writer whose step drags text onto a cell, the change
