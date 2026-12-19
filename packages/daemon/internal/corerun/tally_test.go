@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -21,7 +22,9 @@ func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_corerun_test", m.Run))
 
 // The tally core is the smallest core that has every kind of effect the runner handles: an answer
 // it neither carries nor keeps, and an ask it carries into a queue and keeps until its result names
-// it or a withdrawal settles it. Its state is its own table, as a core's is.
+// it or a withdrawal settles it. Its state is its own table, as a core's is. It shares no project
+// state, asks for no points and holds no fact; the cores that embed it add each where a test needs
+// it.
 
 type tallyState struct {
 	Total  int64
@@ -103,7 +106,14 @@ func (tally) Load(ctx context.Context, tx pgx.Tx, subject string, _ tallyEvent, 
 	return s, nil
 }
 
-func (tally) Save(ctx context.Context, tx pgx.Tx, subject string, was, next tallyState) error {
+func (tally) LockComposition(context.Context, pgx.Tx, string) (core.Time, error) { return 0, nil }
+
+func (tally) ComposedStep(_ context.Context, _ pgx.Tx, _ string, s tallyState, e tallyEvent) (tallyState, []tallyEffect, error) {
+	next, effects := tallyStep(s, e)
+	return next, effects, nil
+}
+
+func (tally) SaveAt(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, was, next tallyState) error {
 	if next.Total != was.Total {
 		if _, err := tx.Exec(ctx, `insert into corerun_tallies (subject, total) values ($1, $2)
 			on conflict (subject) do update set total = excluded.total`, subject, next.Total); err != nil {
@@ -112,6 +122,17 @@ func (tally) Save(ctx context.Context, tx pgx.Tx, subject string, was, next tall
 	}
 	return nil
 }
+
+// errNoPoints is the tally core's answer to a point: it asks for none.
+var errNoPoints = errors.New("the tally core asks for no points")
+
+func (tally) PointEvent(context.Context, pgx.Tx, corerun.Point) (tallyEvent, bool, error) {
+	return tallyEvent{}, false, errNoPoints
+}
+
+func (tally) OpenFact(ctx context.Context) context.Context { return ctx }
+
+func (tally) SettleFact(context.Context, pgx.Tx) error { return nil }
 
 func (tally) Minted(s tallyState) core.EffectID { return s.Minted }
 
@@ -164,7 +185,7 @@ var epoch = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 func ms(t time.Time) core.Time { return core.Time(t.UnixMilli()) }
 
 func newTally(pool *pgxpool.Pool, c *clocktest.Fake) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
-	return corerun.New(pool, tallyStep, corerun.Core[tallyState, tallyEvent, tallyEffect](tally{})).WithClock(c)
+	return corerun.New[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), tally{}).WithClock(c)
 }
 
 func apply(t *testing.T, r *corerun.Runner[tallyState, tallyEvent, tallyEffect], subject, key string, e tallyEvent) corerun.Result[tallyEffect] {

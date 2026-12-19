@@ -79,19 +79,12 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 // already inside a fact. Releasing at commit prevents a later commit hook from
 // holding the pool's next fact; defer also releases on rollback or unknown outcome.
 func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
-	noop := func() {}
-	if r.composed == nil || pg.CommitScoped(ctx) {
-		return noop, nil
+	if pg.CommitScoped(ctx) {
+		return func() {}, nil
 	}
-	turns, ok := r.pool.(interface {
-		FactTurn(context.Context) (func(), error)
-	})
-	if !ok {
-		return noop, nil
-	}
-	release, err := turns.FactTurn(ctx)
+	release, err := r.pool.FactTurn(ctx)
 	if err != nil {
-		return noop, fmt.Errorf("wait for the composed fact turn: %w", err)
+		return func() {}, fmt.Errorf("wait for the composed fact turn: %w", err)
 	}
 	return sync.OnceFunc(release), nil
 }
@@ -117,14 +110,10 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 // due (internal/daemon's outbox, record.CorePoint), under the key point:<project>:<id>, in a
 // transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
 // where an earlier run of the same row spent the key before its lease lapsed, and where the core
-// answers that p's obligation has ended (PointSource): the row then finishes with nothing done. It
-// refuses a point the runner's time has not reached (ErrPointNotYetDue), and any point of a core
-// that asks for none; the outbox runs such a row again on its backoff.
+// answers that p's obligation has ended (Core.PointEvent): the row then finishes with nothing done.
+// It refuses a point the runner's time has not reached (ErrPointNotYetDue); the outbox runs such a
+// row again on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
-	source, ok := r.core.(PointSource[E])
-	if !ok || r.composed == nil {
-		return false, fmt.Errorf("deliver %s point %d of %s: the core asks for no points", r.core.Name(), p.ID, p.Issue)
-	}
 	release, err := r.factTurn(ctx)
 	if err != nil {
 		return false, err
@@ -141,7 +130,7 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if p.Due > now {
 			return fmt.Errorf("%w: it is due at %d and the runner's time is %d", ErrPointNotYetDue, p.Due, now)
 		}
-		event, due, err := source.PointEvent(ctx, tx, p)
+		event, due, err := r.core.PointEvent(ctx, tx, p)
 		if err != nil || !due {
 			return err
 		}
@@ -165,13 +154,9 @@ type held struct {
 }
 
 func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (held, error) {
-	var compositionTime core.Time
-	if c, ok := r.core.(ProjectLocker); ok && r.composed != nil {
-		var err error
-		compositionTime, err = c.LockComposition(ctx, tx, subject)
-		if err != nil {
-			return held{}, fmt.Errorf("lock the composition: %w", err)
-		}
+	compositionTime, err := r.core.LockComposition(ctx, tx, subject)
+	if err != nil {
+		return held{}, fmt.Errorf("lock the composition: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `insert into core_subjects (core, subject, now, minted) values ($1, $2, 0, 0)
 		on conflict (core, subject) do nothing`, r.core.Name(), subject); err != nil {
@@ -214,23 +199,14 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	}
 	at = now
 	event, source := r.core.At(e, at)
-	settler, settles := r.core.(Settler)
-	if settles {
-		ctx = settler.OpenFact(ctx)
-	}
+	ctx = r.core.OpenFact(ctx)
 	was, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("load the state: %w", err)
 	}
-	var next S
-	var effects []F
-	if r.composed != nil {
-		next, effects, err = r.composed.ComposedStep(ctx, tx, subject, was, event)
-		if err != nil {
-			return Result[F]{}, fmt.Errorf("step the composition: %w", err)
-		}
-	} else {
-		next, effects = r.step(was, event)
+	next, effects, err := r.core.ComposedStep(ctx, tx, subject, was, event)
+	if err != nil {
+		return Result[F]{}, fmt.Errorf("step the composition: %w", err)
 	}
 	views := make([]Effect, len(effects))
 	for i, f := range effects {
@@ -240,12 +216,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := mintedInOrder(h.minted, views, minted); err != nil {
 		return Result[F]{}, err
 	}
-	if c, ok := r.core.(TimedSaver[S]); ok {
-		err = c.SaveAt(ctx, tx, subject, at, was, next)
-	} else {
-		err = r.core.Save(ctx, tx, subject, was, next)
-	}
-	if err != nil {
+	if err := r.core.SaveAt(ctx, tx, subject, at, was, next); err != nil {
 		return Result[F]{}, fmt.Errorf("save the next state: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `update core_subjects set now = $3, minted = $4 where core = $1 and subject = $2`,
@@ -287,10 +258,8 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 			return Result[F]{}, fmt.Errorf("spend the key: %w", err)
 		}
 	}
-	if settles {
-		if err := settler.SettleFact(ctx, tx); err != nil {
-			return Result[F]{}, fmt.Errorf("settle the apply: %w", err)
-		}
+	if err := r.core.SettleFact(ctx, tx); err != nil {
+		return Result[F]{}, fmt.Errorf("settle the apply: %w", err)
 	}
 	return Result[F]{At: at, Effects: effects, Spent: spent}, nil
 }

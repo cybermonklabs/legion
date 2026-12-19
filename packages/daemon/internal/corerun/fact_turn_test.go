@@ -37,18 +37,13 @@ func (c *turnTally) OpenFact(ctx context.Context) context.Context {
 
 func (*turnTally) SettleFact(context.Context, pgx.Tx) error { return nil }
 
-func (*turnTally) ComposedStep(_ context.Context, _ pgx.Tx, _ string, s tallyState, e tallyEvent) (tallyState, []tallyEffect, error) {
-	next, effects := tallyStep(s, e)
-	return next, effects, nil
-}
-
-// A standalone composed apply needs a pool fact turn before opening a
-// transaction and must release it at commit before later commit hooks run.
+// An apply outside a fact needs the pool's fact turn before opening a transaction and must release
+// it at commit before later commit hooks run.
 func TestAComposedApplyReleasesItsFactTurnAtCommit(t *testing.T) {
 	t.Parallel()
 	pool := &observedTurnPool{Pool: tallyPool(t)}
 	adapter := &turnTally{pool: pool}
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](pool, adapter, adapter).WithClock(clocktest.New(epoch))
+	runner := corerun.New[tallyState, tallyEvent, tallyEffect](pool, adapter).WithClock(clocktest.New(epoch))
 	apply(t, runner, "s", "one", tallyEvent{Kind: "add", N: 1})
 	if got := pool.taken.Load(); got != 1 {
 		t.Errorf("fact turns taken = %d, want 1", got)

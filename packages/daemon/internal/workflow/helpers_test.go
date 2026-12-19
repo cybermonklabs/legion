@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -41,6 +42,13 @@ func countedFixturePool(pool store.TxPool) store.TxPool {
 
 // countedPools holds the counted pool of each raw pool countedFixturePool was given.
 var countedPools sync.Map
+
+// corePool is pool's counted hand-out (countedFixturePool) as the workflow core's runner takes it
+// (corerun.Pool): the counted hand-out of a raw fixture pool takes the fact turn, as the daemon's
+// pool does.
+func corePool(pool store.TxPool) corerun.Pool {
+	return countedFixturePool(pool).(corerun.Pool)
+}
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
 func refusalCode(result intake.Result) string {
@@ -199,7 +207,7 @@ func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fa
 // (routed).
 func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
 	withCoreEvents(pool, engine)
-	return routedCompletion{workflowcore.Completion(runnerOf(countedFixturePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
+	return routedCompletion{workflowcore.Completion(runnerOf(corePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
 }
 
 // adapterStore is the store the workflow core's adapter reads over engine: engine's own, less the
@@ -214,7 +222,7 @@ func adapterStore(engine *Engine) record.Store {
 
 // runnerOf is the workflow core's runner of core, the adapter over engine's writes, on engine's
 // clock, as the daemon builds it over its own engine (internal/daemon's openWorkflow).
-func runnerOf(pool store.TxPool, core workflowcore.Core, engine *Engine) workflowcore.CompletionRunner {
+func runnerOf(pool corerun.Pool, core workflowcore.Core, engine *Engine) workflowcore.CompletionRunner {
 	return workflowcore.Runner(pool, core).WithClock(engine)
 }
 
@@ -235,7 +243,7 @@ func withCoreEvents(pool store.TxPool, engine *Engine) {
 	if !coreEventsOf[engine] {
 		coreEventsOf[engine] = true
 		core := workflowcore.New(adapterStore(engine), engine)
-		engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(countedFixturePool(pool), core).WithClock(engine), core))
+		engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(corePool(pool), core).WithClock(engine), core))
 	}
 }
 

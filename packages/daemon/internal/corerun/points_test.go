@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 var errPointReader = errors.New("point reader failed")
@@ -20,11 +21,6 @@ var errPointReader = errors.New("point reader failed")
 type pointTally struct {
 	tally
 	fail core.EffectID
-}
-
-func (pointTally) ComposedStep(_ context.Context, _ pgx.Tx, _ string, s tallyState, e tallyEvent) (tallyState, []tallyEffect, error) {
-	next, effects := tallyStep(s, e)
-	return next, effects, nil
 }
 
 // PointEvent answers a point due while its obligation is open in the tally core's own table
@@ -71,7 +67,7 @@ func spent(t *testing.T, pool *pgxpool.Pool, p corerun.Point) int {
 }
 
 func pointRunner(pool *pgxpool.Pool, adapter pointTally, c *clocktest.Fake) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
-	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](pool, adapter, adapter).WithClock(c)
+	return corerun.New[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), adapter).WithClock(c)
 }
 
 // DeliverPoint applies a point once, as the outbox's core-point lane hands it the row that carries

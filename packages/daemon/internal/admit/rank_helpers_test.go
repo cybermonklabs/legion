@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -64,7 +65,8 @@ func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact int
 // through the workflow core's runner over the engine among handlers, on that engine's clock
 // (workflowcore.Completion), which decides what the completion advances, then through handlers,
 // admission's reaction to that move among them. Any other fact, and a completion handlers hold no
-// engine for, applies as it is given.
+// engine for, applies as it is given. pool is a counted hand-out (testpg.Counted), which takes the
+// fact turn the runner takes (corerun.Pool).
 func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
 	t.Helper()
 	completion, ok := fact.(intake.HandoffComplete)
@@ -77,7 +79,7 @@ func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string
 			if err != nil {
 				t.Fatalf("build completion %s as the route does: %v", id, err)
 			}
-			runner := workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
+			runner := workflowcore.Runner(pool.(corerun.Pool), workflowcore.New(record.NewStore(), engine)).WithClock(engine)
 			return built, append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
 		}
 	}

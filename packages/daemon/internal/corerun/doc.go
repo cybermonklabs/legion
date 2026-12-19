@@ -1,8 +1,8 @@
 // Package corerun is the runner of the pure cores (R8 point 5): the one place outside the steps that
 // applies each accepted event once, commits the next state and the effects in one transaction,
-// carries the effects out and delivers obligation points. It calls the composed step only. Until
-// internal/core/daemon exists, the composed step is the workflow core's (internal/core/workflow),
-// reached through the same Step type and its adapter (package workflowcore).
+// carries the effects out and delivers obligation points. It calls the composed step only: the
+// workflow core's step composed with the obligation table (internal/core/daemon), through its
+// adapter (package workflowcore).
 //
 // # Events
 //
@@ -16,11 +16,13 @@
 //
 // # The step
 //
-// Step(State, Event) (State, []Effect) is the composed step: no clock, database, network, random
-// source or goroutine. Every effect carries an id (core.EffectID) the step minted from its state.
-// The runner reads the rest of an effect through Core.Effect: whether it is carried in the apply's
-// transaction, whether it is kept until an event naming its id is applied, and the kept effect it
-// settles, if any.
+// Core.ComposedStep is the composed step. Its pure part (internal/core/daemon's StepWorkflow) has no
+// clock, database, network, random source or goroutine; the adapter reads and writes the project's
+// obligation table around it in the apply's transaction, under the project's lock
+// (Core.LockComposition). Every effect carries an id (core.EffectID) the step minted from its
+// state. The runner reads the rest of an effect through Core.Effect: whether it is carried in the
+// apply's transaction, whether it is kept until an event naming its id is applied, and the kept
+// effect it settles, if any.
 //
 // # What it stores
 //
@@ -46,19 +48,20 @@
 //     and its result comes back as an event naming that id (Core.Names), whose apply deletes the kept
 //     row; so does the apply of an effect that settles it (Effect.Ends), such as the close of a wait
 //     the kept effect opened.
-//  3. Obligation points delivered after downtime. A composed core that is a PointSource has each
-//     point of an obligation it opens queued, in the apply that asks it, as an outbox row due at the
-//     point's runner time (record.CorePoint, which its adapter writes). The outbox's core-point lane
-//     hands the row to DeliverPoint at that time, which applies the point's event under the key
+//  3. Obligation points delivered after downtime. The core has each point of an obligation it opens
+//     queued, in the apply that asks it, as an outbox row due at the point's runner time
+//     (record.CorePoint, which its adapter writes). The outbox's core-point lane hands the row to
+//     DeliverPoint at that time, which applies the point's event (Core.PointEvent) under the key
 //     point:<project>:<id>: the row's lease keeps two daemons from running it at once, and the key
 //     keeps a second run, after a lease that lapsed mid-apply, from applying it twice. The outbox's
 //     first sweep after a boot runs every row that came due while the daemon was down, so such a
 //     point is delivered once, at that run's runner time, carrying the time it was due.
-//  4. One transaction. Apply locks the subject, reads the key, loads the state, runs the step, writes
-//     the next state, carries each carried effect into its durable queue, keeps each kept one, stores
-//     the subject's time and last minted id and the spent key, and commits. A Core that is a Settler
-//     opens its fact before the load and settles it after the last carrier, in the same
-//     transaction. It joins a transaction already open on ctx (store.Transact). An error anywhere
-//     rolls back everything of the apply.
-//  5. The composed step only. A Runner holds one Step and the one Core that adapts it.
+//  4. One transaction. Apply locks the project and the subject, reads the key, loads the state,
+//     runs the step, writes the next state, carries each carried effect into its durable queue,
+//     keeps each kept one, stores the subject's time and last minted id and the spent key, and
+//     commits. The Core opens its fact before the load (Core.OpenFact) and settles it after the last
+//     carrier (Core.SettleFact), in the same transaction. It joins a transaction already open on ctx
+//     (store.Transact); otherwise it takes the pool's fact turn first (Pool.FactTurn). An error
+//     anywhere rolls back everything of the apply.
+//  5. The composed step only. A Runner holds the one Core whose composed step it calls.
 package corerun

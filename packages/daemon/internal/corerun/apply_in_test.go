@@ -114,7 +114,7 @@ func TestACarriersApplyToItsOwnSubjectMintsAfterTheOuterApply(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
 	adapter := &nestingTally{}
-	runner := corerun.New(pool, tallyStep, adapter).WithClock(clocktest.New(epoch))
+	runner := corerun.New[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), adapter).WithClock(clocktest.New(epoch))
 	adapter.runner = runner
 	outer := apply(t, runner, "s", "outer", tallyEvent{Kind: "add", N: 2, Ask: true})
 	if len(outer.Effects) != 2 || outer.Effects[0].ID != 1 || outer.Effects[1].ID != 2 {

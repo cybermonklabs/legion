@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // Name is the name the runner keeps the workflow core's rows under.
@@ -135,9 +134,6 @@ type Core struct {
 	flow  Engine
 }
 
-var _ corerun.Core[workflow.State, workflow.Event, workflow.Effect] = Core{}
-var _ corerun.Settler = Core{}
-
 // New is the adapter over records, reusing flow's writes.
 func New(records record.Store, flow Engine) Core {
 	return Core{store: records, flow: flow}
@@ -145,7 +141,7 @@ func New(records record.Store, flow Engine) Core {
 
 // OpenFact opens the apply's queue of starts and, unless ctx carries a fact of the engine already
 // (an event a handler of that fact raised), one of the engine's facts, which SettleFact settles
-// (corerun.Settler).
+// (corerun.Core.OpenFact).
 func (c Core) OpenFact(ctx context.Context) context.Context {
 	if c.flow.FactOpen(ctx) {
 		return withStarts(ctx, false)
@@ -155,7 +151,7 @@ func (c Core) OpenFact(ctx context.Context) context.Context {
 
 // SettleFact runs the starts still queued, then starts each task a move past a task's last step
 // made ready (runReady), and then settles the engine's fact where the apply opened it, after its
-// last carrier (corerun.Settler). A fact a handler opened is settled by that fact.
+// last carrier (corerun.Core.SettleFact). A fact a handler opened is settled by that fact.
 func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	q, err := c.runStarts(ctx, tx)
 	if err != nil {
@@ -168,9 +164,8 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 }
 
 // Runner applies each event through the owner's composed workflow step.
-func Runner(pool store.TxPool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
-	adapter := composedCore{Core: c, step: stepWorkflow}
-	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, adapter, adapter)
+func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
+	return corerun.New[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: stepWorkflow})
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.

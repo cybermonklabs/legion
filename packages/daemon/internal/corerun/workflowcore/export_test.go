@@ -5,7 +5,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // ScriptedRunner is the production composed runner over c (Runner) but for its step: a workflow
@@ -16,7 +15,7 @@ import (
 // other event takes the production step. Owed identities are bound from that output as in
 // production (bindOwedIdentities), so a scripted owe is carried only once its Open opened its
 // obligation.
-func ScriptedRunner(pool store.TxPool, c Core, script func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect),
+func ScriptedRunner(pool corerun.Pool, c Core, script func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect),
 ) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	adapter := composedCore{Core: c, step: func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 		if e.Part != composed.PartWorkflow || len(s.Issues) != 1 || s.Issues[0].Issue != e.Issue {
@@ -47,7 +46,7 @@ func ScriptedRunner(pool store.TxPool, c Core, script func(workflow.State, workf
 		}
 		return s, out
 	}}
-	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, adapter, adapter)
+	return corerun.New[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, adapter)
 }
 
 // ComposedCore is the adapter Runner drives. A control of TestRunnerKeepsObligations embeds it and

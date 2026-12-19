@@ -59,7 +59,7 @@ func obligationsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []string 
 // package's tests does.
 func deliveredToCore(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
-	runner := workflowcore.Runner(countedFixturePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
+	runner := workflowcore.Runner(corePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
 	for _, start := range superviseRowsOf(t, pool, key, "start") {
 		if start.OwedEffect == 0 {
 			continue
@@ -247,7 +247,7 @@ func TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce(t *testin
 	coreEventsSet.Lock()
 	coreEventsOf[engine] = true
 	coreEventsSet.Unlock()
-	engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(countedFixturePool(pool), adapter).WithClock(engine), adapter))
+	engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(corePool(pool), adapter).WithClock(engine), adapter))
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
