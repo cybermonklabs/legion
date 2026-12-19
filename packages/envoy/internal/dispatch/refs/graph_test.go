@@ -699,8 +699,9 @@ func sortedEdgeKeys(keys []edgeKey) []edgeKey {
 type edgesProbes int
 
 const (
-	// probesAnyNumber: the rule holds of each probe that ran.
-	probesAnyNumber edgesProbes = iota
+	// The zero value, which a row naming no rule takes: the rule holds of each probe that ran,
+	// however many ran.
+	_ edgesProbes = iota
 	// probesAtLeastOne: the read's rows show a probe hid a mention, so one ran.
 	probesAtLeastOne
 	// probesNone: the read writes no probe, as the whole-document read does not.

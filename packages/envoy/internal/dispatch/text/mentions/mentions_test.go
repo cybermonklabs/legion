@@ -3,6 +3,7 @@ package mentions
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -307,6 +308,40 @@ func TestMentionsWithoutAResolverIsExtractAt(t *testing.T) {
 	}
 	if want := text.ExtractAt(body, text.NewOrigins("https://dispatch.test")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Mentions() = %#v; want ExtractAt() = %#v", got, want)
+	}
+}
+
+// CandidateOffsets names where every mention could stand, whatever resolves: each reference span
+// and each bare key and `#id`, the ones no resolver answers for too, in body order, and nothing
+// in text that writes none. Each mention Mentions answers stands at one of them.
+func TestCandidateOffsetsHoldEveryMentionWhateverResolves(t *testing.T) {
+	body := "dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again CORE-9 and #nothing, `CORE-2` in code."
+	at := func(prefix string) int { return len(prefix) }
+	want := []int{
+		0,
+		at("dispatch://CORE-1/ask/2a7f1c90 then "),
+		at("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and "),
+		at("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again "),
+		at("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again CORE-9 and "),
+		at("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again CORE-9 and #nothing, `"),
+	}
+	got := CandidateOffsets(body)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CandidateOffsets() = %v; want %v", got, want)
+	}
+	located, err := Mentions(body, text.NewOrigins("https://dispatch.test"), grammarResolver())
+	if err != nil {
+		t.Fatalf("Mentions() error: %v", err)
+	}
+	for _, mention := range located {
+		if !slices.Contains(got, mention.Offset) {
+			t.Errorf("the mention %#v stands at no candidate offset of %v", mention, got)
+		}
+	}
+	for _, none := range []string{"", "Plain prose names nothing: Core-1, CORE-, # alone, a#b."} {
+		if got := CandidateOffsets(none); len(got) != 0 {
+			t.Errorf("CandidateOffsets(%q) = %v; want none", none, got)
+		}
 	}
 }
 

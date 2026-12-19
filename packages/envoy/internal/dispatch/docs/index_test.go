@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -499,6 +501,25 @@ func editIndexRows() []editIndexRow {
 			},
 		},
 		{
+			// R10775 M3 (dispatch://INFRA-7430/comment/1522889c-4185-47b2-8926-59fb1e2b792b):
+			// version 1's paragraph writes `#q-rollout` and CORE-120 while neither names anything,
+			// CORE-120 is created between the versions, and the edit adds the ask q-rollout and
+			// changes nothing else. Both mentions resolve only at the new version, and neither
+			// the paragraph's text nor a link the index holds says so, so the derived pass reads
+			// the paragraph again because it writes a reference at all.
+			name:     "an untouched paragraph whose mentions resolve only at the new version",
+			markdown: "Alpha paragraph stands first.\n\nSee #q-rollout and CORE-120.\n",
+			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				editIndexCreateIssue(t, f, "CORE-120")
+			},
+			ops: func(*testing.T, *editIndexFixture, string) []model.EditOp {
+				return []model.EditOp{{Op: "insert", After: "end", Markdown: ":::ask{#q-rollout}\nWhich rollout?\n\n- Now\n- Later\n:::"}}
+			},
+			after: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				editIndexRequireMentions(t, f, artifactID, "See #q-rollout and CORE-120.", "ask", "issue CORE-120")
+			},
+		},
+		{
 			// A deleted nested block.
 			name:     "a nested block deleted",
 			markdown: ":::callout{#note kind=\"note\" title=\"\"}\nThe first paragraph of the callout.\n\nThe second, which the edit deletes.\n:::\n\nA paragraph citing dispatch://CORE-2.\n",
@@ -695,6 +716,57 @@ func editIndexRequireUntouchedPointers(t *testing.T, f *editIndexFixture, artifa
 	}
 	if !slices.Equal(found, want) {
 		t.Fatalf("untouched typed-block pointers = %v, want %v", found, want)
+	}
+}
+
+// editIndexCreateIssue creates issue key in project CORE, once for every copy of a row.
+func editIndexCreateIssue(t *testing.T, f *editIndexFixture, key string) {
+	t.Helper()
+	number := strings.TrimPrefix(key, "CORE-")
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'CORE', $2::int, 'Created between the versions', '{"kind":"user","id":"alice"}', 'W'||$2)
+		on conflict (key) do nothing`, key, number); err != nil {
+		t.Fatalf("create issue %s: %v", key, err)
+	}
+}
+
+// editIndexRequireMentions fails unless the block_refs mention rows of the top-level block holding
+// phrase name exactly want, each `<to kind>` for an ask (whose id the copy minted) and
+// `<to kind> <to id>` otherwise, and unless the document's own edges hold each of those targets.
+func editIndexRequireMentions(t *testing.T, f *editIndexFixture, artifactID, phrase string, want ...string) {
+	t.Helper()
+	block := editIndexBlockID(t, f.service, artifactID, phrase)
+	var found []string
+	targets := map[string]bool{}
+	for _, row := range pointerRowsOf(t, f.database, artifactID) {
+		if row.BlockID != block || row.Kind != "mentions" {
+			continue
+		}
+		targets[row.ToKind+" "+row.ToID] = true
+		if row.ToKind == "ask" {
+			found = append(found, row.ToKind)
+		} else {
+			found = append(found, row.ToKind+" "+row.ToID)
+		}
+	}
+	slices.Sort(found)
+	if !slices.Equal(found, want) {
+		t.Fatalf("the mentions of the block holding %q = %v, want %v", phrase, found, want)
+	}
+	rows, err := f.database.Pool.Query(context.Background(),
+		`select to_kind || ' ' || to_id from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
+	if err != nil {
+		t.Fatalf("read the document's edges: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the document's edges: %v", err)
+	}
+	for target := range targets {
+		if !slices.Contains(edges, target) {
+			t.Errorf("the document's edges %v hold no %s", edges, target)
+		}
 	}
 }
 

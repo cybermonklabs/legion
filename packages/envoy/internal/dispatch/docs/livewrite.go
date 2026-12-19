@@ -132,15 +132,15 @@ type liveWrite struct {
 	// tree and markdown are the document as this transaction's latest operation left it,
 	// rendered once for the version its transaction may write - by applyLive, or by a margin
 	// write (applyMargin) that found none kept - and offsets each identified block's byte range
-	// in markdown from that same render, and layout that render's layout, nil where the operation
-	// rendered without one (a cold fork's). A later margin write, which leaves the fragment they
-	// describe as it was, reuses them rather than rendering again. They go with the fork when an
-	// operation that changed it fails (applyLive), so while tree is set markdown is also the
-	// rendering of the fork as the transaction's next operation finds it: that operation takes it
-	// as its rendering before it applies, known without rendering the fork again (applyLive).
-	// layout is what that render recorded of markdown's top-level blocks, nil where the
-	// rendering came from no render of this build's layout: the next operation splices its own
-	// blocks into it rather than rendering the document again (spliceWritten).
+	// in markdown from that same render. A later margin write, which leaves the fragment they
+	// describe as it was, reuses those three rather than rendering again. They go with the fork
+	// when an operation that changed it fails (applyLive), so while tree is set markdown is also
+	// the rendering of the fork as the transaction's next operation finds it: that operation takes
+	// it as its rendering before it applies, known without rendering the fork again (applyLive).
+	// layout is what applyLive's warm render recorded of markdown's top-level blocks, which the
+	// next operation splices its own blocks into rather than rendering the document again
+	// (spliceWritten), and nil where no such render made markdown: a cold fork's render, and a
+	// margin write's, which records no layout.
 	// token is the document token of tree, streamed from the transaction once that operation's
 	// write landed in it (finishBatch), and "" where the operation encoded none: a version
 	// write of tree stamps its row with it (renderStampOf), which an agent edit's sparse tree

@@ -119,6 +119,27 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	return append(merged, resolved...), nil
 }
 
+// CandidateOffsets is the byte offset of every reference body writes, in body order: the start
+// of each reference span (a `dispatch://` or `http(s)://` address, text.ReferenceSpans) and each
+// bare candidate, an issue key or a `#id` as Mentions reads them, whatever a resolver would answer
+// for it. Every mention Mentions answers for body, under any resolver, stands inside the span or
+// at the candidate one of these offsets starts, so a range of body that holds none of them holds
+// no mention at any version, whatever issues exist and whatever its document's question map
+// holds. It reads no code context and allocates nothing beyond the spans and the candidates.
+func CandidateOffsets(body string) []int {
+	spans := text.ReferenceSpans(body)
+	candidates, _, _ := bareCandidates(body, spans)
+	offsets := make([]int, 0, len(spans)+len(candidates))
+	for len(spans) > 0 || len(candidates) > 0 {
+		if len(candidates) == 0 || len(spans) > 0 && spans[0][0] < candidates[0].offset {
+			offsets, spans = append(offsets, spans[0][0]), spans[1:]
+			continue
+		}
+		offsets, candidates = append(offsets, candidates[0].offset), candidates[1:]
+	}
+	return offsets
+}
+
 // bareMention is one candidate a text writes bare: an issue key, or the run after a `#`.
 type bareMention struct {
 	offset int

@@ -208,6 +208,72 @@ func (i BlockIndex) holdsRows() bool {
 	return i.derived.rows
 }
 
+// ScannedBlocks is, of blocks, the position of each top-level block whose own bytes a pass over
+// this derived index reads for the mentions it holds, in document order, and whether those blocks
+// hold every mention the version's index stands on. candidates is the byte offset in the
+// version's markdown of every reference the markdown writes, in order
+// (mentions.CandidateOffsets).
+//
+// They are the blocks the version changed (the derived blocks), the blocks that hold a link the
+// index already holds, and every block that writes a reference at all. Whether a bare issue key,
+// a `#id` or a short id is a mention depends on what resolves at this version - the issue may
+// exist only now, the question map may name the id only now - so a block that writes one is read
+// again whether or not the version changed it and whether or not the index holds a link of it: an
+// unchanged paragraph writing `#q1` and CORE-120 before either exists holds both mentions once the
+// ask and the issue do. A block that writes no reference holds no mention at any version, so it is
+// the only kind the pass leaves unread, and an edit reads the references of the blocks it changed
+// and of the blocks that write one.
+//
+// It answers false where the index does not account for every mention of the document: a whole
+// read, which compared nothing; a reference written outside every top-level block of blocks (a
+// top-level block that carries no id is not among them), which no position here reads; and a
+// document whose own edges (held, HeldTargets) name a target no block of it holds a link to. Its
+// caller then reads the whole markdown, as the whole pass does.
+func (i BlockIndex) ScannedBlocks(blocks []model.ArtifactBlock, held []Target, candidates []int) ([]int, bool) {
+	if i.derived == nil {
+		return nil, false
+	}
+	read := make(map[string]struct{}, len(i.derived.blocks)+len(i.links))
+	maps.Copy(read, i.derived.blocks)
+	linked := make(map[Target]struct{}, len(i.links))
+	for _, link := range i.links {
+		read[link.blockID] = struct{}{}
+		linked[link.target] = struct{}{}
+	}
+	for _, target := range held {
+		if _, found := linked[target]; !found {
+			return nil, false
+		}
+	}
+	var scan []int
+	top, next := -1, 0
+	mark := func(position int) {
+		if len(scan) == 0 || scan[len(scan)-1] != position {
+			scan = append(scan, position)
+		}
+	}
+	for position, block := range blocks {
+		if top < 0 || block.From > blocks[top].To {
+			top = position
+			// A reference before this block's start stood in no top-level block of blocks.
+			if next < len(candidates) && candidates[next] < block.From {
+				return nil, false
+			}
+			for next < len(candidates) && candidates[next] < block.To {
+				mark(top)
+				next++
+			}
+		}
+		if _, found := read[block.ID]; found {
+			mark(top)
+		}
+	}
+	if next < len(candidates) {
+		return nil, false
+	}
+	return scan, true
+}
+
 // repeatedBlocks is, for each id more than one block of blocks holds, the position of the first
 // block holding it, which is the node the index keys (uniqueBlocks). A derived read merged the
 // stored rows against a permutation of the version's blocks by id and found them as it went

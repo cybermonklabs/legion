@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -428,24 +429,23 @@ func versionHeldTargets(ctx context.Context, tx pgx.Tx, artifactID string) ([]re
 
 // versionMentions is the mentions of markdown the index of one version resolves, in document
 // order, through r, the Reader of that version's writer: the Mentions of the whole text where
-// index derived nothing (a whole read, a version holding a block that is no node of the index,
-// or a document citing a target no block of it links to), and the mentions the blocks index
-// names hold otherwise. held is the document's own edges (refs.HeldTargets), which the index is
-// held to accounting for.
+// index derived nothing (a whole read, a reference written outside every block the version
+// lists, or a document citing a target no block of it links to), and the mentions the blocks
+// index names hold otherwise (refs.BlockIndex.ScannedBlocks): the blocks the version changed,
+// the blocks holding a stored link, and every block that writes a reference at all, which the one
+// walk of the markdown's bytes for references finds (mentions.CandidateOffsets), since a bare key
+// or `#id` in an unchanged block can resolve only at this version. held is the document's own
+// edges (refs.HeldTargets), which the index is held to accounting for.
 //
 // layout is the layout of the render markdown came from, where the pass holds one
 // (versionLayout), and nil otherwise. Where it is not the layout of this markdown - the blocks it
 // records do not stand where the version's blocks stand - the scan reads each block's code
 // context from the markdown itself.
 func (s *Service) versionMentions(r *refs.Reader, markdown string, blocks []model.ArtifactBlock, index refs.BlockIndex, held []refs.Target, layout *pmdoc.Layout) []text.Located {
-	// Baseline (cut 8 WIP, not a candidate): #8985's refs.BlockIndex.ScannedBlocks re-read only
-	// the changed blocks and those holding a stored link, which misses a mention in an unchanged
-	// block that resolves only at this version (R10775 M3), so cut 7 removed it. Until cut 8 has
-	// a rule that passes that test, every version's mentions are read whole.
-	if true {
+	scan, derived := index.ScannedBlocks(blocks, held, mentions.CandidateOffsets(markdown))
+	if !derived {
 		return r.Mentions(markdown)
 	}
-	var scan []int
 	read := scannedBlocks(markdown, blocks, scan)
 	if layout != nil && read.tiles {
 		if located, ok := layoutMentions(r, layout, markdown, s.origins, read.blocks); ok {
