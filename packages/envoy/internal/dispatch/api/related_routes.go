@@ -264,7 +264,9 @@ var (
 	RelatedCheckSearchModes = []string{relatedMeaningAndKeywords, relatedKeywordsOnly}
 )
 
-// RelatedCheckReasons are the reasons a related check did not run or used only keywords.
+// RelatedCheckReasons are the reasons a related check did not run or used only keywords, and
+// search_failed is also the reason of a check that answered by meaning alone because its keyword
+// match failed (relatedMeaningStage).
 var RelatedCheckReasons = []string{
 	relatedReasonBlankText, relatedReasonTimeout, relatedReasonCancelled, relatedReasonSearchFailed,
 	relatedReasonAlreadyExists, relatedReasonProjectUnresolved, relatedReasonNoEmbedder, relatedReasonMeaningTimeout,

@@ -6,8 +6,9 @@ body: |-
   statement took 827 ms on that plan and 27 ms on the plan for its values. The related-item check
   matches the chosen words against the search table once for both its keyword and its meaning
   stages, where each stage matched them itself, and ranks each match from one read of its words
-  rather than one read per chosen word. Both checks answer exactly as before. A check whose match
-  fails now fails both stages.
+  rather than one read per chosen word. Both checks answer exactly as before. Where that match
+  fails, the meaning stage still answers with its meaning results alone, and the check's record
+  names the reason `search_failed`.
 time: 2026-12-19T12:14:39Z
 custom:
     Issue: INFRA-7302

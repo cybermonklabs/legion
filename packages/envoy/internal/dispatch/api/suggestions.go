@@ -100,7 +100,9 @@ const (
 )
 
 // The reasons a check was not made, or searched by keywords alone: related_checks.reason's values
-// (0139_related_checks).
+// (0139_related_checks). search_failed also names why a check that answered from its meaning
+// stage ranked by meaning alone: stage 1's match of the chosen words failed, so the meaning
+// statement read no keyword rows (relatedMeaningStage).
 const (
 	relatedReasonBlankText         = "blank_text"
 	relatedReasonTimeout           = "timeout"
@@ -470,6 +472,9 @@ type relatedStage struct {
 	// answered: response stands whatever this holds.
 	otherProjects []displaymodel.SearchResult
 	took          time.Duration
+	// keywordsFailed says stage 2 answered with no keyword rows because stage 1's match failed
+	// (relatedPick.matchErr), so its answer ranks by meaning alone.
+	keywordsFailed bool
 }
 
 // relatedPick is stage 1's term selection and match as the check and stage 2 both read them:
@@ -506,9 +511,10 @@ func (pick *relatedPick) found(matches relatedMatches, err error) {
 // vectors. Stage 2's answer is the result, searched by meaning and keywords, where it comes within
 // relatedMeaningAllowance, or, for a write's check, by the write's deadline (input.meaningBy) or
 // before stage 1 answers where that is later; otherwise stage 1's is, searched by keywords only,
-// with the reason, and stage 2 stops. If stage 1 has not answered when the allowance ends, the
-// check was not made, for time; if the request that ran it goes away first, it was not made,
-// cancelled.
+// with the reason, and stage 2 stops. Where stage 1's match fails, stage 2 still answers, from no
+// keyword rows and so by meaning alone, and the check records the reason search_failed. If stage
+// 1 has not answered when the allowance ends, the check was not made, for time; if the request
+// that ran it goes away first, it was not made, cancelled.
 //
 // The source's own items are left out, each owner keeps its best-ranked item, open owners come
 // before done issues, and the best three are Related. A check whose write is a question
@@ -777,6 +783,9 @@ func (s *server) runRelatedCheck(
 	}
 	if answered {
 		suggestions.Search = relatedMeaningAndKeywords
+		if answer.keywordsFailed {
+			record.reason = relatedReasonSearchFailed
+		}
 		// The answered questions of the other projects are the meaning stage's alone: a check
 		// that fell back to keywords offers none.
 		fillOtherProjectItems(input, answer.otherProjects, suggestions)
@@ -825,9 +834,11 @@ func (s *server) runRelatedCheck(
 // relatedMeaningStage is stage 2: the text's embedding, started at once (or the write's own
 // embedding, started with its request, where it has one), then, once stage 1 has picked the terms
 // and read the rows they match (relatedPick.matched), the meaning query over those rows, which
-// leaves out the owners excluded names. Its reason is empty when it answered and names why it did
-// not otherwise; ctx ends at the meaning allowance, or earlier where the check stops waiting on
-// the stage.
+// leaves out the owners excluded names. Where that match failed, the meaning query reads no
+// keyword rows and the stage answers by meaning alone (keywordsFailed): a failure of the keyword
+// half takes none of the meaning half's offers away. Its reason is empty when it answered and
+// names why it did not otherwise; ctx ends at the meaning allowance, or earlier where the check
+// stops waiting on the stage.
 //
 // crossRead is the second connection mark runRelatedCheck took for the cross-project leg, which
 // it takes only where the check's own write is a question (relatedInput.question), and nil
@@ -918,9 +929,12 @@ func (s *server) relatedMeaningStage(
 			return failed(relatedReasonMeaningTimeout, nil)
 		}
 	}
-	if pick.err != nil || pick.terms.NoLexemes || pick.matchErr != nil {
-		// The check answers not made without reading this, and stage 1 logs the error.
+	if pick.err != nil || pick.terms.NoLexemes {
+		// The check answers not made without reading this.
 		return failed(relatedReasonMeaningFailed, nil)
+	}
+	if pick.matchErr != nil {
+		s.log().Warn("dispatch: related-item check searches by meaning alone", "reason", relatedReasonSearchFailed, "error", pick.matchErr)
 	}
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
@@ -929,7 +943,7 @@ func (s *server) relatedMeaningStage(
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
-	return relatedStage{response: response, cross: cross}
+	return relatedStage{response: response, cross: cross, keywordsFailed: pick.matchErr != nil}
 }
 
 // crossProjectDropReason says why a cross-project leg that ended with err offers nothing: it never

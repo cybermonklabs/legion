@@ -7482,7 +7482,8 @@ It searches the write's own project in two stages started together:
   Its keyword statement's arms read those matched rows, bound, and no row of `search_items`.
   The check keeps each kind's best `contracts.SearchKindDepth` (100) of each list, as search does, and fuses its lists by reciprocal rank (`relatedFusedSQL`).
 
-- Stage 2, when an embedder is configured, embeds the text and runs the check's meaning statement, which fuses the keyword arms over stage 1's matched rows with the nearest vectors; it starts once both the embedding and stage 1's match are in hand, and a match that fails fails both stages.
+- Stage 2, when an embedder is configured, embeds the text and runs the check's meaning statement, which fuses the keyword arms over stage 1's matched rows with the nearest vectors; it starts once both the embedding and stage 1's match are in hand.
+  Where stage 1's match fails, stage 2 still answers, over no keyword rows and so by meaning alone, and the check records it with search `meaning_and_keywords` and reason `search_failed`.
   An issue create and an ask create start that embedding as soon as their request is read, of the request's own title and spec or question, so the call to the model provider overlaps the near-copy gate and the write; a create refused after that point still costs the call.
   A new ask block's check embeds the block's question as it starts, since only the documents the edit was applied to hold the block.
   For a write's check the stage's result is the check's (searched by meaning and keywords) where it answers before the write's two search steps have together taken 200 ms (`relatedWriteSearchBudget`: the gate's time plus the check's time from the commit, for an issue create; the check's time from the commit alone, for an ask create and an edit's ask block), or after that but before stage 1 answers;
@@ -7535,6 +7536,7 @@ A write's check whose caller's access cannot be read is not made: it says the se
 
 Every check of a write is recorded in `related_checks` (`0139`):
 its outcome, how it searched, the reason, the words, and its keyword, meaning and total milliseconds.
+A check that answered by meaning alone because its keyword match failed has the reason `search_failed` beside its outcome and its search, so the report counts it among the completed checks and under `search_failed` both.
 `meaning_ms` is the whole meaning stage, so for a question's check it holds the wait for the other projects' answers too, up to 300 ms after the asking project's own query answered.
 The row is written once the write that ran the check has committed, in a transaction of its own.
 `GET /api/v1/related-checks` counts them by source, outcome, search mode and reason, with the keyword and total times' p50, p95, maximum and how many took more than 300 ms, within `[from, to)` and, when given, one project and one source kind.
