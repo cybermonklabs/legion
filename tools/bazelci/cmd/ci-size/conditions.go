@@ -1,0 +1,510 @@
+package main
+
+import (
+	"fmt"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/ciruns"
+	actionlint "github.com/sjawhar/legion/tools/bazelci/internal/actionlintexpr"
+)
+
+// R1's trace: each `if:` of ci.yaml and of each workflow it calls, with each input read as the
+// expression the calling job passes, each env value as the expression of the nearest env: that
+// sets it, and each key of a computed matrix as the matrix's expression, until nothing changes.
+
+// reviewedConditions are the forms R1 allows, each matched as a whole: decide whether a job runs
+// at all, never which tests it runs.
+var reviewedConditions = []struct{ form, scope, reason string }{
+	{"needs.gate.outputs.tests != 'none'", "any job", "the gate's decision, set by gate.py from the pull request's approval and the merge-window:held label (gate.py:203-213, 247): it is held while that label is on the pull request, and decides only whether the run's test jobs run"},
+	{"!(github.event.label.name && github.event.label.name != 'merge-window:held')", "any job", "skips the jobs that another label's event would start; merge-window:held is the listed label"},
+	{"needs.targets.outputs.reach-<job>", "its class's test job", "the planning job's output that says whether the run requests any test of the class; a pull-request run requests none, a merge-group or train run every required one"},
+}
+
+func parseExpr(src string) (actionlint.ExprNode, error) {
+	n, err := actionlint.NewExprParser().Parse(actionlint.NewExprLexer(src + "}}"))
+	if err != nil {
+		return nil, fmt.Errorf("%s", err.Message)
+	}
+	return n, nil
+}
+
+var wholeExpr = regexp.MustCompile(`^\s*\$\{\{\s*(.*?)\s*\}\}\s*$`)
+var someExpr = regexp.MustCompile(`\$\{\{\s*(.*?)\s*\}\}`)
+
+// bare is a YAML value as an expression: the expression it holds, or a string literal.
+func bare(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "''"
+	case bool:
+		return strconv.FormatBool(x)
+	case int:
+		return strconv.Itoa(x)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case string:
+		if m := wholeExpr.FindStringSubmatch(x); m != nil && !strings.Contains(m[1], "}}") {
+			return m[1]
+		}
+		if strings.Contains(x, "${{") {
+			var parts []string
+			for _, m := range someExpr.FindAllStringSubmatch(x, -1) {
+				parts = append(parts, "("+m[1]+")")
+			}
+			return "format('', " + strings.Join(parts, ", ") + ")"
+		}
+		return "'" + strings.ReplaceAll(x, "'", "''") + "'"
+	}
+	return "''"
+}
+
+// condition is a raw `if:` as an expression: a string without ${{ }} is an expression too.
+func condition(v any) string {
+	if s, ok := v.(string); ok && !strings.Contains(s, "${{") {
+		return s
+	}
+	return bare(v)
+}
+
+// scope is what a traced condition reads its references from.
+type scope struct {
+	inputs map[string]string // nil for ci.yaml, whose inputs are the event's
+	envs   []map[string]any
+	matrix map[string]string // key to expression, for a computed matrix; "*" for a whole one
+}
+
+func deref(n actionlint.ExprNode) (root string, props []string, ok bool) {
+	switch x := n.(type) {
+	case *actionlint.VariableNode:
+		return x.Name, nil, true
+	case *actionlint.ObjectDerefNode:
+		r, p, ok := deref(x.Receiver)
+		return r, append(p, x.Property), ok
+	case *actionlint.IndexAccessNode:
+		if s, isStr := x.Index.(*actionlint.StringNode); isStr {
+			r, p, ok := deref(x.Operand)
+			return r, append(p, strings.ToLower(s.Value)), ok
+		}
+	}
+	return "", nil, false
+}
+
+// substitute makes one pass of replacements; matrixHit says a key of a computed matrix was read.
+func (sc scope) substitute(n actionlint.ExprNode, matrixHit *[]string) (actionlint.ExprNode, bool) {
+	if root, props, ok := deref(n); ok && len(props) >= 1 {
+		var with string
+		found := false
+		switch root {
+		case "inputs":
+			if sc.inputs != nil {
+				with, found = sc.inputs[props[0]], true
+				if with == "" {
+					with = "''"
+				}
+			}
+		case "env":
+			for _, e := range sc.envs {
+				for k, v := range e {
+					if strings.EqualFold(k, props[0]) {
+						with, found = bare(v), true
+					}
+				}
+				if found {
+					break
+				}
+			}
+		case "matrix":
+			if e, ok := sc.matrix[props[0]]; ok {
+				with, found = e, true
+			} else if e, ok := sc.matrix["*"]; ok {
+				with, found = "("+e+")."+props[0], true
+			}
+			if found {
+				*matrixHit = append(*matrixHit, "matrix."+props[0])
+			}
+		}
+		if found {
+			if rest, err := parseExpr(with); err == nil {
+				for _, p := range props[1:] {
+					rest = &actionlint.ObjectDerefNode{Receiver: rest, Property: p}
+				}
+				return rest, true
+			}
+		}
+	}
+	changed := false
+	sub := func(x actionlint.ExprNode) actionlint.ExprNode {
+		y, c := sc.substitute(x, matrixHit)
+		changed = changed || c
+		return y
+	}
+	switch x := n.(type) {
+	case *actionlint.ObjectDerefNode:
+		return &actionlint.ObjectDerefNode{Receiver: sub(x.Receiver), Property: x.Property}, changed
+	case *actionlint.ArrayDerefNode:
+		return &actionlint.ArrayDerefNode{Receiver: sub(x.Receiver)}, changed
+	case *actionlint.IndexAccessNode:
+		// A context's index that is not a string literal stays as written: replacing the
+		// references inside it could turn it into a literal that the next pass resolves.
+		if root, _, _ := chain(x.Operand); contexts[root] {
+			if _, literal := x.Index.(*actionlint.StringNode); !literal {
+				return &actionlint.IndexAccessNode{Operand: sub(x.Operand), Index: x.Index}, changed
+			}
+		}
+		return &actionlint.IndexAccessNode{Operand: sub(x.Operand), Index: sub(x.Index)}, changed
+	case *actionlint.NotOpNode:
+		return &actionlint.NotOpNode{Operand: sub(x.Operand)}, changed
+	case *actionlint.CompareOpNode:
+		return &actionlint.CompareOpNode{Kind: x.Kind, Left: sub(x.Left), Right: sub(x.Right)}, changed
+	case *actionlint.LogicalOpNode:
+		return &actionlint.LogicalOpNode{Kind: x.Kind, Left: sub(x.Left), Right: sub(x.Right)}, changed
+	case *actionlint.FuncCallNode:
+		args := make([]actionlint.ExprNode, len(x.Args))
+		for i, a := range x.Args {
+			args[i] = sub(a)
+		}
+		return &actionlint.FuncCallNode{Callee: x.Callee, Args: args}, changed
+	}
+	return n, false
+}
+
+func (sc scope) trace(src string) (actionlint.ExprNode, []string, error) {
+	n, err := parseExpr(src)
+	if err != nil {
+		return nil, nil, err
+	}
+	var hits []string
+	for range 12 {
+		next, changed := sc.substitute(n, &hits)
+		if !changed {
+			break
+		}
+		n = next
+	}
+	return n, hits, nil
+}
+
+func exprString(n actionlint.ExprNode) string {
+	switch x := n.(type) {
+	case *actionlint.VariableNode:
+		return x.Name
+	case *actionlint.NullNode:
+		return "null"
+	case *actionlint.BoolNode:
+		return strconv.FormatBool(x.Value)
+	case *actionlint.IntNode:
+		return strconv.Itoa(x.Value)
+	case *actionlint.FloatNode:
+		return strconv.FormatFloat(x.Value, 'f', -1, 64)
+	case *actionlint.StringNode:
+		return "'" + strings.ReplaceAll(x.Value, "'", "''") + "'"
+	case *actionlint.ObjectDerefNode:
+		return exprString(x.Receiver) + "." + x.Property
+	case *actionlint.ArrayDerefNode:
+		return exprString(x.Receiver) + ".*"
+	case *actionlint.IndexAccessNode:
+		return exprString(x.Operand) + "[" + exprString(x.Index) + "]"
+	case *actionlint.NotOpNode:
+		return "!" + exprString(x.Operand)
+	case *actionlint.CompareOpNode:
+		return "(" + exprString(x.Left) + " " + x.Kind.String() + " " + exprString(x.Right) + ")"
+	case *actionlint.LogicalOpNode:
+		return "(" + exprString(x.Left) + " " + x.Kind.String() + " " + exprString(x.Right) + ")"
+	case *actionlint.FuncCallNode:
+		var args []string
+		for _, a := range x.Args {
+			args = append(args, exprString(a))
+		}
+		return x.Callee + "(" + strings.Join(args, ", ") + ")"
+	}
+	return "?"
+}
+
+func isRef(n actionlint.ExprNode, want string) bool {
+	root, props, ok := deref(n)
+	return ok && strings.Join(append([]string{root}, props...), ".") == want
+}
+
+func isString(n actionlint.ExprNode, want string) bool {
+	s, ok := n.(*actionlint.StringNode)
+	return ok && s.Value == want
+}
+
+// reviewed matches a reviewed form as a whole, in the job whose id is job.
+func reviewed(n actionlint.ExprNode, job string) (string, bool) {
+	switch x := n.(type) {
+	case *actionlint.CompareOpNode:
+		if x.Kind == actionlint.CompareOpNodeKindNotEq && (isRef(x.Left, "needs.gate.outputs.tests") && isString(x.Right, "none") ||
+			isRef(x.Right, "needs.gate.outputs.tests") && isString(x.Left, "none")) {
+			return reviewedConditions[0].form, true
+		}
+	case *actionlint.NotOpNode:
+		if and, ok := x.Operand.(*actionlint.LogicalOpNode); ok && and.Kind == actionlint.LogicalOpNodeKindAnd && isRef(and.Left, "github.event.label.name") {
+			if cmp, ok := and.Right.(*actionlint.CompareOpNode); ok && cmp.Kind == actionlint.CompareOpNodeKindNotEq &&
+				isRef(cmp.Left, "github.event.label.name") && isString(cmp.Right, "merge-window:held") {
+				return reviewedConditions[1].form, true
+			}
+		}
+	}
+	if job != "" && isRef(n, "needs.targets.outputs.reach-"+strings.ToLower(job)) {
+		return "needs.targets.outputs.reach-" + job, true
+	}
+	return "", false
+}
+
+var changedFiles = map[string]bool{"files": true, "commits": true, "filter": true, "matched-filters": true, "matched_filters": true}
+
+var contexts = map[string]bool{"inputs": true, "env": true, "needs": true, "matrix": true, "steps": true, "jobs": true}
+
+// judge classifies a traced condition: its failures, and what it reads that a reviewer reads.
+func judge(n actionlint.ExprNode, job string) (fails, reviews []string) {
+	add := func(list *[]string, s string) {
+		for _, x := range *list {
+			if x == s {
+				return
+			}
+		}
+		*list = append(*list, s)
+	}
+	var visit func(n actionlint.ExprNode, inChain bool)
+	visit = func(n actionlint.ExprNode, inChain bool) {
+		if form, ok := reviewed(n, job); ok {
+			add(&reviews, form)
+			return
+		}
+		switch x := n.(type) {
+		case *actionlint.VariableNode, *actionlint.ObjectDerefNode, *actionlint.IndexAccessNode, *actionlint.ArrayDerefNode:
+			if !inChain {
+				judgeChain(n, func(s string) { add(&fails, s) }, func(s string) { add(&reviews, s) })
+			}
+			if ix, ok := x.(*actionlint.IndexAccessNode); ok {
+				visit(ix.Operand, true)
+				visit(ix.Index, false)
+				return
+			}
+			visitChildren(n, func(c actionlint.ExprNode) { visit(c, true) })
+			return
+		}
+		visitChildren(n, func(c actionlint.ExprNode) { visit(c, false) })
+	}
+	visit(n, false)
+	return fails, reviews
+}
+
+// judgeChain reads one reference.
+func judgeChain(n actionlint.ExprNode, fail, review func(string)) {
+	root, props, ok := chain(n)
+	for _, p := range props {
+		if p == "labels" || p == "label" {
+			fail("reads a label")
+		}
+		if changedFiles[p] || strings.Contains(p, "paths-filter") {
+			fail("reads the changed files")
+		}
+	}
+	context := contexts[root]
+	switch {
+	case !ok && context:
+		fail("cannot resolve an index")
+	case root == "needs" && !(len(props) == 2 && props[1] == "result"):
+		fail("reads needs other than a job's result")
+	case (root == "inputs" || root == "env" || root == "matrix") && len(props) == 0:
+		fail("cannot resolve a whole object")
+	case root == "env":
+		fail("cannot resolve an env value that no env: sets")
+	case root == "steps" && len(props) >= 2 && props[1] == "outputs":
+		review("a step's output")
+	}
+}
+
+// chain reads a reference: its root and properties, ok false when an index is not a string
+// literal.
+func chain(n actionlint.ExprNode) (string, []string, bool) {
+	switch x := n.(type) {
+	case *actionlint.VariableNode:
+		return x.Name, nil, true
+	case *actionlint.ObjectDerefNode:
+		r, p, ok := chain(x.Receiver)
+		return r, append(p, x.Property), ok
+	case *actionlint.ArrayDerefNode:
+		r, p, _ := chain(x.Receiver)
+		return r, append(p, "*"), false
+	case *actionlint.IndexAccessNode:
+		r, p, ok := chain(x.Operand)
+		if s, isStr := x.Index.(*actionlint.StringNode); isStr {
+			return r, append(p, strings.ToLower(s.Value)), ok
+		}
+		return r, p, false
+	}
+	return "", nil, true
+}
+
+func visitChildren(n actionlint.ExprNode, f func(actionlint.ExprNode)) {
+	switch x := n.(type) {
+	case *actionlint.ObjectDerefNode:
+		f(x.Receiver)
+	case *actionlint.ArrayDerefNode:
+		f(x.Receiver)
+	case *actionlint.IndexAccessNode:
+		f(x.Operand)
+		f(x.Index)
+	case *actionlint.NotOpNode:
+		f(x.Operand)
+	case *actionlint.CompareOpNode:
+		f(x.Left)
+		f(x.Right)
+	case *actionlint.LogicalOpNode:
+		f(x.Left)
+		f(x.Right)
+	case *actionlint.FuncCallNode:
+		for _, a := range x.Args {
+			f(a)
+		}
+	}
+}
+
+type traced struct {
+	tag, place, text, reason string
+	// matrixOnly says each failure comes from a key of a computed matrix.
+	matrixOnly bool
+}
+
+// matrixScope reads a job's matrix: each key whose value is an expression, or the whole matrix
+// where it is one.
+func matrixScope(job map[string]any) map[string]string {
+	out := map[string]string{}
+	switch m := ciruns.Map(job["strategy"])["matrix"].(type) {
+	case string:
+		out["*"] = bare(m)
+	case map[string]any:
+		for k, v := range m {
+			if s, ok := v.(string); ok && strings.Contains(s, "${{") {
+				out[strings.ToLower(k)] = bare(s)
+			}
+		}
+	}
+	return out
+}
+
+// conditions traces every `if:` of ci.yaml and of the workflows it calls, through each call.
+func conditions(g *ciruns.Graph) []traced {
+	var out []traced
+	var walk func(file string, inputs map[string]string, place string, seen map[string]bool)
+	walk = func(file string, inputs map[string]string, place string, seen map[string]bool) {
+		if seen[file] || !g.Tracked[file] {
+			return
+		}
+		seen = copySet(seen, file)
+		doc := g.Doc(file)
+		if inputs != nil {
+			declared := ciruns.Map(ciruns.Map(ciruns.Map(doc["on"])["workflow_call"])["inputs"])
+			full := map[string]string{}
+			for k, v := range declared {
+				full[strings.ToLower(k)] = bare(ciruns.Map(v)["default"])
+			}
+			for k, v := range inputs {
+				full[k] = v
+			}
+			inputs = full
+		}
+		wenv := ciruns.Map(doc["env"])
+		jobs := ciruns.Map(doc["jobs"])
+		for _, id := range sortedMap(jobs) {
+			job := ciruns.Map(jobs[id])
+			if job == nil {
+				continue
+			}
+			jenv := ciruns.Map(job["env"])
+			sc := scope{inputs: inputs, envs: []map[string]any{jenv, wenv}, matrix: matrixScope(job)}
+			where := place + path.Base(file) + ":" + id
+			if v, ok := job["if"]; ok {
+				out = append(out, judgeOne(sc, condition(v), where, id))
+			}
+			for i, s := range ciruns.List(job["steps"]) {
+				step := ciruns.Map(s)
+				v, ok := step["if"]
+				if !ok {
+					continue
+				}
+				name := ciruns.Str(step["name"])
+				if name == "" {
+					name = ciruns.Str(step["id"])
+				}
+				if name == "" {
+					name = fmt.Sprintf("step %d", i+1)
+				}
+				ssc := sc
+				ssc.envs = []map[string]any{ciruns.Map(step["env"]), jenv, wenv}
+				out = append(out, judgeOne(ssc, condition(v), where+"/"+name, ""))
+			}
+			if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
+				passed := map[string]string{}
+				for k, v := range ciruns.Map(job["with"]) {
+					n, _, err := sc.trace(bare(v))
+					if err == nil {
+						passed[strings.ToLower(k)] = exprString(n)
+					} else {
+						passed[strings.ToLower(k)] = bare(v)
+					}
+				}
+				walk(strings.SplitN(u[2:], "@", 2)[0], passed, where+">", seen)
+			}
+		}
+	}
+	walk(".github/workflows/ci.yaml", nil, "", map[string]bool{})
+	return out
+}
+
+func copySet(m map[string]bool, add string) map[string]bool {
+	out := map[string]bool{add: true}
+	for k := range m {
+		out[k] = true
+	}
+	return out
+}
+
+func judgeOne(sc scope, raw, where, job string) traced {
+	n, hits, err := sc.trace(raw)
+	if err != nil {
+		return traced{tag: "FAIL", place: where, text: raw, reason: "does not parse: " + err.Error()}
+	}
+	fails, reviews := judge(n, job)
+	t := traced{place: where, text: exprString(n)}
+	switch {
+	case len(fails) > 0:
+		t.tag = "FAIL"
+		t.reason = strings.Join(fails, "; ")
+		if len(hits) > 0 {
+			plain := sc
+			plain.matrix = nil
+			if m, _, err := plain.trace(raw); err == nil {
+				if f, _ := judge(m, job); len(f) == 0 {
+					t.matrixOnly = true
+					t.reason = strings.Join(dedupe(hits), ", ") + " of a computed matrix: " + t.reason
+				}
+			}
+		}
+	case len(reviews) > 0:
+		t.tag = "REVIEW"
+		t.reason = "reads " + strings.Join(reviews, "; ")
+	default:
+		t.tag = "PASS"
+		t.reason = "-"
+	}
+	return t
+}
+
+func dedupe(list []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range list {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}

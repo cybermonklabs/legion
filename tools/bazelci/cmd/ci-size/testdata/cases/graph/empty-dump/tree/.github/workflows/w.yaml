@@ -1,0 +1,10 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run x
+        run: bazel run //tools/cmd/x
+      - name: Run x again
+        working-directory: tools
+        run: go run ./cmd/x

@@ -1,0 +1,9 @@
+exit 0
+lines	11
+files	3
+release-total	0	0
+shared	0
+not-followed	scripts/drive.sh	sys.path.insert(0,sys.argv[1])	an importer outside a step-run program's closure
+outside	3	tools/ci.py	runs <- .github/workflows/w.yaml
+outside	2	lib/images.py	import: w.yaml → ci.py
+workflow	6	.github/workflows/w.yaml	under .github/

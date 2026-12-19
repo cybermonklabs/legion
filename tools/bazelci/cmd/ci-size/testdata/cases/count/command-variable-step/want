@@ -1,0 +1,6 @@
+exit 1
+lines	6
+files	1
+release-total	0	0
+shared	0
+UNRESOLVED	bash -c $CMD	code held in a variable the count cannot resolve	a step of .github/workflows/w.yaml

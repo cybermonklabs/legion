@@ -1,0 +1,10 @@
+exit 0
+lines	26
+files	5
+release-total	0	0
+shared	0
+program	8	tools/cmd/x/main.go	program //tools/cmd/x:x, run by .github/workflows/w.yaml#a / Start x
+program	4	tools/internal/shared/shared.go	program //tools/cmd/x:x, run by .github/workflows/w.yaml#a / Start x
+program	3	tools/internal/ci/ci.go	program //tools/cmd/x:x, run by .github/workflows/w.yaml#a / Start x
+script	2	.github/scripts/harness-pool.sh	under .github/
+workflow	9	.github/workflows/w.yaml	under .github/

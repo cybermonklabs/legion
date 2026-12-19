@@ -1,0 +1,6 @@
+exit 1
+lines	6
+files	1
+release-total	0	0
+shared	0
+UNRESOLVED-PROGRAM	//tools/check:check	.github/workflows/w.yaml#a / step 1

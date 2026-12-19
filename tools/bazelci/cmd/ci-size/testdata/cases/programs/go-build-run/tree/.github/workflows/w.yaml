@@ -1,0 +1,10 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build and run x
+        working-directory: tools
+        run: |
+          go build -o x-check ./cmd/x
+          ./x-check --check

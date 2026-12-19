@@ -1,0 +1,9 @@
+exit 1
+lines	28
+files	2
+release-total	0	0
+shared	0
+jobs	pull_request	3
+jobs	merge_group	7
+jobs	schedule	1
+REFUSED	CI_LARGEST_LEGS gives test-arm64 no count for schedule, an event on which it can run

@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: bun run t
+        working-directory: scratch
+      - run: bun test tests/b.test.ts
+        working-directory: scratch

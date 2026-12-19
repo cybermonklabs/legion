@@ -1,0 +1,7 @@
+exit 0
+lines	28
+files	2
+release-total	0	0
+shared	0
+jobs	pull_request	2
+jobs	merge_group	4

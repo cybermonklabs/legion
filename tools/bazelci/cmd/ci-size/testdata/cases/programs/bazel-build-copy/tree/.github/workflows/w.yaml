@@ -1,0 +1,11 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build x
+        run: |
+          bazel build //tools/cmd/x
+          cp "$(bazel cquery --output=files //tools/cmd/x)" "$RUNNER_TEMP/x"
+      - name: Run x
+        run: '"$RUNNER_TEMP/x" --check'
