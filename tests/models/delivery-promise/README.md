@@ -222,5 +222,6 @@ Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go
 The window holds one frame, two owner terms exist, the clock ticks at most once, and each profile's budgets cap its environment events.
 The mailbox fence history is bounded by takeover, the optional restart and recovery after the profile's single restore.
 
-The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with two workers and a 2G heap.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with four workers in `delivery-promise-restore-direct` and `delivery-promise-restart-restore-direct`, and with two workers in the other rows.
+Those two rows have the model's largest TLC runs, 2,140,067 and 2,410,047 distinct states: with two workers on 4 x86_64 CPUs they reached the 5-minute `ci` limit, and with four workers on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each row ended in about 190 s.
 `deep` samples 200,000 runs at a new seed each time.

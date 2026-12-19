@@ -396,7 +396,7 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -548,7 +548,7 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
