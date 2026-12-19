@@ -22,7 +22,7 @@ import (
 )
 
 // Each child runs in isolation. Subtract the setup-only profile from the profile
-// for setup plus a walk of the same input. For the database row, both children
+// for setup plus a walk of the same input. For a row that reads the database, both children
 // open the same populated clone; neither runs migrations or seeds another server.
 const (
 	countedWalkEnv      = "DISPATCH_COUNTED_WALK"
@@ -31,6 +31,9 @@ const (
 	countedWalkDBEnv    = "DISPATCH_COUNTED_WALK_DB"
 	countedWalkRootsEnv = "DISPATCH_COUNTED_WALK_ROOTS"
 	countedWalkRootEnv  = "DISPATCH_COUNTED_WALK_ROOT"
+	// countedJudgmentArtifactEnv names the artifact the parent judged, which the counted run of
+	// levelTwoJudgmentWalk judges again.
+	countedJudgmentArtifactEnv = "DISPATCH_COUNTED_JUDGMENT_ARTIFACT"
 )
 
 // twoDocumentsWalk selects the read over the parent's two approved documents.
@@ -39,8 +42,6 @@ const twoDocumentsWalk = "the read of the list of two documents that define the 
 // levelTwoJudgmentWalk selects one judgment of a settled document in the parent's database
 // (judgeLevelTwo), whose artifact countedJudgmentArtifactEnv names.
 const levelTwoJudgmentWalk = "the judgment of a level two sized document"
-
-const countedJudgmentArtifactEnv = "DISPATCH_COUNTED_JUDGMENT_ARTIFACT"
 
 // countedWalkMark begins the line a counted run writes once it has run: the walk, its n, whether
 // it walked, and what the walk found, or "built" for a run that walked nothing. A run that writes
@@ -202,10 +203,9 @@ func countedWalk(t *testing.T, binary, walk string, n int, want string, fixture 
 // each child of the walks of termListWalks, slices differed by up to 320 statements, sort by up
 // to 86 and every other counted package by at most 1; and a child that only built its input and
 // then slept 60 s counted about 300 statements of slices more than one that did not sleep, up to
-// 141 of sort, and not one more of the others. bytes is not counted (countedWalkPackages): the
-// same child counted about 160,000 statements of it more. Work for each pair of a row's units
-// passes packageNoise at every row's smaller size: the fewest units a row has at it is 250, 31,125
-// pairs.
+// 141 of sort, and not one more of the others; bytes is not counted (countedWalkPackages). Work
+// for each pair of a row's units passes packageNoise at every row's smaller size: the fewest units
+// a row has at it is 250, 31,125 pairs.
 const packageNoise = 10_000
 
 // minCountedWork is the least total a row must count at its smaller size: five times packageNoise,

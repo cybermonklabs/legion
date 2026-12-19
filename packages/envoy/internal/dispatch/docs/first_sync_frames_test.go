@@ -346,15 +346,15 @@ const firstChainedClient = crdt.ClientID(100_000)
 // chain's cost is the clients rather than the bytes.
 const chainedParagraph = "one line appended in turn."
 
-// The chain lengths the row below compares. They are eight times apart so a readiness-attempt
-// count distinguishes a linear walk (eight times) from a quadratic walk (sixty-four times).
+// The chain lengths the row below compares. They are eight times apart so a readiness-check count
+// distinguishes a linear walk (eight times) from a quadratic walk (sixty-four times).
 const (
 	chainedClientsSmall = 1_000
 	chainedClientsLarge = 8_000
 )
 
-// chainedClientsSlack allows up to three times the growth of the clients in readiness attempts:
-// a bound of twenty-four, between linear growth of eight and quadratic growth of sixty-four.
+// chainedClientsSlack allows up to three times the growth of the clients in readiness checks: a
+// bound of twenty-four, between linear growth of eight and quadratic growth of sixty-four.
 const chainedClientsSlack = 3
 
 // Answering a browser's SyncStep1 makes readiness checks no more than linearly in the clients whose

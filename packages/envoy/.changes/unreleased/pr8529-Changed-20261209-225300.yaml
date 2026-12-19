@@ -1,5 +1,0 @@
-kind: Changed
-body: Updated the ygo dependency from v1.55.1-legion.18 to v1.55.1-legion.20, adding an opt-in split readiness-check callback used by document sync tests, keeping guarded-apply scratch out of ordinary transactions, and changing how every transaction keeps its bookkeeping (small changed-key sets without a map, event key maps only when observers need them, ancestor marks under the write lock, no keyed-item index for a sequence-only type until its first keyed item); observer order, rollback and encoded updates are unchanged.
-time: 2026-12-09T22:53:00.000000000Z
-custom:
-    Issue: pr8529

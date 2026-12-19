@@ -100,13 +100,14 @@ func MeasureThread(prepare func(runs int) (window func())) time.Duration {
 //
 // small and large each build the input of one run, which is not the code under test, and return
 // the run, which does its work on the calling goroutine. A run that changes its input, as a write
-// into a document does, gets a fresh input from each call. A unit of small is scale runs of it and
-// a unit of large one run, so that for work in proportion to the input the two windows last about
-// as long, and a load of the machine that comes and goes reaches both alike. MeasureThread builds
-// every run of a window before the window opens, and Growth collects the heap then (runtime.GC), so
-// that neither window pays for the garbage of the other. Each side is measured samples times, the
-// two in turn; a busy machine only adds to a side's time, so the least of each is its work.
-// smallWork is the work of scale runs of small, and largeWork of one run of large.
+// into a document does, gets a fresh input from each call, and Again is the small or large of a run
+// that changes nothing. A unit of small is scale runs of it and a unit of large one run, so that for
+// work in proportion to the input the two windows last about as long, and a load of the machine
+// that comes and goes reaches both alike. MeasureThread builds every run of a window before the
+// window opens, and Growth collects the heap then (runtime.GC), so that neither window pays for the
+// garbage of the other. Each side is measured samples times, the two in turn; a busy machine only
+// adds to a side's time, so the least of each is its work. smallWork is the work of scale runs of
+// small, and largeWork of one run of large.
 func Growth(samples, scale int, small, large func() (run func())) (growth float64, smallWork, largeWork time.Duration) {
 	var least [2]time.Duration
 	for sample := range samples {
@@ -132,4 +133,10 @@ func Growth(samples, scale int, small, large func() (run func())) (growth float6
 		}
 	}
 	return float64(scale) * float64(least[1]) / float64(least[0]), least[0], least[1]
+}
+
+// Again is the small or large of Growth for run, a run that changes nothing that it reads: each
+// run of a window is run itself.
+func Again(run func()) func() func() {
+	return func() func() { return run }
 }
