@@ -126,9 +126,10 @@ jobs:
           CI_OK=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
             --jq '[.check_runs[] | {name, conclusion}]')
           export CI_OK
-          # The pull requests GitHub associates with the head, for the merge bot's route, each with
-          # every merge-bot check run at its own head. The version is named because 2026-03-10
-          # removed merge_commit_sha from pull requests, which the decision matches to the head.
+          # The pull requests GitHub associates with the head, for the merge bot's route and for a
+          # train squash's Train-Member trailer, each with every merge-bot check run at its own
+          # head. The version is named because 2026-03-10 removed merge_commit_sha from pull
+          # requests, which the decision matches to the head.
           HEAD_PULLS_FILE="$RUNNER_TEMP/main-bypass-head-pulls.json"
           head_pulls_rows="$RUNNER_TEMP/main-bypass-head-pulls.jsonl"
           : > "$head_pulls_rows"

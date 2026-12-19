@@ -799,9 +799,13 @@ member_before=$(cell 2 1)
 member_head=0b4d29c83db363f84e0043b2374258e7a39f994c
 member_subject="fix(cipher/helper): the refresh loop no longer loses a login's reschedule or reads a stale one (#9490)"
 main_history_member=$(awk -F'\t' 'NR > 1 { print $1 " " $3 }' "$landing_rows" | as_history)
+# #9490 as GitHub associates it with c5989903: merged at it from 0b4d29c8, with no merge-bot check
+# run at that head.
+member_pull=$(head_pull 9490 2026-12-14T15:39:10Z "$member_landed" "$member_head" '[]')
 
-# trailers <run id> [<member head>]: the two trailers the merge bot writes for #9490's squash.
-trailers() { printf 'Train-Run: %s\nTrain-Member: #9490 %s' "$1" "${2-$member_head}"; }
+# trailers <run id> [<member head> [<pull request>]]: the two trailers the merge bot writes for
+# #9490's squash.
+trailers() { printf 'Train-Run: %s\nTrain-Member: #%s %s' "$1" "${3-9490}" "${2-$member_head}"; }
 
 # member_message <trailer lines>: #9490's squash commit's message on main, its own trailer and
 # then those.
@@ -838,36 +842,41 @@ gm77_train=$(train_run 49311924628 .github/workflows/ci.yaml workflow_dispatch f
 staging_branch=automation/merge-bot/01a27c07-68e6-7ac9-abde-a0cf119e0427/1
 staging_train=$(train_run 49673787694 .github/workflows/ci.yaml push "$staging_branch" 'sjawhar-agent[bot]' success)
 
-# member_push <message> <TRAIN_RUN> [<BASE_SHA> [<HEAD_HISTORY>]]: the push of #9490's squash
-# commit, which no merge-group run, no run of its tree and no merge-bot landing tested, from row
-# 2's commit unless the case says otherwise.
+# member_push <message> <TRAIN_RUN> [<BASE_SHA> [<HEAD_HISTORY> [<HEAD_PULLS>]]]: the push of
+# #9490's squash commit, which no merge-group run, no run of its tree and no merge-bot landing
+# tested, from row 2's commit and with #9490 as GitHub associates it with the commit unless the
+# case says otherwise.
 member_push() {
   run_bypass "$member_landed" "$1" '[]' '[]' "$member_tree" '[]' "${3-$member_before}" \
-    "${4-$main_history_member}" '[]' "$2"
+    "${4-$main_history_member}" "${5-$(list "$member_pull")}" "$2"
 }
 
-# member_refused <message> <TRAIN_RUN> <what the reasoning says of its trailers>: the push of
-# #9490's squash commit starts a run, and the reasoning says why its trailers do not count.
+# member_refused <message> <TRAIN_RUN> <what the reasoning says of its trailers> [<HEAD_PULLS>]:
+# the push of #9490's squash commit starts a run, and the reasoning says why its trailers do not
+# count.
 member_refused() {
-  member_push "$1" "$2"
+  member_push "$1" "$2" "$member_before" "$main_history_member" "${4-$(list "$member_pull")}"
   check "  starts a run" "$(is "$out" "dispatch $member_landed")"
   check "  and says why its trailers do not count" "$(contains "$err" "; its message $3: not tested\$")"
 }
+
+# What the reasoning says of #9490's pull request, which the merge bot's route does not count.
+member_pull_said="1 pull request(s) were read for it: pull request #9490 carries no merge-bot check run at its head $member_head"
 
 echo "case: the squash of a member that a passing train dispatch merged starts nothing"
 member_push "$(member_message "$(trailers 49311924628)")" "$gm77_train"
 check "decides" "$(is "$status" 0)"
 check "starts nothing" "$(is "$out" "")"
-check "says what it read of the head and of the run its trailers name" \
-  "$(contains "$err" "^commit $member_landed ($member_subject): it is the head of no ci[.]yaml merge-group run and it carries no ci-ok check run; no ci[.]yaml run was read for its tree $member_tree; its message names run 49311924628 on force-march/gM77, which concluded success and merged member #9490 $member_head above $gm77_base, its first commit on main, and this push moved main to it from $member_before: tested\$")"
-check "names the rule, the run and the member" \
-  "$(contains "$err" "^this push's head is the squash commit of member #9490 $member_head of run 49311924628 on force-march/gM77, which merged it and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+check "says what it read of the head, of its pull request and of the run its trailers name" \
+  "$(contains "$err" "^commit $member_landed ($member_subject): it is the head of no ci[.]yaml merge-group run and it carries no ci-ok check run; no ci[.]yaml run was read for its tree $member_tree; $member_pull_said; its message names pull request #9490, which GitHub merged at it from head $member_head, and run 49311924628 on force-march/gM77, which concluded success and merged that head above $gm77_base, its first commit on main, and this push moved main to it from $member_before: tested\$")"
+check "names the rule, the pull request, its head and the run" \
+  "$(contains "$err" "^this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
 
 echo "case: the squash of a member that a passing staging push merged starts nothing"
 member_push "$(member_message "$(trailers 49673787694)")" "$staging_train"
 check "starts nothing" "$(is "$out" "")"
 check "names the staging's run" \
-  "$(contains "$err" "^this push's head is the squash commit of member #9490 $member_head of run 49673787694 on $staging_branch, which merged it and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+  "$(contains "$err" "^this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49673787694 on $staging_branch merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
 
 # Train batch 10 (#10632), whose run 50439219168 on force-march/b10 passed with its ci-ok
 # (dispatch), merged its 64 members in one octopus merge, 72ec7882: its first parent is main's
@@ -885,22 +894,53 @@ b10_train=$(train_run 50439219168 .github/workflows/ci.yaml workflow_dispatch fo
   "$(jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]' \
     < "$script_dir/testdata/main-bypass-check/b10-group-parents.txt")" |
   jq -c '.headSha = "72ec7882e1882eed45c34783292f0680db7927bc"')
-# b10_message <member head>: #10390's squash commit's message on main, with the trailers naming
-# run 50439219168 and that head under its own.
+# #10390 as GitHub associates it with d9b7ebec: merged at it from 6e03326c.
+b10_pull=$(head_pull 10390 2026-12-19T06:55:02Z "$b10_landed" "$b10_member" '[]')
+# b10_message <member head> [<pull request>]: #10390's squash commit's message on main, with the
+# trailers naming run 50439219168 and that member under its own.
 b10_message() {
-  printf '%s\n\nTrain batch 10 (https://github.com/cybermonklabs/legion/pull/10632) lands this pull request by itself, at its approved head %s.\n\nDispatch: INFRA-7852\nTrain-Run: 50439219168\nTrain-Member: #10390 %s\n' \
-    "$b10_subject" "$b10_member" "$1"
+  printf '%s\n\nTrain batch 10 (https://github.com/cybermonklabs/legion/pull/10632) lands this pull request by itself, at its approved head %s.\n\nDispatch: INFRA-7852\nTrain-Run: 50439219168\nTrain-Member: #%s %s\n' \
+    "$b10_subject" "$b10_member" "${2-10390}" "$1"
+}
+# b10_push <message> [<HEAD_PULLS>]: the push of #10390's squash commit from bca3e56c, with #10390
+# as GitHub associates it with the commit unless the case says otherwise.
+b10_push() {
+  run_bypass "$b10_landed" "$1" '[]' '[]' "$b10_tree" '[]' "$b10_before" "$b10_main" "${2-$(list "$b10_pull")}" "$b10_train"
 }
 
 echo "case: the squash of a member that a passing octopus merge merged starts nothing"
-run_bypass "$b10_landed" "$(b10_message "$b10_member")" '[]' '[]' "$b10_tree" '[]' "$b10_before" "$b10_main" '[]' "$b10_train"
+b10_push "$(b10_message "$b10_member")"
+check "decides" "$(is "$status" 0)"
 check "starts nothing" "$(is "$out" "")"
-check "names the run and the member" \
-  "$(contains "$err" "^this push's head is the squash commit of member #10390 $b10_member of run 50439219168 on force-march/b10, which merged it and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
-run_bypass "$b10_landed" "$(b10_message 08b377c8d86b79a5046e28de4d79d201faa38d02)" '[]' '[]' "$b10_tree" '[]' "$b10_before" "$b10_main" '[]' "$b10_train"
+check "names the rule, the pull request, its head and the run" \
+  "$(contains "$err" "^this push's head is the squash commit of pull request #10390 from its head $b10_member, which run 50439219168 on force-march/b10 merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+# The octopus's first parent, main's commit, named as the member, under a pull request GitHub
+# merged at the squash from it, as if one were.
+b10_push "$(b10_message 08b377c8d86b79a5046e28de4d79d201faa38d02)" \
+  "$(list "$(head_pull 10390 2026-12-19T06:55:02Z "$b10_landed" 08b377c8d86b79a5046e28de4d79d201faa38d02 '[]')")"
 check "  the octopus's first parent, main's commit, as the member starts a run" "$(is "$out" "dispatch $b10_landed")"
 check "  and the reasoning says why" \
   "$(contains "$err" "member #10390 08b377c8d86b79a5046e28de4d79d201faa38d02, which no merge in that run's head's first-parent history above 08b377c8d86b79a5046e28de4d79d201faa38d02, its first commit on main, has as a parent other than its first: not tested\$")"
+
+echo "case: a squash whose Train-Member is not the pull request GitHub merged at it starts a run"
+# The real squash of #9490 and its real run, under another pull request's number.
+member_refused "$(member_message "$(trailers 49311924628 "$member_head" 10751)")" "$gm77_train" \
+  "names member #10751 $member_head, which is no pull request GitHub merged at it from that head (merged at it: #9490 from $member_head)"
+# A head that moved after the run: the run merged 0b4d29c8 and the trailer names it, but GitHub
+# merged #9490 from a later head no run tested.
+moved_head=7d1c2b3a4f5e6d7c8b9a0f1e2d3c4b5a6f7e8d9c
+member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
+  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head (merged at it: #9490 from $moved_head)" \
+  "$(list "$(head_pull 9490 2026-12-14T15:39:10Z "$member_landed" "$moved_head" '[]')")"
+# A head GitHub associates with no pull request.
+member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
+  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head (merged at it: none)" '[]'
+# The reviewer's probe on #10390's real squash: another member of the same octopus, 49fc2bd8, the
+# head of #10232, under #1.
+b10_push "$(b10_message 49fc2bd8b56f827cfe16b876262425b123f410d7 1)"
+check "  another member of the run under another number starts a run" "$(is "$out" "dispatch $b10_landed")"
+check "  and says GitHub merged another pull request at it" \
+  "$(contains "$err" "; its message names member #1 49fc2bd8b56f827cfe16b876262425b123f410d7, which is no pull request GitHub merged at it from that head (merged at it: #10390 from $b10_member): not tested\$")"
 
 echo "case: a squash whose message holds a --- line above its trailers starts nothing"
 # git reads such a line as the start of a patch unless told otherwise, and the trailers under it
@@ -909,7 +949,7 @@ member_push "$(printf '%s\n\nThe change, quoted:\n---\na line of the patch\n\n%s
 check "decides" "$(is "$status" 0)"
 check "starts nothing" "$(is "$out" "")"
 check "and reads the trailers under the line" \
-  "$(contains "$err" "; its message names run 49311924628 on force-march/gM77, which concluded success and merged member #9490 $member_head above $gm77_base, its first commit on main, and this push moved main to it from $member_before: tested\$")"
+  "$(contains "$err" "; its message names pull request #9490, which GitHub merged at it from head $member_head, and run 49311924628 on force-march/gM77, which concluded success and merged that head above $gm77_base, its first commit on main, and this push moved main to it from $member_before: tested\$")"
 
 echo "case: a squash whose run did not pass starts a run"
 for conclusion in failure cancelled ''; do
@@ -972,9 +1012,11 @@ member_refused "$(member_message "$(trailers 49311924629)")" "$gm77_train" \
   "names run 49311924629, and the run read is 49311924628"
 
 echo "case: a squash whose member the run did not merge above main starts a run"
-# acbc458d is a merge of the group's first-parent history, not a member's head.
+# acbc458d is a merge of the group's first-parent history, not a member's head; here GitHub reads
+# as having merged #9490 from it.
 member_refused "$(member_message "$(trailers 49311924628 acbc458d261ef364ec3735761e44c4789d0fa68a)")" "$gm77_train" \
-  "names run 49311924628 on force-march/gM77 and member #9490 acbc458d261ef364ec3735761e44c4789d0fa68a, which no merge in that run's head's first-parent history above $gm77_base, its first commit on main, has as a parent other than its first"
+  "names run 49311924628 on force-march/gM77 and member #9490 acbc458d261ef364ec3735761e44c4789d0fa68a, which no merge in that run's head's first-parent history above $gm77_base, its first commit on main, has as a parent other than its first" \
+  "$(list "$(head_pull 9490 2026-12-14T15:39:10Z "$member_landed" acbc458d261ef364ec3735761e44c4789d0fa68a '[]')")"
 # A run whose head main already holds: row 2's commit, under the squash, merged nothing above it.
 member_refused "$(member_message "$(trailers 49311924628)")" \
   "$(train_run 49311924628 .github/workflows/ci.yaml workflow_dispatch force-march/gM77 sjawhar success \
@@ -987,15 +1029,16 @@ main_history_cut=$({
   printf '%s\n' "$member_landed $member_tree" "acbc458d261ef364ec3735761e44c4789d0fa68a $(cell 2 3)"
   awk -F'\t' 'NR > 3 { print $1 " " $3 }' "$landing_rows"
 } | as_history)
-member_push "$(member_message "$(trailers 49311924628 87468279020f56fd64be7a0e2128f26a071d8fcc)")" "$gm77_train" \
-  acbc458d261ef364ec3735761e44c4789d0fa68a "$main_history_cut"
+member_push "$(member_message "$(trailers 49311924628 87468279020f56fd64be7a0e2128f26a071d8fcc 9461)")" "$gm77_train" \
+  acbc458d261ef364ec3735761e44c4789d0fa68a "$main_history_cut" \
+  "$(list "$(head_pull 9461 2026-12-14T15:39:06Z "$member_landed" 87468279020f56fd64be7a0e2128f26a071d8fcc '[]')")"
 check "  a member merged at main's commit starts a run" "$(is "$out" "dispatch $member_landed")"
 check "  and the reasoning names the bound" \
-  "$(contains "$err" "member #9490 87468279020f56fd64be7a0e2128f26a071d8fcc, which no merge in that run's head's first-parent history above acbc458d261ef364ec3735761e44c4789d0fa68a, its first commit on main, has as a parent other than its first: not tested\$")"
+  "$(contains "$err" "member #9461 87468279020f56fd64be7a0e2128f26a071d8fcc, which no merge in that run's head's first-parent history above acbc458d261ef364ec3735761e44c4789d0fa68a, its first commit on main, has as a parent other than its first: not tested\$")"
 member_push "$(member_message "$(trailers 49311924628)")" "$gm77_train" acbc458d261ef364ec3735761e44c4789d0fa68a "$main_history_cut"
 check "  a member merged above it starts nothing" "$(is "$out" "")"
 check "  and the reasoning names that bound" \
-  "$(contains "$err" "merged member #9490 $member_head above acbc458d261ef364ec3735761e44c4789d0fa68a, its first commit on main")"
+  "$(contains "$err" "merged that head above acbc458d261ef364ec3735761e44c4789d0fa68a, its first commit on main")"
 
 echo "case: a squash whose run's history bounds nothing starts a run"
 member_refused "$(member_message "$(trailers 49311924628)")" \
@@ -1219,8 +1262,8 @@ check "reads the run its Train-Run trailer names" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/actions/runs/49311924628 ")"
 check "and the ci-ok check runs at its head" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/commits/$group_head/check-runs?check_name=ci-ok%20(dispatch)&filter=all&per_page=100 ")"
-check "and its summary names the rule, the run and the member" \
-  "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of member #9490 $member_head of run 49311924628 on force-march/gM77, which merged it and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+check "and its summary names the rule, the pull request, its head and the run" \
+  "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
 
 echo "case: the workflow's step reads a run GitHub answers 404 for as none, and starts ci.yaml"
 touch "$step_dir/no-run"
@@ -1269,6 +1312,6 @@ check "starts no run" "$(is "$dispatched" "")"
 check "reads ci-ok, not ci-ok (dispatch), at the run's head" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/commits/$group_head/check-runs?check_name=ci-ok&filter=all&per_page=100 ")"
 check "and its summary names the staging's run" \
-  "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of member #9490 $member_head of run 49673787694 on $staging_branch, which merged it and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+  "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49673787694 on $staging_branch merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
 
 summary "the main bypass check's decision"
