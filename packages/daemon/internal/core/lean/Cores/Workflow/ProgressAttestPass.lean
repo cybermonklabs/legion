@@ -50,9 +50,9 @@ theorem pass_keeps_of (K : Stepping → Prop)
     have h0 : Inv st (finishAttested st).s.tasks 0 (finishAttested st) ∧ K (finishAttested st) := by
       obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
       refine ⟨⟨⟨ha, hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩, hFin st h⟩
-      rcases hd j with h | ⟨-, h⟩
+      rcases hd j with h | ⟨hp, h⟩
       · exact Or.inl h
-      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inl ⟨hp, h⟩)
     refine (forIn_pos (P := fun n x => Inv st (finishAttested st).s.tasks n x ∧ K x) _ _ _ h0 ?_).2
     intro n hn x ⟨hx, hK⟩
     have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
