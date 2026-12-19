@@ -1073,6 +1073,36 @@ test("a states read that changes one session's state draws that session's reader
   }
 });
 
+// A card drawn again for its own reason draws every name in it again, hundreds on a long thread.
+// The chunk reads' observers draw nothing themselves (`useStatesReads`): a poll that answers the
+// same rows moves their queries without telling the readers, and a reader drawn again later is
+// drawn that once, not a second time for the poll it was not told of.
+test("a states reader drawn again after a poll that changed nothing is drawn once", async () => {
+  const listed = [session("s-1")];
+  const view = page(() => listed);
+  let drawn = 0;
+  function Name({ round }: { readonly round: number }): ReactNode {
+    const registry = useAgentRegistry({ sessions: ["s-1"] });
+    drawn += 1;
+    return <span data-testid="name">{`${round}:${registry.state("s-1")}`}</span>;
+  }
+  try {
+    await view.show(<Name round={0} />);
+    await tick(0);
+    expect(text("name")).toBe("0:running");
+    const read = view.reads.length;
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.length, "the poll read the chunk again").toBe(read + 1);
+    const before = drawn;
+    await view.show(<Name round={1} />);
+    await tick(0);
+    expect(text("name")).toBe("1:running");
+    expect(drawn - before).toBe(1);
+  } finally {
+    view.end();
+  }
+});
+
 // Every body cites sessions by their titles (`useCachedAgentText`, `useAgentText`), and a page
 // draws hundreds of bodies: a states read that moves only a state leaves every title as it was
 // and draws none of them again, while one that renames a session draws them with its new title.

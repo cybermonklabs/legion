@@ -151,8 +151,11 @@ function useRegistryPolling(
  *  refetches on mount or retries a failed read on mount - the shell's poller refreshes them, and
  *  a page draws an agent's name in many places, each of which would otherwise ask a failed chunk
  *  again. What they answer is read from the client's `StatesLedger`, not from these observers, so
- *  they draw nothing themselves. A `held` reader's observers stay unsubscribed and ask nothing;
- *  they subscribe as the hold ends, which asks what a mount asks. */
+ *  they draw nothing themselves: TanStack's list observer tells its reader whenever it finds an
+ *  observer's answer moved since it last looked, as it does each time the reader draws after a
+ *  poll, unless its combined answer is unchanged, and here that answer is always nothing. A
+ *  `held` reader's observers stay unsubscribed and ask nothing; they subscribe as the hold ends,
+ *  which asks what a mount asks. */
 function useStatesReads(
   page: RegistryPage,
   values: readonly string[],
@@ -162,6 +165,7 @@ function useStatesReads(
   const chunksOf = () => page.chunksOf(values);
   const chunks = useSyncExternalStore(held ? followNothing : page.subscribe, chunksOf, chunksOf);
   useQueries({
+    combine: () => undefined,
     queries: chunks.map((chunk) => ({
       ...agentStatesQuery(chunk),
       enabled,
