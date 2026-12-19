@@ -5,10 +5,10 @@
  * It draws an `AgentStreamImage`, whose bytes the session answers piece by piece on the history
  * request for the image's cursor, in place of a part's own `image` URL: while the pieces come it
  * draws the element's generating box, and an image past `AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES`, or
- * of no image type, is drawn as its type and size alone and never read. A message's images end
- * with how many more its publisher left out. The element's zoom overlay, actions, source and
- * content-filter branches, which Dispatch does not draw, are dropped; its marks are inline SVG
- * and its classes Dispatch's theme tokens.
+ * of a type Dispatch does not draw for its own pictures (`isPictureType`), is drawn as its type
+ * and size alone and never read. A message's images end with how many more its publisher left
+ * out. The element's zoom overlay, actions, source and content-filter branches, which Dispatch
+ * does not draw, are dropped; its marks are inline SVG and its classes Dispatch's theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -40,6 +40,7 @@ import {
   AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES,
   type AgentStreamImage,
 } from "@legion/contracts/agent-stream-tools";
+import { isPictureType, type PictureType } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
@@ -172,19 +173,21 @@ function useObjectUrl(blob: Blob | undefined): string | undefined {
 function ShownImage({
   image,
   sessionId,
+  type,
 }: {
   image: AgentStreamImage;
   sessionId: string;
+  type: PictureType;
 }): ReactNode {
   const bytes = useQuery({
-    queryFn: ({ signal }) => readAgentStreamImage(sessionId, image, signal),
+    queryFn: ({ signal }) => readAgentStreamImage(sessionId, image.cursor, type, signal),
     // A turn the thread's window stops drawing draws its image again from here when it comes back.
     queryKey: ["agent-stream-image", sessionId, image.cursor],
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
   });
   const src = useObjectUrl(bytes.data);
-  const format = image.mimeType.slice("image/".length).toUpperCase();
+  const format = type.slice("image/".length).toUpperCase();
   return (
     <ImageRoot>
       {src === undefined ? (
@@ -201,20 +204,23 @@ function ShownImage({
 
 export function AgentImage({ image }: { image: AgentStreamImage }): ReactNode {
   const sessionId = useContext(AgentReadsContext)?.sessionId;
+  const type = image.mimeType;
+  // The record names its own type, and a same-origin object URL of an SVG opens as a document of
+  // Dispatch's origin, so only the types Dispatch draws for its own pictures are read.
   if (
     sessionId === undefined ||
-    !image.mimeType.startsWith("image/") ||
+    !isPictureType(type) ||
     image.bytes > AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES
   ) {
     return (
       <ImageRoot>
         <ImageFilename>
-          {image.mimeType} · {formatArtifactBytes(image.bytes)}
+          {type} · {formatArtifactBytes(image.bytes)}
         </ImageFilename>
       </ImageRoot>
     );
   }
-  return <ShownImage image={image} sessionId={sessionId} />;
+  return <ShownImage image={image} sessionId={sessionId} type={type} />;
 }
 
 export function AgentImages({

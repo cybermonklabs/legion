@@ -4,9 +4,9 @@ import {
 } from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES,
-  type AgentStreamImage,
   readAgentStreamImagePiece,
 } from "@legion/contracts/agent-stream-tools";
+import type { PictureType } from "@legion/contracts/dispatch-text-rules";
 
 import { api } from "../../api/client";
 
@@ -35,25 +35,26 @@ function base64Bytes(data: string): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * The bytes of an image a message or a result holds, joined from the pieces the session answers
- * on the history request for the image's cursor, each naming the cursor of the next. The bytes
- * stay off the stream, so this is the one read of them. It refuses a piece of another session or
- * shape, a cursor given twice, and bytes past what the view shows.
+ * The bytes of an image a message or a result holds, of type `type`, joined from the pieces the
+ * session answers on the history request for the image's `cursor`, each naming the cursor of the
+ * next. The bytes stay off the stream, so this is the one read of them. It refuses a piece of
+ * another session or shape, a cursor given twice, and bytes past what the view shows.
  */
 export async function readAgentStreamImage(
   sessionID: string,
-  image: AgentStreamImage,
+  cursor: string,
+  type: PictureType,
   signal: AbortSignal
 ): Promise<Blob> {
   const pieces: Uint8Array<ArrayBuffer>[] = [];
   const read = new Set<string>();
   let size = 0;
-  let cursor: string | undefined = image.cursor;
-  while (cursor !== undefined) {
-    if (read.has(cursor)) throw new Error("An image's pieces name a cursor twice");
-    read.add(cursor);
+  let next: string | undefined = cursor;
+  while (next !== undefined) {
+    if (read.has(next)) throw new Error("An image's pieces name a cursor twice");
+    read.add(next);
     const piece = readAgentStreamImagePiece(
-      await api.getAgentStreamHistory(sessionID, cursor, signal),
+      await api.getAgentStreamHistory(sessionID, next, signal),
       sessionID
     );
     if (piece === undefined) throw new Error("Invalid agent image piece");
@@ -61,7 +62,7 @@ export async function readAgentStreamImage(
     size += bytes.length;
     if (size > AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES) throw new Error("An image past its shown size");
     pieces.push(bytes);
-    cursor = piece.image.next;
+    next = piece.image.next;
   }
-  return new Blob(pieces, { type: image.mimeType });
+  return new Blob(pieces, { type });
 }

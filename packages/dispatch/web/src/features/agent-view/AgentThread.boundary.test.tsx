@@ -1286,6 +1286,46 @@ test("an image past the most the view shows is drawn as its type and size, on a 
   }
 });
 
+test("a result's SVG picture is drawn as its type and size and never read, and its PNG picture still draws", async () => {
+  const user = userEvent.setup();
+  const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
+    async () => imagePiece(png) as never
+  );
+  const made = spyOn(URL, "createObjectURL").mockReturnValue("blob:png");
+  const revoked = spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  try {
+    render(
+      <Harness
+        messages={threadOf([
+          turnFrame(1, "a10", 10, [callPart("shot", { kind: "read", title: "Reading shots" })]),
+          resultFrame(2, "shot", "Read 2 images", {
+            images: [
+              { bytes: 2048, cursor: "image:shot:0", mimeType: "image/svg+xml" },
+              { bytes: 8, cursor: "image:shot:1", mimeType: "image/png" },
+            ],
+          }),
+        ])}
+      />
+    );
+    await user.click(headerOf("shot"));
+    const [svg, drawn] = within(callOf("shot")).getAllByTestId("agent-image");
+    if (svg === undefined || drawn === undefined) throw new Error("the result drew no two images");
+    expect(svg).toHaveTextContent("image/svg+xml · 2.0 KB");
+    expect(within(svg).queryByRole("img")).toBeNull();
+    expect(await within(drawn).findByRole("img")).toHaveAttribute("src", "blob:png");
+    expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual(["image:shot:1"]);
+    expect((made.mock.calls as unknown as [Blob][]).map(([blob]) => blob.type)).toEqual([
+      "image/png",
+    ]);
+  } finally {
+    cleanup();
+    read.mockRestore();
+    made.mockRestore();
+    revoked.mockRestore();
+  }
+});
+
 /** A row of a subagent's own transcript, as a page of it carries it. */
 function childRow(id: string, at: number, role: "user" | "assistant", text: string) {
   return {

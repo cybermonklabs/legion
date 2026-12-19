@@ -4451,6 +4451,38 @@ test("the live view shows nothing for a session whose client reports no model", 
   expect(within(thread).queryByTestId("agent-message-model")).not.toBeInTheDocument();
 });
 
+// The view decides no state of its own, so a frame that counts none of the children it left out
+// as running pins none of them, though every child it holds runs.
+test("a subagents frame that left children out and counts none of them running pins only the running children it holds", async () => {
+  const user = userEvent.setup();
+  const running = (id: string) => ({
+    id,
+    state: "running" as const,
+    title: `Task ${id}`,
+    toolCallId: "t1",
+  });
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Starting two tasks."),
+      {
+        kind: "subagents",
+        omitted: 3,
+        seq: 2,
+        subagents: [running("ChronicPerch"), running("DefiniteSparrow")],
+        v: 1,
+      },
+    ],
+  });
+
+  const bar = await screen.findByTestId("agent-pinned-subagents");
+  await user.click(within(bar).getByRole("button", { name: "2 subagents running" }));
+  expect(bar.querySelectorAll("[data-subagent-id]")).toHaveLength(2);
+  expect(bar).not.toHaveTextContent("left out");
+});
+
 // The header says what the relay is doing: connecting until the session's first answer arrives on
 // the tab's socket, live from then on, and reconnecting while that socket is lost.
 test("the live view connects, goes live on the session's answer, and reconnects with the socket", async () => {

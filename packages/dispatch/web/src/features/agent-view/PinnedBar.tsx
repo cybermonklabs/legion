@@ -20,7 +20,6 @@ import {
   currentPlanEntry,
   planProgress,
   planStaysPinned,
-  runningLeftOut,
   runningSubagents,
   SUBAGENT_STATE_WORDS,
 } from "./plan-subagents";
@@ -191,7 +190,7 @@ function PinnedSubagents({
 /**
  * The bar above the composer: the session's current plan while it has an entry open, and the
  * subagents still running, as Paseo's rail holds a task and a subagent together, with how many
- * running ones the session's list left out (`runningLeftOut`), which keep the subagents in the bar
+ * running ones the session's list left out (`runningOmitted`), which keep the subagents in the bar
  * after every child the list holds has ended. Its form follows the live view's own width
  * (`PINNED_BAR_WIDE_PX`), not the screen's, since a split view's pane can be as narrow as a phone.
  * Selecting a subagent hands it to `onSelect`, which scrolls to its task card or loads the earlier
@@ -206,7 +205,6 @@ export function PinnedBar({
   plan,
   sessionId,
   subagents,
-  subagentsOmitted,
   subagentsRunningOmitted,
   transcriptOf,
 }: {
@@ -216,16 +214,15 @@ export function PinnedBar({
   plan: AgentStreamPlan | undefined;
   sessionId: string;
   subagents: readonly AgentStreamSubagent[] | undefined;
-  /** The children the session's `subagents` frame left out. */
-  subagentsOmitted?: number | undefined;
-  /** Of those, the ones with no recorded end, where the frame counts them. */
+  /** The children the session's `subagents` frame left out that have no recorded end, as it
+   *  counts them. */
   subagentsRunningOmitted?: number | undefined;
   transcriptOf: string | undefined;
 }): ReactNode {
   const bar = useRef<HTMLDivElement>(null);
   const wide = useDrawnWidth(bar) >= PINNED_BAR_WIDE_PX;
   const running = runningSubagents(subagents);
-  const leftOut = runningLeftOut(subagents ?? [], subagentsOmitted, subagentsRunningOmitted);
+  const leftOut = subagentsRunningOmitted ?? 0;
   const opened =
     transcriptOf === undefined
       ? undefined

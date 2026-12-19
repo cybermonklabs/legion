@@ -194,3 +194,41 @@ test("a comment a removed line opens colours no added line after it", () => {
   expect(runs("removed")).toEqual(["/* old"]);
   expect(runs("added")).toEqual([]);
 });
+
+test("a comment a hunk opens and leaves open colours no line of the next hunk", () => {
+  render(
+    <CodeDiff
+      file={{
+        hunks: [
+          {
+            lines: [
+              { kind: "context", text: "let a = 1; /* open" },
+              { kind: "added", text: "let b = 2;" },
+            ],
+            newStart: 1,
+            oldStart: 1,
+          },
+          {
+            lines: [
+              { kind: "context", text: "let y = 8;" },
+              { kind: "added", text: "let z = 9;" },
+            ],
+            newStart: 41,
+            oldStart: 40,
+          },
+        ],
+        path: "src/b.ts",
+      }}
+    />
+  );
+  // A highlighter colours a block comment left open to the end of the text it reads.
+  highlighted((request) => {
+    const open = request.text.indexOf("/*");
+    return open === -1 ? [] : [coloured(open, request.text.length)];
+  });
+  const [first, second] = [
+    ...screen.getByTestId("agent-diff").querySelectorAll('[data-kind="context"]'),
+  ].map((line) => [...line.querySelectorAll(".proof-code-token")].map((run) => run.textContent));
+  expect(first).toEqual(["/* open"]);
+  expect(second).toEqual([]);
+});

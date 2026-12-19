@@ -1133,7 +1133,6 @@ export function AgentThread({
   stop,
   storedPending,
   subagents,
-  subagentsOmitted,
   subagentsRunningOmitted,
   submittedAt,
   turn,
@@ -1203,9 +1202,7 @@ export function AgentThread({
   storedPending?: boolean;
   /** The subagents the session started, from its newest `subagents` frame. */
   subagents?: readonly AgentStreamSubagent[] | undefined;
-  /** The children that frame left out. */
-  subagentsOmitted?: number | undefined;
-  /** Of those, the ones with no recorded end, where the frame counts them. */
+  /** The children that frame left out that have no recorded end, as it counts them. */
   subagentsRunningOmitted?: number | undefined;
   /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
   submittedAt?: RefObject<Event | undefined>;
@@ -1529,7 +1526,6 @@ export function AgentThread({
             plan={plan}
             sessionId={sessionId}
             subagents={subagents}
-            subagentsOmitted={subagentsOmitted}
             subagentsRunningOmitted={subagentsRunningOmitted}
             transcriptOf={transcriptOf}
           />

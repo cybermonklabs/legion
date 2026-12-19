@@ -27,14 +27,12 @@ function Bar({
   onSelect = () => {},
   plan,
   subagents,
-  subagentsOmitted,
   subagentsRunningOmitted,
 }: {
   loading?: string;
   onSelect?: (subagent: AgentStreamSubagent) => void;
   plan?: AgentStreamPlan;
   subagents?: readonly AgentStreamSubagent[];
-  subagentsOmitted?: number;
   subagentsRunningOmitted?: number;
 }) {
   return (
@@ -45,7 +43,6 @@ function Bar({
       plan={plan}
       sessionId="session-1"
       subagents={subagents}
-      subagentsOmitted={subagentsOmitted}
       subagentsRunningOmitted={subagentsRunningOmitted}
       transcriptOf={undefined}
     />
@@ -197,44 +194,13 @@ test("several running subagents show as N subagents running, which opens to the 
   expect(loading).not.toHaveTextContent("Reading report.md");
 });
 
-// A `subagents` frame from an older publisher leaves out stopped children before any that runs,
-// so the bar's list of running children is short only when the frame holds nothing but running
-// ones; the toggle counts the running ones it may have left out with those it holds.
-test("the running list counts the children a frame of running children left out, and not those a frame that still holds a stopped child left out", async () => {
-  const user = userEvent.setup();
-  const running = [subagent("ChronicPerch"), subagent("DefiniteSparrow")];
-  const view = render(<Bar subagents={running} subagentsOmitted={3} />);
-  const bar = screen.getByTestId("agent-pinned-subagents");
-  await user.click(within(bar).getByRole("button", { name: "5 subagents running" }));
-  expect(bar).toHaveTextContent("3 more subagents left out");
-
-  view.rerender(
-    <Bar
-      subagents={[...running, subagent("Reviewer", { state: "completed" })]}
-      subagentsOmitted={3}
-    />
-  );
-  expect(screen.getByTestId("agent-pinned-subagents")).not.toHaveTextContent("left out");
-});
-
-test("one running child of a frame that left out others opens to its line and the count", async () => {
-  const user = userEvent.setup();
-  render(<Bar subagents={[subagent("ChronicPerch")]} subagentsOmitted={1} />);
-  const bar = screen.getByTestId("agent-pinned-subagents");
-  await user.click(within(bar).getByRole("button", { name: "2 subagents running" }));
-  expect(bar.querySelector('[data-subagent-id="ChronicPerch"]')).not.toBeNull();
-  expect(bar).toHaveTextContent("1 more subagent left out");
-});
-
-// A newer publisher counts the children it left out that have no recorded end
-// (`runningOmitted`): one left out while it ran still runs after every child the frame holds has
-// ended.
+// A frame counts the children it left out that have no recorded end (`runningOmitted`): one left
+// out while it ran still runs after every child the frame holds has ended.
 test("the bar keeps its subagents while a child the frame left out still runs, after every child it holds has ended", async () => {
   const user = userEvent.setup();
   render(
     <Bar
       subagents={[subagent("ChronicPerch", { state: "completed" })]}
-      subagentsOmitted={1}
       subagentsRunningOmitted={1}
     />
   );
@@ -242,19 +208,4 @@ test("the bar keeps its subagents while a child the frame left out still runs, a
   await user.click(within(bar).getByRole("button", { name: "1 subagent running" }));
   expect(bar.querySelectorAll("[data-subagent-id]")).toHaveLength(0);
   expect(bar).toHaveTextContent("1 more subagent left out");
-});
-
-test("a frame of running children that says none it left out runs counts none left out", async () => {
-  const user = userEvent.setup();
-  render(
-    <Bar
-      subagents={[subagent("ChronicPerch"), subagent("DefiniteSparrow")]}
-      subagentsOmitted={3}
-      subagentsRunningOmitted={0}
-    />
-  );
-  const bar = screen.getByTestId("agent-pinned-subagents");
-  await user.click(within(bar).getByRole("button", { name: "2 subagents running" }));
-  expect(bar.querySelectorAll("[data-subagent-id]")).toHaveLength(2);
-  expect(bar).not.toHaveTextContent("left out");
 });

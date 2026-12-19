@@ -1,4 +1,4 @@
-import type { AgentStreamDiffFile, AgentStreamDiffLine } from "@legion/contracts";
+import type { AgentStreamDiffHunk, AgentStreamDiffLine } from "@legion/contracts";
 import { useEffect, useState } from "react";
 
 import { changedWords } from "../../doc/change-set";
@@ -59,16 +59,13 @@ function ownSide(line: AgentStreamDiffLine): DiffSide {
   return line.kind === "removed" ? "before" : "after";
 }
 
-/** One side's source as the highlighter reads it: every line of every hunk that stands on it,
- *  one per line. Each side is read apart, so a comment or a string a removed line opens colours
- *  no added line after it. */
-export function sideSource(file: AgentStreamDiffFile, side: DiffSide): string {
-  return file.hunks
-    .flatMap((hunk) =>
-      hunk.lines.flatMap((line) =>
-        line.kind === "context" || ownSide(line) === side ? [line.text] : []
-      )
-    )
+/** One side of a hunk as the highlighter reads it: each of its lines that stands on that side, one
+ *  per line. Each side of each hunk is read apart, so a comment or a string a removed line opens
+ *  colours no added line after it, and one a hunk opens colours no line of the next hunk, which
+ *  starts at another place in the file. */
+export function sideSource(hunk: AgentStreamDiffHunk, side: DiffSide): string {
+  return hunk.lines
+    .flatMap((line) => (line.kind === "context" || ownSide(line) === side ? [line.text] : []))
     .join("\n");
 }
 
@@ -87,65 +84,63 @@ export function useCodeTokens(
   return drawn?.source === source ? drawn.tokens : undefined;
 }
 
-/** Each hunk's lines as drawn: each keyed by its line number on the side it stands on, the tokens
- *  of its own side's source that fall in it moved to its own offsets, and the words each removed
+/** A hunk's lines as drawn: each keyed by its line number on the side it stands on, the tokens of
+ *  its own side's source that fall in it moved to its own offsets, and the words each removed
  *  line of a run and the added line at its place in the run after it change. */
-export function drawnHunks(
-  file: AgentStreamDiffFile,
+export function drawnHunk(
+  hunk: AgentStreamDiffHunk,
   tokens: Readonly<Record<DiffSide, readonly HighlightToken[] | undefined>>
-): DrawnLine[][] {
+): DrawnLine[] {
   // Where the next line of each side starts in that side's source, and the first of its tokens
   // that may fall in that line or after it.
   const at: Record<DiffSide, { start: number; next: number }> = {
     after: { next: 0, start: 0 },
     before: { next: 0, start: 0 },
   };
-  return file.hunks.map((hunk) => {
-    let oldLine = hunk.oldStart;
-    let newLine = hunk.newStart;
-    const lines = hunk.lines.map((line): DrawnLine => {
-      const side = ownSide(line);
-      const all = tokens[side] ?? [];
-      const place = at[side];
-      const from = place.start;
-      const end = from + line.text.length;
-      for (const other of line.kind === "context" ? (["before", "after"] as const) : [side]) {
-        at[other].start += line.text.length + 1;
-      }
-      const key =
-        line.kind === "added" ? `+${newLine}` : `${line.kind === "removed" ? "-" : " "}${oldLine}`;
-      if (line.kind !== "added") oldLine += 1;
-      if (line.kind !== "removed") newLine += 1;
-      while ((all[place.next]?.to ?? Number.POSITIVE_INFINITY) <= from) place.next += 1;
-      const inLine: TokenRun[] = [];
-      for (let index = place.next; index < all.length; index += 1) {
-        const token = all[index];
-        if (token === undefined || token.from >= end) break;
-        inLine.push({
-          dark: token.dark,
-          from: Math.max(token.from - from, 0),
-          light: token.light,
-          to: Math.min(token.to, end) - from,
-        });
-      }
-      return { ...line, changed: [], key, tokens: inLine };
-    });
-    for (let index = 0; index < lines.length; ) {
-      let removedEnd = index;
-      while (lines[removedEnd]?.kind === "removed") removedEnd += 1;
-      let addedEnd = removedEnd;
-      while (lines[addedEnd]?.kind === "added") addedEnd += 1;
-      const pairs = Math.min(removedEnd - index, addedEnd - removedEnd);
-      for (let pair = 0; pair < pairs; pair += 1) {
-        const removed = lines[index + pair];
-        const added = lines[removedEnd + pair];
-        if (removed === undefined || added === undefined) continue;
-        const changes = wordChanges(removed.text, added.text);
-        lines[index + pair] = { ...removed, changed: changes.removed };
-        lines[removedEnd + pair] = { ...added, changed: changes.added };
-      }
-      index = Math.max(addedEnd, index + 1);
+  let oldLine = hunk.oldStart;
+  let newLine = hunk.newStart;
+  const lines = hunk.lines.map((line): DrawnLine => {
+    const side = ownSide(line);
+    const all = tokens[side] ?? [];
+    const place = at[side];
+    const from = place.start;
+    const end = from + line.text.length;
+    for (const other of line.kind === "context" ? (["before", "after"] as const) : [side]) {
+      at[other].start += line.text.length + 1;
     }
-    return lines;
+    const key =
+      line.kind === "added" ? `+${newLine}` : `${line.kind === "removed" ? "-" : " "}${oldLine}`;
+    if (line.kind !== "added") oldLine += 1;
+    if (line.kind !== "removed") newLine += 1;
+    while ((all[place.next]?.to ?? Number.POSITIVE_INFINITY) <= from) place.next += 1;
+    const inLine: TokenRun[] = [];
+    for (let index = place.next; index < all.length; index += 1) {
+      const token = all[index];
+      if (token === undefined || token.from >= end) break;
+      inLine.push({
+        dark: token.dark,
+        from: Math.max(token.from - from, 0),
+        light: token.light,
+        to: Math.min(token.to, end) - from,
+      });
+    }
+    return { ...line, changed: [], key, tokens: inLine };
   });
+  for (let index = 0; index < lines.length; ) {
+    let removedEnd = index;
+    while (lines[removedEnd]?.kind === "removed") removedEnd += 1;
+    let addedEnd = removedEnd;
+    while (lines[addedEnd]?.kind === "added") addedEnd += 1;
+    const pairs = Math.min(removedEnd - index, addedEnd - removedEnd);
+    for (let pair = 0; pair < pairs; pair += 1) {
+      const removed = lines[index + pair];
+      const added = lines[removedEnd + pair];
+      if (removed === undefined || added === undefined) continue;
+      const changes = wordChanges(removed.text, added.text);
+      lines[index + pair] = { ...removed, changed: changes.removed };
+      lines[removedEnd + pair] = { ...added, changed: changes.added };
+    }
+    index = Math.max(addedEnd, index + 1);
+  }
+  return lines;
 }

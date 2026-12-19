@@ -33,7 +33,11 @@
  * SOFTWARE.
  */
 
-import type { AgentStreamDiffFile, AgentStreamDiffLine } from "@legion/contracts";
+import type {
+  AgentStreamDiffFile,
+  AgentStreamDiffHunk,
+  AgentStreamDiffLine,
+} from "@legion/contracts";
 import { type CSSProperties, type ReactNode, useMemo } from "react";
 
 import {
@@ -44,8 +48,8 @@ import {
   textMutedOnCanvas,
 } from "../../../theme/classes";
 import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
-import { codeLanguage, fileLanguage } from "../../refs/code-languages";
-import { type DrawnLine, drawnHunks, sideSource, useCodeTokens } from "./code-diff-lines";
+import { type CodeLanguage, codeLanguage, fileLanguage } from "../../refs/code-languages";
+import { type DrawnLine, drawnHunk, sideSource, useCodeTokens } from "./code-diff-lines";
 
 const GUTTER: Readonly<Record<AgentStreamDiffLine["kind"], string>> = {
   added: "+",
@@ -97,6 +101,44 @@ function LineText({ line }: { line: DrawnLine }): ReactNode {
   });
 }
 
+function DiffHunk({
+  hunk,
+  language,
+}: {
+  hunk: AgentStreamDiffHunk;
+  language: CodeLanguage | undefined;
+}): ReactNode {
+  const sources = useMemo(
+    () => ({ after: sideSource(hunk, "after"), before: sideSource(hunk, "before") }),
+    [hunk]
+  );
+  const before = useCodeTokens(sources.before, language);
+  const after = useCodeTokens(sources.after, language);
+  const lines = useMemo(() => drawnHunk(hunk, { after, before }), [after, before, hunk]);
+  return (
+    <div className="pt-2">
+      <div className={`px-3 ${textMutedOnCanvas}`}>
+        @@ −{hunk.oldStart} +{hunk.newStart} @@
+      </div>
+      {lines.map((line) => (
+        <div
+          className={`flex px-3 break-words whitespace-pre-wrap ${TONE[line.kind]}`}
+          data-kind={line.kind}
+          key={line.key}
+        >
+          <span aria-hidden="true" className="w-4 shrink-0 select-none">
+            {GUTTER[line.kind]}
+          </span>
+          <code className="min-w-0" data-language={language}>
+            <span className="sr-only">{SPOKEN[line.kind]}</span>
+            <LineText line={line} />
+          </code>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
   let additions = 0;
   let deletions = 0;
@@ -107,13 +149,6 @@ export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
     }
   }
   const language = codeLanguage(fileLanguage(file.path));
-  const sources = useMemo(
-    () => ({ after: sideSource(file, "after"), before: sideSource(file, "before") }),
-    [file]
-  );
-  const before = useCodeTokens(sources.before, language);
-  const after = useCodeTokens(sources.after, language);
-  const hunks = useMemo(() => drawnHunks(file, { after, before }), [after, before, file]);
   const { path } = file;
   return (
     <div
@@ -127,27 +162,8 @@ export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
           +{additions} −{deletions}
         </span>
       </div>
-      {file.hunks.map((hunk, at) => (
-        <div className="pt-2" key={`${hunk.oldStart}:${hunk.newStart}`}>
-          <div className={`px-3 ${textMutedOnCanvas}`}>
-            @@ −{hunk.oldStart} +{hunk.newStart} @@
-          </div>
-          {hunks[at]?.map((line) => (
-            <div
-              className={`flex px-3 break-words whitespace-pre-wrap ${TONE[line.kind]}`}
-              data-kind={line.kind}
-              key={line.key}
-            >
-              <span aria-hidden="true" className="w-4 shrink-0 select-none">
-                {GUTTER[line.kind]}
-              </span>
-              <code className="min-w-0" data-language={language}>
-                <span className="sr-only">{SPOKEN[line.kind]}</span>
-                <LineText line={line} />
-              </code>
-            </div>
-          ))}
-        </div>
+      {file.hunks.map((hunk) => (
+        <DiffHunk hunk={hunk} key={`${hunk.oldStart}:${hunk.newStart}`} language={language} />
       ))}
     </div>
   );

@@ -47,7 +47,8 @@ Each concern goes through one module (paths under `web/src/`):
   The view decides no state of its own: a call reads the status its frames send, except a status-less call of an older publisher, which reads incomplete once its turn ended with no result (`callStatus` in `conversation.ts`).
   A message Dispatch stores, a reply the session sent through it or a message to the session, draws its stored body through one data part under its sender line, so a row keeps its body when a read names its author; a held Send and the mark of a message a Stop withdrew exist only in Dispatch.
   Where the session's row of a stored message lists as many pictures as the stored body embeds, the row draws the session's copy of them and the body's words alone, as the live row does (`stored-message-rows.ts`).
-  A copy that lists fewer cannot say which pictures it holds, since a delivery shows a session at most 8 pictures within a byte bound and its images name no address, so the row then draws every picture the stored body embeds.
+  A copy that lists fewer cannot say which pictures it holds, since a delivery can show a session fewer pictures than the body embeds and its images name no address, so the row then draws every picture the stored body embeds.
+  The view draws a picture only of a type that Dispatch draws for its own pictures (`isPictureType`), and any other, an SVG among them, as its type and size, since a session's record names its own picture types and the view draws the bytes from an object URL of Dispatch's origin.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
