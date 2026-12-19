@@ -31,6 +31,8 @@ export function isTaskFormCommentParagraph(
   parent: ProseMirrorNode | null,
   index: number
 ): boolean {
+  // SCRATCH negative control (INFRA-6469): #8471's hiding reverted, no paragraph is the form's.
+  if (paragraph !== null) return false;
   if (index !== 0 || parent === null || parent.type.name !== "list_item") return false;
   if (typeof parent.attrs.checked !== "boolean" || parent.firstChild !== paragraph) return false;
   if (paragraph.type.name !== "paragraph" || paragraph.childCount !== 1) return false;
