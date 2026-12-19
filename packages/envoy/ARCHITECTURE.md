@@ -31,6 +31,10 @@ The three share one module, which pins their dependency versions, and one image;
   An API write's publish waits for a room still loading, then catches the room up to the version before the write behind any catch-up still sending, all within one bound; no catch-up sends a row stored after the write until the write is sent.
   Two gaps remain: an update made from the room's own state (a browser's keystroke, a block-ID backfill, a mark's removal) can reach the browsers before a batch the room has applied and not yet sent, and ygo sends two writers' updates in the order they reach each browser's queue, not always the order the room committed them.
 
+- A document room heads each answer to a page's SyncStep1 with one Hocuspocus Stateless message carrying `contracts.DocumentAnswerStartMessage`, in the same write as the answer's Updates and SyncStep2 (ygo's `Server.StateAnswerStateless`, set in `internal/dispatch/docs/service.go`), so a page reads its answer from that message to the SyncStep2 and takes no frame queued for it before the answer as part of it.
+  The room sends that payload only there and relays no page's message carrying it; the refusal message (`contracts.DocumentUpdateRefusedMessagePrefix`) is the other Stateless message it sends.
+  Every reader of a room's frames (the editor's transport, docspeer and the tests' and the browser suite's peers) ignores a Stateless payload it does not know, and one that counts Stateless messages counts them by payload.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A build of the daemon module with no workspace pins ygo at `cybermonklabs/ygo`
+  `v1.55.1-legion.27`, the version `packages/envoy/go.mod` pins: the root go.work refuses two
+  replacements of ygo that differ. The release requires the same modules as the one before.
+time: 2026-12-19T14:25:23Z
+custom:
+    Issue: LINUX-3417
