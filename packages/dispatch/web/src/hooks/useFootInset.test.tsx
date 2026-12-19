@@ -24,8 +24,12 @@ import {
 const FLOAT_HEIGHTS: Readonly<Record<string, number>> = { float: 48, "tall-float": 96 };
 const REM = 16;
 
-/** The top and bottom edge, on the screen, of each element that has a box, by its testid. */
-let boxes: Record<string, { readonly top: number; readonly bottom: number }> = {};
+/** The top and bottom edge, on the screen, of each element that has a box, by its testid, and
+ *  its left and right edges where a row gives them, else 0 and 1000. */
+let boxes: Record<
+  string,
+  { readonly top: number; readonly bottom: number; readonly left?: number; readonly right?: number }
+> = {};
 
 /** The testid of the element under every point of the float. */
 let under = "";
@@ -78,7 +82,9 @@ beforeEach(() => {
       return rect(window.innerHeight - REM - floatHeight, window.innerHeight - REM, 600, 900);
     }
     const placed = boxes[name];
-    return placed === undefined ? rect(0, 0, 0, 0) : rect(placed.top, placed.bottom, 0, 1000);
+    return placed === undefined
+      ? rect(0, 0, 0, 0)
+      : rect(placed.top, placed.bottom, placed.left ?? 0, placed.right ?? 1000);
   });
   restoreRects = () => spy.mockRestore();
   Object.defineProperty(document, "elementsFromPoint", {
@@ -562,6 +568,87 @@ test("a scroll that brings a box of rows under a float gives it the end room onc
     expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
   } finally {
     view.unmount();
+  }
+});
+
+// A column beside the page that the reader widens - the Review margin, by its handle - comes under
+// a float with no scroll, no window resize and no element that joins or leaves, and narrows the
+// page's column, which the last pass found under the float. happy-dom lays nothing out and runs no
+// `ResizeObserver`, so the row stands in a recording one and hands each observer that watches
+// main or the margin, the two boxes that change width, the change, as a browser would at each
+// frame of the drag.
+test("a column beside the page that widens under a float, with no scroll, resize or element that joins, takes the end room in one pass once the drag settles", async () => {
+  const height = window.innerHeight;
+  const observers: RecordingResizeObserver[] = [];
+  class RecordingResizeObserver {
+    readonly targets = new Set<Element>();
+    constructor(readonly callback: ResizeObserverCallback) {
+      observers.push(this);
+    }
+    observe(target: Element) {
+      this.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
+    disconnect() {
+      this.targets.clear();
+    }
+  }
+  const real = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+  // The float lies over main, which the document scrolls; the margin stands right of it.
+  boxes = {
+    cards: { bottom: 300, left: 960, right: 1280, top: 0 },
+    main: { bottom: height, right: 960, top: 0 },
+    margin: { bottom: height, left: 960, right: 1280, top: 0 },
+  };
+  under = "main";
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }} />
+      <aside
+        data-testid="margin"
+        ref={sized(height, height)}
+        style={{ bottom: "auto", overflowY: "auto", position: "sticky", top: 0 }}
+      >
+        <div data-testid="cards">Keep alpha?</div>
+      </aside>
+      <Float />
+    </>
+  );
+  const main = screen.getByTestId("main");
+  const margin = screen.getByTestId("margin");
+  try {
+    await nextFrame();
+    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    expect(margin).not.toHaveAttribute(MARK_ATTRIBUTE);
+    const asked = points;
+    // Three frames of the drag: the margin widens over the float, and main narrows.
+    under = "margin";
+    for (const edge of [800, 700, 576]) {
+      boxes = {
+        cards: { bottom: 300, left: edge, right: 1280, top: 0 },
+        main: { bottom: height, right: edge, top: 0 },
+        margin: { bottom: height, left: edge, right: 1280, top: 0 },
+      };
+      for (const observer of observers) {
+        const entries = [...observer.targets]
+          .filter((target) => target === main || target === margin)
+          .map((target) => ({ target }) as ResizeObserverEntry);
+        if (entries.length > 0) observer.callback(entries, observer as unknown as ResizeObserver);
+      }
+      await nextFrame();
+      expect(points).toBe(asked);
+    }
+    await afterTheScrollSettles();
+    // One pass: the float's nine points.
+    expect(points).toBe(asked + 9);
+    expect(margin).toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+    globalThis.ResizeObserver = real;
   }
 });
 

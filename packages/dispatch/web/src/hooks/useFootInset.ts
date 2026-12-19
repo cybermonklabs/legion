@@ -292,11 +292,12 @@ import { type RefObject, useLayoutEffect } from "react";
  *   lies over content, so no scroller needs room, and a pass reads layout on every scroll. So
  *   while no float has a box and no scroller holds room, nothing asks for a pass: the hook listens
  *   for none of the events below (`listenWhileNeeded`). While a float has a box, or a scroller
- *   holds room, it listens for any scroll, a window resize, and elements that join or leave the
- *   page (a `MutationObserver` over `body`, for `childList` and `subtree` only, whose records ask
- *   for a pass only where one adds or removes an element). A resize or an element that joins or
- *   leaves asks for a pass at the next animation frame; a scroll asks for its update at the next
- *   frame and, where it can move what lies under a float, for a pass once it settles (below).
+ *   holds room, it listens for any scroll, a window resize, elements that join or leave the page
+ *   (a `MutationObserver` over `body`, for `childList` and `subtree` only, whose records ask for a
+ *   pass only where one adds or removes an element), and a change of width of a box the last pass
+ *   read (below). A resize or an element that joins or leaves asks for a pass at the next
+ *   animation frame; a scroll asks for its update at the next frame and, where it can move what
+ *   lies under a float, for a pass once it settles (below), and so does a change of width.
  *   While a float has a box, each `publish` asks for a pass too, except one where a scroll moved
  *   the page element that published and every float stands where it stood, which asks only for
  *   the scroll's update. Passes asked for in one frame run once. A `publish` that leaves no float
@@ -344,6 +345,20 @@ import { type RefObject, useLayoutEffect } from "react";
  *   document's scroller is left out: its room is padding the page can give way to (the issues
  *   table's box does), so a scroll of the document for it would move the page itself, not only
  *   the content at its end.
+ * - Why a box the last pass read that changes width asks for a pass once the change settles. A
+ *   column beside the page that the reader resizes - the Review margin, by its handle - moves
+ *   boxes sideways under the floats with no scroll, no window resize and no element that joins or
+ *   leaves, so nothing else asks for a pass, and a scroller it brings under a float would take no
+ *   end room until the reader next scrolled. Every such change resizes the page's column too, and
+ *   with it the scroller the floats lie over or a box its walk went through. So
+ *   the hook watches the width of each scroller the last pass found and each box it walked
+ *   through (`watchLayout`, a `ResizeObserver`), as the pass read it; a box that changes width asks
+ *   for the pass once no change has arrived for `SCROLL_SETTLE_MS`, so a drag of the handle, which
+ *   resizes the column at each frame, hit-tests the page once, at its end, as a scroll does. A
+ *   change of height is not watched: the document's scroller grows with every line of its content,
+ *   which moves nothing sideways, and an element that joins, a scroll or the next pass reads what it
+ *   moves. The pass reads the width of each box it watches before it writes, so the change a window
+ *   resize makes, which asks for its own pass, asks for no second one.
  * - Why text that joins or leaves asks for no pass. Text added or removed adds and removes no
  *   element, and the lines it changes move what text changed in place would, which the observer
  *   never hears (`characterData`): the next pass - once a scroll settles, at a resize, a
@@ -487,13 +502,25 @@ let listening = false;
 /** The frame a scroll's update (`followScroll`) waits for, or 0 while none is asked. */
 let scrollFrame = 0;
 
-/** How long no scroll may arrive before a scroll counts as settled, in milliseconds: longer than
- *  the gaps between the scroll events of one wheel or touch gesture, so that a gesture hit-tests
- *  once, at its end (`FOOT_LAYERS` says why). */
+/** How long no scroll, or no change of width of a box the last pass read, may arrive before it
+ *  counts as settled, in milliseconds: longer than the gaps between the scroll events of one wheel
+ *  or touch gesture, or the frames of one drag, so that a gesture hit-tests once, at its end
+ *  (`FOOT_LAYERS` says why). */
 export const SCROLL_SETTLE_MS = 200;
 
 /** The timer for the pass once a scroll settles (`passWhenScrollSettles`), while one is set. */
 let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** What hears a box the last pass read change width (`watchLayout`), from the first pass that finds
+ *  a float placed until the hook stops listening. */
+let layoutSizes: ResizeObserver | undefined;
+
+/** The width of each box `layoutSizes` watches, as the last pass or the last change read it. */
+const watchedWidths = new Map<Element, number>();
+
+/** The timer for the pass once a change of width settles (`passWhenLayoutSettles`), while one is
+ *  set. */
+let layoutTimer: ReturnType<typeof setTimeout> | undefined;
 
 function floatsOf(layer: FootLayer): Map<Element, Float> {
   const floats = layerFloats.get(layer) ?? new Map<Element, Float>();
@@ -1060,7 +1087,8 @@ function giveRoom(
  * so each mark it keeps is read afresh. Once the floats are placed it reads every box before it
  * writes anything. It stands for any scroll's update or pass still asked for, and then listens,
  * or stops, as `listenWhileNeeded` says. Where a scroll asked for it, it keeps at its end each
- * box that scrolled since the last pass and that the reader holds there (`giveRoom`).
+ * box that scrolled since the last pass and that the reader holds there (`giveRoom`). It watches
+ * the width of each box it read before it writes (`watchLayout`).
  */
 function clearScrollers(): void {
   clearFrame = 0;
@@ -1068,10 +1096,13 @@ function clearScrollers(): void {
   scrollFrame = 0;
   clearTimeout(settleTimer);
   settleTimer = undefined;
+  clearTimeout(layoutTimer);
+  layoutTimer = undefined;
   const forScroll = scrollAskedPass;
   scrollAskedPass = false;
   measureHeldFloats();
   const found = findScrollers(window.innerHeight);
+  watchLayout();
   if (resized) for (const scroller of marks.keys()) unmark(scroller);
   resized = false;
   giveRoom(found, forScroll ? scrolledBoxes : NO_BOXES);
@@ -1163,6 +1194,54 @@ function passWhenScrollSettles(): void {
   clearNextFrame();
 }
 
+/** Asks for the pass at the next animation frame, once a change of width has settled. */
+function passWhenLayoutSettles(): void {
+  layoutTimer = undefined;
+  clearNextFrame();
+}
+
+/**
+ * Where one of `entries` tells that a box the hook watches is no longer as wide as the last read
+ * of it, asks for the pass once no such change has arrived for `SCROLL_SETTLE_MS` (`FOOT_LAYERS`
+ * says why), and holds the width it read.
+ */
+function followLayoutResize(entries: readonly ResizeObserverEntry[]): void {
+  let changed = false;
+  for (const { target } of entries) {
+    const held = watchedWidths.get(target);
+    if (held === undefined) continue;
+    const { width } = target.getBoundingClientRect();
+    if (width === held) continue;
+    watchedWidths.set(target, width);
+    changed = true;
+  }
+  if (!changed) return;
+  clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(passWhenLayoutSettles, SCROLL_SETTLE_MS);
+}
+
+/**
+ * Watches the width of each scroller the last pass found and each box it walked through
+ * (`lastFound`, `lastChecked`), as it is now, and of no other box (`FOOT_LAYERS` says why). Run in
+ * the pass after its hit test and before it writes, so each width it reads is the one the hit
+ * test saw. Watches nothing while no float is placed.
+ */
+function watchLayout(): void {
+  if (placedFloats.length === 0 && layoutSizes === undefined) return;
+  layoutSizes ??= new ResizeObserver(followLayoutResize);
+  const watched = new Set<Element>(lastChecked);
+  for (const scroller of lastFound.keys()) watched.add(scroller);
+  for (const box of watchedWidths.keys()) {
+    if (watched.has(box)) continue;
+    layoutSizes.unobserve(box);
+    watchedWidths.delete(box);
+  }
+  for (const box of watched) {
+    if (!watchedWidths.has(box)) layoutSizes.observe(box);
+    watchedWidths.set(box, box.getBoundingClientRect().width);
+  }
+}
+
 /**
  * Whether the scroll of `target` can move what lies under a float (`FOOT_LAYERS` says why): it is
  * the document's own, which moves all that is neither fixed nor stuck, or the box that scrolled
@@ -1232,8 +1311,9 @@ function clearAfterElementsJoinOrLeave(records: readonly MutationRecord[]): void
  * holds end room, and stops once neither holds (`FOOT_LAYERS` says why): a scroll asks for its
  * update and, where it can move what lies under a float, the pass once it settles, and at the
  * next frame for a box the last pass had not read (`followScrollEvent`); a window resize and an
- * element that joins or leaves ask for a pass. A pass leaves a scroller its room while the reader
- * stands in it, and only an update or a pass after the scroll that leaves it takes it away.
+ * element that joins or leaves ask for a pass, and a box the last pass read that changes width
+ * the pass once that change settles (`watchLayout`). A pass leaves a scroller its room while the
+ * reader stands in it, and only an update or a pass after the scroll that leaves it takes it away.
  */
 function listenWhileNeeded(): void {
   const wanted = placedFloats.length > 0 || marks.size > 0;
@@ -1253,6 +1333,11 @@ function listenWhileNeeded(): void {
   scrollFrame = 0;
   clearTimeout(settleTimer);
   settleTimer = undefined;
+  layoutSizes?.disconnect();
+  layoutSizes = undefined;
+  watchedWidths.clear();
+  clearTimeout(layoutTimer);
+  layoutTimer = undefined;
   // Once listening stops no float shows and no scroller holds room, so no box waits to be kept at
   // its end; the boxes held for that are let go, as one the page removes would stay in memory.
   scrolledBoxes.clear();
