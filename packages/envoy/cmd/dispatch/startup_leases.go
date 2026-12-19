@@ -248,7 +248,10 @@ func (startup *startupState) reserveLeases() {
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
 	// The backlink count's daily sweep (refs.RunBacklinkSweep): a leased loop like the rest, which
-	// holds its connection for the whole of a sweep, hours on production's data.
+	// holds its connection for the whole of a sweep, hours on production's data. Under the test
+	// hooks, POST /api/v1/_test/backlink-sweep takes the same lease through this reservation
+	// (api.Deps.BacklinkSweepLeases): it sweeps only while it holds that lease, so the two never
+	// sweep at once, and a deployment, which serves no test hook, has this one consumer.
 	leases.backlinkSweep = reserve("backlink count sweep")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
 	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -46,7 +47,8 @@ import (
 // last_sweep_ended_at for every sweep, and first_sweep_started_at and first_sweep_ended_at for the
 // first sweep that ended, the start moved by each sweep that starts before any has ended, so the
 // first pair is one sweep's. It logs `dispatch: backlink count sweep started` and `dispatch:
-// backlink count sweep ended`, the second with the sweep's length.
+// backlink count sweep ended`, the second with the sweep's length, the issues it compared, the
+// parts it compared, stored or counted, and the issues it marked.
 //
 // A sweep that stops - at an issue it fails to compare, at a catalog that moved, or in a process
 // that holds no definition yet - does not serve the day: the lease's record of the day in
@@ -127,6 +129,17 @@ func runBacklinkSweepOn(ctx context.Context, c clock.Clock, identity *BacklinkId
 	}
 }
 
+// SweepBacklinksOnce is one sweep of the definition identity holds under leases' lease
+// BacklinkSweepLease, outside the sweep's daily period: the sweep POST /api/v1/_test/backlink-sweep
+// runs, which a check makes after the sweep at the process's start has served the day. Its period
+// of zero is the lease's mutual exclusion and nothing else (duty.ExclusiveAttempt), so no other
+// sweep, of this process's loop or of another process, runs beside it, and it reads and records no
+// period. It answers Ran for a sweep that ended, Incomplete for one that stopped, and NotRun where
+// another sweep held the lease or the lease could not be taken.
+func SweepBacklinksOnce(ctx context.Context, identity *BacklinkIdentity, leases duty.Leases) duty.Outcome {
+	return duty.ExclusiveAttempt(poolguard.WithTransactionTracking(ctx), identity.log, leases, BacklinkSweepLease, time.Time{}, 0, identity.sweep)
+}
+
 // sweep is one attempt at the sweep of the definition the process holds, and whether the sweep
 // ended, which is what serves the period (duty.ExclusiveAttempt). A sweep that stopped is logged
 // and answers false, so the period stays unserved and the next attempt sweeps again from the
@@ -169,12 +182,11 @@ func (i *BacklinkIdentity) refreshForSweep(ctx context.Context) {
 }
 
 // backlinkSwept is what one sweep did: its start and end by the database's clock, how many issues
-// it compared, and how many of them it found to differ and marked.
+// it compared, how many parts of them, each stored or counted, and how many issues it found to
+// differ and marked.
 type backlinkSwept struct {
-	started, ended   time.Time
-	compared, marked int
-	// parts is kept for the tests to compile; the sweep counts none in this control.
-	parts int
+	started, ended          time.Time
+	compared, parts, marked int
 }
 
 // backlinkPartDifference is one part of an issue whose stored count is not its count: stored or
@@ -216,12 +228,13 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 		if err := ctx.Err(); err != nil {
 			return swept, err
 		}
-		compared, differences, err := w.sweepIssue(ctx, issue)
+		compared, parts, differences, err := w.sweepIssue(ctx, issue)
 		if err != nil {
 			return swept, err
 		}
 		if compared {
 			swept.compared++
+			swept.parts += parts
 		}
 		if len(differences) > 0 {
 			swept.marked++
@@ -242,7 +255,7 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	}
 	w.logger().Info("dispatch: backlink count sweep ended", "process", w.Process, "definition", w.Definition,
 		"started_at", swept.started, "ended_at", swept.ended, "length", swept.ended.Sub(swept.started),
-		"issues", swept.compared, "marked", swept.marked)
+		"issues", swept.compared, "parts", swept.parts, "marked", swept.marked)
 	return swept, nil
 }
 
@@ -256,41 +269,41 @@ func backlinkPartText(count *int) any {
 }
 
 // sweepIssue compares issue's stored parts with its count in one transaction under its claim, and
-// marks it where a part differs, which it commits. It answers whether it compared the issue and
-// each part that differs, by part; an issue it leaves (the file's comment says which) is not
-// compared.
-func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, []backlinkPartDifference, error) {
+// marks it where a part differs, which it commits. It answers whether it compared the issue, how
+// many parts it compared, each stored or counted, and each part that differs, by part; an issue it
+// leaves (the file's comment says which) is not compared.
+func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, int, []backlinkPartDifference, error) {
 	if backlinkIssueHeld(issue) {
-		return false, nil, nil
+		return false, 0, nil, nil
 	}
 	if err := w.makeClaim(ctx, issue); err != nil {
-		return false, nil, err
+		return false, 0, nil, err
 	}
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
-		return false, nil, fmt.Errorf("sweep the backlink count of %s: %w", issue, err)
+		return false, 0, nil, fmt.Errorf("sweep the backlink count of %s: %w", issue, err)
 	}
 	defer tx.Rollback(context.Background())
-	differences, compared, err := w.sweepIn(ctx, tx, issue)
+	differences, parts, compared, err := w.sweepIn(ctx, tx, issue)
 	if err == nil && len(differences) > 0 {
 		err = tx.Commit(ctx)
 	}
 	switch {
 	case err != nil && backlinkRetry(err):
-		return false, nil, nil
+		return false, 0, nil, nil
 	case err != nil:
-		return false, nil, err
+		return false, 0, nil, err
 	}
-	return compared, differences, nil
+	return compared, parts, differences, nil
 }
 
 // sweepIn is sweepIssue's transaction, tx, from its claim to its mark of an issue that differs.
-func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) ([]backlinkPartDifference, bool, error) {
+func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) ([]backlinkPartDifference, int, bool, error) {
 	if claimed, err := claimBacklinkIssue(ctx, tx, issue); err != nil || !claimed {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	if err := w.requireCatalog(ctx, tx, issue); err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	var owed, filled, exists bool
 	if err := tx.QueryRow(ctx, `
@@ -299,16 +312,16 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 			coalesce((select d.fill_ended_at is not null from public.issue_backlink_count_definitions d where d.id = $2), false),
 			exists (select 1 from public.issues where key = $1)
 	`, issue, w.Definition).Scan(&owed, &filled, &exists); err != nil {
-		return nil, false, fmt.Errorf("read what the sweep of %s finds owed: %w", issue, err)
+		return nil, 0, false, fmt.Errorf("read what the sweep of %s finds owed: %w", issue, err)
 	}
 	if owed {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	rows, err := tx.Query(ctx, `
 		select part, count from public.issue_backlink_counts where issue_key = $1 and definition_id = $2
 	`, issue, w.Definition)
 	if err != nil {
-		return nil, false, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
+		return nil, 0, false, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
 	}
 	stored := map[string]int{}
 	var part string
@@ -317,16 +330,16 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 		stored[part] = count
 		return nil
 	}); err != nil {
-		return nil, false, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
+		return nil, 0, false, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
 	}
 	if len(stored) == 0 && !filled {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	counted := map[string]int{}
 	if exists {
 		parts, counts, err := w.parts(ctx, tx, issue)
 		if err != nil {
-			return nil, false, err
+			return nil, 0, false, err
 		}
 		for index, part := range parts {
 			counted[part] = counts[index]
@@ -357,8 +370,31 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 	}
 	if len(differences) > 0 {
 		if _, err := tx.Exec(ctx, `select public.issue_backlink_mark_issues(array[$1]::text[], $2)`, issue, backlinkSweepReason); err != nil {
-			return nil, false, fmt.Errorf("mark %s, whose backlink count differs: %w", issue, err)
+			return nil, 0, false, fmt.Errorf("mark %s, whose backlink count differs: %w", issue, err)
 		}
 	}
-	return differences, true, nil
+	return differences, len(parts), true, nil
+}
+
+// backlinkCountOwedSQL answers whether definition $1 owes issue $2 a count by an issue mark or a
+// raw mark of its own queue that names the issue (issue_backlink_owes_issue), or owes any count at
+// all: a raw mark in the shared inbox, or a row of the definition's queue, whatever either names. A
+// raw mark names the nodes a write touched beside the issues it named, and the take pass alone
+// turns a node into the issues it links into, so a mark that names the issue through a node is
+// among these and no read of the issue's key finds it.
+const backlinkCountOwedSQL = `
+	select public.issue_backlink_owes_issue($1, $2)
+		or exists (select 1 from public.issue_backlink_marks)
+		or exists (select 1 from public.issue_backlink_mark_queue q where q.definition_id = $1)`
+
+// BacklinkCountOwed answers whether definition may still count issue again for a write committed
+// before the read: what GET /api/v1/_test/backlink-owed answers, for a check that reads a count
+// once every write before it is counted. The sweep's own read beside it (sweepIn) is narrower,
+// since it skips only an issue the mark loop is sure to count again.
+func BacklinkCountOwed(ctx context.Context, q store.Queryer, definition, issue string) (bool, error) {
+	var owed bool
+	if err := q.QueryRow(ctx, backlinkCountOwedSQL, definition, issue).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read whether backlink count definition %s owes %s a count: %w", definition, issue, err)
+	}
+	return owed, nil
 }

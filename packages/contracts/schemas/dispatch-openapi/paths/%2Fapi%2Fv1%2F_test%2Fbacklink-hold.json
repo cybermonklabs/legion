@@ -1,6 +1,48 @@
 {
+  "post": {
+    "description": "Test hook: {issues} adds the issue keys to the hold this process's backlink count fill, mark loop and sweep skip, beside the keys it holds already, a key that names no issue yet included; a held issue keeps its marks and no other issue's count waits on it. 204. DELETE of the same path frees them.",
+    "operationId": "postApiV1TestBacklinkHold",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/BacklinkHoldInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  },
   "delete": {
-    "description": "Test hook: count again the issues this process was started holding from its backlink count's fill and mark loop (DISPATCH_TEST_BACKLINK_HOLD_ISSUES); its fill and mark loop count them at their next pass. 204 whether or not any were held.",
+    "description": "Test hook: {issues} frees those issue keys from the hold this process's backlink count fill, mark loop and sweep skip (POST of the same path, DISPATCH_TEST_BACKLINK_HOLD_ISSUES), and no body frees every key; its fill and mark loop count the freed issues at their next pass. 204 whether or not any were held.",
     "operationId": "deleteApiV1TestBacklinkHold",
     "parameters": [
       {
@@ -12,6 +54,15 @@
         }
       }
     ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/BacklinkHoldInput"
+          }
+        }
+      }
+    },
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
