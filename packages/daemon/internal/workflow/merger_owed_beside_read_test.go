@@ -17,13 +17,14 @@ import (
 // passes A, and the read of B's head stands, so B moves into its merge with a merger owed.
 //
 // The settle of that answer asks A's read again (read_attestations) before it owes B's merger
-// (owe_task, with the obligation that names it). The runner carries each effect before it keeps the
-// next, but it saves the obligation table, B's merger obligation in it, before it carries any. So
-// the carrier of A's read runs the move Save left for B's merger (runStarts, then writeMove), and
-// the engine's start of the retro beside the merge loads the issue again (startStep, settleStart):
-// that load finds B's merger obligation open with its owed task not yet kept, and the whole fact
-// fails. The move into a merge must apply whatever another carried effect of the same step comes
-// first: B stands at its merge with one merger start queued.
+// (owe_task, with the obligation that names it), and it saves the obligation table, B's merger
+// obligation in it, before it carries any effect. The carrier of A's read runs the move Save left
+// for B's merger (runStarts, then writeMove), and the engine's start of the retro beside the merge
+// loads the issue again (startStep, settleStart): that load must find B's merger obligation with
+// its owed task kept, which the runner stores before the first carrier runs (corerun's apply).
+// Where it kept each effect only after carrying it, the load found the obligation with no kept
+// detail and the whole fact failed. The move into a merge must apply whatever another carried
+// effect of the same step comes first: B stands at its merge with one merger start queued.
 //
 // Each step goes through the engine; A's read is the outbox row the test leaves unrun, as a read on
 // its retry backoff after a GitHub error stays while another task's read answers. The read of B's
