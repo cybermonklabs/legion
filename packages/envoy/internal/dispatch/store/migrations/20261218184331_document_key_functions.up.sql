@@ -10,21 +10,25 @@
 -- - dispatch_document_owner(project_key, session_id) is a document's key from those two columns of
 --   its row: an issue's or a project's document (project_key set) its project_key; a conversation
 --   file its session's key (dispatch_session_owner, 20261217062945): the session's project, else
---   owner session:<id> with its parties. It is the one place that rule is written: both key
---   triggers below, store.FillKeys' fills and censuses of the document tables call it.
+--   owner session:<id> with its parties. Both null means the document is gone, since
+--   artifacts_one_owner gives every stored document a project_key or a session_id; then the key is
+--   owner deployment with no parties, read by nobody. Only the five tables main gives no foreign key
+--   to artifacts can hold a row of a gone document, and a removal's question revisions stay by
+--   design (20261203165018: a key's revision is the sum of its rows' weights, and a key deleted and
+--   taken again keeps rising from where it stood). It is the one place these rules are written:
+--   every key trigger below, store.FillKeys' fills and censuses of the document tables call it.
 -- - dispatch_keys_of_artifact() sets a document's subject_project, owner and parties from its own
 --   project_key and session_id.
 -- - dispatch_keys_from_artifact() sets project_key, owner and parties of a row a document owns from
 --   that document's project_key and session_id, read through the row's artifact_id, which every
---   document table names so. A row whose document is gone, which only the five tables main gives no
---   foreign key to artifacts can hold, it keys owner deployment with no parties, read by nobody. It
---   reads the document `for key share`, as a foreign key's check does, so a first insert and a
---   move of the document's issue serialize: the move's cascade writes the document's
---   subject_project, a column of the unique index artifacts_id_subject_project (20261218184403), so
---   it takes the document's FOR UPDATE lock, and an insert after the move reads the new project
---   while a move after an uncommitted insert waits for it, after which artifacts_rekey_children
---   sees the row. It never reads the document's own key columns, so a row written under a document
---   the fill has not reached yet still gets its true key.
+--   document table names so; a read that finds no document leaves both null. It reads the document
+--   `for key share`, as a foreign key's check does, so a first insert and a move of the document's
+--   issue serialize: the move's cascade writes the document's subject_project, a column of the
+--   unique index artifacts_id_subject_project (20261218184403), so it takes the document's FOR
+--   UPDATE lock, and an insert after the move reads the new project while a move after an
+--   uncommitted insert waits for it, after which artifacts_rekey_children sees the row. It never
+--   reads the document's own key columns, so a row written under a document the fill has not
+--   reached yet still gets its true key.
 -- - dispatch_keys_from_artifact_unlocked() does the same without the lock, for
 --   question_document_revisions and question_version_revisions, as
 --   dispatch_keys_from_issue_unlocked (20261217062945) does for its tables: main gives those two
@@ -32,11 +36,7 @@
 --   them during a document's removal before it takes the document's node, where a lock on the
 --   document's row breaks the store's lock order (api's
 --   TestEveryObjectNodeWriterTakesTheStoreLockOrder). A revision written while its document's
---   issue moves by hand can so keep the old key, which the key census counts. It keys a revision
---   whose document is gone as dispatch_keys_from_artifact does: a removal bumps the document's
---   revisions after its row is deleted, and the rows stay, by design (20261203165018: a key's
---   revision is the sum of its rows' weights, and a key deleted and taken again keeps rising from
---   where it stood).
+--   issue moves by hand can so keep the old key, which the key census counts.
 -- - dispatch_keys_of_block_ref() does what dispatch_keys_from_artifact does, for block_refs, and
 --   sets its target_project_key to the project of the item the reference names
 --   (dispatch_project_of_item(to_kind, to_id)), null for an item that holds no project.
@@ -58,6 +58,8 @@ as $$
   select $1, null::text, null::text[] where $1 is not null
   union all
   select s.project_key, s.owner, s.parties from public.dispatch_session_owner($2) s where $1 is null and $2 is not null
+  union all
+  select null::text, 'deployment', '{}'::text[] where $1 is null and $2 is null
 $$;
 revoke execute on function public.dispatch_document_owner(text, text) from public;
 grant execute on function public.dispatch_document_owner(text, text) to dispatch_app;
@@ -83,12 +85,6 @@ begin
   select a.project_key, a.session_id into document_project, document_session
   from public.artifacts a where a.id = new.artifact_id
   for key share;
-  if not found then
-    new.project_key := null;
-    new.owner := 'deployment';
-    new.parties := '{}';
-    return new;
-  end if;
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
   return new;
@@ -105,12 +101,6 @@ declare
 begin
   select a.project_key, a.session_id into document_project, document_session
   from public.artifacts a where a.id = new.artifact_id;
-  if not found then
-    new.project_key := null;
-    new.owner := 'deployment';
-    new.parties := '{}';
-    return new;
-  end if;
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
   return new;
