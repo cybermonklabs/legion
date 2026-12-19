@@ -1,8 +1,9 @@
 // Package lint holds the module's code-rule analyzers, each an analyzer of
 // golang.org/x/tools/go/analysis in a package of its own under internal/lint, and Analyzers lists
-// them. The command cmd/code-rules runs them over the module in the Bazel test
-// //packages/envoy:code_rules_vet, once for each linux build tag set, so a change that breaks a
-// rule fails there with the file, the line and the analyzer's name.
+// them. rules_go's nogo (//packages/envoy/internal/lint:nogo) runs them on each package of the
+// module in the Bazel build, under each linux build tag set the go_vet tests build, so a change that
+// breaks a rule fails the build with the file, the line and the analyzer's name; the command
+// cmd/code-rules runs them in a local go vet.
 package lint
 
 import (

@@ -3,6 +3,7 @@
 # gazelle:map_kind go_test go_analysis_test //bazel/go:defs.bzl
 
 load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:vet.bzl", "go_vet_nogo")  # keep
 
 go_library(
     name = "lint",
@@ -63,6 +64,16 @@ go_library(
         "//packages/envoy/internal/lint/v2rawquery",
         "@org_golang_x_tools//go/analysis",
     ],
+)
+
+# The nogo of MODULE.bazel's go_sdk.nogo: go vet's own analyzers and every code rule :lint imports,
+# which rules_go runs on each package of the envoy module and of envoy-infra (bazel/go/vet.bzl). The
+# code rules judge the envoy module's files, not envoy-infra's, as cmd/code-rules did.
+# keep
+go_vet_nogo(
+    name = "nogo",
+    rules_exclude = {"^packages/envoy/infra/": "envoy-infra, a module of its own, which the code rules do not judge"},
+    rules_of = ":lint",
 )
 
 go_analysis_test(

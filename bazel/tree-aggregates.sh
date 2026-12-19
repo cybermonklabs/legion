@@ -19,18 +19,24 @@
 #   binary embeds it), as `bazel query` lists them, sorted: it holds what the globs miss, the files
 #   those packages embed and the sources of every package of this repository they import. A step
 #   that type-checks or walks the directory's packages reads these files.
+# - `go_vet_targets`, for each directory VET_TREES names: a filegroup of every go_library,
+#   go_binary and go_test of every Bazel package under that directory outside a Go module of its own
+#   below it, which the go_vet tests (bazel/go/vet.bzl) build under each tag set, so that rules_go's
+#   nogo vets each package, its tests among them.
 # A package added under such a directory is missing from its lists until this script runs again,
 # and bazel/test-inventory.sh's tree-aggregates check fails until it does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two
 # queries.
 #
-# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's and
-#                                           go_tree_srcs' list into its BUILD.bazel
+# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's,
+#                                           go_tree_srcs' and go_vet_targets' list into its
+#                                           BUILD.bazel
 #        bazel/tree-aggregates.sh --check   writes nothing, and fails naming each tree or
 #                                           context_tree whose list is not the packages under it,
-#                                           and each go_tree or go_tree_srcs whose list is not the
+#                                           each go_tree or go_tree_srcs whose list is not the
 #                                           packages, or the Go packages, under it outside a Go
-#                                           module of its own below it
+#                                           module of its own below it, and each go_vet_targets
+#                                           whose list is not their Go targets
 # BAZEL names the Bazel command to run (default: bazel).
 set -euo pipefail
 
@@ -91,6 +97,14 @@ CONTEXT_TREES=(
   packages/pi-legion
 )
 
+# The roots of the Go modules whose packages the go_vet tests vet whole, each a Bazel package: each
+# holds `go_vet_targets`, which its go_vet tests (bazel/go/vet.bzl) build under each tag set. Each
+# is in VET_VISIBILITY of bazel/go/vet.bzl, so the list can name every go_test under it.
+VET_TREES=(
+  packages/envoy
+  packages/envoy/infra
+)
+
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -101,14 +115,14 @@ if ! "$bazel" query --output=package //... > "$scratch/packages" 2> "$scratch/qu
 fi
 
 patterns=()
-for dir in "${GO_TREES[@]}"; do
+for dir in "${GO_TREES[@]}" "${VET_TREES[@]}"; do
   patterns+=("//$dir/...")
 done
-if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${patterns[*]}))" \
+if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary|go_test\", set(${patterns[*]}))" \
   > "$scratch/go-targets" 2> "$scratch/query.err"; then
-  echo "::error::bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree_srcs' list is unknown:" >&2
+  echo "::error::bazel query of the Go packages under ${GO_TREES[*]} ${VET_TREES[*]} failed, so each go_tree_srcs' and go_vet_targets' list is unknown:" >&2
   cat "$scratch/query.err" >&2
   exit 1
 fi
 
-python3 bazel/tree_aggregates.py "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}"
+python3 bazel/tree_aggregates.py "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}" -- "${VET_TREES[@]}"

@@ -48,9 +48,10 @@ go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.
 Tools, deadlines, checks and tags compose with services. A part inherits its base's services
 unless it selects its own; tools and checks are per target.
 
-go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
-go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
-loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers.
+go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs. The
+linux vets are nogo's (bazel/go/vet.bzl); go_analysis_test is the go_test of a package of the code
+rules it runs. Each go_test is visible to the packages that list a module's go_vet_targets
+(VET_VISIBILITY), whatever visibility it names.
 
 A wrapped go_test: a test with services, tools, a deadline, a check or a tag, and go_tagged_test.
 Its public label runs the go_test `<name>_inner`, the inner test: the same go_test, tagged
@@ -82,7 +83,6 @@ and that reader reads either).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
-load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
     _go_binary = "go_binary",
@@ -92,6 +92,7 @@ load(
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
+load("//bazel/go:vet.bzl", "VET_VISIBILITY")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
@@ -319,6 +320,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
+    attrs["visibility"] = _vet_visibility(attrs.get("visibility"))
     if deadline == None and check == None and tagged == None and not tools and not services and not images:
         if not keep_inner_args:
             fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)
@@ -677,7 +679,15 @@ def go_tagged_inner(name, of, tag):
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner", "manual"],
+        visibility = _vet_visibility(None),
     )
+
+def _vet_visibility(visibility):
+    """A go_test's visibility, which VET_VISIBILITY's packages are in: a module's go_vet_targets
+    there names the test, so that its nogo vets the test's files (bazel/go/vet.bzl)."""
+    if visibility and "//visibility:public" in visibility:
+        return visibility
+    return [label for label in visibility or [] if label != "//visibility:private"] + VET_VISIBILITY
 
 def _vet_each_tag_set(goos, goarch, tool):
     """The lines that end a vet's bash script, run in the module whose root is this package: a go
@@ -750,57 +760,3 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
         ],
     )
 
-def go_code_rules_vet(name, command, tags = []):
-    """The code-rule vet of the Go module whose root is this package.
-
-    The test builds the module's cmd/code-rules, the multichecker of every analyzer of
-    internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
-    go vet -vettool=<it> <flag> ./... in the module for each flag .github/scripts/go_build_tags.py
-    prints for linux and the machine's GOARCH, in _vet_each_tag_set's loop. A finding is a line
-    `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
-
-    It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
-    the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux runs,
-    so Bazel reuses a result until a file of the module, go_build_tags.py or go-vet-tool.sh
-    changes. The go tool gives go a GOCACHE under the test's own TEST_TMPDIR, so the vet starts
-    from an empty build cache, as it must: a vet result's cache key holds only the files the build
-    compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
-    in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
-    one of those. The sets share that one cache, and code-rules runs through
-    .github/scripts/go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
-    vet key (that script says why), so a package two sets build alike is compiled and vetted once.
-    The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
-    C compiler, as go_vet_linux's do.
-
-    Args:
-      name: the test's name.
-      command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
-        and //:bazel_pins.
-      tags: the test's tags.
-    """
-    directory = native.package_name()
-    with_tools_test(
-        name = name,
-        timeout = "long",
-        args = ["--in", directory, "--"] + [shell.quote(word) for word in [
-            "bash",
-            "-c",
-            "\n".join([
-                "set -euo pipefail",
-                "tool=$$TEST_TMPDIR/code-rules",
-                "go build -o \"$$tool\" ./cmd/code-rules",
-                "\"$$tool\" help",
-                "arch=$$(go env GOARCH)",
-            ] + _vet_each_tag_set("linux", "$$arch", "$$tool")),
-        ]],
-        data = [
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
-        ],
-        tags = tags,
-        test = command,
-        tools = [
-            "go",
-            "source_tree",
-        ],
-    )

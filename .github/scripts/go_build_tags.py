@@ -30,13 +30,14 @@ platform and the set, says so, so Go's own constraint grammar, file-name suffixe
 toolchain names decide every answer. This script only reads which names a constraint uses
 (constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
 prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
-bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), its
-go_code_rules_vet target (//packages/envoy:code_rules_vet, for linux) and the two fills of
-.github/workflows/ci-caches.yaml that build the darwin vets' caches as the targets vet: the
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the two fills
+of .github/workflows/ci-caches.yaml that build the darwin vets' caches as the targets vet: the
 envoy-darwin-vet job's vet step and .github/scripts/go-envoy-infra-fill-build.sh. The envoy job of
 that file reads the sets too, to extract the module sources of every set's tests
-(`go list -deps -test`) for the envoy-darwin-vet fill's module cache. The darwin vets run cmd/vet,
-and the code-rule vet runs cmd/code-rules, through go-vet-tool.sh, which says why.
+(`go list -deps -test`) for the envoy-darwin-vet fill's module cache. The darwin vets run cmd/vet
+through go-vet-tool.sh, which says why. The linux vet of packages/envoy builds the module under
+each set it prints for linux, in the go_vet_tag_set tests of packages/envoy/BUILD.bazel, whose
+go_vet_tag_sets_test holds that list to what it prints.
 """
 
 import itertools

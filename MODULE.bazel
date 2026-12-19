@@ -13,6 +13,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-nogo-ignored-files.patch",
     ],
     version = "0.65.0",
 )
@@ -432,6 +433,20 @@ npm_pinned_tarball(
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+
+# go vet in every Go compile, for the packages of the envoy module and of envoy-infra: rules_go's
+# nogo runs the analyzers of //packages/envoy/internal/lint:nogo (go vet's own and the module's code
+# rules) as one action for each package, beside its compile, and fails the build on a finding
+# (a validation action). Bazel reuses each package's result until its sources, or the facts and
+# export data of the packages it imports, change, so a change re-vets only the packages it reaches.
+# Each package outside these two is analysed for its facts alone, which the packages inside import.
+# The go_vet tests (bazel/go/vet.bzl) build every package of the two modules under each tag set CI
+# vets, so a package no other test builds is vetted too.
+# why: packages/envoy/internal/lint/BUILD.bazel, the nogo target
+go_sdk.nogo(
+    includes = ["//packages/envoy:__subpackages__"],
+    nogo = "//packages/envoy/internal/lint:nogo",
+)
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  go vet of the module and of `infra/` runs in the Bazel build as rules_go's nogo, one cached action
+  per package: go vet's own analyzers and the code rules of `internal/lint`
+  (`//packages/envoy/internal/lint:nogo`), with a finding failing the build. A change re-vets only
+  the packages it reaches, and a file no package compiles, such as a migration or a README, re-vets
+  none. The go_vet tests build every package under each tag set CI vets: `go_vet_linux` with no
+  tag, `go_vet_tag_set_1` and `go_vet_tag_set_2` under the sets `.github/scripts/go_build_tags.py`
+  prints for linux, `go_vet_cipher_no_<kind>`, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`
+  and `infra:go_vet_live`. `code_rules_vet` and the `go vet ./...` commands of the old targets are
+  gone.
+time: 2026-12-19T14:10:22Z
+custom:
+    Issue: INFRA-6469
