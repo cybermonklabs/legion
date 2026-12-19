@@ -41,8 +41,8 @@ Routes, each kernel-checked:
 - `cx_ownMergeOnMain` (breaks `HeadsKept`, not shown to break `HeadsRecorded` at the fact's end): GitHub's write of a
   waiting attester's own pull request merged to main; the settle passes it at `""`, then rejoins it. `OnMainKept` is
   the narrowing the walk reads.
-- `cx_reviewOnMain` (breaks `HeadsKept`): the engine's rejection reads no main; `RoundOffMain` is the narrowing of the
-  review writes, until ReviewHandler's `failureOnMain` (dec3528a) lands.
+- The review writes need no narrowing: the engine's return rejoins an attester whose own work is on main
+  (review-handler 93e053b5); `reviewOnMain_rejoins` is the control, `Faults/ReviewOnMainWaits.lean` dec3528a's witness.
 -/
 
 namespace Workflow
@@ -2038,6 +2038,14 @@ theorem tok_rejoined {a : State} {i : Nat} {T : Task} (hT : TOK a i T) (himp : i
   tok_unpassed hT rfl rfl (fun hS hp => not_pastRecord_firstAttesting ((shape_congr (v := T) rfl).1 hS) himp
       ((pastRecord_congr (v := T) rfl _).1 hp))
     (show WaitJoin ≠ WaitAttestation by decide)
+
+/-- The first attesting place of a line of the shape `Shape` stands on the line. -/
+theorem firstAttesting_ok' {u : Task} (hS : Shape u) : (stepAt u (firstAttesting u)).2 = true := by
+  have hN := hS.1
+  obtain ⟨j0, hj0, -⟩ := hS.2.2.2.2.1
+  rcases firstAttesting_spec u with h | ⟨j, hj, -, h⟩
+  · rw [h, (by decide : (1 : Int64) = Int64.ofNat (0 + 1)), Rows.stepAt_place u (by omega) hN]
+  · rw [h, Rows.stepAt_place u hj hN]
 
 theorem KpE.rejoinAttester {a x : Stepping} {ti : Nat} (h : KpE a x) : KpE a (Workflow.rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -4345,52 +4353,72 @@ theorem KpE.engineMoveOn {a x : Stepping} {ti : Nat} {row : Row} (h : KpE a x) (
 
 /-! ### `transition(TriggerReviewRejected)` -/
 
-/-- The narrowing the engine's review writes need (finding `cx_reviewOnMain`): the task whose round the write settles,
-on a plan that attests, of the shape `Shape`, implementing nothing and carrying no passed head, is not on main. The
-engine's `rejectedAttestation` reads no main (`ReviewHandler.lean`, `workflow/attestation.go:420-466` at 1f57adef),
-unlike the core's (`rejectedAttestation_merged`), so its rejection makes such a task wait for its attestation with no
-head, on main, which the settle then moves on with none (`WaitOK`). Its Go question: whether the engine's rejection
-should refuse on main as the core's does. -/
-def RoundOffMain (s : State) (T : Task) : Prop :=
-  s.attests = true → Shape T → implements T = false → T.passedHead = "" → onMain T = false
+/-- The engine's rejoin of an attester whose own work is on main (`engineRejoinAttester`, LEGION 2026-12-19
+01:28:29Z): an attester that implements nothing goes back to its first attesting place, waiting for its join
+(`SettleAttest.Rejoined`), which stands on a line of the shape `Shape`, so the wait for an attestation it falls back to
+elsewhere is not reached there. -/
+theorem KpE.engineRejoinAttester {a x : Stepping} {ti : Nat} (h : KpE a x)
+    (himp : implements (x.s.tasks.getD ti default) = false) : KpE a (engineRejoinAttester x ti) := by
+  have hTi := h.task ti
+  unfold Workflow.engineRejoinAttester
+  dsimp only
+  generalize hT : x.s.tasks.getD ti default = T at himp hTi
+  have hok : Shape T → (stepAt T (firstAttesting T)).2 = true := fun hS => firstAttesting_ok' hS
+  generalize hsa : stepAt T (firstAttesting T) = p at hok
+  obtain ⟨step, ok⟩ := p
+  dsimp only at hok ⊢
+  split
+  · rename_i hc
+    rw [himp, Bool.false_or] at hc
+    refine KpE.engineWait h fun _ hS => absurd (hok (hT ▸ hS)) (by simpa using hc)
+  · exact KpE.arrived (KpE.engineTell (KpE.put h rfl rfl rfl rfl (tok_rejoined hTi himp)))
 
-instance (s : State) (T : Task) : Decidable (RoundOffMain s T) := by unfold RoundOffMain; infer_instance
-
+/-- The engine's return of the failed inputs of an attester that implements nothing (`engineReturnAttested`): it waits
+on its own fail where its own work is not on main, and is rejoined where it is (`KpE.engineRejoinAttester`). -/
 theorem KpE.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : KpE a x)
-    (hoff : x.s.attests = true → Shape (x.s.tasks.getD ti default) → (x.s.tasks.getD ti default).passedHead = "" →
-      implements (x.s.tasks.getD ti default) = false ∧ onMain (x.s.tasks.getD ti default) = false) :
+    (himp : implements (x.s.tasks.getD ti default) = false) :
     OptH (KpE a) (engineReturnAttested x ti row) := by
   unfold Workflow.engineReturnAttested
   dsimp only
   split
   · exact optH_failure_bind
   rename_i hne
-  have hw : WaitReady x ti := by
-    intro ha hS
+  have hw : onMain (x.s.tasks.getD ti default) = false → WaitReady x ti := fun hom ha hS => by
     by_cases hph : (x.s.tasks.getD ti default).passedHead = ""
-    · obtain ⟨hi, hom⟩ := hoff ha hS hph
-      exact Or.inr ⟨hi, hom, failHeld_of_failed (by simpa [List.isEmpty_iff] using hne)⟩
+    · exact Or.inr ⟨himp, hom, failHeld_of_failed (by simpa [List.isEmpty_iff] using hne)⟩
     · exact Or.inl hph
-  refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) (KpE.engineWait h hw) fun id _ b hb =>
+  have h0 : KpE a (if (onMain (x.s.tasks.getD ti default) && !implements (x.s.tasks.getD ti default)) = true then x
+      else Workflow.engineWait x ti) := by
+    split
+    · exact h
+    · rename_i hc
+      refine KpE.engineWait h (hw ?_)
+      rw [himp] at hc
+      simpa using hc
+  refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) h0 fun id _ b hb =>
     optH_pure (KpE.keepCore (KpE.tellInputHead hb))) fun y hy => ?_
-  refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) hy fun id _ b hb => ?_) fun z hz => optH_pure hz
-  split
-  · exact optH_pure hb
-  split
-  · exact optH_failure_bind
-  · rename_i h0
-    have h0' : lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default) ≠ 0 := by simpa using h0
-    exact optH_pure (KpE.engineEnter (KpE.arrived (KpE.put hb rfl rfl rfl rfl (tok_returned (hb.task _) h0'))))
+  refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) hy fun id _ b hb => ?_) fun z hz => ?_
+  · split
+    · exact optH_pure hb
+    split
+    · exact optH_failure_bind
+    · rename_i h0
+      have h0' : lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default) ≠ 0 := by simpa using h0
+      exact optH_pure (KpE.engineEnter (KpE.arrived (KpE.put hb rfl rfl rfl rfl (tok_returned (hb.task _) h0'))))
+  · have himpz : implements (z.s.tasks.getD ti default) = false :=
+      ((DoneOnly.implements_shape (hz.task ti).1).trans (DoneOnly.implements_shape (h.task ti).1).symm).trans himp
+    split
+    · exact optH_pure (KpE.engineRejoinAttester hz himpz)
+    · exact optH_pure hz
 
-theorem KpE.engineReturnWork {a x : Stepping} {ti : Nat} {row : Row} (h : KpE a x)
-    (hoff : RoundOffMain x.s (x.s.tasks.getD ti default)) :
+theorem KpE.engineReturnWork {a x : Stepping} {ti : Nat} {row : Row} (h : KpE a x) :
     OptH (KpE a) (engineReturnWork x ti row) := by
   unfold Workflow.engineReturnWork
   dsimp only
   split
   · rename_i hg
     simp only [Bool.and_eq_true, Bool.not_eq_true'] at hg
-    exact KpE.engineReturnAttested h fun ha hS hph => ⟨hg.1.2, hoff ha hS hg.1.2 hph⟩
+    exact KpE.engineReturnAttested h hg.1.2
   · exact optH_pure (KpE.engineEnter (KpE.arrived (KpE.put h rfl rfl rfl rfl
       (tok_back (h.task ti) rfl rfl rfl rfl (fun hS => returnPlace_le hS.1 fun h0 => absurd h0 (by decide))))))
 
@@ -4570,13 +4598,12 @@ theorem lt_of_running {l : List Task} {i : Nat} (h : (l.getD i default).state = 
   rw [getD_default_of_le (by omega)] at h
   exact absurd h (by decide)
 
-/-- **The engine's settle of a review round keeps the anchor**, its task loaded and holding `RoundOffMain`: a rejection
-writes a fail and returns the work (the task waits on its own fail, off main: `KpE.engineReturnWork`), an approval
+/-- **The engine's settle of a review round keeps the anchor**, its task loaded: a rejection writes a fail and
+returns the work (the task waits on its own fail off main, and is rejoined on main: `KpE.engineReturnWork`), an approval
 writes passes and moves the task on at the decision's head (`KpE.engineMoveOn`), a stuck round writes rows, linked
 decisions and the engine's tells. -/
 theorem HK.engineSettleReview {x : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
-    {answered : Bool} (h : HK x) (hl : LoadedState (x.s.tasks.getD ti default))
-    (hoff : RoundOffMain x.s (x.s.tasks.getD ti default)) :
+    {answered : Bool} (h : HK x) (hl : LoadedState (x.s.tasks.getD ti default)) :
     OptH HK (engineSettleReview x ti row before said answered) := by
   have hxK := h.kpe
   have hrun : (engineReviewRound x.s (x.s.tasks.getD ti default) row x.«at»).outcome = .roundRejected ∨
@@ -4600,16 +4627,12 @@ theorem HK.engineSettleReview {x : Stepping} {ti : Nat} {row : Row} {before : Ro
   obtain ⟨rready, rst⟩ := RJ
   obtain ⟨aready, ast⟩ := AP
   dsimp only at heR hR heA hA hAw ⊢
-  have hoffR : RoundOffMain rst.s (rst.s.tasks.getD ti default) := by
-    unfold RoundOffMain at hoff ⊢
-    rw [heR.1, heR.2]
-    exact hoff
   refine optH_dite (fun hrj => ?_) (fun hrj => ?_)
   · refine optH_dite (fun _ => ?_) (fun _ => ?_)
     · refine optH_dite (fun _ => ?_) (fun _ => ?_)
       · exact optH_pure hR
-      · exact optH_mono (KpE.engineReturnWork hR.kpe hoffR) fun y hy => hy.hk
-    · exact optH_mono (KpE.engineReturnWork hxK hoff) fun y hy => hy.hk
+      · exact optH_mono (KpE.engineReturnWork hR.kpe) fun y hy => hy.hk
+    · exact optH_mono (KpE.engineReturnWork hxK) fun y hy => hy.hk
   · refine optH_dite (fun hap => ?_) (fun _ => ?_)
     · have hr := hrun (Or.inr (by simpa using hap))
       have hA' := hA (lt_of_running hr)
@@ -4656,18 +4679,6 @@ theorem loaded_of {y : Stepping} {s : State} {ti : Nat} (he : y.s.tasks = s.task
     (hl : LoadedState (s.tasks.getD ti default)) : LoadedState (y.s.tasks.getD ti default) := by
   rw [he]; exact hl
 
-theorem offMain_of {y : Stepping} {s : State} {ti : Nat} (he : y.s.tasks = s.tasks) (ha : y.s.attests = s.attests)
-    (h : RoundOffMain s (s.tasks.getD ti default)) : RoundOffMain y.s (y.s.tasks.getD ti default) := by
-  rw [he]
-  unfold RoundOffMain at h ⊢
-  rw [ha]
-  exact h
-
-/-- A stepping of `x`'s tasks, evidence and plan whose rows are sorted is in the frame. -/
-theorem KpE.of_rows {a x y : Stepping} (h : KpE a x) (ht : y.s.tasks = x.s.tasks) (he : y.s.evidence = x.s.evidence)
-    (ha : y.s.attests = x.s.attests) (hr : RowsSorted y.s.rows) : KpE a y :=
-  ⟨h.1, ha.trans h.2.1, he.trans h.2.2.1, by rw [ht]; exact h.2.2.2.1, fun i => by rw [ht]; exact h.task i, hr⟩
-
 /-- A stepping that keeps the tasks, the evidence and the plan of `s`, its rows sorted: what the handler's writes of
 rows, linked pull requests and the move time leave (`ProgressSelfCoveredStep8.SameCore`'s reading for this invariant). -/
 def HCore (x : Stepping) (s : State) : Prop :=
@@ -4690,23 +4701,21 @@ theorem HCore.hk {x : Stepping} {s : State} (hN : (s.tasks.map (·.id)).Nodup) (
 /-- The settle of the round from a stepping of `s`'s core keeps the invariant. -/
 theorem settle_core {s : State} {x st : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
     {answered : Bool} (hN : (s.tasks.map (·.id)).Nodup) (hK : HeadsKept s) (hc : HCore x s)
-    (hl : LoadedState (s.tasks.getD ti default)) (hoff : RoundOffMain s (s.tasks.getD ti default))
+    (hl : LoadedState (s.tasks.getD ti default))
     (hst : engineSettleReview x ti row before said answered = some st) : HeadsKept st.s :=
-  (HK.engineSettleReview (hc.hk hN hK) (loaded_of hc.1 hl) (offMain_of hc.1 hc.2.2.1 hoff) st hst).2
+  (HK.engineSettleReview (hc.hk hN hK) (loaded_of hc.1 hl) st hst).2
 
 set_option maxHeartbeats 1000000 in
-/-- **The engine's review handler keeps the invariant** (`EngineWrite.reviewHandler`), its task loaded and holding the
-narrowing `RoundOffMain`: each exit is the state it read, a stepping its writes of rows, linked pull requests and the
+/-- **The engine's review handler keeps the invariant** (`EngineWrite.reviewHandler`), its task loaded: each exit is the state it read, a stepping its writes of rows, linked pull requests and the
 move time reach (`HCore`), or the settle of the round from one (`HK.engineSettleReview`). The proof follows
 `ProgressSelfCoveredStep8.reviewHandler_frame`. -/
 theorem write_reviewHandler {s : State} {at_ : Core.Time} {v : ReviewFact} (hN : (s.tasks.map (·.id)).Nodup)
-    (hK : HeadsKept s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default))
-    (hoff : RoundOffMain s (s.tasks.getD (taskIndex s.tasks v.task).1 default)) :
+    (hK : HeadsKept s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) :
     HeadsKept (Workflow.reviewHandler s at_ v).1 := by
   unfold Workflow.reviewHandler
-  generalize hx : taskIndex s.tasks v.task = x at hl hoff
+  generalize hx : taskIndex s.tasks v.task = x at hl
   obtain ⟨ti, found⟩ := x
-  dsimp only at hl hoff
+  dsimp only at hl
   generalize hb : ({ s := s, effects := [], «at» := at_ } : Stepping) = b
   have hbs : b.s = s := by rw [← hb]
   have hC : HCore b s := by rw [HCore, hbs]; exact ⟨rfl, rfl, rfl, hK.1⟩
@@ -4727,7 +4736,7 @@ theorem write_reviewHandler {s : State} {at_ : Core.Time} {v : ReviewFact} (hN :
     exact hK
   · repeat' (first
       | with_reducible refine hk_fst_ite ?_ ?_
-      | refine hk_settleMatch hK fun st hst => settle_core hN hK ?_ hl hoff hst)
+      | refine hk_settleMatch hK fun st hst => settle_core hN hK ?_ hl hst)
     all_goals first
       | with_reducible exact hK
       | with_reducible exact hC.kept hK
@@ -4743,64 +4752,50 @@ theorem write_reviewHandler {s : State} {at_ : Core.Time} {v : ReviewFact} (hN :
       | with_reducible exact (hC.of rfl rfl rfl (rowsSorted_putRow hr _)).kept hK
       | with_reducible exact (hC2.of rfl rfl rfl (rowsSorted_putRow hr2 _)).kept hK
 
-/-- **The engine's settle of a task's review round keeps the invariant** (`EngineWrite.roundSettle`), its task loaded
-and holding `RoundOffMain`; where the settle errs it writes nothing. -/
+/-- **The engine's settle of a task's review round keeps the invariant** (`EngineWrite.roundSettle`), its task loaded;
+where the settle errs it writes nothing. -/
 theorem write_roundSettle {s : State} {at_ : Core.Time} {task : String} {before : Round} {said : String}
     {answered : Bool} (hN : (s.tasks.map (·.id)).Nodup) (hK : HeadsKept s)
-    (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default))
-    (hoff : RoundOffMain s (s.tasks.getD (taskIndex s.tasks task).1 default)) :
+    (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) :
     HeadsKept (roundSettle s at_ task before said answered).1 := by
   unfold roundSettle
-  generalize hx : taskIndex s.tasks task = x at hl hoff
+  generalize hx : taskIndex s.tasks task = x at hl
   obtain ⟨ti, found⟩ := x
-  dsimp only at hl hoff ⊢
+  dsimp only at hl ⊢
   cases found
   · exact hK
   · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · rename_i st hst
-      exact (HK.engineSettleReview (x := { s := s, effects := [], «at» := at_ }) ⟨hN, hK⟩ hl hoff st hst).2
+      exact (HK.engineSettleReview (x := { s := s, effects := [], «at» := at_ }) ⟨hN, hK⟩ hl st hst).2
     · exact hK
 
-/-! ### Finding: the engine's rejection of an attester on main -/
+/-! ### The engine's rejection of an attester on main -/
 
 /-- `ReviewHandler.mergedReviewing` with its running steps known (`Contract`): `m`, an attester that implements nothing,
 stands at its review with no passed head, its own pull request merged to main. -/
 def onMainReviewing : State := { ReviewHandler.mergedReviewing with runningAgentsKnown := true }
 
-/-- **`cx_reviewOnMain`: the engine's review handler breaks `HeadsKept`.** From `onMainReviewing` (which keeps `Inv`,
-`HeadsKept` and `HeadsRecorded`, its lines of the shape `Shape`), the reviewer's own request for changes
-(`ReviewHandler.changesRequested`) is a write the contract admits (`EngineWrite.reviewHandler`, the task loaded, its
-round fresh; the contract, no hold and the running steps after it). The engine's rejection checks main for the tasks it
-fails (`engineFailureOnMain`, dec3528a, `workflow/attestation.go:484-493` at 0d2156a2): `a`'s own pull request is not
-merged, so the rejection is applied. It fails `a` and leaves the attester `m`, whose own pull request merged to main,
-waiting for its attestation with no passed head: `HeadsKept` fails (its `WaitOK`) after the write and after the fact's
-close (`reviewFact`), while `HeadsRecorded` holds after the write (`m` is not among its own attester inputs).
-`RoundOffMain`, the narrowing `write_reviewHandler` reads, fails of `m`. The control: the same review where `m`'s pull
-request is open (`ReviewHandler.reviewing`) keeps `HeadsKept`. The core's rejection refuses where the attester's own
-pull request merged (`rejectedAttestation_merged`); the engine's does not. -/
-theorem cx_reviewOnMain :
+/-- **The route of dec3528a's handler, on the merged handler.** From `onMainReviewing` (which keeps `Inv`, `HeadsKept`
+and `HeadsRecorded`), the reviewer's own request for changes (`ReviewHandler.changesRequested`) is a write the contract
+admits. dec3528a's handler failed `a` and left `m`, on main by its own pull request, waiting for its attestation at no
+passed head, which broke `HeadsKept` (`Faults/ReviewOnMainWaits.lean` is its witness). The merged handler
+(review-handler 93e053b5, LEGION 2026-12-19 01:28:29Z) still fails `a` and rejoins `m` (`engineRejoinAttester`):
+running at its first attesting place, waiting for its join, so `HeadsKept` holds after the write and after the fact's
+close (`reviewFact`). -/
+theorem reviewOnMain_rejoins :
     Inv onMainReviewing ∧ HeadsKept onMainReviewing ∧ HeadsRecorded onMainReviewing ∧
-      (∀ u ∈ onMainReviewing.tasks, Shape u) ∧
       EngineWrite onMainReviewing (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1
         (handedOff onMainReviewing
           (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1) [] ∧
-      Contract (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1 ∧
-      NoHolds (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1 ∧
-      Occupants (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1 ∧
-      ¬ RoundOffMain onMainReviewing (onMainReviewing.tasks.getD 1 default) ∧
-      ¬ HeadsKept (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1 ∧
-      HeadsRecorded (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1 ∧
-      engineFailureOnMain onMainReviewing ["a"] = false ∧
-      ¬ HeadsKept (reviewFact onMainReviewing 200 ReviewHandler.changesRequested) ∧
-      HeadsKept (Workflow.reviewHandler ReviewHandler.reviewing 200 ReviewHandler.changesRequested).1 := by
-  refine ⟨by heads_inv_dec (fun x => if x = "m" then 1 else 0), by decide +kernel, by decide +kernel,
-    by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
-  · exact EngineWrite.reviewHandler _ _ _ (by decide +kernel)
-      (by unfold RoundFresh; dsimp only; intro _ _ _ himpl; exact absurd himpl (by decide +kernel))
-  · unfold Contract
-    refine ⟨?_, ?_, ?_, ⟨fun x => if x = "m" then 1 else 0, ?_⟩, ?_⟩ <;> decide +kernel
+      ((Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1.tasks.getD 1 default) =
+        SettleAttest.Rejoined (onMainReviewing.tasks.getD 1 default) ∧
+      HeadsKept (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1 ∧
+      HeadsKept (reviewFact onMainReviewing 200 ReviewHandler.changesRequested) := by
+  refine ⟨by heads_inv_dec (fun x => if x = "m" then 1 else 0), by decide +kernel, by decide +kernel, ?_,
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
+  exact EngineWrite.reviewHandler _ _ _ (by decide +kernel)
+    (by unfold RoundFresh; dsimp only; intro _ _ _ himpl; exact absurd himpl (by decide +kernel))
 
 
 /-! ## Every write, every act list, every fact and every run -/
@@ -5416,8 +5411,8 @@ theorem cx_ownMergeOnMain :
 ancestry and carried re-admission writes turn no waiting task with no passed head on main (`OnMainKept`, finding
 `cx_ownMergeOnMain`); the engine's move keeps the head its pass recorded (`MoveKeepsHead`, `cx_engineMoveInPlace`);
 the wait for the attestation carries a head or a fail of its own (`WaitKeepsHead`, `cx_waitAttestHeadless`); the
-run's start finds no step passed (`RunStartedFresh`); a version keeps a waiting task's fail (`ReplanKeepsFails`); a
-review write's task holds `RoundOffMain` (`cx_reviewOnMain`). Every other write needs none. -/
+run's start finds no step passed (`RunStartedFresh`); a version keeps a waiting task's fail (`ReplanKeepsFails`).
+Every other write needs none: the review writes rejoin an attester on main (`reviewOnMain_rejoins`). -/
 inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → EngineWrite s s' Q R → Prop
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
   | joinAnswer {s i head inputs blocked h1} : HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1)
@@ -5430,10 +5425,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9} : MoveKeepsHead s t →
       HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | wanted {s} : HeadsNarrowed (EngineWrite.wanted s)
-  | reviewHandler {s t0 v h1 h2} : RoundOffMain s (s.tasks.getD (taskIndex s.tasks v.task).1 default) →
-      HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2)
+  | reviewHandler {s t0 v h1 h2} : HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2)
   | roundSettle {s t0 task before said answered h1 h2} :
-      RoundOffMain s (s.tasks.getD (taskIndex s.tasks task).1 default) →
       HeadsNarrowed (EngineWrite.roundSettle s t0 task before said answered h1 h2)
   | moved {s m h1} : HeadsNarrowed (EngineWrite.moved s m h1)
   | closeHeldWrite {s held} : HeadsNarrowed (EngineWrite.closeHeldWrite s held)
@@ -5481,8 +5474,8 @@ theorem write_headsKept {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     have hw : t.wait = "" := by rcases h7 with ⟨-, hw⟩ | ⟨-, hw, -⟩ | ⟨-, hw, -⟩ <;> exact hw
     exact writeB_engineMove h h2 hw hMK hr
   | wanted => exact heads_update h rfl rfl rfl rfl
-  | @reviewHandler _ _ hl _ hoff => exact write_reviewHandler hN h hl hoff
-  | @roundSettle _ _ _ _ _ hl _ hoff => exact write_roundSettle hN h hl hoff
+  | @reviewHandler _ _ hl _ => exact write_reviewHandler hN h hl
+  | @roundSettle _ _ _ _ _ hl _ => exact write_roundSettle hN h hl
   | moved => exact heads_update h rfl rfl rfl rfl
   | closeHeldWrite => exact heads_update h rfl rfl rfl rfl
   | tell => exact heads_update h rfl rfl rfl rfl
@@ -5656,9 +5649,13 @@ info: 'Workflow.Progress.Heads.write_roundSettle' depends on axioms: [propext, C
 -/
 #guard_msgs in #print axioms Workflow.Progress.Heads.write_roundSettle
 /--
-info: 'Workflow.Progress.Heads.cx_reviewOnMain' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Heads.reviewOnMain_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms Workflow.Progress.Heads.cx_reviewOnMain
+#guard_msgs in #print axioms Workflow.Progress.Heads.reviewOnMain_rejoins
+/--
+info: 'Workflow.Progress.Heads.KpE.engineRejoinAttester' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Progress.Heads.KpE.engineRejoinAttester
 /--
 info: 'Workflow.Progress.Heads.writeB_gitHub' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
