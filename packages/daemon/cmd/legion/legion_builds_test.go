@@ -54,13 +54,15 @@ var legionBuildsLinkingNoNetwork = []string{
 }
 
 // legionBuildsReachingNoGuardRead are the other places a test of this module builds `legion` from
-// ./cmd/legion, each with why the legion it builds needs no such link. Only three commands build a
-// leak guard that the link reaches and that reads GitHub: `legion gh` (runGh, answerVisibilityRead),
+// ./cmd/legion, each with why the legion it builds needs no such link. Three commands build a leak
+// guard that the link reaches and that reads GitHub: `legion gh` (runGh, answerVisibilityRead),
 // `legion leak-check` (runLeakCheckPrePush) and `legion git-credential` (readForkUpstream). The
-// daemon builds one to resolve the shared check (internal/runtime/tmux's resolveLeakCheck), which
-// reads nothing over the network, and one for each call of its answer loop's gh tool
-// (internal/ghtool), which the link does not reach; the shim only reads the check's install
-// (internal/shim, leakguard.Installed).
+// daemon builds two more. One only resolves the shared check (internal/runtime/tmux's
+// resolveLeakCheck) and reads nothing over the network. The other is the GhCall guard of each call
+// of its answer loop's gh tool (internal/ghtool's Answer.leakGuard), which reads GitHub. This census
+// does not cover that guard: it holds the `legion` binaries that tests build, and that guard runs in
+// the daemon and in tests that run the daemon's code in their own process, where no -X link reaches
+// it. The shim only reads the check's install (internal/shim, leakguard.Installed).
 var legionBuildsReachingNoGuardRead = map[string]string{
 	"internal/runtime/sandbox/boundary_test.go#buildLegion": "it runs an issue pod's one init container alone, `legion " +
 		"workspace-init provision` (initRig.initialize), and the rig's PATH holds no `legion` for the clone's `!legion " +
