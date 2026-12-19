@@ -1417,7 +1417,7 @@ func TestOutboxControllerNoticeTheStreamRefusesEndsTheRow(t *testing.T) {
 		controllerRoleTopic, streamRefusal, notify.ErrStreamRefused{Message: streamRefusal})}
 	publisher.holds(legionController, "ses_controller")
 	logs := &syncBuffer{}
-	runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, log: jsonLogger(logs)}
+	runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, log: jsonLogger(logs), now: time.Now}
 
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute a controller notice the stream refused = %v, want the row ended", err)
