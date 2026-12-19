@@ -8,6 +8,7 @@ import {
   compareCounts,
   countsUnder,
   createdSpec,
+  createStandIn,
   documentCounts,
   ensureProjects,
   type LinkCounts,
@@ -23,6 +24,7 @@ import {
   seededStandIns,
   seedPlan,
   seedStandIn,
+  specCount,
   standInProjects,
   standInSummary,
   TuplesLog,
@@ -185,9 +187,13 @@ interface Seen {
 const seen: Seen[] = [];
 let preview: Server<undefined>;
 let made = 0;
-/** What the stand-in preview answers its reads with: the links into a stand-in, and the blocks of
- *  each document by its id. */
-const held: { edges: unknown[]; blocks: Record<string, number> } = { blocks: {}, edges: [] };
+/** What the stand-in preview answers its reads with: the links into a stand-in, the blocks of each
+ *  document by its id, and each issue's spec by the issue's key. */
+const held: { edges: unknown[]; blocks: Record<string, number>; specs: Record<string, string> } = {
+  blocks: {},
+  edges: [],
+  specs: {},
+};
 
 beforeAll(() => {
   preview = Bun.serve({
@@ -209,6 +215,18 @@ beforeAll(() => {
       }
       if (request.method === "GET" && url.pathname === "/api/v1/references") {
         return Response.json({ edges: held.edges, node: { id: url.searchParams.get("to") } });
+      }
+      if (request.method === "GET" && url.pathname === "/api/v2/lens-kinds") {
+        return Response.json({
+          items: [{ id: "best-practice" }, { id: "security" }],
+          limit: null,
+          offset: 0,
+          total: 2,
+        });
+      }
+      const spec = held.specs[/^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1] ?? ""];
+      if (request.method === "GET" && spec !== undefined) {
+        return Response.json({ key: url.pathname.split("/").at(-1), primary_artifact_id: spec });
       }
       const blocks =
         held.blocks[/^\/api\/v1\/artifacts\/([^/]+)\/blocks$/.exec(url.pathname)?.[1] ?? ""];
@@ -246,6 +264,7 @@ beforeEach(() => {
   seen.length = 0;
   held.edges = [];
   held.blocks = {};
+  held.specs = {};
 });
 
 describe("the seeder's writes to a stand-in preview", () => {
@@ -309,6 +328,62 @@ describe("the seeder's writes to a stand-in preview", () => {
     expect(JSON.stringify(seen)).not.toMatch(/PRODA|PRODB/u);
   });
 
+  test("makes a new stand-in whose spec holds as many blocks as production's spec, none of them a link", async () => {
+    const standIn = await createStandIn(stand(), 1, 3);
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/v1/issues"]);
+    expect(standIn).toBe(`ACME-${made}`);
+    const { spec, ...rest } = seen[0]?.body ?? {};
+    expect(rest).toEqual({
+      force: true,
+      project: "ACME",
+      title: "Stand-in issue 2 of the seeded preview",
+    });
+    expect(String(spec).split("\n\n")).toEqual([
+      "Seeded paragraph 1, which names no issue.",
+      "Seeded paragraph 2, which names no issue.",
+      "Seeded paragraph 3, which names no issue.",
+    ]);
+  });
+
+  test("writes a lens on the stand-in for each part_of link from a lens, of the first kind the preview's catalogue holds", async () => {
+    const seeding = await writePlan(
+      stand(),
+      "ACME-12",
+      [
+        {
+          blocks: 0,
+          document: undefined,
+          key: "dispatch://PRODA-481/lens/l-1",
+          links: { "part_of from lens": 2 },
+          newest: "2026-11-30T10:00:00Z",
+          own: true,
+          production: { "part_of from lens": 2 },
+          project: "ACME",
+        },
+      ],
+      async () => "ACME-90",
+      "20261219T030000Z"
+    );
+    expect(seeding).toEqual({
+      refusals: [],
+      unwritten: [],
+      written: [
+        { links: { "part_of from lens": 1 }, on: "ACME-12" },
+        { links: { "part_of from lens": 1 }, on: "ACME-12" },
+      ],
+    });
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v2/lens-kinds",
+      "POST /api/v1/issues/ACME-12/lenses",
+      "POST /api/v1/issues/ACME-12/lenses",
+    ]);
+    expect(seen[1]?.body).toEqual({
+      kind: "best-practice",
+      on: "dispatch://ACME-12",
+      verdict: "A seeded lens on the stand-in.",
+    });
+  });
+
   test("waits until the reader is refused the private stand-in project's first spec, and says so when it never is", async () => {
     const answers = [200, 200, 404];
     let clock = 0;
@@ -356,7 +431,7 @@ describe("the seeder's writes to a stand-in preview", () => {
       method: "GET",
       path: `/api/v1/artifacts/${spec}`,
     });
-    expect(() => createdSpec({ key: "ACMEPRIV-1" })).toThrow("the create's answer names no spec");
+    expect(() => createdSpec({ key: "ACMEPRIV-1" })).toThrow("the issue's answer names no spec");
   });
 });
 
@@ -629,7 +704,13 @@ describe("the seeder's closing comparison and its line", () => {
     };
     const line = seededLine({
       issues: [
-        { documents: [], kinds: compareCounts(production, {}, after), stand_in: "ACME-12", tuples },
+        {
+          documents: [],
+          kinds: compareCounts(production, {}, after),
+          spec: null,
+          stand_in: "ACME-12",
+          tuples,
+        },
       ],
       reader: "reader",
       seconds: 42,
@@ -651,6 +732,7 @@ describe("the seeder's closing comparison and its line", () => {
         {
           documents: [],
           kinds: compareCounts(production, {}, production),
+          spec: null,
           stand_in: "ACME-12",
           tuples,
         },
@@ -721,21 +803,26 @@ function blockEdge(document: string, id: string, block: string, issue: string) {
   };
 }
 
-/** The links into the stand-in `ACME-12` after the earlier run: production's, and two block links
- *  of its round of tuples. */
-const SEEDED_EDGES = [
-  {
+/** The link a document on the stand-in `ACME-12` makes by being attached to it. */
+function attachedEdge(ref: string, id: string) {
+  return {
     created_at: "2026-12-18T12:00:00Z",
     kind: "attached_to",
     node: {
-      id: "pv-plan",
+      id,
       issue_key: "ACME-12",
       kind: "artifact",
       parent: { id: "ACME-12", kind: "issue", ref: "dispatch://ACME-12" },
       project: "ACME",
-      ref: OWN_DOCUMENT,
+      ref,
     },
-  },
+  };
+}
+
+/** The links into the stand-in `ACME-12` after the earlier run: production's, and two block links
+ *  of its round of tuples. */
+const SEEDED_EDGES = [
+  attachedEdge(OWN_DOCUMENT, "pv-plan"),
   blockEdge(OWN_DOCUMENT, "pv-plan", "b1", "ACME-12"),
   blockEdge(OWN_DOCUMENT, "pv-plan", "b2", "ACME-12"),
   blockEdge(PRIVATE_DOCUMENT, "pv-notes", "b1", "ACMEPRIV-1"),
@@ -758,6 +845,18 @@ const SEEDED_EDGES = [
 
 /** Production's blocks of each source document, by its production id. */
 const PRODUCTION_BLOCKS: Record<string, number> = { "prod-notes": 4, "prod-plan": 6 };
+
+/** Production's issue's own spec, attached to it when the issue was made, and the stand-in's own
+ *  spec, which the stand-in holds from its create. */
+const SPEC_SOURCE: LinkSource = {
+  document: "prod-spec",
+  key: "dispatch://PRODA-481/spec",
+  links: { "attached document": 1 },
+  newest: "2026-10-15T09:00:00Z",
+  own: true,
+  project: "ACME",
+};
+const SPEC_EDGE = attachedEdge("dispatch://ACME-12/spec", "pv-spec");
 
 describe("the seeder's record of each stand-in against production", () => {
   const stand = (): Preview => new Preview(new URL(preview.url.origin), "dsession=seeder");
@@ -834,6 +933,7 @@ describe("the seeder's record of each stand-in against production", () => {
     const issue = {
       documents,
       kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
+      spec: null,
       stand_in: "ACME-12",
       tuples: seeded.tuples,
     };
@@ -892,6 +992,7 @@ describe("the seeder's record of each stand-in against production", () => {
     const issue = {
       documents: await documentCounts(stand(), "ACME-12", seeded.documents, edges()),
       kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
+      spec: null,
       stand_in: "ACME-12",
       tuples: seeded.tuples,
     };
@@ -941,6 +1042,133 @@ describe("the seeder's record of each stand-in against production", () => {
       { document: OWN_DOCUMENT, preview: 2, production: null, verdict: "met" },
       { document: null, preview: null, production: 4, verdict: "short" },
     ]);
+  });
+
+  test("a first run's documents leave out the issue's own spec, which a new stand-in holds already, so the stand-in's documents pair with production's", async () => {
+    held.edges = [SPEC_EDGE, ...SEEDED_EDGES];
+    held.blocks = { "pv-notes": 4, "pv-plan": 6, "pv-spec": 49 };
+    const seeded = await seedStandIn({
+      churn: 200,
+      counts: { ...RERUN_COUNTS, "attached document": { ACME: 2 } },
+      decoy: "ACME-91",
+      log: undefined,
+      preview: stand(),
+      production: { blocks: async (id) => ({ ...PRODUCTION_BLOCKS, "prod-spec": 49 })[id] ?? null },
+      run: "20261219T030000Z",
+      say: () => undefined,
+      sourceIssue: async () => "ACME-90",
+      sources: [SPEC_SOURCE, ...RERUN_SOURCES],
+      standIn: "ACME-12",
+      target: 0,
+    });
+    expect(seen.filter(({ method }) => method !== "GET")).toEqual([]);
+    expect(seeded.documents).toEqual([
+      { blocks: 6, links: 2, own: true, project: "ACME" },
+      { blocks: 4, links: 1, own: false, project: PRIVATE_STAND_IN },
+    ]);
+    const documents = await documentCounts(
+      stand(),
+      "ACME-12",
+      seeded.documents,
+      parseReferencesAnswer({ edges: held.edges })
+    );
+    expect(
+      documents.map(({ document, preview, production }) => [document, production, preview])
+    ).toEqual([
+      [OWN_DOCUMENT, 6, 6],
+      [PRIVATE_DOCUMENT, 4, 4],
+    ]);
+  });
+
+  test("a spec that also cites its issue from a block stays among a first run's documents, in the place that run wrote it", async () => {
+    const copy = "dispatch://ACME-12/artifact/seeded-acme-12-20261218t120000z-1-md";
+    const plan = "dispatch://ACME-12/artifact/seeded-acme-12-20261218t120000z-2-md";
+    const notes = "dispatch://ACMEPRIV-1/artifact/seeded-acme-12-20261218t120000z-3-md";
+    const edges = [
+      SPEC_EDGE,
+      attachedEdge(copy, "pv-copy"),
+      blockEdge(copy, "pv-copy", "b1", "ACME-12"),
+      attachedEdge(plan, "pv-plan"),
+      blockEdge(plan, "pv-plan", "b1", "ACME-12"),
+      blockEdge(plan, "pv-plan", "b2", "ACME-12"),
+      blockEdge(notes, "pv-notes", "b1", "ACMEPRIV-1"),
+    ];
+    held.edges = edges;
+    held.blocks = { "pv-copy": 49, "pv-notes": 4, "pv-plan": 6 };
+    const seeded = await seedStandIn({
+      churn: 200,
+      counts: {
+        "attached document": { ACME: 2 },
+        "comment block": { ACME: 1 },
+        "document block": { ACME: 3, [PRIVATE_STAND_IN]: 1 },
+      },
+      decoy: "ACME-91",
+      log: undefined,
+      preview: stand(),
+      production: { blocks: async (id) => ({ ...PRODUCTION_BLOCKS, "prod-spec": 49 })[id] ?? null },
+      run: "20261219T030000Z",
+      say: () => undefined,
+      sourceIssue: async () => "ACME-90",
+      sources: [
+        { ...SPEC_SOURCE, links: { "attached document": 1, "document block": 1 } },
+        ...RERUN_SOURCES,
+      ],
+      standIn: "ACME-12",
+      target: 0,
+    });
+    // A new stand-in holds one attached document, its spec, so a first run wrote the spec's
+    // citing block as a document of its own, oldest first.
+    expect(seeded.documents).toEqual([
+      { blocks: 49, links: 1, own: true, project: "ACME" },
+      { blocks: 6, links: 2, own: true, project: "ACME" },
+      { blocks: 4, links: 1, own: false, project: PRIVATE_STAND_IN },
+    ]);
+    const documents = await documentCounts(
+      stand(),
+      "ACME-12",
+      seeded.documents,
+      parseReferencesAnswer({ edges })
+    );
+    expect(
+      documents.map(({ document, preview, production }) => [document, production, preview])
+    ).toEqual([
+      [copy, 49, 49],
+      [plan, 6, 6],
+      [notes, 4, 4],
+    ]);
+  });
+
+  test("the stand-in's own spec is read on the preview and held to production's spec blocks, and a short one makes the line unmet", async () => {
+    held.specs = { "ACME-12": "pv-spec" };
+    held.blocks = { "pv-spec": 49 };
+    expect(await specCount(stand(), "ACME-12", 49)).toEqual({
+      preview: 49,
+      production: 49,
+      verdict: "met",
+    });
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/issues/ACME-12",
+      "GET /api/v1/artifacts/pv-spec/blocks",
+    ]);
+    held.blocks = { "pv-spec": 30 };
+    const spec = await specCount(stand(), "ACME-12", 49);
+    expect(spec).toEqual({ preview: 30, production: 49, verdict: "short" });
+    expect((await specCount(stand(), "ACME-12", null)).verdict).toBe("met");
+    const issue = {
+      documents: [],
+      kinds: compareCounts(RERUN_COUNTS, RERUN_COUNTS, RERUN_COUNTS),
+      spec,
+      stand_in: "ACME-12",
+      tuples: { before: null, last: null, rounds: [], target: 0 },
+    };
+    const line = seededLine({ issues: [issue], reader: "reader", seconds: 40, writer: "seeder" });
+    expect(JSON.parse(line.slice("PREVIEW-LINKS-SEEDED ".length))).toMatchObject({
+      issues: [{ spec: { preview: 30, production: 49, verdict: "short" } }],
+      met: false,
+    });
+    expect(standInSummary(issue)).toBe(
+      "stand-in ACME-12: links 4 of 4 met; documents 0 of 0 met; spec 30 of 49 blocks short; no tuple target"
+    );
   });
 });
 

@@ -26,21 +26,23 @@
  * key alike for every person. Where
  * production's links come from one project, `ACMEPRIV` holds one blocker of each stand-in, so the
  * reader's list still withholds a row. It makes one stand-in issue in `ACME` for each production
- * key, or, with `--seeded`, reuses those a previous run's `PREVIEW-LINKS-SEEDED` line names, by
- * position.
+ * key, whose spec holds as many blocks as the spec of production's issue, or, with `--seeded`,
+ * reuses those a previous run's `PREVIEW-LINKS-SEEDED` line names, by position, each spec as it
+ * is.
  *
  * Then, for each stand-in, it writes through the preview's API the sources the stand-in lacks,
  * oldest first in production's order of `created_at`, each with production's number of links of
  * each kind and, for a document, at least production's number of blocks: a source of the issue's
- * own is written on the stand-in, any other on an issue of its stand-in project the seeder makes
- * for the purpose. Where a key carries `=<tuples>`, it then writes documents that link the
- * stand-in, `--churn` (200) paragraphs a round, and retargets a quarter of the last round's links
- * to a decoy issue, until the preview Job's `PREVIEW-TUPLES <stand-in> <n>` line reads at least that
- * many tuples. The command after `--` prints the pod's log with kubectl's time before each line
- * (`kubectl -n <namespace> logs --timestamps pod/<the preview's pod>`), and the seeder runs it again
- * a second after it ends: a line counts as new when its time is later than that of the stand-in's
- * newest line read, so a log the kubelet rotated, a `--since` window or a follow read alike. A
- * `PREVIEW-TUPLES` line with no time is a usage error.
+ * own is written on the stand-in, a lens as a lens on the stand-in, and any other source on an
+ * issue of its stand-in project the seeder makes for the purpose. Where a key carries `=<tuples>`,
+ * it then writes documents that link the stand-in, `--churn` (200) paragraphs a round, and
+ * retargets a quarter of the last round's links to a decoy issue, until the preview Job's
+ * `PREVIEW-TUPLES <stand-in> <n>` line reads at least that many tuples. The command after `--`
+ * prints the pod's log with kubectl's time before each line (`kubectl -n <namespace> logs
+ * --timestamps pod/<the preview's pod>`), and the seeder runs it again a second after it ends: a
+ * line counts as new when its time is later than that of the stand-in's newest line read, so a log
+ * the kubelet rotated, a `--since` window or a follow read alike. A `PREVIEW-TUPLES` line with no
+ * time is a usage error.
  *
  * Last, it reads each stand-in's links again, every 10 s until each source kind and stand-in
  * project holds at least production's count or `--settle` seconds (600) have passed, reads the
@@ -50,13 +52,14 @@
  * its production key, its key; for each source kind and stand-in project production's count, the
  * preview's before and after, what the seeder added, and `met` or `short`; for each production
  * source document, in the order a first run writes them, its stand-in project, production's blocks
- * and the preview's of its stand-in document, and `met` or `short`; and its tuples: the target,
- * the count before this run's first round and the last, and what each round wrote, removed and
- * retargeted. Every key in it is a stand-in's: the map of projects stays in this process, so no
- * production project's key is printed. A rerun against a preview that holds everything writes
- * nothing and still reads production and the preview and prints the whole record. It exits 0 when
- * every count and document is met and every tuple target reached, 1 otherwise, and 2 on a usage
- * error. */
+ * and the preview's of its stand-in document, and `met` or `short`; the same of production's
+ * issue's own spec against the stand-in's own spec (`GET /api/v1/issues/<stand-in>`); and its
+ * tuples: the target, the count before this run's first round and the last, and what each round
+ * wrote, removed and retargeted. Every key in it is a stand-in's: the map of projects stays in
+ * this process, so no production project's key is printed. A rerun against a preview that holds
+ * everything writes nothing and still reads production and the preview and prints the whole
+ * record. It exits 0 when every count, document and spec is met and every tuple target reached, 1
+ * otherwise, and 2 on a usage error. */
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
@@ -398,12 +401,23 @@ export interface DocumentCount {
   readonly verdict: "met" | "short";
 }
 
-/** One stand-in's report on the `PREVIEW-LINKS-SEEDED` line. */
+/** The issue's own spec: production's blocks, null where production refused this pod the read,
+ *  against those of the stand-in's own spec on the preview, and `met` where the preview holds at
+ *  least production's. */
+export interface SpecCount {
+  readonly production: number | null;
+  readonly preview: number;
+  readonly verdict: "met" | "short";
+}
+
+/** One stand-in's report on the `PREVIEW-LINKS-SEEDED` line; its `spec` is null where production's
+ *  links into the issue hold no spec of the issue's own. */
 export interface StandInReport {
   readonly stand_in: string;
   readonly tuples: TuplesReport;
   readonly kinds: Record<string, Record<string, KindCount>>;
   readonly documents: readonly DocumentCount[];
+  readonly spec: SpecCount | null;
 }
 
 /** Whether every source kind of every stand-in project holds production's count. */
@@ -415,14 +429,15 @@ export function countsMet(issues: readonly Pick<StandInReport, "kinds">[]): bool
   );
 }
 
-/** Whether every count is met, every source document holds production's blocks, and every
- *  stand-in that names a tuple target reached it. */
+/** Whether every count is met, every source document and spec holds production's blocks, and
+ *  every stand-in that names a tuple target reached it. */
 export function allMet(issues: readonly StandInReport[]): boolean {
   return (
     countsMet(issues) &&
     issues.every(
-      ({ documents, tuples }) =>
+      ({ documents, spec, tuples }) =>
         documents.every((document) => document.verdict === "met") &&
+        spec?.verdict !== "short" &&
         (tuples.target === 0 || (tuples.last ?? 0) >= tuples.target)
     )
   );
@@ -447,7 +462,8 @@ export function seededLine(report: {
 }
 
 /** The line a person reads of one stand-in's report: its links by source kind and project, its
- *  source documents' blocks and its tuples, each against production's, naming what is short. */
+ *  source documents' and its spec's blocks and its tuples, each against production's, naming what
+ *  is short. */
 export function standInSummary(issue: StandInReport): string {
   const rows = Object.entries(issue.kinds).flatMap(([kind, projects]) =>
     Object.entries(projects).map(([project, row]) => ({ kind, project, row }))
@@ -475,11 +491,15 @@ export function standInSummary(issue: StandInReport): string {
           )
           .join(", ")})`
   }`;
+  const spec =
+    issue.spec === null
+      ? ""
+      : `spec ${issue.spec.preview} of ${issue.spec.production ?? "unread"} blocks ${issue.spec.verdict}; `;
   const tuples =
     target === 0
       ? "no tuple target"
       : `tuples ${last ?? "unread"} of target ${target} ${(last ?? 0) >= target ? "met" : "short"}, ${rounds.length} rounds this run (${total("written")} block links written, ${total("removed")} removed, ${total("retargeted")} retargeted)`;
-  return `stand-in ${issue.stand_in}: ${links}; ${documents}; ${tuples}`;
+  return `stand-in ${issue.stand_in}: ${links}; ${documents}; ${spec}${tuples}`;
 }
 
 /** The stand-in keys a previous run's `PREVIEW-LINKS-SEEDED` line in `text` names, in order. */
@@ -526,8 +546,12 @@ export class Preview {
     return response.status;
   }
 
-  async send(method: string, path: string, body?: object): Promise<unknown> {
-    const response = await fetch(new URL(`/api/v1/${path}`, this.base), {
+  send(method: string, path: string, body?: object): Promise<unknown> {
+    return this.request(method, `/api/v1/${path}`, body);
+  }
+
+  private async request(method: string, route: string, body?: object): Promise<unknown> {
+    const response = await fetch(new URL(route, this.base), {
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: {
         Cookie: this.cookie,
@@ -540,9 +564,7 @@ export class Preview {
     const text = await response.text();
     if (!response.ok) {
       const code = refusalCode(text) ?? "";
-      throw new Refused(
-        `${method} /api/v1/${path.split("?")[0]}: ${response.status} ${code}`.trimEnd()
-      );
+      throw new Refused(`${method} ${route.split("?")[0]}: ${response.status} ${code}`.trimEnd());
     }
     return text === "" ? undefined : JSON.parse(text);
   }
@@ -559,6 +581,27 @@ export class Preview {
     if (!Array.isArray(answer)) throw new Error("the preview's blocks of a document are no list");
     return answer.length;
   }
+
+  /** The id of the first kind of the preview's lens catalogue, which only v2 reads. */
+  async lensKind(): Promise<string> {
+    const answer = await this.request("GET", "/api/v2/lens-kinds");
+    const first =
+      typeof answer === "object" &&
+      answer !== null &&
+      "items" in answer &&
+      Array.isArray(answer.items)
+        ? (answer.items[0] as unknown)
+        : undefined;
+    if (
+      typeof first === "object" &&
+      first !== null &&
+      "id" in first &&
+      typeof first.id === "string"
+    ) {
+      return first.id;
+    }
+    throw new Error("the preview's lens catalogue holds no kind");
+  }
 }
 
 /** The `key` a create of an issue answered with. */
@@ -570,13 +613,13 @@ function createdKey(answer: unknown): string {
   throw new Error("the create's answer names no key");
 }
 
-/** The id of the spec a create of an issue answered with. */
+/** The id of the spec a create or a read of an issue answered with. */
 export function createdSpec(answer: unknown): string {
   if (typeof answer === "object" && answer !== null && "primary_artifact_id" in answer) {
     const { primary_artifact_id: id } = answer;
     if (typeof id === "string" && id !== "") return id;
   }
-  throw new Error("the create's answer names no spec");
+  throw new Error("the issue's answer names no spec");
 }
 
 /** The id of the document an upload answered with (`{artifact, version}`). */
@@ -597,15 +640,45 @@ function linkParagraphs(key: string, count: number, from = 0): string[] {
   return Array.from({ length: count }, (_, index) => `Link ${from + index + 1}: dispatch://${key}`);
 }
 
-/** The paragraphs of a document that holds `blocks` blocks, the first `links` of them naming the
- *  issue `key`, every other one made words. */
-function documentText(key: string, links: number, blocks: number): string {
+/** The paragraphs of a document that holds `blocks` blocks, `links` first and every other one made
+ *  words. */
+function documentText(links: readonly string[], blocks: number): string {
   const plain = Array.from(
-    { length: Math.max(0, blocks - links) },
+    { length: Math.max(0, blocks - links.length) },
     (_, index) => `Seeded paragraph ${index + 1}, which names no issue.`
   );
-  const text = [...linkParagraphs(key, links), ...plain].join("\n\n");
+  const text = [...links, ...plain].join("\n\n");
   return text === "" ? "A document the seeder wrote." : text;
+}
+
+/** Makes the stand-in of production's key at `position`, an issue of `ACME` whose spec holds
+ *  `specBlocks` blocks, those of production's issue's spec, none of them a link: a first run
+ *  writes the links of production's spec into the stand-in as a document of their own, as
+ *  `seedStandIn`'s plan for a new stand-in has them. */
+export async function createStandIn(
+  preview: Preview,
+  position: number,
+  specBlocks: number
+): Promise<string> {
+  return createdKey(
+    await preview.send("POST", "issues", {
+      force: true,
+      project: FIRST_STAND_IN,
+      spec: documentText([], specBlocks),
+      title: `Stand-in issue ${position + 1} of the seeded preview`,
+    })
+  );
+}
+
+/** The stand-in `standIn`'s own spec, its issue's primary document, read on the preview against
+ *  `production`, the blocks of production's issue's spec. */
+export async function specCount(
+  preview: Preview,
+  standIn: string,
+  production: number | null
+): Promise<SpecCount> {
+  const held = await preview.blocks(createdSpec(await preview.send("GET", `issues/${standIn}`)));
+  return { preview: held, production, verdict: held >= (production ?? 0) ? "met" : "short" };
 }
 
 /** An ask's options at most, so an ask holds its question and as many parts. */
@@ -623,6 +696,7 @@ const WRITTEN_KINDS = new Set([
   "attached document",
   "child issue",
   "blocker",
+  "part_of from lens",
 ]);
 
 /** What the seeder wrote into one stand-in, or could not: each by its stand-in project and kind,
@@ -635,7 +709,8 @@ export interface Seeding {
 
 /** Writes each source of `plan` into the preview, as links into the stand-in issue `standIn`: a
  *  source of the issue's own on the stand-in, any other on `sourceIssue(project)`, an issue of its
- *  stand-in project. */
+ *  stand-in project, and a lens as a lens on the stand-in, of the first kind the preview's lens
+ *  catalogue holds. */
 export async function writePlan(
   preview: Preview,
   standIn: string,
@@ -645,11 +720,12 @@ export async function writePlan(
 ): Promise<Seeding> {
   const seeding: Seeding = { refusals: [], unwritten: [], written: [] };
   let documents = 0;
+  let lensKind: string | undefined;
   const document = async (on: string, links: number, blocks: number) => {
     documents += 1;
     return createdDocument(
       await preview.send("POST", `issues/${on}/artifacts`, {
-        content: documentText(standIn, links, blocks),
+        content: documentText(linkParagraphs(standIn, links), blocks),
         name: `seeded-${standIn.toLowerCase()}-${run.toLowerCase()}-${documents}.md`,
       })
     );
@@ -732,6 +808,15 @@ export async function writePlan(
           })
         );
         seeding.written.push({ links: { blocker: 1 }, on: made });
+      }
+      for (let index = 0; index < (links["part_of from lens"] ?? 0); index++) {
+        lensKind ??= await preview.lensKind();
+        await preview.send("POST", `issues/${standIn}/lenses`, {
+          kind: lensKind,
+          on: `dispatch://${standIn}`,
+          verdict: "A seeded lens on the stand-in.",
+        });
+        seeding.written.push({ links: { "part_of from lens": 1 }, on: standIn });
       }
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
@@ -880,21 +965,31 @@ class Production {
     );
   }
 
+  /** Each document's count of blocks, read once: the spec of an issue is asked for before its
+   *  stand-in is made and again with the issue's other source documents. */
+  private readonly blockCounts = new Map<string, number | null>();
+
   /** How many blocks the document `id` holds: 0 for a file or a picture (`NOT_DOCUMENT`), which
    *  holds none, and null where production refuses this pod the document (`ARTIFACT_NOT_FOUND`: a
    *  document of a project its credential does not read, whose blocks still link the issue in the
    *  whole read), whose stand-in then holds its linking blocks alone. */
   async blocks(id: string): Promise<number | null> {
+    const held = this.blockCounts.get(id);
+    if (held !== undefined) return held;
     const answer = await this.send(`/api/v1/artifacts/${id}/blocks`);
-    if ("refusal" in answer) {
-      if (answer.refusal.startsWith("NOT_DOCUMENT")) return 0;
-      if (answer.refusal.startsWith("ARTIFACT_NOT_FOUND")) {
-        this.unreadDocuments += 1;
-        return null;
-      }
+    let count: number | null;
+    if (!("refusal" in answer)) {
+      count = Array.isArray(answer.body) ? answer.body.length : 0;
+    } else if (answer.refusal.startsWith("NOT_DOCUMENT")) {
+      count = 0;
+    } else if (answer.refusal.startsWith("ARTIFACT_NOT_FOUND")) {
+      this.unreadDocuments += 1;
+      count = null;
+    } else {
       throw new Error(`production's read of a source document's blocks failed: ${answer.refusal}`);
     }
-    return Array.isArray(answer.body) ? answer.body.length : 0;
+    this.blockCounts.set(id, count);
+    return count;
   }
 
   /** How many source documents production refused this pod (`blocks`). */
@@ -1223,8 +1318,11 @@ export async function seedStandIn(options: {
           )),
         }
       : { before: null, last: null, rounds: [], target };
-  // The plan for a stand-in that holds nothing is every source, in the order a first run wrote it.
-  const documents = seedPlan(options.sources, options.counts, {}, blocksOf)
+  // A first run's plan, for a new stand-in that holds one link, its spec attached to it: the
+  // documents that run wrote, in the order it wrote them. It drops production's own spec where
+  // only that attached link stands in for it, and keeps the spec where it also cites the issue.
+  const fresh = { "attached document": { [issueProject(standIn)]: 1 } };
+  const documents = seedPlan(options.sources, options.counts, fresh, blocksOf)
     .filter(({ links }) => (links["document block"] ?? 0) + (links["attached document"] ?? 0) > 0)
     .map((entry) => ({
       blocks: blocks.get(entry.key) ?? null,
@@ -1322,22 +1420,20 @@ async function main(argv: readonly string[]): Promise<number> {
     );
 
     // Each stand-in as it was written, with production's counts and source documents by stand-in
-    // project, which name no production project, for the closing record.
+    // project, which name no production project, and the blocks of production's issue's own spec
+    // (undefined where its links hold none), for the closing record.
     const tracked: (StandInSeeding & {
       readonly standIn: string;
       readonly production: LinkCounts;
+      readonly specBlocks: number | null | undefined;
     })[] = [];
     let seeded = true;
-    for (const [position, { edges, sources }] of readings.entries()) {
+    for (const [position, { edges, key, sources }] of readings.entries()) {
+      const spec = sources.find((source) => source.key === `dispatch://${key}/spec`);
+      const specBlocks =
+        spec?.document === undefined ? undefined : await production.blocks(spec.document);
       const standIn =
-        options.seeded?.[position] ??
-        createdKey(
-          await preview.send("POST", "issues", {
-            force: true,
-            project: FIRST_STAND_IN,
-            title: `Stand-in issue ${position + 1} of the seeded preview`,
-          })
-        );
+        options.seeded?.[position] ?? (await createStandIn(preview, position, specBlocks ?? 0));
       const productionCounts = countsUnder(linkCounts(edges), map);
       if (!Object.values(map).includes(PRIVATE_STAND_IN)) {
         // Production's links come from one project: the private stand-in holds a blocker of each
@@ -1376,7 +1472,7 @@ async function main(argv: readonly string[]): Promise<number> {
         console.error(
           `preview-links-seed: production refused this pod ${production.unreadDocuments} source documents so far; each stand-in holds their linking blocks alone`
         );
-      tracked.push({ ...done, production: productionCounts, standIn });
+      tracked.push({ ...done, production: productionCounts, specBlocks, standIn });
       if (done.seeding.unwritten.length > 0) seeded = false;
     }
 
@@ -1404,6 +1500,10 @@ async function main(argv: readonly string[]): Promise<number> {
       issues.push({
         documents: await documentCounts(preview, stand.standIn, stand.documents, edges),
         kinds,
+        spec:
+          stand.specBlocks === undefined
+            ? null
+            : await specCount(preview, stand.standIn, stand.specBlocks),
         stand_in: stand.standIn,
         tuples: stand.tuples,
       });
