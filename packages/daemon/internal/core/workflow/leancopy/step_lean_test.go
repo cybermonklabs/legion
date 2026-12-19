@@ -3761,6 +3761,27 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION's decision of 2026-12-19 02:28:59Z (#10082), the copy's Faults/OnMainWaitingPasses.lean controls:
+			// m tests a and failed it before it ever passed (passed head ""), so it waits for its attestation, its join
+			// holding a at head-a, its own pull request merged to main; a passed again at head-a1, and no read of that
+			// head and no run of a stands in this generation. The settle's waiting rejoin takes m, as main's engine
+			// does (workflow/attestation.go:719 at 6ad3bb3e): running at its test, waiting for its join at attempt 2,
+			// Pass 1, merged, passed head ""; the settle's last pass returns a. A Go whose waiting rejoin skips a task on
+			// main (!onMain(t), core/workflow/attest.go:1030 at 0d2156a2) moves m on: passed at head "".
+			name:   "on_main_waiting_rejoins",
+			start:  onMainWaiting(workflow.PullRequestMerged),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check:  waitingRejoined(workflow.PullRequestMerged),
+		},
+		{
+			// The control of on_main_waiting_rejoins: m's own pull request open, so its work is not on main. The
+			// waiting rejoin takes m as it always did.
+			name:   "off_main_waiting_rejoins",
+			start:  onMainWaiting(workflow.PullRequestOpen),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check:  waitingRejoined(workflow.PullRequestOpen),
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -4103,6 +4124,58 @@ func onMainStaleJoin() workflow.State {
 			ReadHead: "head-b", Verdict: workflow.VerdictPass, Report: "test-b-report"}},
 		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "impl-a", Entry: 2, Given: true},
 			{Task: "b", Place: 1, Role: workflow.Tester, Claim: "test-b", Entry: 1, Given: true}},
+	}
+}
+
+// onMainWaiting is Faults/OnMainWaitingPasses.lean's waitState pull: a implements and passed again at head-a1, with no
+// read of that head and no run in this generation; m tests a, never passed, and waits for its attestation after its
+// fail of a at head-a, its join holding a at head-a, its own pull request in pull.
+func onMainWaiting(pull string) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl-a", Implements: true,
+		Type: workflow.TypeImplementation}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "test-m", Attests: true,
+		Type: workflow.TypeTesting}
+	return workflow.State{
+		Issue: "LEG-7", Tree: "LEG-1", Generation: 2, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+		RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed, Pass: 1, PassedHead: "head-a1",
+				JoinedHead: "head-a1", JoinedInputs: []workflow.Input{{Key: "head:a", Head: "head-a1"}},
+				PullState: workflow.PullRequestOpen, PullHead: "head-a1"},
+			{ID: "m", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
+				Needs: []string{"a"}, JoinedHead: "head-m", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}},
+				JoinAttempt: 1, PullState: pull, PullHead: "head-m"},
+		},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "m", Position: 1, Entry: 1, SourceHead: "head-a",
+			ReadHead: "head-m", Verdict: workflow.VerdictFail, Report: "test-m-report"}},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Tester, Claim: "test-m", Completed: 50,
+			Verdict: workflow.VerdictFail, Report: "test-m-report"}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Tester, Claim: "test-m", Entry: 1, Given: true}},
+	}
+}
+
+// waitingRejoined checks onMainWaiting(pull) after a settle: m rejoined (running at its test, waiting for its join at
+// attempt 2, Pass 1, its pull request in pull, passed head ""), its join asked at attempt 2, and a returned to its
+// implementation (running, Pass 2).
+func waitingRejoined(pull string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		m := states[0].Tasks[1]
+		if m.At != 1 || m.State != workflow.TaskRunning || m.Wait != workflow.WaitJoin || m.Pass != 1 ||
+			m.JoinAttempt != 2 || m.PullState != pull || m.PassedHead != "" {
+			t.Errorf("the settle left m %s at %d waiting %q, Pass %d, attempt %d, pull request %q, passed head %q; "+
+				"want it running at 1, waiting for its join, Pass 1, attempt 2, %s, passed head \"\"",
+				m.State, m.At, m.Wait, m.Pass, m.JoinAttempt, m.PullState, m.PassedHead, pull)
+		}
+		asked := false
+		for _, e := range effects[0] {
+			asked = asked || e.Kind == workflow.EffectJoin && e.Join.Task == "m" && e.Join.Attempt == 2
+		}
+		if !asked {
+			t.Errorf("the settle asked no join of m at attempt 2")
+		}
+		if a := states[0].Tasks[0]; a.State != workflow.TaskRunning || a.Pass != 2 {
+			t.Errorf("the settle left a %s at Pass %d; want it returned: running, Pass 2", a.State, a.Pass)
+		}
 	}
 }
 

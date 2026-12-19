@@ -178,7 +178,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		envoyToken: "claude-layout-" + randomSuffix(t), repo: burstableLiveRepository}
 	r.tools.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
 	r.tools.envoyTokenFile = r.tools.secretFile("envoy-token", r.tools.envoyToken)
-	r.tools.dispatchTokenFile = r.tools.secretFile("dispatch-token", "placeholder-layout-dispatch")
 	r.board = newLiveDispatch(t, r.project)
 	r.front = serveRoleProfileDispatch(t, r.tools)
 	r.front.use(r.board, r.project)
@@ -274,7 +273,7 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 		Dir: r.work, Project: r.project, StateDir: filepath.Join(r.work, "state"), DSN: r.storeDSN,
 		Bind: r.tools.bind, AdvertiseHost: r.tools.host, Port: r.apiPort, WorkerStreamPort: r.streamPort,
 		DaemonURL: r.answers.url, EnvoyURL: r.tools.listener, DispatchURL: r.front.url, NatsURLs: []string{r.tools.natsURL},
-		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, DispatchFile: r.tools.dispatchTokenFile,
+		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, Broker: kindBrokerFromEnv(r.t),
 		Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, PodEnv: podEnv,
 		ProviderKeys: map[string]string{claudeKeyVariable: "ANTHROPIC_API_KEY_STANDIN"},
 	})

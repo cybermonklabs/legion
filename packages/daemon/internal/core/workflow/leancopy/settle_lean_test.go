@@ -773,10 +773,13 @@ func TestLean_Faults_MergedSentBack_rejoins_control(t *testing.T) {
 }
 
 var saOnMainRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.OnMainRejoin",
-	"Workflow.OnMainRejoin.rejoins_on_main")
+	"Workflow.OnMainRejoin.rejoins_on_main", "Workflow.OnMainRejoin.rejoins_waiting_on_main")
 
 func TestLean_OnMainRejoin_rejoins_on_main(t *testing.T) {
 	saOnMainRejoin.Check(t, "Workflow.OnMainRejoin.rejoins_on_main")
+}
+func TestLean_OnMainRejoin_rejoins_waiting_on_main(t *testing.T) {
+	saOnMainRejoin.Check(t, "Workflow.OnMainRejoin.rejoins_waiting_on_main")
 }
 
 var saOnMainStaleJoinSkips = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainStaleJoinSkips",
@@ -794,6 +797,23 @@ func TestLean_Faults_OnMainStaleJoinSkips_refutes_skip(t *testing.T) {
 }
 func TestLean_Faults_OnMainStaleJoinSkips_refutes_fields(t *testing.T) {
 	saOnMainStaleJoinSkips.Check(t, "Workflow.Faults.OnMainStaleJoinSkips.refutes_fields")
+}
+
+var saOnMainWaitingPasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainWaitingPasses",
+	"Workflow.Faults.OnMainWaitingPasses.facts", "Workflow.Faults.OnMainWaitingPasses.controls",
+	"Workflow.Faults.OnMainWaitingPasses.plant_stalls", "Workflow.Faults.OnMainWaitingPasses.refutes_guard")
+
+func TestLean_Faults_OnMainWaitingPasses_facts(t *testing.T) {
+	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.facts")
+}
+func TestLean_Faults_OnMainWaitingPasses_controls(t *testing.T) {
+	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.controls")
+}
+func TestLean_Faults_OnMainWaitingPasses_plant_stalls(t *testing.T) {
+	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.plant_stalls")
+}
+func TestLean_Faults_OnMainWaitingPasses_refutes_guard(t *testing.T) {
+	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.refutes_guard")
 }
 func TestLean_Faults_MergedSentBack_drops_fires(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.drops_fires")
