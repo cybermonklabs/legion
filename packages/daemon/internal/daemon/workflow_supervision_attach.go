@@ -107,6 +107,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.followHead = w.followHead
+	w.outbox.readCommitAuthors = w.readCommitAuthors
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead

@@ -481,6 +481,11 @@ func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 		g.failed(w, "list the files "+headName+" changes since "+baseName, err)
 		return
 	}
+	commits, err := g.commitsBetween(base, head)
+	if err != nil {
+		g.failed(w, "list the commits "+headName+" holds that "+baseName+" lacks", err)
+		return
+	}
 	status := "diverged"
 	switch {
 	case ahead == 0 && behind == 0:
@@ -493,8 +498,28 @@ func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	g.answer(w, http.StatusOK, map[string]any{
 		"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead,
 		"base_commit": map[string]string{"sha": base}, "merge_base_commit": map[string]string{"sha": mergeBase},
-		"files": files,
+		"files": files, "commits": commits,
 	})
+}
+
+// commitsBetween is each commit head holds that base lacks, oldest first as GitHub's compare lists
+// them: its id, its message and its author's name, with author null, since the fake links no
+// GitHub account to a commit. It answers every commit on one page: the fake reads no per_page.
+func (g *GitRepo) commitsBetween(base, head string) ([]map[string]any, error) {
+	out, err := g.git("log", "--reverse", "--format=%H%x00%an%x00%B%x1e", "--end-of-options", base+".."+head)
+	if err != nil {
+		return nil, err
+	}
+	commits := []map[string]any{}
+	for record := range strings.SplitSeq(out, "\x1e") {
+		fields := strings.SplitN(strings.TrimLeft(record, "\n"), "\x00", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		commits = append(commits, map[string]any{"sha": fields[0], "author": nil,
+			"commit": map[string]any{"message": strings.TrimRight(fields[2], "\n"), "author": map[string]string{"name": fields[1]}}})
+	}
+	return commits, nil
 }
 
 // distance is how many commits head has that base lacks, how many base has that head lacks, and

@@ -16,8 +16,11 @@ import (
 
 // forwardMergeRead closes its read-only transaction before asking Dispatch. A remote failure,
 // including an older Dispatch without the route, is an answer of not read and completes the row.
-// Only local record/fact failures retry through the ordinary outbox mechanism. The delivery's
-// event identity makes applying an answer idempotent if recording the row's finish fails.
+// With an answer that read, it also reads who wrote each commit the base lacks (readCommitAuthors,
+// INFRA-3570 S3): the workflow core ends the approval at a commit of its approver, so an answer
+// whose authors were not read is no read at all, and the approval stays pending. Only local
+// record/fact failures retry through the ordinary outbox mechanism. The delivery's event identity
+// makes applying an answer idempotent if recording the row's finish fails.
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead) error {
 	var current bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -48,8 +51,23 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 			answer = got
 		}
 	}
+	var authors []string
+	if answer.Read {
+		var err error
+		switch {
+		case r.readCommitAuthors == nil:
+			err = fmt.Errorf("the forward-merge read has no GitHub read of its commits")
+		default:
+			authors, err = r.readCommitAuthors(ctx, payload)
+		}
+		if err != nil {
+			answer = dispatch.ForwardMergeAnswer{From: payload.From, To: payload.Head,
+				Reason: storetext.FarSideError("the commits' authors were not read: " + err.Error())}
+			authors = nil
+		}
+	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("forward-merge-read:%s:%d", row.Issue, row.ID),
-		intake.ForwardMergeComputed{Issue: row.Issue, Read: payload, Answer: answer}, r.handlers...); err != nil {
+		intake.ForwardMergeComputed{Issue: row.Issue, Read: payload, Answer: answer, Authors: authors}, r.handlers...); err != nil {
 		return fmt.Errorf("apply the forward-merge read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 	}
 	return nil
