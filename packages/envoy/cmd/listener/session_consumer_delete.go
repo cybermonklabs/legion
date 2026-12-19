@@ -137,16 +137,17 @@ func (f *failedDeletes) take(n int) []string {
 // whose own listener deleted the consumer costs one try and no more. Every listener runs it at
 // each interval of the sweep's loop (startSessionConsumerSweep), the edge included.
 //
-// term is the relay set whose receive term holds each of its deletes, as it holds the pass's
-// (tryDelete): the sweep's loop runs on the pod holding the machine's lease alone (holderLoops,
-// main.go). An edge listener, which holds no lease and runs one pod, gives none, as its relays
-// answer a withheld frame with no term (sessionRelays.edgeWithholds). A term that is over before a
-// delete keeps that name and every name after it for the next interval.
+// term is the fence of the relays' receive term (sessionRelays.termContext) that holds each of its
+// deletes, as it holds the pass's (tryDelete): the sweep's loop runs on the pod holding the
+// machine's lease alone (holderLoops, holder_loops.go). An edge listener, which holds no lease and
+// runs one pod, gives none, as its relays answer a withheld frame with no term
+// (sessionRelays.edgeWithholds). A term that is over before a delete keeps that name and every
+// name after it for the next interval.
 //
 // While a refusal episode stands it makes no call and keeps every name, as the pass does
 // (grantRefused). A delete the server refuses drops that name and starts the episode, and the
 // names this run has not reached yet are kept for the next interval.
-func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDeps, term *sessionRelays) {
+func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDeps, term termFence) {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return
 	}
@@ -254,11 +255,11 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 
 // deleteReaped is the delete the session reaper makes of the consumer of each record a pass
 // deleted (session.SessionReaper.DeleteConsumer), as main wires it: deleteConsumer over the
-// listener's stores d, held to the receive term of relays, since the reaper runs on the pod
+// listener's stores d, held to the relays' receive term by term, since the reaper runs on the pod
 // holding the machine's lease alone (holderLoops, holder_loops.go).
-func (m *sessionDelivery) deleteReaped(d *listenerDeps, relays *sessionRelays) func(context.Context, string) {
+func (m *sessionDelivery) deleteReaped(d *listenerDeps, term termFence) func(context.Context, string) {
 	return func(ctx context.Context, sessionID string) {
-		m.deleteConsumer(ctx, d, sessionID, nil, relays)
+		m.deleteConsumer(ctx, d, sessionID, nil, term)
 	}
 }
 
@@ -339,27 +340,27 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, relays *sessionRelays) f
 // (relockAfterReconnect), so a registration or a relay restart of the session is not held behind
 // the outage.
 //
-// term is the relay set whose receive term holds a delete made by a loop that runs on the pod
-// holding the machine's lease alone (holderLoops, holder_loops.go): the sweep's pass, the session
-// reaper's and the retry by name's. The deregistration's is nil, since every pod answers one and
-// no term elects it, and so is the edge listener's retry by name (retryFailedDeletes). Just
-// before the delete the term is checked, as a relay's restart checks it just before its
-// RestartAtFloor, and the delete is sent on a context held to the term (sessionRelays.termContext,
-// whose doc has the rule). The lease ends a term a moment before the receive loop hears it and
-// cancels the context those loops run under, and a delete sent in that moment, or once another pod
-// may hold the lease, races that pod's own calls for the session's consumer: a create its
-// registration made before writing the session's entry, which this delete's read of the bucket
-// cannot see, and its relay's restart and pull. A term that is over deletes nothing and leaves the
-// consumer to the sweep of the pod holding the lease next. A call already sent when the context
-// ends can still land, which termContext's doc bounds. The repair after a delete that went through
-// runs on the delete's own budget and not the term's: it is the registration's act
-// (confirmRegistered), which every pod makes, and it creates a consumer only for a session the
-// bucket holds a record of.
+// term is the fence of the relays' receive term (sessionRelays.termContext) that holds a delete
+// made by a loop that runs on the pod holding the machine's lease alone (holderLoops,
+// holder_loops.go): the sweep's pass, the session reaper's and the retry by name's. The
+// deregistration's is nil, since every pod answers one and no term elects it, and so is the edge
+// listener's retry by name (retryFailedDeletes). Just before the delete the term is checked, as a
+// relay's restart checks it just before its RestartAtFloor, and the delete is sent on a context
+// held to the term (termContext's doc has the rule). The lease ends a term a moment before the
+// receive loop hears it and cancels the context those loops run under, and a delete sent in that
+// moment, or once another pod may hold the lease, races that pod's own calls for the session's
+// consumer: a create its registration made before writing the session's entry, which this
+// delete's read of the bucket cannot see, and its relay's restart and pull. A term that is over
+// deletes nothing and leaves the consumer to the sweep of the pod holding the lease next. A call
+// already sent when the context ends can still land, which termContext's doc bounds. The repair
+// after a delete that went through runs on the delete's own budget and not the term's: it is the
+// registration's act (confirmRegistered), which every pod makes, and it creates a consumer only
+// for a session the bucket holds a record of.
 //
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
 // been logged already. Such a delete, and one the server refuses, keeps no name (failedDeletes).
-func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term *sessionRelays) bool {
+func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term termFence) bool {
 	return m.tryDelete(ctx, d, sessionID, listed, term) == consumerDeleted
 }
 
@@ -369,7 +370,7 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 // cut off by the end of term's receive term, and drops the name of one it deleted, of one whose
 // session's record stands, and of one the server refused to delete for want of a grant. A delete
 // whose term was over before it is not tried (consumerNotTried).
-func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term *sessionRelays) consumerDelete {
+func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term termFence) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
 	}
@@ -407,18 +408,14 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		}
 		// The term is checked just before each try of the delete, a try made again after a
 		// reconnect included, and the delete is sent on a context held to it (termContext).
-		deleteCtx, stopTerm := locked, context.CancelFunc(func() {})
-		if term != nil {
-			bounded, stop, current := term.termContext(locked)
-			if !current {
-				m.logger.Info("session consumer kept: this pod's receive term is over, or another pod may hold the machine's lease; the sweep of the pod holding it next deletes the consumer",
-					slog.String("session_id", sessionID))
-				return consumerNotTried
-			}
-			deleteCtx, stopTerm = bounded, stop
+		deleteCtx, stopTerm, current := term.hold(locked)
+		if !current {
+			m.logger.Info("session consumer kept: this pod's receive term is over, or another pod may hold the machine's lease; the sweep of the pod holding it next deletes the consumer",
+				slog.String("session_id", sessionID))
+			return consumerNotTried
 		}
 		floor, answered, err := m.consumers.DeleteAnswered(deleteCtx, sessionID, listed)
-		cutOff := err != nil && deleteCtx.Err() != nil && ctx.Err() == nil
+		cutOff := cutByTerm(err, deleteCtx, ctx)
 		stopTerm()
 		if cutOff {
 			m.logger.Info("session consumer delete cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the delete was over; a call it had already sent can still land",

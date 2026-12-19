@@ -169,7 +169,7 @@ func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *s
 	context.AfterFunc(ctx, ends.OnLapse(sweep.lapsed))
 	context.AfterFunc(ctx, ends.OnDelete(delivery.keepObserved))
 	return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
-		delivery.retryFailedDeletes(ctx, deps, sweep.relays)
+		delivery.retryFailedDeletes(ctx, deps, sweep.relays.termContext)
 		sweep.pass(ctx)
 	})
 }
@@ -384,7 +384,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		if fromTerm {
 			info = nil
 		}
-		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info, s.relays) {
+		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info, s.relays.termContext) {
 		case consumerDeleted:
 			deleted++
 		case consumerFailed:

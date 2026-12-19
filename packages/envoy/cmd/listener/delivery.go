@@ -237,7 +237,7 @@ type listenerDeliveryHandlerConfig struct {
 	// whose doc has the rule). main.go sets it on the copy the kept lane's sweep runs on, a
 	// loop of the lease holder alone (holderLoops), and on no other: the claim route's passes run
 	// on whichever pod serves the claim, with no term to end them.
-	takeoverTerm func(context.Context) (context.Context, context.CancelFunc, bool)
+	takeoverTerm termFence
 	// consumerGrant answers whether this listener's NATS user holds the session consumers' calls,
 	// which decides whether it runs takeover passes (passRecords). It is required, but it is refused
 	// only when first asked, not when a handler is built: a configuration without it panics at its

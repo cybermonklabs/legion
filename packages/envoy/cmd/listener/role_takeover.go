@@ -867,7 +867,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			// The term ended while this copy was in flight: its plain context error is the term's
 			// end, not a copy that failed, so the pass stops as one started past the term does.
-			if copyCtx.Err() != nil && ctx.Err() == nil {
+			if cutByTerm(err, copyCtx, ctx) {
 				return result, errTakeoverTermOver
 			}
 			return stop(err)
@@ -977,7 +977,7 @@ func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), termCtx, takeoverRecordWindow)
 	defer cancel()
 	sequence, err := cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
-	if err != nil && termCtx.Err() != nil && ctx.Err() == nil {
+	if cutByTerm(err, termCtx, ctx) {
 		// The term ended while the write was in flight: report its end, not a write that failed.
 		return 0, errTakeoverTermOver
 	}
@@ -1003,10 +1003,7 @@ var errTakeoverTermOver = errors.New("this pod's receive term is over, or anothe
 // (takenFrameMsgID, handedOverMsgID), however many passes make it. The caller calls stop once the
 // write is over.
 func takeoverWriteContext(ctx context.Context, cfg listenerDeliveryHandlerConfig) (context.Context, context.CancelFunc, error) {
-	if cfg.takeoverTerm == nil {
-		return ctx, func() {}, nil
-	}
-	bounded, stop, current := cfg.takeoverTerm(ctx)
+	bounded, stop, current := cfg.takeoverTerm.hold(ctx)
 	if !current {
 		return nil, nil, errTakeoverTermOver
 	}

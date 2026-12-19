@@ -2341,7 +2341,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	} else {
 		start, err = m.delivery.consumers.RestartAtFloor(restartCtx, sessionID, filter)
 	}
-	if err != nil && restartCtx.Err() != nil && callCtx.Err() == nil {
+	if cutByTerm(err, restartCtx, callCtx) {
 		unlock()
 		m.logger.Info("session relay restart cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the restart was over; a call it had already sent can still land, and it tries again after its retry wait while the session is still this listener's",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -2379,6 +2379,27 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 	}
 	return m.restartFailed(ctx, run, err)
+}
+
+// termFence holds an act on a session's consumer to a receive term: it answers ctx bounded by the
+// term and true, or false and no context once the term is over or its loss deadline has passed
+// (sessionRelays.termContext, whose doc has the rule). A nil fence is an act no term bounds
+// (hold): the claim route's takeover passes and an edge listener's retry by name.
+type termFence func(context.Context) (context.Context, context.CancelFunc, bool)
+
+// hold is f(ctx), or, for a nil fence, ctx itself with a stop that does nothing and true.
+func (f termFence) hold(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	if f == nil {
+		return ctx, func() {}, true
+	}
+	return f(ctx)
+}
+
+// cutByTerm reports whether err, the answer of a call made on termCtx, the context a termFence
+// held parent to, is the term's end rather than the call's own failure: termCtx has ended while
+// parent lives on.
+func cutByTerm(err error, termCtx, parent context.Context) bool {
+	return err != nil && termCtx.Err() != nil && parent.Err() == nil
 }
 
 // termContext is ctx bounded by the receive term this task serves (setOwned), for a restart of a
@@ -2590,7 +2611,7 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 	}
 	defer stop()
 	err := m.delivery.consumers.RecordLastFloor(termCtx, sessionID, start.Name, start.StartSeq-1, start.StreamID)
-	if err != nil && (termCtx.Err() == nil || ctx.Err() != nil) {
+	if err != nil && !cutByTerm(err, termCtx, ctx) {
 		m.logger.Warn("session relay could not record the consumer's last floor; its record's start stands",
 			slog.String("session_id", sessionID), slog.String("consumer", start.Name), slog.String("error", err.Error()))
 	}

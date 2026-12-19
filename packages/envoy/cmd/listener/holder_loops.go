@@ -112,7 +112,7 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			// sends nothing. That body logs whatever became of the consumer and answers no error,
 			// which is why the field carries none: the pass deletes the records behind this one
 			// either way, and the reaper's own log line would say no more than the delete's.
-			DeleteConsumer: d.consumers.deleteReaped(d, h.relays),
+			DeleteConsumer: d.consumers.deleteReaped(d, h.relays.termContext),
 		}),
 		// The collector removes the interest bucket's delete markers, which the reaper leaves one
 		// of per row it deletes, on a key that is often never reused and whose marker nothing else

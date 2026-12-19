@@ -139,7 +139,7 @@ func (rig *sessionConsumerReapRig) requireConsumer(t *testing.T, sessionID, when
 func (rig *sessionConsumerReapRig) reap(t *testing.T) int {
 	t.Helper()
 	return rig.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		DeleteConsumer: rig.delivery.deleteReaped(rig.deps, rig.relays),
+		DeleteConsumer: rig.delivery.deleteReaped(rig.deps, rig.relays.termContext),
 	})
 }
 
@@ -263,7 +263,7 @@ func TestAReaperDeleteReachedAfterTheLeaseSteppedDownLeavesTheConsumer(t *testin
 		t.Fatalf("the consumer of %s after its registration: %v", sessionID, err)
 	}
 
-	deleteReaped := rig.delivery.deleteReaped(rig.deps, rig.relays)
+	deleteReaped := rig.delivery.deleteReaped(rig.deps, rig.relays.termContext)
 	steppedDown := false
 	reaped := rig.sessions.ReapSessions(ctx, session.SessionReaper{
 		DeleteConsumer: func(passCtx context.Context, reapedID string) {
