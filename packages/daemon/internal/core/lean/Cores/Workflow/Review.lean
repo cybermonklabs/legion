@@ -307,9 +307,41 @@ def enteredRow (s : State) (t : Task) (step : LineStep) : Row × Bool := Id.run 
     row := { row with reviewedHead := own.head }
   return (row, kept || row.reviewedHead != "" || row.reviews.length != 0)
 
+/-- Go's `unreported`: `row`, a reviewer's row, holds only the completion a rejoin kept (`rejoinedRow`): a completion and
+no report (no Commit and no Record), and no reviewer's own approval to decide its round. A person's approval on it waits
+for a report on the current join (LEGION's ruling (A), 2026-12-19 12:50:38Z: "its reviewer row holding only the
+completion the rejoin kept"). Another role's row is never unreported: its completion stands as it did. -/
+def unreported (row : Row) : Bool :=
+  row.role == Reviewer && row.completed != 0 && row.commit == "" && row.record == "" &&
+    !(row.decision.state == DecisionApproved && !row.decision.person)
+
+/-- Go's `rejoinedRow`: `row`, the row of the step a rejoin enters (`rejoinAttester`), as the rejoin leaves it: as an
+entry leaves it (`enteredRow`), its completion and decision cleared and its claim and review history kept, but for the
+completion's time and verdict, the report's two fields the settle's rejoin of a waiting task reads
+(`settleAttestations`). The kept report so serves only as that rejoin's trigger: no round reads it as a report on the
+new join, and no decision from before the rejoin stays to decide that round (LEGION 2026-12-19 11:30:16Z). One decision
+stays: a person's approval on an `unreported` row, which waited for a report on the join this rejoin replaces; it stays
+held for the report of the new join (LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
+def rejoinedRow (row : Row) : Row :=
+  { (default : Row) with task := row.task, place := row.place, role := row.role, claim := row.claim,
+                         verdict := row.verdict, completed := row.completed, reviewedHead := row.reviewedHead,
+                         reviews := row.reviews,
+                         decision := if unreported row && row.decision.state == DecisionApproved then row.decision
+                                     else default }
+
 def withoutLinkedDecisions (linked : List PullRequest) : List PullRequest :=
   if !linked.any (fun pr => decisionHeld pr.decision) then linked
   else linked.map fun pr => { pr with decision := default }
+
+/-- Go's `clearRejoinedRound`: the round of `step`, at `place` of `t`'s line, as the rejoin of `t` that enters it leaves
+it (`rejoinAttester`): each row of the step's role there is the `rejoinedRow`, and at a reviewer's step no linked pull
+request holds a decision, as at a reviewer's start (`withoutLinkedDecisions`). It writes nothing else. -/
+def clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineStep) : Stepping := Id.run do
+  let mut st := { st with s.rows := st.s.rows.map fun row =>
+    if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row else row }
+  if step.role == Reviewer then
+    st := { st with s.linked := withoutLinkedDecisions st.s.linked }
+  return st
 
 def deferredFor (row : Row) (pr : PullRequest) : Bool :=
   let waiting := row.decision.deferred
