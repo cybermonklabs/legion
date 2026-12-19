@@ -76,7 +76,7 @@ func blockHistoryReads(document, deleted refstest.SeededDocument) []blockHistory
 		}},
 		{"loadBlockNodes (blockFirstVersion)", func(ctx context.Context, q store.Queryer) (string, error) {
 			nodes := map[[2]string]resolvedNode{}
-			if err := loadBlockNodes(ctx, q, seededReader, BlockNodeKind, false, []string{node(seededKept)}, nodes); err != nil {
+			if err := loadBlockNodes(ctx, q, seededReader, BlockNodeKind, false, noScopes, []string{node(seededKept)}, nodes); err != nil {
 				return "", err
 			}
 			loaded, held := nodes[[2]string{BlockNodeKind, node(seededKept)}]
@@ -94,7 +94,7 @@ func blockHistoryReads(document, deleted refstest.SeededDocument) []blockHistory
 			return written(recorded), err
 		}},
 		{"blockPrefixCandidates", func(ctx context.Context, q store.Queryer) (string, error) {
-			found, err := blockPrefixCandidates(ctx, q, &seededReader, Scope{Document: document.RefKey, Version: refstest.SeededVersions}, "ITEM-00", model.Viewer{All: true}, origins)
+			found, err := blockPrefixCandidates(ctx, q, &seededReader, Scope{Document: document.RefKey, Version: refstest.SeededVersions}, "ITEM-00", Viewer{Origins: origins, Projects: model.Viewer{All: true}})
 			if err == nil && len(found) == 0 {
 				err = nothing
 			}
