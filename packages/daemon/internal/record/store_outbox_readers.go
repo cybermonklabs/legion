@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
 // ControllerNoticePending reads the project's unpublished notices of this kind, narrowed to one
@@ -476,9 +477,14 @@ func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string,
 // each carries the pause when it runs after the resume, whatever its kind or due time. No lane
 // runs a held row before that statement or between it and the resume's commit: the pause stands
 // until that commit, and its rule holds every such row. A restart while the project is paused
-// changes nothing of it, since the marks are written by the resume alone.
+// changes nothing of it, since the marks are written by the resume alone. A row this build cannot
+// read (outboxread.LockReadable) is neither marked nor answered.
 func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now time.Time) ([]PauseHeldRow, error) {
-	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
+	locked, err := outboxread.LockReadable(ctx, tx, string(pauseHeld), now, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the rows %s's pause holds: %w", project, err)
+	}
+	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause, locked.IDs)
 }
 
 // pauseHeldRows runs statement, PauseHeldRows' or MarkPauseHeldRows', with now as $1, project as

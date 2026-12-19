@@ -20,24 +20,31 @@ import (
 var outboxMutation = regexp.MustCompile(`(?is)\b(?:delete\s+from|update)\s+(?:public\.)?outbox\b`)
 var outboxUpsert = regexp.MustCompile(`(?is)\binsert\s+into\s+(?:public\.)?outbox\b[^;]*\bon\s+conflict\b[^;]*\bdo\s+update\b`)
 
-// TestEveryOutboxChangeHasReadableGuard inventories the SQL that can change an existing outbox
-// row. Every owner must lock and decode its candidates and use the SQL predicate. The two query
-// declarations in record/store.go are attributed to the functions that execute them.
-func TestEveryOutboxChangeHasReadableGuard(t *testing.T) {
-	t.Parallel()
+// outboxChange is one function of the daemon's production source that runs SQL which deletes,
+// updates or upserts stored outbox rows: how many such statements it runs, how many of those
+// carry the predicate of readable rows, and its source.
+type outboxChange struct {
+	statements, guarded int
+	source              string
+}
+
+// outboxChanges lists every function of the daemon's production source that runs SQL which
+// deletes, updates or upserts stored outbox rows, keyed "<file under packages/daemon>:<function>".
+// A statement a package-level variable holds counts for the function that runs it (aliases). A
+// statement carries the predicate where the expression that builds it names outboxReadable, the
+// identifier of record's predicate and of store's copy.
+func outboxChanges(t *testing.T) map[string]outboxChange {
+	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate the daemon source")
 	}
 	root := filepath.Dir(filepath.Dir(filepath.Dir(testcheckout.Runfile(source))))
-	type owner struct{ source, sql string }
-	owners := map[string]owner{}
-	mutations := map[string]int{}
 	aliases := map[string]string{
-		"internal/record/store.go:claimRowSQL":          "internal/record/store.go:ClaimRow",
-		"internal/record/store.go:markPauseHeldRowsSQL": "internal/record/store.go:MarkPauseHeldRows",
+		"internal/record/store.go:claimRowSQL":          "internal/record/store_outbox_leases.go:ClaimRow",
+		"internal/record/store.go:markPauseHeldRowsSQL": "internal/record/store_outbox_readers.go:MarkPauseHeldRows",
 	}
-	count := 0
+	changes := map[string]outboxChange{}
 	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -62,36 +69,37 @@ func TestEveryOutboxChangeHasReadableGuard(t *testing.T) {
 		}
 		rel = filepath.ToSlash(rel)
 		for _, decl := range file.Decls {
-			name := ""
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				name = fn.Name.Name
+			owner := func(ast.Node) string { return "" }
+			switch decl := decl.(type) {
+			case *ast.FuncDecl:
+				key := rel + ":" + decl.Name.Name
 				var text bytes.Buffer
-				if err := format.Node(&text, fset, fn); err != nil {
+				if err := format.Node(&text, fset, decl); err != nil {
 					return err
 				}
-				key := rel + ":" + name
-				previous := owners[key]
-				previous.source = text.String()
-				owners[key] = previous
-			} else if gen, ok := decl.(*ast.GenDecl); ok {
-				for _, spec := range gen.Specs {
-					value, ok := spec.(*ast.ValueSpec)
-					if !ok || len(value.Names) != 1 {
-						continue
-					}
-					key := rel + ":" + value.Names[0].Name
-					if target, ok := aliases[key]; ok {
-						var text bytes.Buffer
-						if err := format.Node(&text, fset, value); err != nil {
-							return err
+				change := changes[key]
+				change.source = text.String()
+				changes[key] = change
+				owner = func(ast.Node) string { return key }
+			case *ast.GenDecl:
+				owner = func(n ast.Node) string {
+					for _, spec := range decl.Specs {
+						value, ok := spec.(*ast.ValueSpec)
+						if !ok || len(value.Names) != 1 || n.Pos() < value.Pos() || n.End() > value.End() {
+							continue
 						}
-						previous := owners[target]
-						previous.sql += text.String()
-						owners[target] = previous
+						return aliases[rel+":"+value.Names[0].Name]
 					}
+					return ""
 				}
 			}
+			var stack []ast.Node
 			ast.Inspect(decl, func(n ast.Node) bool {
+				if n == nil {
+					stack = stack[:len(stack)-1]
+					return true
+				}
+				stack = append(stack, n)
 				lit, ok := n.(*ast.BasicLit)
 				if !ok || lit.Kind != token.STRING {
 					return true
@@ -104,16 +112,17 @@ func TestEveryOutboxChangeHasReadableGuard(t *testing.T) {
 				if !outboxMutation.MatchString(text) && !outboxUpsert.MatchString(text) {
 					return true
 				}
-				key := rel + ":" + name
-				if name == "" {
-					for from, to := range aliases {
-						if strings.HasPrefix(from, rel+":") && strings.Contains(owners[to].sql, lit.Value) {
-							key = to
-						}
-					}
+				key := owner(lit)
+				if key == "" {
+					t.Errorf("%s: outbox-changing SQL in %s that no function runs and no alias names", fset.Position(lit.Pos()), rel)
+					return true
 				}
-				mutations[key]++
-				count++
+				change := changes[key]
+				change.statements++
+				if namesReadable(statementOf(stack)) {
+					change.guarded++
+				}
+				changes[key] = change
 				return true
 			})
 		}
@@ -122,21 +131,70 @@ func TestEveryOutboxChangeHasReadableGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count == 0 {
+	for key, change := range changes {
+		if change.statements == 0 {
+			delete(changes, key)
+		}
+	}
+	if len(changes) == 0 {
 		t.Fatal("found no outbox-changing SQL; the inventory did not read the source")
 	}
-	for site, statements := range mutations {
-		owner := owners[site]
-		if owner.source == "" {
-			t.Errorf("%s has %d outbox-changing statements but no owning function", site, statements)
+	return changes
+}
+
+// statementOf is the expression that builds the statement whose literal ends stack: the literal
+// with every concatenation, parenthesis and conversion around it.
+func statementOf(stack []ast.Node) ast.Node {
+	statement := stack[len(stack)-1]
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch parent := stack[i].(type) {
+		case *ast.BinaryExpr:
+			if parent.Op != token.ADD {
+				return statement
+			}
+		case *ast.ParenExpr:
+		case *ast.CallExpr:
+			if len(parent.Args) != 1 {
+				return statement
+			}
+		default:
+			return statement
+		}
+		statement = stack[i]
+	}
+	return statement
+}
+
+// namesReadable is whether expression names the identifier outboxReadable.
+func namesReadable(expression ast.Node) bool {
+	found := false
+	ast.Inspect(expression, func(n ast.Node) bool {
+		if ident, ok := n.(*ast.Ident); ok && ident.Name == "outboxReadable" {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// everyOutboxChangeHasReadableGuard fails for each function of outboxChanges that does not take
+// its rows from outboxread.LockReadable, and for each of its statements that does not carry the
+// predicate of readable rows.
+func everyOutboxChangeHasReadableGuard(t *testing.T) {
+	changes := outboxChanges(t)
+	count := 0
+	for site, change := range changes {
+		count += change.statements
+		if change.source == "" {
+			t.Errorf("%s has %d outbox-changing statements but no owning function", site, change.statements)
 			continue
 		}
-		if !strings.Contains(owner.source, "outboxread.LockReadable(") {
-			t.Errorf("%s has %d outbox-changing statements and takes no readable-row lock", site, statements)
+		if !strings.Contains(change.source, "outboxread.LockReadable(") {
+			t.Errorf("%s has %d outbox-changing statements and takes no readable-row lock", site, change.statements)
 		}
-		if !strings.Contains(owner.source+owner.sql, "outboxReadable") {
-			t.Errorf("%s has %d outbox-changing statements and names no readable-row predicate", site, statements)
+		if change.guarded != change.statements {
+			t.Errorf("%s has %d outbox-changing statements and %d carry the readable-row predicate", site, change.statements, change.guarded)
 		}
 	}
-	t.Logf("inventoried %d outbox-changing statements in %d owners", count, len(mutations))
+	t.Logf("inventoried %d outbox-changing statements in %d owners", count, len(changes))
 }

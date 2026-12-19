@@ -80,7 +80,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			t.Fatal(err)
 		}
 		inTx(t, st, func(tx pgx.Tx) error {
-			return retellStarts(ctx, tx, "LEGION-208", func(_, _, _ string) string { return "new" }, `where outbox.id = $1`, start)
+			return retellStarts(ctx, tx, "LEGION-208", func(_, _, _ string) string { return "new" }, `outbox.id = $1`, start)
 		})
 		var result []byte
 		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, start).Scan(&result); err != nil {

@@ -1477,9 +1477,10 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-// claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
+// claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable), over the
+// ids outboxread.LockReadable answered ($11) and the predicate of readable rows.
 var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
-		where outbox.id = $8 and ` + outboxClaimable + `
+		where outbox.id = $8 and outbox.id = any($11) and ` + outboxClaimable + ` and ` + outboxReadable + `
 		returning ` + outboxColumns
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
@@ -1501,13 +1502,14 @@ var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id
 var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
 
 // pauseHeldRowsSQL is PauseHeldRows' statement, and markPauseHeldRowsSQL MarkPauseHeldRows', which
-// writes the pause $3 on each row it answers; both are built once from the rows a pause holds
-// (pauseHeld).
+// writes the pause $3 on each row it answers of the ids outboxread.LockReadable answered ($4); both
+// are built once from the rows a pause holds (pauseHeld).
 var (
 	pauseHeldRowsSQL builtSQL = `select ` + outboxColumns + `, coalesce(outbox.payload->>'role', ''), coalesce(outbox.payload->>'claim', '') from outbox
 		where ` + pauseHeld + `
 		order by next_at, id`
 	markPauseHeldRowsSQL builtSQL = `with held as (update outbox set held_by_pause = $3 where ` + pauseHeld + `
+			and outbox.id = any($4) and ` + outboxReadable + `
 			returning ` + outboxColumns + `, coalesce(outbox.payload->>'role', '') as role, coalesce(outbox.payload->>'claim', '') as named)
 		select * from held order by next_at, id`
 )

@@ -515,4 +515,5 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		}
 	}
 	t.Logf("stored outbox reader sites: %d", stored)
+	t.Run("statements", everyOutboxChangeHasReadableGuard)
 }
