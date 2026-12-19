@@ -222,6 +222,10 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
+	"internal/dispatch/store/history_fill.go": {
+		"failed": historyFillException,
+		"step":   historyFillException,
+	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
@@ -269,6 +273,20 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 	"priority_members' rows and its last batch's delete of the rows whose issue is gone, or the " +
 	"order fill's update of priority_members' rows), which write priority_members or " +
 	"issue_resolved, no item row either"
+
+// historyFillException is why a history fill's range (store's historyFiller.step) and its record
+// of a failed range (historyFiller.failed) are on the census with no lock. Each updates the fill's
+// progress row, whose table the fill names at run time (historyFillTable: <entity>_history_fill
+// for an entity of store.HistoryEntities), the shape this scan cannot read, and no item row. The
+// range's other write is its insert into the entity's typed history from public.events
+// (historyFillWrites), a history row, no item row either, so there is no owner lock to take. The
+// lock it takes is its progress row's (for update), for the length of the range. As every entry
+// of this census does, the entry admits whatever the two functions write (censusEntry keys it by
+// function): an item-row write added to either passes here, and of the item tables only comments,
+// a projected one, is refused there, by TestNoProjectionRowIsWrittenWithoutTheStore.
+const historyFillException = "none, and none to take: its table is a history fill's progress row " +
+	"(<entity>_history_fill), no item row, and the range's other write is its insert into the " +
+	"entity's typed history from public.events (historyFillWrites), no item row either"
 
 // cursorFillTables are the progress tables of the boot fills this release declares on store's
 // CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill

@@ -557,6 +557,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone
 	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
+	// A history fill's advance of its cursor and done flag after a range (historyFiller.step) and
+	// its record of a failed range's rest (historyFiller.failed), over its own progress row:
+	// <entity>_history_fill for an entity of store.HistoryEntities, none of them projected.
+	"packages/envoy/internal/dispatch/store/history_fill.go#store.*historyFiller.step: update table":                      {},
+	"packages/envoy/internal/dispatch/store/history_fill.go#store.*historyFiller.failed: update historyFillTable(entity)": {},
 	// The partition attach moves rows only into the newly created meaning-vector partition,
 	// which is not a node or tuple projection.
 	"packages/envoy/internal/dispatch/store/meaning_vectors_partitions.go#store.attachMeaningVectorPartitionInTx: insert into child": {},
