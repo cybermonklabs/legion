@@ -142,17 +142,23 @@ func TestTheWritingCheckStateSaysItRefusesNothing(t *testing.T) {
 
 // TestAKeyedWriteBeneathTheWritingChecksWriterKeepsItsCanonicalAnswer: on a route the writing check
 // reads, its writer (statusWriter, recordTakenWrites) stands between the recipients layer and the
-// keyed layer's writer, and an array answer is still kept in its canonical form, which a client
-// that prefers recipients is answered as a value beside them.
+// keyed layer's writer, and an array answer is still kept in its canonical form with its
+// recipients beside it on the keyed writer (keyedBeneath), which a client that prefers recipients
+// is answered as a value beside them.
 func TestAKeyedWriteBeneathTheWritingChecksWriterKeepsItsCanonicalAnswer(t *testing.T) {
 	t.Parallel()
 	value := []string{"receiving séance 雪"}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/array-write", nil)
 	canonical := &keyedAnswer{w: httptest.NewRecorder(), request: request}
 	(&server{}).nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) { WriteJSON(w, http.StatusOK, value) })(
 		&statusWriter{ResponseWriter: canonical}, request)
-	if canonical.Header().Get(canonicalWriteValueHeader) == "" {
-		t.Fatalf("the keyed answer beneath the writing check's writer was kept as %s, not in its canonical form", canonical.body.String())
+	if canonical.body.String() != string(encoded)+"\n" || canonical.recipients == nil {
+		t.Fatalf("the keyed answer beneath the writing check's writer was kept as %s with recipients %v, "+
+			"not in its canonical form beside its recipients", canonical.body.String(), canonical.recipients)
 	}
 	request.Header.Set("Prefer", recipientPreference)
 	response := httptest.NewRecorder()
