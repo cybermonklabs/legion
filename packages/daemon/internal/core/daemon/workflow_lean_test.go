@@ -603,15 +603,13 @@ func (g *wfGen) event() daemon.WorkflowEvent {
 			g.at += core.Time(r.Int64N(10_000_000))
 		}
 		return daemon.WorkflowTableEvent(daemon.TableEvent{Kind: "restart", At: g.at})
-	case k < 83:
-		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewRestart(g.at))
 	case k < 85:
 		id, _ := g.ref()
 		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewWorkPoint(g.at, id.Kind, id.Subject, id.Episode))
 	case k < 90:
 		return daemon.WorkflowTableEvent(g.unsent())
 	case k < 92:
-		return daemon.WorkflowEvent{Part: "a part no rule names", Issue: is.Issue, Workflow: workflow.NewRestart(g.at)}
+		return daemon.WorkflowEvent{Part: "a part no rule names", Issue: is.Issue, Workflow: workflow.NewDelivered(g.at, is.LastEffect+1)}
 	case k < 94:
 		return daemon.WorkflowCoreEvent("LEG-404", workflow.NewReport(g.at, g.report(is)))
 	}
@@ -720,23 +718,16 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 		rep.Write, rep.Record, rep.Version, rep.Session = workflow.WriteWritten, "rec-"+rep.Key, 1, "s-"+step.Role
 	}
 	if r.IntN(5) == 0 {
-		switch r.IntN(8) {
+		switch r.IntN(6) {
 		case 0:
-			if len(is.Applied) > 0 {
-				a := is.Applied[r.IntN(len(is.Applied))]
-				rep.Key, rep.Body = a.Key, a.Report
-			}
-		case 1:
-			rep.Write = workflow.WriteFailed
-		case 2:
 			rep.Serving++
-		case 3:
+		case 1:
 			rep.Claim += "-2"
-		case 4:
+		case 2:
 			rep.Entry++
-		case 5:
+		case 3:
 			rep.Entry = max(rep.Entry-1, 0)
-		case 6:
+		case 4:
 			rep.Role, rep.Claim = workflow.Architect, is.Owner
 		default:
 			rep.FailedTasks = []string{"b"}
@@ -759,7 +750,7 @@ var wfRules = []string{
 	"work point of another core's obligation", "work point of an issue not held",
 	"work point whose owner is told", "a carried notice's word of a held entry, which the runner does not send",
 	"a restart's word, which the runner does not send",
-	"restart of a core", "work point sent to a core", "table event the runner does not send",
+	"work point sent to a core", "table event the runner does not send",
 	"event of an issue not held", "event of no part", "core effect passed",
 	"pull request event whose open makes its entry",
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
@@ -835,10 +826,7 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				seen["event of an issue not held"] = true
 				return
 			}
-			switch e.Workflow.Kind {
-			case workflow.EventRestart:
-				seen["restart of a core"] = true
-			case workflow.EventWorkPoint:
+			if e.Workflow.Kind == workflow.EventWorkPoint {
 				seen["work point sent to a core"] = true
 			}
 			i, _ := slices.BinarySearchFunc(before.Issues, e.Issue, func(s workflow.State, k string) int {

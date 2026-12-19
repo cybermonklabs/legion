@@ -68,7 +68,7 @@ func waitOpens(o workflow.Owe) workflow.Effect {
 // carry applies, under key, the scripted step of mutate and effects.
 func (r *rig) carry(key string, mutate func(*workflow.State), effects ...workflow.Effect) {
 	r.t.Helper()
-	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.NewRestart(0))); err != nil {
+	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.Event{})); err != nil {
 		r.t.Fatalf("apply %s: %v", key, err)
 	}
 }
@@ -203,7 +203,7 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
-	planner := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RolePlanner))
+	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update step_starts set run = 'ended', end_commit = 'c1' where issue = $1 and role = 'planner'`, issueKey)
 		return err
@@ -285,7 +285,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 			r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, HandoffCommit: "c1",
 				Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
-			s := r.load(workflow.NewRestart(0))
+			s := r.load(workflow.Event{})
 			implementer := s.Tasks[0].Line[1].Claim
 			owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
 				Report: tc.report, Reason: tc.reason, Failed: tc.failed}
@@ -346,7 +346,7 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 		s.Told = append(s.Told, told)
 		s.Receipts = append(s.Receipts, receipt)
 	})
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	if row, ok := rowOf(s, "reviewer"); !ok || !reflect.DeepEqual(row, reviewed) {
 		t.Errorf("the reviewer's row loads back as %+v, want %+v", row, reviewed)
 	}
@@ -388,7 +388,7 @@ func TestTheLoaderReadsTheInputsAReadComparedFromItsDigest(t *testing.T) {
 			r.carry("read", func(s *workflow.State) {
 				s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead, s.Tasks[0].JoinedInputs = "h1", "h1", joined
 			})
-			task := r.load(workflow.NewRestart(0)).Tasks[0]
+			task := r.load(workflow.Event{}).Tasks[0]
 			if task.ReadComparedKnown != tc.known || len(task.ReadCompared) != 0 {
 				t.Errorf("the task loads ReadCompared %v, known %t; want none, known %t", task.ReadCompared, task.ReadComparedKnown, tc.known)
 			}

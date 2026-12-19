@@ -25,7 +25,7 @@ func TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport(t *testing.T) {
 	moveOut := func(t *testing.T, report workflow.Handoff) (*rig, int64, error) {
 		t.Helper()
 		r := newRig(t, phase.Accepting, nil)
-		task := r.load(workflow.NewRestart(0)).Tasks[0]
+		task := r.load(workflow.Event{}).Tasks[0]
 		accepting := slicesIndexPhase(task.Line, workflow.Accepting)
 		if accepting < 0 || accepting+1 >= len(task.Line) {
 			t.Fatalf("the default line %+v holds no place after accepting", task.Line)
@@ -35,7 +35,7 @@ func TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport(t *testing.T) {
 		owe := workflow.Owe{Claim: next.Claim, Role: next.Role, Task: "default", Place: at, Phase: next.Phase, Entry: 1, Report: report}
 		_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At = at },
 			workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe)).
-			Apply(t.Context(), issueKey, "out-of-accepting", workflowcore.Event(issueKey, workflow.NewRestart(0)))
+			Apply(t.Context(), issueKey, "out-of-accepting", workflowcore.Event(issueKey, workflow.Event{}))
 		return r, at, err
 	}
 
@@ -44,7 +44,7 @@ func TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the move out of accepting on the acceptance's empty report: %v", err)
 		}
-		task := r.load(workflow.NewRestart(0)).Tasks[0]
+		task := r.load(workflow.Event{}).Tasks[0]
 		if task.At != at || task.State != workflow.TaskRunning {
 			t.Errorf("the task stands at place %d, %s; want place %d, running", task.At, task.State, at)
 		}

@@ -121,8 +121,8 @@
 //     the Report body and the Session the record was written under, Completed (the time it was
 //     applied), FailedTasks, the reviewer's Decision of the round (a ReviewDecision, below), the
 //     review history (below), and the retro's Rating with its Reason.
-//   - Applied, by Key: each report key applied, with the report body it was applied with. The
-//     runner may load only the entry of the event's key: Step reads no other.
+//   - Applied, by Key: each report key applied, with the report body it was applied with. Step
+//     judges no report by it (the runner answers a spent key before the step); Spent reads it.
 //   - Owed, by Effect: each task owed to a claim whose wait is open: the effect that owed it (also
 //     its obligation's episode), the Claim, and the Task, Place, Role and Entry of the run it is for.
 //   - AgentWaiters, by (Since, Task, Episode): the issue's agent waiters in the record's FIFO order
@@ -233,7 +233,7 @@
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Write, the outcome of the route's write of its handoff record before the fact (""
-//     none written, "written", "key_reused", "failed"); Record and Version, the record written;
+//     none written, "written": the route refuses any other); Record and Version, the record written;
 //     Session, the claim's session it was written under; GitHubUnread, the route could not read
 //     GitHub's pull request of an implementer's completion; Rating and Reason, the plan's rating (0
 //     none); MustRate, whether the caller's plugin must rate; OwnClaim, whether Claim is the role's
@@ -245,7 +245,7 @@
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
-//   - Restart (NewRestart): the runner started again.
+//   - No event restarts the core: a runner that starts again tells it nothing (Rules of Step).
 //   - Settle (NewSettle): a fact of the engine decided the issue, and the runner asks the core to
 //     settle what that decision leaves of the issue's own runs, retro and joins.
 //   - SettleStart (NewSettleStart): a start of a step is about to begin at Starting, the Task and
@@ -383,15 +383,15 @@
 // the release of its held retro, as an entry emits it, or the retro-held notice of a hold that
 // still holds it; then each carried join. A SettleStart emits, for each run it ends, in OpenRuns'
 // order, the withdrawal of the task still owed for that run and the run's end_step, and nothing
-// else. A report already applied with the same body has no effect: the runner answers it
-// HANDOFF_ALREADY_RECORDED (Recorded), as it answers a merger's repeat its receipt says was taken
-// (rule 3).
+// else. A report whose key the runner spent never reaches Step: the runner answers it
+// HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is refused 409
+// HANDOFF_ALREADY_RECORDED by Step (rule 3), unspent.
 //
 // # Rules of Step
 //
 // Delivered closes, as delivered, the wait of the owed task its Effect owed, and drops it; an
-// Effect no owed task holds changes nothing. Restart changes nothing and emits nothing: no field
-// lives only in memory, and the runner carries the effects it committed.
+// Effect no owed task holds changes nothing. A runner that starts again tells the core nothing:
+// no field lives only in memory, and the runner carries the effects it committed.
 //
 // A WorkPoint of a step's delivery wait changes nothing: delivery resends under the entry's single
 // delivery id. A WorkPoint of an agent-wait start rechecks only that start against the current
@@ -450,14 +450,14 @@
 // refuses such a report before the fact. r.ReturnTo 0 names no step: a fail returns to the first
 // step before it that implements (To return, below).
 //
-//  1. Applied holds r.Key: with r.Body, no effect; with another body, refuse 409
-//     HANDOFF_RETRY_CHANGED, the state as it was.
-//  2. r.Write is "key_reused": refuse 409 HANDOFF_RETRY_CHANGED; "failed": refuse 502
-//     DISPATCH_WRITE_FAILED. Both unspent.
+//  1. No rule: Step reads no applied key. The runner answers a report whose key it spent before
+//     the step (corerun's Result.Repeat), and the loader keeps Applied empty (workflowcore's Load).
+//  2. No rule: Step judges no report by Write. The route refuses a handoff record Dispatch did not
+//     take, or holds under the key with another report, before the fact, so no fact carries one.
 //  3. r.Serving is 0, the claim serves no run, and r.Task names a task, T in this rule: where r.Role
 //     is the merger, newest is the receipt of r.Claim at r.Commit of the highest Generation, then the
 //     highest Entry, and another role's is none. Where newest is of s.Generation and T stands at
-//     verifying, r repeats the merger's completion taken then: no effect, and Recorded says so.
+//     verifying, r repeats the merger's completion taken then: refuse 409 HANDOFF_ALREADY_RECORDED.
 //     Where newest is of a generation above 0 and below s.Generation, refuse 409 HANDOFF_NO_RUN,
 //     naming both generations. Otherwise refuse 409 HANDOFF_NO_RUN, naming r.ClaimHolds,
 //     s.Generation and phase(T). Each unspent. r.Serving above 0, and it or r.Generation is not
@@ -492,8 +492,8 @@
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in
 //     both cases r ran unreported: r.Claim named, row not completed, entry given and not
 //     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
-//     whose fail moved its task is a retry (rule 1) or refused here: no fail leaves its task where
-//     it stands.
+//     whose fail moved its task is a retry the runner answers (rule 1) or refused here: no fail
+//     leaves its task where it stands.
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
 //  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
 //     meets a stopped step.

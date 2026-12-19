@@ -1782,14 +1782,10 @@ func (g *stepGen) event() workflow.Event {
 	switch k := r.IntN(100); {
 	case k < 7:
 		return workflow.NewDelivered(g.at, g.effect())
-	case k < 9:
-		return workflow.NewRestart(g.at)
 	case k < 12:
 		return g.workPoint()
 	case k < pulls:
 		return g.pullRequestEvent()
-	case k < pulls+7 && len(g.s.Applied) > 0:
-		return workflow.NewReport(g.at, g.retry())
 	case k < pulls+11 || g.merger && k < pulls+20:
 		return workflow.NewReport(g.at, g.noRun())
 	}
@@ -1863,16 +1859,6 @@ func (g *stepGen) pullRequestEvent() workflow.Event {
 		workflow.PullRequestClosed)
 	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
 	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: t.ID, PullRequest: pr, Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0})
-}
-
-func (g *stepGen) retry() workflow.Report {
-	a := g.s.Applied[g.r.IntN(len(g.s.Applied))]
-	rep := g.report()
-	rep.Key, rep.Body = a.Key, a.Report
-	if g.r.IntN(3) == 0 {
-		rep.Body += " "
-	}
-	return rep
 }
 
 // noRun is a report from a claim that serves no run: mostly the merger's completion sent again at a
@@ -2135,59 +2121,55 @@ func (g *stepGen) written(rep *workflow.Report) {
 // mutate breaks one field of rep, each case aimed at a rule of doc.go.
 func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 	r := g.r
-	switch r.IntN(17) {
+	switch r.IntN(15) {
 	case 0:
-		rep.Write = workflow.WriteKeyReused
-	case 1:
-		rep.Write = workflow.WriteFailed
-	case 2:
 		if r.IntN(2) == 0 {
 			rep.Serving--
 		} else {
 			rep.Generation++
 		}
-	case 3:
+	case 1:
 		rep.Role, rep.Claim = workflow.Architect, genOwner
-	case 4:
+	case 2:
 		rep.Task = "z"
-	case 5:
+	case 3:
 		rep.Claim += "-2"
-	case 6:
+	case 4:
 		rep.Claim = ""
-	case 7:
+	case 5:
 		rep.Entry++
-	case 8, 9:
+	case 6, 7:
 		rep.Entry = max(rep.Entry-1, 0)
 		if rep.Entry > 1 {
 			rep.Entry = 1 + r.Int64N(rep.Entry)
 		}
-	case 10:
+	case 8:
 		if rep.Body == "" {
 			g.written(rep)
 		} else {
 			rep.Body, rep.Write, rep.Record, rep.Version, rep.Session = "", workflow.WriteNone, "", 0, ""
 		}
-	case 11:
+	case 9:
 		if rep.Rating != 0 {
 			rep.Rating, rep.Reason, rep.MustRate = 0, "", true
 		} else {
 			rep.Rating, rep.Reason = 3, "fit"
 		}
-	case 12:
+	case 10:
 		rep.Commit = ""
-	case 13:
+	case 11:
 		rep.Verdict, rep.ReturnTo = workflow.VerdictFail, 1+r.Int64N(places+1)
 		if r.IntN(3) == 0 {
 			rep.ReturnTo = -1 - r.Int64N(2)
 		}
-	case 14:
+	case 12:
 		rep.Task, rep.OwnClaim = "", r.IntN(2) == 0
 		if r.IntN(2) == 0 {
 			rep.Claim = ""
 		}
-	case 15:
+	case 13:
 		rep.Serving, rep.ClaimHolds = 0, "the task this claim holds is another phase's"
-	case 16:
+	case 14:
 		g.placeless(rep)
 	}
 }
@@ -2220,7 +2202,7 @@ func (g *stepGen) placeless(rep *workflow.Report) {
 // reaches is a rule the copy is not compared on.
 var stepRules = []string{
 	"refuse INVALID_RETURN_TO",
-	"refuse HANDOFF_RETRY_CHANGED", "refuse DISPATCH_WRITE_FAILED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
+	"refuse HANDOFF_ALREADY_RECORDED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
 	"refuse ACCEPTANCE_IS_SIGN_OFF", "refuse HANDOFF_NOT_CURRENT_PHASE", "refuse HANDOFF_NOT_THE_STEPS_WORKER",
 	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse RETURN_REFUSED",
 	"refuse HANDOFF_HEAD_MERGED_FORWARD", "refuse FAILED_TASKS_UNEXPECTED", "refuse FAILED_TASKS_NEED_FAILURE",
@@ -2243,13 +2225,13 @@ var stepRules = []string{
 	"an accepting task moves on after its sign-off",
 	"return to the step the fail names", "a fail with no step to return to runs its step again",
 	"stale entry owed again", "stale entry refused while owed",
-	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
+	"delivered of no owed task", "work point of an owed task",
 	"work point of no owed task",
 	"attestation evidence kept", "pass records its head", "task waits for attestation", "task done by its attestation",
 	"input returned with its failure",
 	"return carries the round's reason", "linked decisions cleared",
 	"review step keeps its reviewed head", "review history filed",
-	"merger receipt kept", "merger repeat recorded by its receipt", "no run, the completion recorded in an earlier generation",
+	"merger receipt kept", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
 	"pull request event at the held completion's commit moves nothing in a lingering tree",
@@ -2606,9 +2588,6 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 		}
 		switch e.Kind {
-		case workflow.EventRestart:
-			seen["restart"] = true
-			return
 		case workflow.EventDelivered:
 			if len(effects) == 0 {
 				seen["delivered of no owed task"] = true
@@ -2676,8 +2655,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				seen["no receipt refusal of a merger's report that serves a run"] = true
 			}
 		}
-		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_RETRY_CHANGED", "DISPATCH_WRITE_FAILED",
-			"HANDOFF_STALE_GENERATION", "ACCEPTANCE_IS_SIGN_OFF"}, refused) {
+		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_STALE_GENERATION", "ACCEPTANCE_IS_SIGN_OFF"}, refused) {
 			if t, ok := genTask(before.Tasks, rep.Task); ok {
 				for _, u := range before.Runs {
 					if u.Claim != rep.Claim || u.Role != rep.Role || rep.Entry > 0 && u.Entry != rep.Entry {
@@ -2693,13 +2671,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				}
 			}
 		}
-		recorded := len(effects) == 0 && reflect.DeepEqual(before, after)
-		retried := slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key })
 		switch {
-		case recorded && retried:
-			seen["applied retry with the same body"] = true
-		case recorded && rep.Serving == 0:
-			seen["merger repeat recorded by its receipt"] = true
 		case refused == "HANDOFF_NO_RUN":
 			for _, receipt := range before.Receipts {
 				if receipt.Claim == rep.Claim && receipt.Commit == rep.Commit && receipt.Generation < before.Generation {
@@ -3210,19 +3182,6 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// R9's input "restart while an agent wait is held", which the fixed seeds reached only by
-			// chance and stopped reaching when the generator lost its round draws (INFRA-3570): the
-			// busy agent's wait, then a restart, which leaves the task waiting for its agent.
-			name: "restart_keeps_agent_wait", start: busy,
-			events: []workflow.Event{workflow.NewReport(200, testerPass), workflow.NewRestart(300)},
-			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
-				if states[1].Tasks[0].Wait != workflow.WaitAgent || len(states[1].AgentWaiters) == 0 {
-					t.Fatalf("after the restart task a is %+v with agent waiters %+v; want it still waiting for its agent",
-						states[1].Tasks[0], states[1].AgentWaiters)
-				}
-			},
-		},
-		{
 			name: "recorded_entry_sets_floor", start: highEntry, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "recorded entry", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
@@ -3274,17 +3233,6 @@ func stepCases() []stepCase {
 					}) {
 					t.Fatalf("the fail left task a %+v and answered %+v; want it running again at step 1, "+
 						"its run ended failed returning to 1, and no obligation but a step opened", task, effects[0])
-				}
-			},
-		},
-		{
-			name:   "n3_applied_retry_changes_nothing",
-			start:  caseAt(3, false),
-			events: []workflow.Event{workflow.NewReport(200, testerPass), workflow.NewReport(300, testerPass)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if len(effects[0]) == 0 || effects[1] != nil || !reflect.DeepEqual(states[1], states[0]) {
-					t.Fatalf("the report answered %v and its retry %v, the state changed %v; want the report taken and its retry to change nothing",
-						kinds(effects[0]), kinds(effects[1]), !reflect.DeepEqual(states[1], states[0]))
 				}
 			},
 		},
@@ -3351,9 +3299,15 @@ func stepCases() []stepCase {
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the merger's completion at verifying", effects[0], workflow.EffectClose, workflow.EffectJudgeClose)
 				want := []workflow.MergerReceipt{{Claim: genClaim(workflow.Merger), Commit: "m1", Generation: 3, Entry: 1}}
-				if s := states[0]; s.MergerOwed || !reflect.DeepEqual(s.Receipts, want) || effects[1] != nil || !reflect.DeepEqual(states[1], s) {
-					t.Fatalf("the completion left MergerOwed %v and receipts %+v, and its repeat answered %v; want the merger no longer owed, %+v kept, and the repeat changing nothing",
-						s.MergerOwed, s.Receipts, kinds(effects[1]), want)
+				refused := states[0]
+				refused.LastEffect++
+				words := "this completion of LEG-7 was already received: the daemon recorded it as the merger's completion of generation 3; this call changed nothing"
+				answer := []workflow.Effect{{ID: refused.LastEffect, Kind: workflow.EffectRefuse,
+					Refuse: workflow.Refusal{Status: 409, Code: "HANDOFF_ALREADY_RECORDED", Words: words}}}
+				if s := states[0]; s.MergerOwed || !reflect.DeepEqual(s.Receipts, want) || !reflect.DeepEqual(effects[1], answer) ||
+					!reflect.DeepEqual(states[1], refused) {
+					t.Fatalf("the completion left MergerOwed %v and receipts %+v, and its repeat answered %+v; want the merger no longer owed, %+v kept, and the repeat refused 409 HANDOFF_ALREADY_RECORDED %q, unspent",
+						s.MergerOwed, s.Receipts, effects[1], want, words)
 				}
 			},
 		},
@@ -4385,7 +4339,6 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 		{"free_work_point", nil, point, []workflow.EffectKind{workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen}, ""},
 		{"wrong_work_point", nil, workflow.NewWorkPoint(300, "start", "wrong", 10), nil, ""},
 		{"stale_event", nil, workflow.NewAgentAvailable(300, 2), nil, ""},
-		{"restart", nil, workflow.NewRestart(300), nil, ""},
 		{"removed", func(s *workflow.State) { s.Tasks = nil }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.TaskWithdrawn},
 		{"superseded", func(s *workflow.State) { s.Tasks[0].Wait = "" }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.EntrySuperseded},
 		{"changed_claim", func(s *workflow.State) { s.Tasks[0].Line[3].Claim = "new" }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.NoLongerWanted},

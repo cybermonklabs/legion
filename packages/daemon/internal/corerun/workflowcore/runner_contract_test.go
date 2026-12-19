@@ -167,8 +167,8 @@ func repeatIgnoredByItsReceiver(r *rig, report workflow.Report, f *runnerFault) 
 // point it asks (its ask_point effect, stored with that apply's key in core_events), and the sweep r
 // after the point applies the point's event under a key naming that point (point:<project>:<id>), at
 // its runner time. So the store holds the event's source time, its point, and its runner time, r
-// later. It does not show the source time of an event from outside the runner, a report, a result
-// or a restart: the runner stores none (core_events keeps the key, the runner time and the effects,
+// later. It does not show the source time of an event from outside the runner, a report or a
+// result: the runner stores none (core_events keeps the key, the runner time and the effects,
 // and the adapter's At writes the runner time over the event's own), which
 // TestRunnerStoresEachEventsSourceTime holds on branch infra-6532/source-time-test. f.change is the
 // runner's, the open's included.
