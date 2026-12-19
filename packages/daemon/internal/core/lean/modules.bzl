@@ -1261,6 +1261,7 @@ MODULES = {
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.EnterExact",
         "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.ProgressCloseRead": [
         "Cores.Workflow.ProgressCloseLacking",
