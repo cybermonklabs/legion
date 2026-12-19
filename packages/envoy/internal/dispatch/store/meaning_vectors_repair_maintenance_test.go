@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -172,22 +172,24 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				}
 				return w
 			}
-			for deadline := time.Now().Add(30 * time.Second); !waiting(); time.Sleep(100 * time.Millisecond) {
+			// A parallel build that found no free worker slot runs in its leader alone, which is
+			// why waits names the leader and its workers.
+			testwait.Until(t, "the command to wait on the other login", func() (string, bool) {
 				select {
 				case <-finished:
 					t.Fatalf("the command ended before it waited on the other login: %v", ran)
 				default:
 				}
-				if time.Now().After(deadline) {
-					// A parallel build that found no free worker slot runs in its leader alone.
-					var seen string
-					if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(format('%s %s %s/%s', pid, backend_type, wait_event_type, wait_event), '; '), 'none')
-						from pg_stat_activity where pid = $1 or leader_pid = $1`, pid).Scan(&seen); err != nil {
-						t.Fatal(err)
-					}
-					t.Fatalf("the command never waited on the other login; its backend and workers: %s", seen)
+				if waiting() {
+					return "waiting", true
 				}
-			}
+				var seen string
+				if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(format('%s %s %s/%s', pid, backend_type, wait_event_type, wait_event), '; '), 'none')
+					from pg_stat_activity where pid = $1 or leader_pid = $1`, pid).Scan(&seen); err != nil {
+					t.Fatal(err)
+				}
+				return "its backend and workers: " + seen, false
+			})
 			logged := pass(t, "queue a repair while the command waits")
 			if !waiting() {
 				t.Fatal("the command no longer waits after the pass, so the pass did not run beside it")

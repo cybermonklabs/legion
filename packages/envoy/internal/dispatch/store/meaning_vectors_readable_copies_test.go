@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // readableCopiesVector is the vector every window of these tests holds.
@@ -363,7 +363,14 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 				}
 			} else {
 				// The worker waits on the owner's key the hide took at its statement.
-				time.Sleep(200 * time.Millisecond)
+				workerPID := worker.Conn().PgConn().PID()
+				testwait.Until(t, "the worker's vector write to wait on a lock the hide holds", func() (string, bool) {
+					var wait string
+					if err := db.Pool.QueryRow(ctx, `select coalesce(wait_event_type, '') from pg_stat_activity where pid = $1`, workerPID).Scan(&wait); err != nil {
+						return err.Error(), false
+					}
+					return wait, wait == "Lock"
+				})
 			}
 			_, deleted := hide.Exec(ctx, `delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, comment)
 			if deleted == nil {

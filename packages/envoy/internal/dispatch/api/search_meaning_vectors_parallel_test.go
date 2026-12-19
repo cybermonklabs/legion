@@ -182,12 +182,28 @@ func newArmsWorld(t *testing.T, project string, options testServerOptions, resid
 // fails t.
 func (w *armsWorld) search(t *testing.T, target string) (string, armsRun) {
 	t.Helper()
+	mark, answered := w.startSearch(target)
+	return w.searchResult(t, target, mark, <-answered)
+}
+
+// startSearch starts target's search on a goroutine of its own, once the server's detached work
+// from an earlier search is done, and answers the trace's mark before it and the channel its
+// response comes on: a test whose search waits in a hook the test itself releases runs the search
+// so, and reads it with searchResult.
+func (w *armsWorld) startSearch(target string) (int, <-chan *httptest.ResponseRecorder) {
 	w.served.detached.Wait()
 	w.mu.Lock()
 	w.last = ""
 	w.mu.Unlock()
 	mark := w.trace.mark()
-	response := serveSearch(w.handler, searchAs(target, "alice", ""))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- serveSearch(w.handler, searchAs(target, "alice", "")) }()
+	return mark, answered
+}
+
+// searchResult is search's answer for target's response, its statements read from mark on.
+func (w *armsWorld) searchResult(t *testing.T, target string, mark int, response *httptest.ResponseRecorder) (string, armsRun) {
+	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
 	}
@@ -550,34 +566,34 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 				once.Do(func() { close(held) })
 				return open + "; select pg_sleep(60) /* " + armsHeldMarker + " */"
 			}
-			var arms uint32
-			var terminated error
-			var terminatedAt time.Time
+			// The keyword read waits at its start until the test, on its own goroutine, has read
+			// the arms running and terminated the read's backend.
+			readPID := make(chan uint32, 1)
+			proceed := make(chan struct{})
+			var released sync.Once
+			release := func() { released.Do(func() { close(proceed) }) }
+			defer release()
 			var read sync.Once
 			w.trace.atStart(func(conn *pgx.Conn, sql string) {
 				if !strings.Contains(sql, "to_bm25query") {
 					return
 				}
 				read.Do(func() {
-					<-held
-					for range 6000 {
-						if pid, holds := running(); holds {
-							arms = pid
-							break
-						}
-						time.Sleep(10 * time.Millisecond)
-					}
-					_, terminated = w.database.Pool.Exec(context.Background(), `select pg_terminate_backend($1, 5000)`, conn.PgConn().PID())
-					terminatedAt = time.Now()
+					readPID <- conn.PgConn().PID()
+					<-proceed
 				})
 			})
 			w.warmPool(t)
-			mark := w.trace.mark()
-			response := serveSearch(w.handler, searchAs(target, "alice", ""))
-			took := time.Since(terminatedAt)
-			if arms == 0 || terminated != nil {
-				t.Fatalf("the arms ran on backend %d before the keyword read, and terminating the meaning transaction's backend answered %v", arms, terminated)
-			}
+			mark, answered := w.startSearch(target)
+			testwait.Receive(t, "the arms to hold their connection", held)
+			own := testwait.Receive(t, "the keyword read to start", readPID)
+			arms := testwait.Until(t, "the arms' backend to run the held statement", running)
+			seedExec(t, w.database, "terminate the meaning transaction's backend", `select pg_terminate_backend($1, 5000)`, own)
+			terminatedAt := time.Now()
+			release()
+			response := testwait.Receive(t, "the search to answer", answered)
+			answeredAt := time.Now()
+			took := answeredAt.Sub(terminatedAt)
 			opened := slices.IndexFunc(w.trace.since(mark), func(statement armsTraced) bool { return armsSnapshotClause.MatchString(statement.sql) })
 			if opened < 0 || w.trace.since(mark)[opened].pid != arms {
 				t.Fatalf("the backend running the held arms, %d, is not the one the trace saw open the arms' transaction", arms)
@@ -598,14 +614,13 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 				}
 				return
 			}
-			for stop := time.Now().Add(armsStopWithin); ; time.Sleep(10 * time.Millisecond) {
-				still, holds := running()
-				if !holds {
-					break
-				}
-				if time.Now().After(stop) {
-					t.Fatalf("%s after the search answered %d, backend %d still runs the arms' statement it should have cancelled", armsStopWithin, response.Code, still)
-				}
+			testwait.Until(t, "the cancelled arms' backend to stop running their statement", func() (bool, bool) {
+				_, holds := running()
+				return true, !holds
+			})
+			if late := time.Since(answeredAt); late > armsStopWithin {
+				t.Errorf("%s after the search answered %d, backend %d still ran the arms' statement it should have cancelled, want within %s",
+					late.Round(time.Millisecond), response.Code, arms, armsStopWithin)
 			}
 		})
 	}
@@ -731,24 +746,25 @@ func TestArmsEndedAtTheBoundEndTheSearchThere(t *testing.T) {
 // The arms' statement ends at the search's bound even where time passed between the arms' opening
 // settings and their statement: runMeaningArms sets the statement's statement_timeout from what is
 // left of the bound when it starts, after the opening and the wait for the query's vector, not from
-// what was left when the opening's settings were written. Here the arms pause 1.8 s between writing
-// their opening and sending it (beforeMeaningArmsOpen), with their lock wait turned off, and wait on
-// embeddings, locked: their statement ends at the 2 s bound, and the search answers within the bound,
-// the keyword fallback and a margin. Without that reset (the quality reviewer's mutant m5) the
-// statement ran a full bound after the pause and the search answered past the limit: that build,
-// run as a mutant, is this test's control. The quality reviewer's probe.
+// what was left when the opening's settings were written. Here the arms' opening ends with a pause
+// of 1.8 s after its settings (pg_sleep, appended by beforeMeaningArmsOpen with their lock wait
+// turned off), and the arms wait on embeddings, locked: their statement ends at the 2 s bound, and
+// the search answers within the bound, the keyword fallback and a margin. Without that reset (the
+// quality reviewer's mutant m5) the statement ran a full bound after the pause and the search
+// answered past the limit: that build, run as a mutant, is this test's control. The quality
+// reviewer's probe, its pause moved into the opening.
 func TestTheArmsStatementEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	t.Parallel()
-	// Nearly the whole 2 s bound: without the reset the statement runs a full bound after the
-	// pause, so the search answers about 1.8 s past the limit's bound, well past its margin.
-	const pause = 1800 * time.Millisecond
+	// Nearly the whole 2 s bound, and under the opening's own statement_timeout: without the reset
+	// the statement runs a full bound after the pause, so the search answers about 1.8 s past the
+	// limit's bound, well past its margin.
+	const pause = "1.8"
 	w := newArmsWorld(t, "PRBD", testServerOptions{}, NewMeaningVectorResidency())
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
 	w.served.detached.Wait()
 	endSearchStatementsAt(t, w.served, armsBoundForTest)
 	w.served.beforeMeaningArmsOpen = func(open string) string {
-		time.Sleep(pause)
-		return open + "; set local lock_timeout = 0"
+		return open + "; set local lock_timeout = 0; select pg_sleep(" + pause + ")"
 	}
 	release := holdMeaningStatements(t, w.database)
 	defer release()
@@ -867,42 +883,46 @@ func TestAnExclusiveRequestBetweenTheSearchsTwoLocksWaitsBriefly(t *testing.T) {
 			var requested, granted time.Time
 			var lockErr error
 			lockDone := make(chan struct{})
-			request := func() {
-				go func() {
-					defer close(lockDone)
-					tx, err := locker.Begin(ctx)
-					if err != nil {
-						lockErr = err
-						return
-					}
-					requested = time.Now()
-					_, lockErr = tx.Exec(ctx, `lock table public.meaning_vectors in access exclusive mode`)
-					granted = time.Now()
-					_ = tx.Rollback(ctx)
-				}()
-				for range 500 {
-					if waiting() {
-						return
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-				t.Errorf("the ACCESS EXCLUSIVE request never waited")
-			}
+			// The arms wait at their opening until the test, on its own goroutine, has sent the
+			// ACCESS EXCLUSIVE request and read it queued behind the meaning transaction's lock.
+			opening := make(chan struct{})
+			proceed := make(chan struct{})
+			var released sync.Once
+			release := func() { released.Do(func() { close(proceed) }) }
+			defer release()
 			var once sync.Once
 			w.served.beforeMeaningArmsOpen = func(open string) string {
-				once.Do(request)
+				once.Do(func() {
+					close(opening)
+					<-proceed
+				})
 				if !row.lockWait {
 					return strings.Replace(open, "; "+meaningArmsLockTimeout, "", 1)
 				}
 				return open
 			}
 			w.warmPool(t)
+			mark, answered := w.startSearch(target)
+			testwait.Receive(t, "the arms to reach their opening", opening)
+			go func() {
+				defer close(lockDone)
+				tx, err := locker.Begin(ctx)
+				if err != nil {
+					lockErr = err
+					return
+				}
+				requested = time.Now()
+				_, lockErr = tx.Exec(ctx, `lock table public.meaning_vectors in access exclusive mode`)
+				granted = time.Now()
+				_ = tx.Rollback(ctx)
+			}()
+			testwait.Eventually(t, "the ACCESS EXCLUSIVE request to queue behind the meaning transaction's lock", waiting)
+			release()
+			response := testwait.Receive(t, "the search to answer", answered)
 			var answer string
 			var run armsRun
 			if row.lockWait {
-				answer, run = w.search(t, target)
-			} else {
-				serveSearch(w.handler, searchAs(target, "alice", ""))
+				answer, run = w.searchResult(t, target, mark, response)
 			}
 			w.served.beforeMeaningArmsOpen = nil
 			testwait.Receive(t, "the ACCESS EXCLUSIVE request's end", lockDone)
