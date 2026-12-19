@@ -1,0 +1,6 @@
+[core]
+	packedGitWindowSize = 32m
+	packedGitLimit = 256m
+	deltaBaseCacheLimit = 64m
+[pack]
+	windowMemory = 64m

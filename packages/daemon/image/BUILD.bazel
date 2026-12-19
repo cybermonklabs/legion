@@ -44,3 +44,15 @@ exports_files(
     ["notices.MODULE.bazel"],
     visibility = ["//tools/notices-lock:__pkg__"],
 )
+
+# The variables the image sets and the /etc/gitconfig it ships, which the daemon's tests hold to the
+# lists they keep (sandbox.ImageEnv, workspace's packWindowConfig).
+exports_files(
+    ["env.txt"],
+    visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],
+)
+
+exports_files(
+    ["etc/gitconfig"],
+    visibility = ["//packages/daemon/internal/workspace:__pkg__"],
+)

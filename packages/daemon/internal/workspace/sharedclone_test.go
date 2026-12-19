@@ -1,14 +1,13 @@
 package workspace
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -226,96 +225,46 @@ func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
 }
 
 // The worker image's /etc/gitconfig holds packWindowConfig, for provisioning's git, whose runner
-// removes the role environment's pairs (execRunner.Run). A Dockerfile cannot read the Go list, so
-// worker.Dockerfile writes the four settings out twice: the `/usr/bin/git config --system <key>
-// <value>` writes of its final stage, and the `for setting in <key>=<value> …` list its last step
-// holds /etc/gitconfig to. Each copy is packWindowConfig, key and value, in the list's order, so a
-// value changed in one place and not in the others fails here, in CI. The pack-memory Job
-// (scripts/e2e/pack-memory-job.sh) is what measures the built image itself.
+// removes the role environment's pairs (execRunner.Run). The image ships
+// packages/daemon/image/etc/gitconfig there, which cannot read the Go list, so git must read that
+// file as each setting of packWindowConfig and as no other, or this test fails, naming the key and
+// both values. The pack-memory Job (scripts/e2e/pack-memory-job.sh) is what measures the built
+// image itself.
 func TestTheWorkerImageWritesPackWindowConfig(t *testing.T) {
 	t.Parallel()
-	requireImagePackWindows(t, filepath.Join("..", "..", "docker", "worker.Dockerfile"))
-}
-
-// imagePackWindowWrite is one `/usr/bin/git config --system <key> <value>` of a RUN instruction.
-// A key that begins with a hyphen is an option, as the smoke step's `--get` is, and no write.
-var imagePackWindowWrite = regexp.MustCompile(`/usr/bin/git config --system ([^-\s]\S*) (\S+)`)
-
-// imagePackWindowSmoke is the smoke step's `for setting in <key>=<value> …; do` list.
-var imagePackWindowSmoke = regexp.MustCompile(`for setting in ([^;]*); do`)
-
-// requireImagePackWindows fails t unless the final stage of the Dockerfile at path writes
-// packWindowConfig with `git config --system` and its smoke step's list holds the same, each copy
-// in the list's order, naming the key and both values of each setting that differs. A copy the
-// Dockerfile does not hold fails too.
-func requireImagePackWindows(t *testing.T, path string) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
+	path, err := filepath.Abs(filepath.Join("..", "..", "image", "etc", "gitconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The final stage's instructions, each joined across its continuation lines, as
-	// TestImageEnvIsWhatTheWorkerImageSets (runtime/sandbox) reads them.
-	var instructions []string
-	var current strings.Builder
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if current.Len() == 0 && (line == "" || strings.HasPrefix(line, "#")) {
-			continue
-		}
-		if continued, ok := strings.CutSuffix(line, "\\"); ok {
-			current.WriteString(continued + " ")
-			continue
-		}
-		current.WriteString(line)
-		instruction := current.String()
-		current.Reset()
-		if strings.HasPrefix(instruction, "FROM ") {
-			instructions = nil
-		}
-		instructions = append(instructions, instruction)
+	output, code := gitConfigRead(t, t.TempDir(), "config", "--file", path, "--list")
+	if code != 0 {
+		t.Fatalf("git config --file %s --list exited %d: %q", path, code, output)
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
+	// git lists each setting as section.key=value, the section and key in lower case.
+	have := map[string]string{}
+	for line := range strings.Lines(output) {
+		key, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+		have[key] = value
 	}
-	var writes, smoke [][2]string
-	for _, instruction := range instructions {
-		if !strings.HasPrefix(instruction, "RUN ") {
-			continue
+	want := map[string]string{}
+	for _, setting := range packWindowConfig {
+		want[strings.ToLower(setting[0])] = setting[1]
+	}
+	valueOf := func(settings map[string]string, key string) string {
+		if value, ok := settings[key]; ok {
+			return value
 		}
-		for _, match := range imagePackWindowWrite.FindAllStringSubmatch(instruction, -1) {
-			writes = append(writes, [2]string{match[1], match[2]})
-		}
-		for _, match := range imagePackWindowSmoke.FindAllStringSubmatch(instruction, -1) {
-			for _, setting := range strings.Fields(match[1]) {
-				key, value, _ := strings.Cut(setting, "=")
-				smoke = append(smoke, [2]string{key, value})
-			}
+		return "none"
+	}
+	keys := slices.Sorted(maps.Keys(want))
+	for key := range have {
+		if _, ok := want[key]; !ok {
+			keys = append(keys, key)
 		}
 	}
-	// settingAt is a copy's setting at i as key=value, or "none" past its end.
-	settingAt := func(settings [][2]string, i int) string {
-		if i >= len(settings) {
-			return "none"
-		}
-		return settings[i][0] + "=" + settings[i][1]
-	}
-	for _, place := range []struct {
-		name     string
-		settings [][2]string
-	}{
-		{"`git config --system` writes", writes},
-		{"smoke step's `for setting in` list", smoke},
-	} {
-		if len(place.settings) == 0 {
-			t.Errorf("%s: no %s found in the final stage", path, place.name)
-			continue
-		}
-		for i := range max(len(place.settings), len(packWindowConfig)) {
-			if have, want := settingAt(place.settings, i), settingAt(packWindowConfig, i); have != want {
-				t.Errorf("%s: setting %d of the %s is %s, and of packWindowConfig %s", path, i+1, place.name, have, want)
-			}
+	for _, key := range keys {
+		if valueOf(have, key) != valueOf(want, key) {
+			t.Errorf("git reads %s's %s as %s, and packWindowConfig holds %s", path, key, valueOf(have, key), valueOf(want, key))
 		}
 	}
 }

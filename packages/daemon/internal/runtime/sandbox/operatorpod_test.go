@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -88,7 +87,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 	}
 	const (
 		byRuntime    = "Legion's runtime sets in every pod"
-		byImage      = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
+		byImage      = "the worker image sets (packages/daemon/image/env.txt)"
 		byIdentity   = "every launch sets (the git identity the role's GitHub App commits as)"
 		byRoles      = "every launch sets (the identities of the issue's roles, which the push step reads)"
 		byEnvoy      = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
@@ -455,7 +454,7 @@ func TestTheRuntimeRefusesAnOperatorPodCollidingWithLegionsOwn(t *testing.T) {
 		want   string
 	}{
 		{"an image variable", func(o *Options) { o.Pod.Env = map[string]string{"HOME": "/tmp"} },
-			"sandbox runtime: runtime.kubernetes.pod.env sets HOME, which the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"},
+			"sandbox runtime: runtime.kubernetes.pod.env sets HOME, which the worker image sets (packages/daemon/image/env.txt)"},
 		{"the identities of the issue's roles", func(o *Options) {
 			o.Pod.Env = map[string]string{"LEGION_ROLE_IDENTITIES": `{"implementer":{"name":"x","email":"x@example.invalid"}}`}
 		}, "sandbox runtime: runtime.kubernetes.pod.env sets LEGION_ROLE_IDENTITIES, which every launch sets (the identities of the issue's roles, which the push step reads)"},
@@ -508,52 +507,26 @@ func TestTheGitOriginInputsAreReservedToTheLaunch(t *testing.T) {
 	}
 }
 
-// ImageEnv is exactly what the worker image's final stage sets with ENV: a variable the image adds
-// and the list lacks is one an operator could override unrefused; one the list keeps that the
-// image dropped is refused for nothing.
+// ImageEnv is exactly what the worker image sets in its configuration's Env,
+// packages/daemon/image/env.txt: a variable the image adds and the list lacks is one an operator
+// could override unrefused; one the list keeps that the image dropped is refused for nothing.
 func TestImageEnvIsWhatTheWorkerImageSets(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "daemon", "docker", "worker.Dockerfile"))
+	path := filepath.Join("..", "..", "..", "image", "env.txt")
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The final stage's instructions, each joined across its continuation lines.
-	var instructions []string
-	var current strings.Builder
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if current.Len() == 0 && (line == "" || strings.HasPrefix(line, "#")) {
-			continue
-		}
-		if continued, ok := strings.CutSuffix(line, "\\"); ok {
-			current.WriteString(continued + " ")
-			continue
-		}
-		current.WriteString(line)
-		instruction := current.String()
-		current.Reset()
-		if strings.HasPrefix(instruction, "FROM ") {
-			instructions = nil
-		}
-		instructions = append(instructions, instruction)
-	}
 	var set []string
-	for _, instruction := range instructions {
-		fields, ok := strings.CutPrefix(instruction, "ENV ")
-		if !ok {
-			continue
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		name, _, ok := strings.Cut(line, "=")
+		if !ok || name == "" {
+			t.Fatalf("%s: line %q is not NAME=value", path, line)
 		}
-		for _, pair := range strings.Fields(fields) {
-			name, _, ok := strings.Cut(pair, "=")
-			if !ok {
-				t.Fatalf("ENV %q is not NAME=value pairs", fields)
-			}
-			set = append(set, name)
-		}
+		set = append(set, name)
 	}
 	slices.Sort(set)
-	if len(set) == 0 || !slices.Equal(set, ImageEnv) {
-		t.Errorf("the worker image's final stage sets %v, and ImageEnv is %v", set, ImageEnv)
+	if !slices.Equal(set, ImageEnv) {
+		t.Errorf("the worker image sets %v (%s), and ImageEnv is %v", set, path, ImageEnv)
 	}
 }

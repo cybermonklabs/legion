@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// ImageEnv are the variables the worker image's final stage sets (packages/daemon/docker/
-// worker.Dockerfile, ENV), which every container inherits, and which a pod's env therefore may not
-// override: AWS_CA_BUNDLE points the AWS CLI at Debian's system root bundle (the Dockerfile's ENV
-// comment says why);
+// ImageEnv are the variables the worker image sets in its configuration's Env
+// (packages/daemon/image/env.txt), which every container inherits, and which a pod's env therefore
+// may not override: AWS_CA_BUNDLE points the AWS CLI at Debian's system root bundle, since the
+// bundle the CLI vendors has no trust path for a chain whose old root was removed for compromise;
 // CGO_ENABLED=0 keeps cgo off by default in every process that inherits the image's environment,
 // the image's gcc on PATH notwithstanding, so a role opts in per command (`CGO_ENABLED=1 go test
 // -race …`) rather than a deployment for every build; COREPACK_DEFAULT_TO_LATEST=0 keeps the
@@ -34,13 +34,13 @@ import (
 // every session being a row in the session database; LEGION_OMP_PATH is the Oh My Pi the image
 // probe proves the workers run; DO_NOT_TRACK=1 is CodeGraph's telemetry and update-check opt-out;
 // CODEGRAPH_NO_WAL_DEFER=1 keeps SQLite's own checkpoint interval during a role's CodeGraph sync,
-// whose write-ahead log otherwise grew past 1 GiB (INFRA-5717 R3);
+// whose write-ahead log otherwise grew past 1 GiB;
 // LEGION_LEAK_CHECK_TAG is the tag of the shared public leak check the daemon reads and pushes to
 // the pod's launcher, which installs it once for the pod before any role starts
 // (launchers.serveLeakCheck); it is the image's pin and no deployment's to move;
 // PATH, which the runtime sets as well; and USER, the runtime user's name, legion, which the
 // skill-scenario rig's scripts read. TestImageEnvIsWhatTheWorkerImageSets holds the list to
-// the Dockerfile.
+// env.txt.
 var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "USER"}
 
 // setter is who sets a variable a worker's Oh My Pi starts with, and whether the operator's pod
@@ -196,7 +196,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		}
 	}
 	for _, name := range ImageEnv {
-		add(name, "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)", false)
+		add(name, "the worker image sets (packages/daemon/image/env.txt)", false)
 	}
 	for name := range (runtime.GitIdentity{}).Env() {
 		add(name, "every launch sets (the git identity the role's GitHub App commits as)", false)
