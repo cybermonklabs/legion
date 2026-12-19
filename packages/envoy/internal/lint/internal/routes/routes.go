@@ -84,6 +84,7 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveOnly":         "that an approve-only token may call it",
 		"ApproveState":        "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+		"WritesContent":       "that it writes a document's content, which the delete-count check and its tests read",
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
@@ -118,6 +119,7 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
 	},
 }
 
