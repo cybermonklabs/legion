@@ -1222,7 +1222,7 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // named token that is not narrowed and whose claims.LegionStatus is set, the decision of a Legion
 // daemon's own entry (kubernetes's isLegionDaemon); and oauthwire.ScopeIssueCreate for a named
 // single-project person-backed token that is not narrowed and whose claims.IssueCreate is set,
-// the decision of an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A Dispatch
+// the decision of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account. A Dispatch
 // sign-in's token is granted the scopes its person approved (below), and every other token no scope.
 // exchange.ProjectScopePublic, a job entry's decision, is written as oauthwire.ProjectScopePublic
 // with the entry's whole list, no legacy claim, which holds a named token's one project alone,
@@ -1243,8 +1243,8 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // oauthwire.ScopeLegionStatus and oauthwire.ScopeIssueCreate among them, and it validates a
 // requested scope without granting it. So a request naming oauthwire.Scope is granted nothing for
 // it: under a read entry it is granted read and nothing else, under a result entry results and
-// nothing else, under a Legion daemon's own entry legion-status and nothing else, under an entry
-// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks issue-create and nothing else, and under any other
+// nothing else, under a Legion daemon's own entry legion-status and nothing else, for the pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names issue-create and nothing else, and under any other
 // entry nothing at all. The result entry decides its scope, and no results token is narrowed, so
 // a trade under a result entry that asks for read is refused invalid_scope. A Legion daemon's
 // trade that asks for read is narrowed and is granted no legion-status: a token narrowed to
