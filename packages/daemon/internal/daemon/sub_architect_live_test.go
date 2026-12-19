@@ -120,6 +120,9 @@ type subArchitectLive struct {
 	root, childArchitect, todoArchitect *subArchitectSession
 	// seq is the Dispatch sequence the next envelope the driver publishes carries.
 	seq int64
+	// quiet is what a step reads to know that the daemon has done everything the step's facts
+	// started (liveQuiet.settle).
+	quiet liveQuiet
 }
 
 // TestEveryChildThatStartsRunsUnderItsOwnArchitectLive drives the seven steps of the proof
@@ -160,6 +163,7 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	o.clock = r.clock
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
+	r.quiet.watch(&o)
 	r.logged = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.logged))
 	r.root = r.register(r.tree, claim.RoleArchitect, "ses_root_architect", 0)
@@ -362,15 +366,13 @@ func (r *subArchitectLive) blockerStep() {
 		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
 	})
 	architect := r.token(e, claim.RoleArchitect)
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
+	r.quiet.settle(t, r.st, []string{e, b}, []claim.Token{architect}, func() {
 		if got := r.issue(e); got.Phase != phase.Admitted || got.Architect != nil || r.launched(architect) {
 			t.Fatalf("while %s works, %s is %s with architect %+v (launched %v); want it admitted with no architect", b, e, got.Phase, got.Architect, r.launched(architect))
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	r.note("read back over %s: %s stays %s with no architect entry and no launch of %s; why: %s — %s",
-		liveSettle, e, phase.Admitted, architect, held.Why.State, held.Why.Reason)
+	})
+	r.note("read back until the daemon settled: %s stays %s with no architect entry and no launch of %s; why: %s — %s",
+		e, phase.Admitted, architect, held.Why.State, held.Why.Reason)
 	r.publishIssue(b, "done", "", nil, false)
 	r.note("drove a person's close of %s: an issue.updated envelope, status done", b)
 	r.startsWithItsArchitect(e)

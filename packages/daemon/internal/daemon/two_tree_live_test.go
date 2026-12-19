@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type twoTreeBuild struct {
@@ -480,17 +481,23 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 
 func (h *twoTreeHarness) await(what string, ready func() bool) {
 	h.t.Helper()
-	until := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(until) {
+	exited := false
+	if testwait.Holds(2*time.Minute, testwait.Poll, func() bool {
 		if ready() {
-			return
+			return true
 		}
 		select {
 		case <-h.exited:
-			h.t.Fatalf("two-tree %s: daemon exited\n%s", what, h.logs.String())
+			exited = true
+			return true
 		default:
+			return false
 		}
-		time.Sleep(10 * time.Millisecond)
+	}) && !exited {
+		return
+	}
+	if exited {
+		h.t.Fatalf("two-tree %s: daemon exited\n%s", what, h.logs.String())
 	}
 	h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 }

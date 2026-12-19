@@ -28,16 +28,16 @@
 //     written, and the close-wait.md the daemon uploads names that check.
 //   - e: the same, on a child whose one check has no result, read after Dispatch's echo of each
 //     status write the daemon posted for it: it still stands in verifying at status testing and
-//     generation 1, Dispatch shows testing, and so it stays over liveSettle.
+//     generation 1, Dispatch shows testing, and so it stays until the daemon settles.
 //   - g: the same, on a child whose one check has no result and whose first status write after
 //     its architect's done Dispatch refuses once, 409 ISSUE_CHANGED, as Dispatch does where an event
 //     that changes no status, the close-wait.md upload the move queues or a comment, lands between
 //     the outbox's read of the issue and its write: after the daemon's retry and Dispatch's echo of
 //     each status write the board took, Dispatch shows the child at testing, not done, and it
 //     stands in verifying at generation 1; the board must have made the refusal.
-//   - d: the held child's pull request merges and nobody writes done: over liveSettle it stays held
-//     from admitted for its stopped task, at the status todo and generation 1, and the daemon posts
-//     no status for it.
+//   - d: the held child's pull request merges and nobody writes done: until the daemon settles it
+//     stays held from admitted for its stopped task, at the status todo and generation 1, and the
+//     daemon posts no status for it.
 //   - f: a child implementing, its task running at step 1 and holding a slot, whose own pull request
 //     opens and merges before it reached merging, and on which the root's architect writes done:
 //     the daemon writes the child's earlier status, in_progress, back over the done, and the child
@@ -131,6 +131,9 @@ type heldMergeCloseLive struct {
 	// of scenarios a, b, c, e, g and d, and running the child of scenario f, whose task runs.
 	entry, closes, waits, echoes, refused, alone, running *heldMergeChild
 	at                                                    string
+	// quiet is what a scenario reads to know that the daemon has done everything the scenario's
+	// facts started (staysFor).
+	quiet liveQuiet
 }
 
 // heldMergeChild is one scenario's child: its key, the number of its own pull request, the head that
@@ -156,7 +159,7 @@ func (c *heldMergeChild) verification() string {
 func TestHeldMergeCloseLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its subtests watch liveSettle's 3 s for what must not happen.
+	// would share.
 	r := newHeldMergeCloseLive(t)
 	r.run("a-the-done-stands-the-held-merged-child-in-verifying", r.doneStandsItInVerifying)
 	r.run("b-a-child-whose-check-passes-closes-on-its-checks", r.passingCheckClosesIt)
@@ -189,7 +192,7 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	// and its merge reach the daemon as GitHub's envelopes.
 	r.serveGitHub(&liveGitHub{sha: heldMergeCloseHead})
 	r.seed()
-	r.boot(nil)
+	r.boot(r.quiet.watch)
 	r.architect = r.register(claim.RoleArchitect, heldMergeCloseArchitect)
 	r.architect.ready()
 	r.note("the root's architect is registered and ready as session %s on the launch this boot made for the claim the fixture left mid-launch",
@@ -421,7 +424,7 @@ func (r *heldMergeCloseLive) doneStandsItInVerifying() {
 // done on it, it stands in verifying, its checks close it, and it reaches done with the status done:
 // the board's last status write of it is the daemon's done, and no person writes one. After
 // Dispatch's echo of each status write the daemon posted for it, it is still done at generation 1,
-// and so it stays over liveSettle.
+// and so it stays until the daemon settles.
 func (r *heldMergeCloseLive) passingCheckClosesIt() {
 	c := r.closes
 	r.opensAndMerges(c)
@@ -447,13 +450,13 @@ func (r *heldMergeCloseLive) passingCheckClosesIt() {
 		}
 		return describeChild(c, got) + ", want done at the status done and generation 1"
 	})
-	r.note("read back over %s after the echoes: %s", liveSettle, describeChild(c, r.issue(c.key)))
+	r.note("read back until the daemon settled after the echoes: %s", describeChild(c, r.issue(c.key)))
 }
 
 // Scenario c. The held child's one check has no result at its merge. Once the root's architect
 // writes done on it, it stands in verifying; the read of its checks finds that check without a pass,
 // and the close-wait.md the daemon uploads names it. The child stays in verifying at status testing
-// and generation 1, with no done written, over liveSettle. Dispatch's echoes then follow.
+// and generation 1, with no done written, until the daemon settles. Dispatch's echoes then follow.
 func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 	c := r.waits
 	r.opensAndMerges(c)
@@ -485,7 +488,7 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 		r.fails("c-stays-in-verifying", "%s", why)
 	}
 	r.staysFor("c-stays-in-verifying", c, waiting)
-	r.note("read back over %s: %s, no done written", liveSettle, describeChild(c, r.issue(c.key)))
+	r.note("read back until the daemon settled: %s, no done written", describeChild(c, r.issue(c.key)))
 	r.echo(c)
 }
 
@@ -493,7 +496,7 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 // done on it, which stands it in verifying. Dispatch then echoes each status write the daemon posted
 // for it, in order, under the daemon's own session. After the echoes it still stands in verifying at
 // status testing and generation 1, with no re-entry and no new generation, and Dispatch shows
-// testing, the move's status; so it stays over liveSettle.
+// testing, the move's status; so it stays until the daemon settles.
 func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	c := r.echoes
 	r.opensAndMerges(c)
@@ -518,7 +521,7 @@ func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 		r.fails("e-verifying-after-the-echoes", "after Dispatch's echoes of the daemon's status writes %v, %s", r.board.statusWritesOf(c.key), why)
 	}
 	r.staysFor("e-verifying-after-the-echoes", c, verifying)
-	r.note("read back over %s after the echoes: %s, Dispatch shows %s", liveSettle, describeChild(c, r.issue(c.key)), r.board.statusOf(c.key))
+	r.note("read back until the daemon settled after the echoes: %s, Dispatch shows %s", describeChild(c, r.issue(c.key)), r.board.statusOf(c.key))
 }
 
 // Scenario g. The held child's one check has no result at its merge, and Dispatch refuses the first
@@ -555,9 +558,9 @@ func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	r.note("read back after the retry and the echoes: %s, and Dispatch shows %s at %s", describeChild(c, r.issue(c.key)), c.key, r.board.statusOf(c.key))
 }
 
-// Scenario d. The held child's own pull request opens and merges, and nobody writes done on it: over
-// liveSettle it stays held from admitted for its stopped task, at the status todo and generation 1,
-// and the board takes no status write of it.
+// Scenario d. The held child's own pull request opens and merges, and nobody writes done on it:
+// until the daemon settles it stays held from admitted for its stopped task, at the status todo and
+// generation 1, and the board takes no status write of it.
 func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {
 	c := r.alone
 	r.opensAndMerges(c)
@@ -574,14 +577,14 @@ func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {
 		r.fails("d-stays-held", "after its merge %s", why)
 	}
 	r.staysFor("d-stays-held", c, held)
-	r.note("read back over %s after its merge: %s, and the board took no status write of it", liveSettle, describeChild(c, r.issue(c.key)))
+	r.note("read back until the daemon settled after its merge: %s, and the board took no status write of it", describeChild(c, r.issue(c.key)))
 }
 
 // Scenario f. The running child's own pull request opens and merges while it implements, so before
 // it reached merging, and it stays implementing; then the root's architect writes done on it. The
 // daemon sets the done back: the first status write the board takes of it after the done is its
 // earlier status, in_progress, and it stays implementing at generation 1, never in verifying. After
-// Dispatch's echoes the same holds, over liveSettle.
+// Dispatch's echoes the same holds, until the daemon settles.
 func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
 	c := r.running
 	implementing := func(got api.Issue) string {
@@ -610,7 +613,7 @@ func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
 	}
 	r.echo(c)
 	r.staysFor("f-stays-in-its-phase-after-the-echoes", c, implementing)
-	r.note("read back over %s after the echoes: %s", liveSettle, describeChild(c, r.issue(c.key)))
+	r.note("read back until the daemon settled after the echoes: %s", describeChild(c, r.issue(c.key)))
 }
 
 // ---- what the scenarios drive ------------------------------------------------------------------
@@ -763,18 +766,16 @@ func (r *heldMergeCloseLive) statusRowsRan(c *heldMergeChild) {
 	}
 }
 
-// staysFor watches c over liveSettle, failing the scenario at assertion the first time stands
-// answers why GET /legion/v1/state's view of c is not what it must stay; stands answers "" while it
-// is.
+// staysFor holds c as stands requires until the daemon has settled for it (liveQuiet.settle),
+// failing the scenario at assertion the first time stands answers why GET /legion/v1/state's view
+// of c is not what it must stay; stands answers "" while it is.
 func (r *heldMergeCloseLive) staysFor(assertion string, c *heldMergeChild, stands func(api.Issue) string) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
+	r.quiet.settle(r.t, r.st, []string{c.key}, nil, func() {
 		if why := stands(r.issue(c.key)); why != "" {
-			r.fails(assertion, "within %s: %s", liveSettle, why)
+			r.fails(assertion, "until the daemon settled: %s", why)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	})
 }
 
 // heldAsSeeded is "" where got, c as GET /legion/v1/state shows it, stands as the fixture seeded a

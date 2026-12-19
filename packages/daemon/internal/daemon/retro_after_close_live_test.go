@@ -64,6 +64,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,6 +75,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -129,6 +131,9 @@ type retroLive struct {
 	links    *linkedDispatch
 	listener *idleRigListener
 	natsURL  string
+	// quiet is what a step reads to know that the daemon has done everything the step's facts
+	// started (settledOn).
+	quiet liveQuiet
 	// tree is the test root T, whose children each step closes; r2 and r3 are the two more roots
 	// steps 12 and 13 park and close, and r4 the root whose child's retro step 23 leaves open past
 	// r4's linger. Each is seeded at admitted with its design gate approved, so the boot starts its
@@ -244,6 +249,7 @@ func newRetroLive(t *testing.T) *retroLive {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	r.quiet.watch(&o)
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.root = r.register(r.tree, r.tree, claim.RoleArchitect)
 	r.note("booted the daemon over the proof's nats-server and its own PostgreSQL, with the Envoy listener beside the stand-ins; registered and readied %s's architect as session %s", r.tree, r.root.session)
@@ -437,9 +443,9 @@ func (r *retroLive) backlogThenClosed() {
 	})
 	implementer.end()
 	mark := r.markOf(c, claim.RoleImplementer)
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	r.requireNoRetro(c, mark, "the move to backlog")
-	r.note("read back: %s moved to backlog, its implementer suspended with session %s kept, and no retro task or row over %s", c, implementer.session, liveSettle)
+	r.note("read back: %s moved to backlog, its implementer suspended with session %s kept, and no retro task or row once the daemon settled", c, implementer.session)
 	r.person(c, "done", r.tree, false)
 	r.note("a person closed %s: an issue.updated envelope, status done", c)
 	agent, _ := r.retroTask(c, r.tree, mark)
@@ -465,12 +471,12 @@ func (r *retroLive) retroHad() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.mergeOf(c)
 	r.waitPhase(c, phase.Done)
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	r.requireNoRetro(c, mark, "its merge")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its merge, want the %d its own retro wrote", c, got, rows)
 	}
-	r.note("read back: %s's retro passed, it closed on its checks after its merge, and over %s no task, row or launch followed", c, liveSettle)
+	r.note("read back: %s's retro passed, it closed on its checks after its merge, and once the daemon settled no task, row or launch had followed", c)
 }
 
 // never-started: a fifth child, held by a blocked_by link to an open issue, is closed by a person
@@ -480,9 +486,9 @@ func (r *retroLive) neverStarted() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	r.requireNoRetro(c, mark, "its close")
-	r.note("read back: %s closed before its first phase, and over %s no retro task, row or launch of its implementer", c, liveSettle)
+	r.note("read back: %s closed before its first phase, and once the daemon settled no retro task, row or launch of its implementer", c)
 }
 
 // parent-closed: a test parent P on the default steps is held short of its first phase by a
@@ -551,7 +557,7 @@ func (r *retroLive) closedInRetro() {
 	implementer.endTurn()
 	r.note("read back: the completion was answered 200, and from the close to that answer the runtime was asked for no suspend, release, resume or spawn of %s", implementer.token)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	if got := r.retroTasksSince(c, claim.RoleImplementer, taskMark{}, false); got != 1 {
 		r.fail("%s's implementer was given %d retro tasks, want the one it was working when the close came", c, got)
 	}
@@ -586,9 +592,9 @@ func (r *retroLive) mergedEarly() {
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)
 	mark := r.markOf(c, claim.RoleImplementer)
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	r.requireNoRetro(c, mark, "its merge")
-	r.note("read back: the retro passed, %s closed on its checks after its merge, and over %s no retro task followed the close", c, liveSettle)
+	r.note("read back: the retro passed, %s closed on its checks after its merge, and once the daemon settled no retro task had followed the close", c)
 }
 
 // sent-back-then-closed (step 17): another child runs to its retro, which moves the work back; a
@@ -611,12 +617,12 @@ func (r *retroLive) sentBackThenClosed() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	r.requireNoRetro(c, mark, "its close")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its close, want the %d of its own retro", c, got, rows)
 	}
-	r.note("read back: a person closed %s, and over %s no retro task, row or launch followed: a retro row of its run began before the close", c, liveSettle)
+	r.note("read back: a person closed %s, and once the daemon settled no retro task, row or launch had followed: a retro row of its run began before the close", c)
 }
 
 // todo-ends-retro: another child is closed: one task after the close and its retro row's start.
@@ -643,12 +649,12 @@ func (r *retroLive) todoEndsRetro() {
 	marked := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	r.requireNoRetro(c, marked, "its second close")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its second close, want the %d of its first run", c, got, rows)
 	}
-	r.note("read back: closed again before its second run's first phase, %s got no retro task, row or launch over %s", c, liveSettle)
+	r.note("read back: closed again before its second run's first phase, %s got no retro task, row or launch once the daemon settled", c)
 }
 
 // retro-task-held-at-close (step 18): another child runs to accepting, and its implementer, idle
@@ -688,12 +694,12 @@ func (r *retroLive) retroTaskHeldAtClose() {
 	}
 	implementer.endTurn()
 	r.awaitRetroRow(c, max(before-1, 0), retroRowWant{result: "passed", rating: 4})
-	time.Sleep(liveSettle)
+	r.settledOn(c)
 	if got := r.retroTasksSince(c, claim.RoleImplementer, mark, false); got != 1 {
 		r.fail("%s's implementer was given %d retro tasks after the close, want the one it held", c, got)
 	}
 	r.requireStatusStays(c, "done", mark)
-	r.note("read back: the completion was answered 200, Dispatch's retro row of %s ended passed, rated 4, and no other retro task came over %s", c, liveSettle)
+	r.note("read back: the completion was answered 200, Dispatch's retro row of %s ended passed, rated 4, and no other retro task came once the daemon settled", c)
 }
 
 // todo-drops-held-task (step 19): another child runs into implementing, and its implementer, idle
@@ -738,10 +744,12 @@ func (r *retroLive) todoDropsHeldTask() {
 	r.backlogThenTodo(c, r.tree, []string{blocker}, false)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.note("a person set %s to backlog and then back to todo under %s, blocked_by %s; read back: its retro row ended stopped; the claim's pending task now %s", c, r.tree, blocker, pending())
+	ended := time.Now()
 	implementer.endOwnTurn()
-	time.Sleep(liveSettle)
+	r.until("the end of "+string(implementer.token)+"'s own turn recorded", retroWait, func() bool { return r.turnEndRecorded(implementer.token, ended) })
+	r.settledOn(c)
 	got := r.retroTasksSince(c, claim.RoleImplementer, mark, false)
-	r.note("read back: after its own turn ended, %s's implementer was given %d retro tasks over %s; its pending task %s", c, got, liveSettle, pending())
+	r.note("read back: after its own turn ended, %s's implementer was given %d retro tasks once the daemon settled; its pending task %s", c, got, pending())
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
 	if got != 0 {
@@ -876,7 +884,7 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 		r.fail("%s holds %d open retros after a close before the todo, want 1", c, open)
 	}
 	before := r.retrosEndedRows(r.tree)
-	time.Sleep(liveSettle)
+	r.settled([]string{r.tree, c}, token)
 	if held := r.d.claim(token); held.State != string(supervise.StateIdle) {
 		r.fail("T's architect %s stands %s before the todo, want idle", token, held.State)
 	}
@@ -998,7 +1006,7 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	r.until(root+"'s architect retired by its linger's end", retroWait*3, func() bool {
 		return r.d.claim(token).State == string(supervise.StateRetired)
 	})
-	time.Sleep(liveSettle)
+	r.settled([]string{root, c}, token, r.token(c, claim.RoleImplementer))
 	started, epoch := r.treeCleanup(root)
 	if _, open := r.retrosAfterClose(c); open != 1 {
 		r.fail("%s holds %d open retros after a close after %s's linger end, want 1", c, open, root)
@@ -1067,7 +1075,7 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 		r.note("read back: %s's linger ended early (its linger_close row brought due), and its implementer's claim is retired with its session kept", root)
 	}
 	mark := r.markOf(root, claim.RoleImplementer)
-	time.Sleep(liveSettle)
+	r.settledOn(root)
 	r.requireNoRetro(root, mark, "the move to "+status)
 	r.person(root, "done", "", true)
 	r.note("a person moved %s to %s, then closed it: issue.updated envelopes", root, status)
@@ -1221,23 +1229,34 @@ func (a *retroAgent) serve() {
 				return
 			}
 		case shimwire.Prompt:
-			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}) {
-				return
-			}
+			// The prompt is kept, and its turn begun, before it is answered: the daemon's send ends
+			// at the answer, and a step that waited for the claim's machine to end its sends
+			// (settledOn) reads it. A turn the architect works alone writes no frame before that
+			// answer.
+			answered := make(chan struct{})
 			a.mu.Lock()
 			a.prompts = append(a.prompts, f)
-			if a.role == claim.RoleArchitect && !a.inTurn {
+			alone := a.role == claim.RoleArchitect && !a.inTurn
+			if alone {
 				a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
+					<-answered
 					a.turnAlone(f, beforeEnd)
 				})
-				a.mu.Unlock()
+			} else {
+				if len(a.open) == 0 {
+					a.openSince = time.Now()
+				}
+				a.open = append(a.open, f.ID)
+			}
+			a.mu.Unlock()
+			sent := a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
+			close(answered)
+			if !sent {
+				return
+			}
+			if alone {
 				continue
 			}
-			if len(a.open) == 0 {
-				a.openSince = time.Now()
-			}
-			a.open = append(a.open, f.ID)
-			a.mu.Unlock()
 			a.answer()
 			if !a.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
 				return
@@ -1612,14 +1631,15 @@ func (r *retroLive) person(key, status, parent string, handed bool) {
 // daemon's records hold no merge of it. Without the backlog first, that todo starts nothing and
 // clears nothing: it waits for the read of the merge, so the issue's retro after its close stays
 // open. Each move is a person's own Dispatch event, and the daemon takes both before the step reads
-// anything back. The retro after the close is still open over liveSettle once the backlog is taken,
-// so a late end the backlog caused is caught there: the todo, not the backlog, is what ends it.
+// anything back. The retro after the close is still open once the daemon has settled after the
+// backlog (settledOn), so a late end the backlog caused is caught there: the todo, not the backlog,
+// is what ends it.
 func (r *retroLive) backlogThenTodo(key, parent string, blockers []string, handed bool) {
 	r.t.Helper()
 	r.waitProcessedAny(r.publishIssue(userActor, key, "backlog", parent, blockers, handed))
-	time.Sleep(liveSettle)
+	r.settledOn(key)
 	if rows := r.retroRows(key); len(rows) == 0 || rows[len(rows)-1]["started_at"] == nil || rows[len(rows)-1]["ended_at"] != nil {
-		r.fail("%s's retro after its close is not open %s after a person's backlog is taken, want it open until the todo; the rows: %v", key, liveSettle, rows)
+		r.fail("%s's retro after its close is not open once the daemon settled after a person's backlog was taken, want it open until the todo; the rows: %v", key, rows)
 	}
 	r.waitProcessedAny(r.publishIssue(userActor, key, "todo", parent, blockers, handed))
 }
@@ -2014,11 +2034,11 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 	return found, task
 }
 
-// requireTaskOnce holds that, after the settle, the implementer of issue was given exactly one retro
-// task after mark (requireOneRetroTask).
+// requireTaskOnce holds that, once the daemon has settled (settledOn), the implementer of issue was
+// given exactly one retro task after mark (requireOneRetroTask).
 func (r *retroLive) requireTaskOnce(issue string, mark taskMark) {
 	r.t.Helper()
-	time.Sleep(liveSettle)
+	r.settledOn(issue)
 	r.requireOneRetroTask(issue, mark)
 }
 
@@ -2271,4 +2291,182 @@ func (r *retroLive) queuedRetroStarts(issue string) int {
 		r.fail("read the queued retro starts of %s: %v", issue, err)
 	}
 	return n
+}
+
+// settledOn is settled for issue and its implementer's claim, the claim every retro of this proof
+// runs in.
+func (r *retroLive) settledOn(issue string) {
+	r.t.Helper()
+	r.settled([]string{issue}, r.token(issue, claim.RoleImplementer))
+}
+
+// settled waits up to retroWait until the daemon has nothing left to do for issues and claims
+// (liveQuiet.settled), and ends the step otherwise.
+func (r *retroLive) settled(issues []string, claims ...claim.Token) {
+	r.t.Helper()
+	if err := r.quiet.settled(r.st, retroWait, issues, claims, nil); err != nil {
+		r.fail("the daemon did not settle for %s: %v", strings.Join(issues, ", "), err)
+	}
+}
+
+// turnEndRecorded is whether the store holds an end of token's turn at or after since, which the
+// claim's machine writes as it handles the agent's agent_end (supervise.Claim.LastTurnEnd).
+func (r *retroLive) turnEndRecorded(token claim.Token, since time.Time) bool {
+	held, found, err := r.st.ReadClaim(context.Background(), token)
+	return err == nil && found && !held.LastTurnEnd.Before(since.Truncate(time.Microsecond))
+}
+
+// ---- the daemon at rest --------------------------------------------------------------------------
+
+// liveQuiet is what a whole-daemon live proof reads to know that the daemon has done everything a
+// step's facts started, before the step holds that something did not happen: the supervisor and
+// the owed admission pass's timer the boot hands over (overrides.supervising and
+// overrides.owedPasses, which production leaves unset). A rest no fact set the length of would end
+// before a late outbox row ran, or long after everything had.
+type liveQuiet struct {
+	sup  atomic.Pointer[supervisor]
+	owed atomic.Pointer[owedPassTimer]
+}
+
+// watch has the boot o makes hand q its supervisor and its owed-pass timer, and still hand them to
+// whatever o already hands them to.
+func (q *liveQuiet) watch(o *overrides) {
+	supervising, owedPasses := o.supervising, o.owedPasses
+	o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		q.sup.Store(sup)
+		if supervising != nil {
+			supervising(sup, apply)
+		}
+	}
+	o.owedPasses = func(timer *owedPassTimer) {
+		q.owed.Store(timer)
+		if owedPasses != nil {
+			owedPasses(timer)
+		}
+	}
+}
+
+// liveQuietPoll is how often settled asks the owed-pass timer and the outbox again.
+const liveQuietPoll = 50 * time.Millisecond
+
+// settled waits up to bound until the daemon has nothing left to do for issues and claims: no
+// admission pass is owed (owedPassTimer.due); the outbox holds no row of issues that is due, which
+// includes one a lane runs now, since a run keeps its row's next_at and a finished row is deleted;
+// and each machine of claims has handled every event posted to it (supervisor.drained) and ended
+// every send it started (supervise.Machine.Wait). The first two are read again after the machines,
+// whose handling can owe a pass or queue a row. A send ends at the agent's answer to its prompt, so
+// an agent the proof plays keeps each prompt before it answers it. each, where not nil, runs before
+// every look and once more after the daemon settled, for a check that holds throughout. It answers
+// nil once the daemon settled, and what was still pending when bound ran out otherwise.
+func (q *liveQuiet) settled(st *store.Store, bound time.Duration, issues []string, claims []claim.Token, each func()) error {
+	sup, owed := q.sup.Load(), q.owed.Load()
+	if sup == nil || owed == nil {
+		return fmt.Errorf("the daemon's boot handed over no supervisor or no owed-pass timer (overrides.supervising, overrides.owedPasses)")
+	}
+	end := time.Now().Add(bound)
+	var pending string
+	var failed error
+	if testwait.Holds(bound, liveQuietPoll, func() bool {
+		if each != nil {
+			each()
+		}
+		if pending, failed = q.pending(st, owed, issues); failed != nil || pending != "" {
+			return failed != nil
+		}
+		if pending = q.machinesDone(sup, end, claims); pending != "" {
+			return false
+		}
+		pending, failed = q.pending(st, owed, issues)
+		return failed != nil || pending == ""
+	}) && failed == nil {
+		if each != nil {
+			each()
+		}
+		return nil
+	}
+	if failed != nil {
+		return failed
+	}
+	return fmt.Errorf("still pending after %s: %s", bound, pending)
+}
+
+// settle is settled for a proof whose waits end at its test binary's deadline (testwait.Remaining),
+// failing t where the daemon does not settle. It runs on the goroutine running t, as each does.
+func (q *liveQuiet) settle(t *testing.T, st *store.Store, issues []string, claims []claim.Token, each func()) {
+	t.Helper()
+	if err := q.settled(st, testwait.Remaining(t), issues, claims, each); err != nil {
+		t.Fatalf("the daemon did not settle for %s: %v", strings.Join(issues, ", "), err)
+	}
+}
+
+// pending is what the daemon still owes issues now, "" for nothing: the admission pass owed, and
+// each due row of issues in the outbox.
+func (q *liveQuiet) pending(st *store.Store, owed *owedPassTimer, issues []string) (string, error) {
+	if due, ok := owed.due(); ok {
+		return fmt.Sprintf("an admission pass owed (owed count %d)", due.count), nil
+	}
+	rows, err := st.Pool().Query(context.Background(), `select kind, issue, attempts, coalesce(lease_until > now(), false)
+		from outbox where issue = any($1) and next_at <= now() order by id`, issues)
+	if err != nil {
+		return "", fmt.Errorf("read the due outbox rows of %s: %w", strings.Join(issues, ", "), err)
+	}
+	defer rows.Close()
+	var due []string
+	for rows.Next() {
+		var kind, issue string
+		var attempts int
+		var running bool
+		if err := rows.Scan(&kind, &issue, &attempts, &running); err != nil {
+			return "", fmt.Errorf("read a due outbox row of %s: %w", strings.Join(issues, ", "), err)
+		}
+		due = append(due, fmt.Sprintf("%s of %s (attempts %d, running %t)", kind, issue, attempts, running))
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("read the due outbox rows of %s: %w", strings.Join(issues, ", "), err)
+	}
+	if len(due) > 0 {
+		return "the due outbox rows " + strings.Join(due, ", "), nil
+	}
+	return "", nil
+}
+
+// machinesDone waits until end for each machine of claims to handle every event posted to it and
+// to end every send it started, and answers the first that did not, "" once all did. A claim the
+// daemon does not supervise has nothing to handle.
+func (q *liveQuiet) machinesDone(sup *supervisor, end time.Time, claims []claim.Token) string {
+	by := func(done <-chan struct{}) bool {
+		select {
+		case <-done:
+			return true
+		default:
+		}
+		timer := time.NewTimer(time.Until(end))
+		defer timer.Stop()
+		select {
+		case <-done:
+			return true
+		case <-timer.C:
+			return false
+		}
+	}
+	for _, token := range claims {
+		handled := make(chan struct{})
+		sup.drained(token, handled)
+		if !by(handled) {
+			return "the events posted to " + string(token) + " still unhandled"
+		}
+		machine, ok := sup.Machine(token)
+		if !ok {
+			continue
+		}
+		waited := make(chan struct{})
+		go func() {
+			machine.Wait()
+			close(waited)
+		}()
+		if !by(waited) {
+			return "a send of " + string(token) + "'s machine still running"
+		}
+	}
+	return ""
 }

@@ -52,7 +52,10 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	// No pull request is recorded yet.
 	assertNoFirstMessageClaim(t, r, reviewer)
 	assertNoFirstMessageClaim(t, r, reviewer2)
-	r.boot()
+	// quiet is what the leaves-workflow step reads to know that the daemon has done everything the
+	// retirement started (liveQuiet.settle).
+	var quiet liveQuiet
+	r.bootWith(quiet.watch)
 	r.awaitReady(implementer)
 	r.awaitReady(implementer2)
 	assertNoFirstMessageClaim(t, r, reviewer)
@@ -133,15 +136,20 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer
 		// suspended at the next try instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
 		// A launch refused for want of a recorded pull request would end failed, which this refuses.
+		// Read by its token: the claim list shows no retired claim of an ended tree, and a zero
+		// linger ends this one at once.
 		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer2)
-			return found && view.State == string(supervise.StateRetired)
+			return r.d.claim(reviewer2).State == string(supervise.StateRetired)
 		})
-		// No process starts after the waiting launch's next try, at most 30 seconds later
-		// (reviewPullRequestRetry).
-		time.Sleep(35 * time.Second)
-		if view, found := r.heldClaim(reviewer2); !found || view.State != string(supervise.StateRetired) {
-			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v (found %t), want it still retired", view, found)
+		// The retirement ends every try of the waiting launch (supervise's letGo), so once the
+		// daemon has settled no try may still be armed: a try left armed would act on the retired
+		// claim when it fires, reviewPullRequestRetry after the last.
+		quiet.settle(t, r.st, []string{issue2}, []claim.Token{reviewer2}, nil)
+		if machine, ok := quiet.sup.Load().Machine(reviewer2); ok && machine.Armed(supervise.TimerRelaunch) {
+			t.Fatalf("the second reviewer's retired claim still holds an armed try of its waiting launch, want none: the retirement ends every try")
+		}
+		if view := r.d.claim(reviewer2); view.State != string(supervise.StateRetired) {
+			t.Fatalf("the second reviewer's claim once the daemon settled = %+v, want it still retired", view)
 		}
 		if pane := r.rt.current(reviewer2); pane != nil {
 			t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)

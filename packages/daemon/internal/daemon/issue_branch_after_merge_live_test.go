@@ -76,6 +76,9 @@ type issueBranchAfterMergeLive struct {
 	fixture fixturegit.Runner
 	shell   string
 	merges  map[string]priorMerge
+	// quiet is what an arm reads to know that the daemon has done everything the arm's facts
+	// started (holdsIn).
+	quiet liveQuiet
 }
 
 // priorMerge is a merge of an issue's pull request made before the run: the pull request's head,
@@ -125,6 +128,7 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 		fixture: fixturegit.Isolated(t, t.TempDir()), shell: t.TempDir(), merges: map[string]priorMerge{}}
 	r := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, newStepRecordsGitHub(t))
 	l.seedHistory(r)
+	r.tune = l.quiet.watch
 	r.boot()
 	r.registerArchitects()
 	l.ownerStepsRig = r
@@ -321,7 +325,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	outcome, line := l.completeAsPlugin(implementer, workspace)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
 	stands := l.holdsIn(issue.key, phase.Implementing)
-	l.note("%s stands in %s for %s after the answer", issue.key, stands, liveSettle)
+	l.note("%s stands in %s once the daemon settled after the answer", issue.key, stands)
 	var failures []string
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q once the branch row settled, want it still at the merged head %s", branch, tip, merged.head))
@@ -477,15 +481,17 @@ func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase)
 	return stands
 }
 
-// holdsIn watches key for liveSettle, and answers want where it stood in want throughout, or the
-// first other phase it read.
+// holdsIn watches key until the daemon has settled for it (liveQuiet.settle), and answers want where
+// it stood in want throughout, or the first other phase it read.
 func (l *issueBranchAfterMergeLive) holdsIn(key string, want phase.Phase) phase.Phase {
-	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if stands := l.d.state().Issues[key].Phase; stands != want {
-			return stands
+	l.t.Helper()
+	stands := want
+	l.quiet.settle(l.t, l.st, []string{key}, nil, func() {
+		if stands == want {
+			stands = l.d.state().Issues[key].Phase
 		}
-	}
-	return want
+	})
+	return stands
 }
 
 // check is ownerStepsLive's check: `== <name>`, the notes of what the arm drove and read back, and

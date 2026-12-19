@@ -95,11 +95,18 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
+// parentWaitsRun is the released-child case's run of the proof: the run, and what its steps read
+// to know that the daemon has done everything a step's facts started (liveQuiet.settle).
+type parentWaitsRun struct {
+	*parentWaitsLive
+	quiet liveQuiet
+}
+
 // TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
 func TestParentWaitsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
+	// would share.
 	r := newParentWaitsLive(t)
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
@@ -112,15 +119,15 @@ func TestParentWaitsLive(t *testing.T) {
 // Before the boot it files the child on the Dispatch stand-in alone, unlabelled in backlog under
 // the root, as an architect files a child it has not released: the board lists nothing at boot,
 // so the daemon has neither a record nor a mirror row of the child until its release.
-func newParentWaitsLive(t *testing.T) *parentWaitsLive {
+func newParentWaitsLive(t *testing.T) *parentWaitsRun {
 	t.Helper()
-	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
+	r := &parentWaitsRun{parentWaitsLive: &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
 	r.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	r.seed()
 	r.board.place(r.child, "backlog", r.key, false)
 	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
-	r.boot(nil)
+	r.boot(r.quiet.watch)
 	return r
 }
 
@@ -260,7 +267,7 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 // on its own role topic naming the child and saying its phase ended, and keeps its turn; its
 // architect gets one awaiting-children notice. The role topic is read first: with no open child,
 // nothing reaches it, and that is where a daemon that never moves the root fails this step.
-func (r *parentWaitsLive) releaseMovesTheRoot() {
+func (r *parentWaitsRun) releaseMovesTheRoot() {
 	t := r.t
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
 		api.WaveReleaseRequest{GrantID: r.arch.grant(), Issues: []string{r.child}}, false)
@@ -316,25 +323,25 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
 
 	// Nothing repeats either of them while the root waits, and the implementer keeps its turn.
-	time.Sleep(liveSettle)
+	r.quiet.settle(t, r.st, []string{r.key, r.child}, []claim.Token{r.imp.token}, nil)
 	if again := r.notices.acceptedOn(topic); len(again) != 1 {
-		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
+		t.Fatalf("%s took %d messages once the daemon settled, want the one", topic, len(again))
 	}
 	if again := r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind)); len(again) != 1 {
-		t.Fatalf("the architect took %d %s notices over %s, want the one", len(again), workflow.AwaitingChildrenNoticeKind, liveSettle)
+		t.Fatalf("the architect took %d %s notices once the daemon settled, want the one", len(again), workflow.AwaitingChildrenNoticeKind)
 	}
 	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
 		t.Fatalf("the implementer's claim is %s after the move, want it still working the turn it began", working.State)
 	}
-	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
-		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
+	r.note("read back once the daemon settled: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
+		topic, workflow.AwaitingChildrenNoticeKind)
 }
 
 // Step 3. From the turn it kept, the implementer writes its implement record and reports its
 // completion of the phase the pass ended, as a worker that had not read its message would. The
 // daemon refuses it 409 HANDOFF_NOT_CURRENT_PHASE and records nothing, and the root stays in
 // awaiting_children with no slot; then the implementer ends its turn.
-func (r *parentWaitsLive) endedPhaseRefused() {
+func (r *parentWaitsRun) endedPhaseRefused() {
 	t := r.t
 	handoff := r.imp.handoff("implement")
 	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", handoff)
@@ -346,15 +353,13 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 		parentWaitsHead, handoff, status, failure.Code, failure.Error)
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
+	r.quiet.settle(t, r.st, []string{r.key, r.child}, []claim.Token{r.imp.token}, func() {
 		if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
-			t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
+			t.Fatalf("%s is %s holding slot %s before the daemon settled after the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root))
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	r.quoted(fmt.Sprintf("after %s", liveSettle))
-	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
+	})
+	r.quoted("once the daemon settled")
+	r.note("read back until the daemon settled: %s stayed in awaiting_children with no slot", r.key)
 }
 
 // Step 4. The child's pull request opens and merges, as GitHub's events say, and a person then

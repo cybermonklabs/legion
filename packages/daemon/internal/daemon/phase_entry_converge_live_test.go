@@ -144,6 +144,9 @@ type phaseEntryConvergeLive struct {
 	// queued is the delivery of entry 1's task, queued while the tester's launch waits and
 	// retired unsent after the old-head completion is refused.
 	queued string
+	// quiet is what a check reads to know that the daemon has done everything the check's facts
+	// started (liveQuiet.settle).
+	quiet liveQuiet
 }
 
 // TestAPhaseEntryConvergesOnARunningDaemonLive drives five checks against one booted daemon:
@@ -179,6 +182,7 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 		// held on a clock whose timers never fire would never take its turn.
 		o.clock = nil
 		o.entrySweep = convergeEntrySweep
+		r.quiet.watch(o)
 	})
 	return r
 }
@@ -468,7 +472,7 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	r.awaitLaunch(tester)
 	r.note("the pace let the tester's launch run: the fake runtime started its process")
 	r.test = r.servedClaimant(claim.RoleTester, "ses_tester")
-	time.Sleep(liveSettle)
+	r.quiet.settle(t, r.st, []string{r.key}, []claim.Token{tester}, nil)
 	if sent := r.test.drainPrompts(); len(sent) != 0 {
 		t.Fatalf("the tester was sent %s while the implementer's turn ran, want no task: one that adopts the working copy waits for that turn", sent[0].DeliveryID)
 	}
@@ -477,7 +481,7 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 		ready.Pending == nil || ready.Pending.ID != r.queued || ready.Pending.DeliveredAt != nil {
 		t.Fatalf("the tester is %s holding %+v, want it ready with the task of entry 1 (%s) held and unsent", ready.State, ready.Pending, r.queued)
 	}
-	r.note("read back over %s: the tester is %s on its own connection, holding delivery %s unsent while the implementer's turn runs", liveSettle, ready.State, r.queued)
+	r.note("read back once the daemon settled: the tester is %s on its own connection, holding delivery %s unsent while the implementer's turn runs", ready.State, r.queued)
 
 	// The first phase change: the tester's own move back, from a turn of its own.
 	r.test.startOwnTurn()

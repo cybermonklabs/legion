@@ -7920,6 +7920,16 @@ func (m *Machine) disarmAll() {
 	}
 }
 
+// Armed is whether a timer of kind is armed now, read under the machine's lock; it changes
+// nothing. Neither the claim nor Wait shows a pending try, so a test reads this to prove that a
+// claim's machine holds none.
+func (m *Machine) Armed(kind TimerKind) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, armed := m.timers[kind]
+	return armed
+}
+
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
 // or none, has no memory of the old one's prompts.
 func (m *Machine) forgetSend() {
