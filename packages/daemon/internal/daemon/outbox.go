@@ -2346,22 +2346,38 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
-// message posts under a row's key and checks the marker first. The marker also settles a retry
-// after KEY_REUSED or after the key expires. A linked artifact is put on the issue first.
+// message posts under a row's key unless an earlier attempt posted it (messagePosted): status posts
+// its reason and its fence through it. A message row's own descriptor runs the two apart: its
+// validator reads the marker (validateMessage), and its executor posts (postMessage).
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
+	if posted, err := r.messagePosted(ctx, row); err != nil || posted {
+		return err
+	}
+	return r.postMessage(ctx, row, payload)
+}
+
+// messagePosted is whether Dispatch holds row's marker in a message of its issue: an earlier
+// attempt posted it. The marker also settles a retry after KEY_REUSED or after the key expires.
+func (r *outbox) messagePosted(ctx context.Context, row record.OutboxRow) (bool, error) {
 	if r.dispatch == nil {
-		return errors.New("dispatch message executor has no Dispatch client")
+		return false, errors.New("dispatch message executor has no Dispatch client")
 	}
 	marker := record.MessageMarker(row.ID)
 	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
 	if err != nil {
-		return fmt.Errorf("read Dispatch messages for %s: %w", row.Issue, err)
+		return false, fmt.Errorf("read Dispatch messages for %s: %w", row.Issue, err)
 	}
 	for _, body := range bodies {
 		if strings.Contains(body, marker) {
-			return nil
+			return true, nil
 		}
 	}
+	return false, nil
+}
+
+// postMessage posts under a row's key, once messagePosted found no earlier post. A linked artifact
+// is put on the issue first.
+func (r *outbox) postMessage(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if payload.Artifact != nil {
 		refusal, err := r.messageArtifact(ctx, row, *payload.Artifact)
 		if err != nil {
@@ -2372,7 +2388,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		}
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
+	err := r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
@@ -2551,8 +2567,9 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 
 // deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling
 // what a catch-up that will never publish named. Its endings are noticeEffect's to read. The checks
-// before it are its validator's (validateNotice), which runs them on every attempt and hands it
-// what it read and composed.
+// before it are its validator's (validateNotice), which runs them on every attempt, a notice whose
+// architect stopped with its finished tree the last of them (architectStoppedWithTree), and hands
+// it what it read and composed.
 //
 // The one thing the settling takes from that read is whether Decided leaves out the kept approval
 // because the told standing alone withholds it (noticeValidation.withheld,
@@ -2562,17 +2579,6 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, read noticeValidation) error {
 	tree, payload, architect, withheld := read.tree, read.payload, read.architect, read.withheld
 	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-			return err
-		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
-			return err
-		}
-		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
-	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
 	// for an architect that is relaunching, and publishes once the woken session holds its role.
@@ -2694,67 +2700,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, read n
 // role reads its messages in the order they were made, the owed rows above included.
 //
 // A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld), and is not ordered
-// with the other role messages.
-func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
+// claim while the conflict still applies (validateConflictNotice and deliverHeld), and is not
+// ordered with the other role messages.
+//
+// Everything before the publish is its validator's (validateRoleMessage): the order, the debts'
+// reads and waits, and the end of a row to a released role no wake brings back. read is what it
+// read: the debts, or a conflict notice's held message and its role's claim.
+func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage, read roleMessageValidation) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
 	}
 	if payload.Conflict != nil {
-		return r.conflictRoleMessage(ctx, row, payload)
+		return r.deliverHeld(ctx, row, read.conflict.message, read.conflict.claim)
 	}
-	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
-	// not owed.
-	var stopped int64
-	var woken bool
-	if r.supervisor != nil {
-		// Role messages reach their role in the order they were made: each retries on its own
-		// backoff, so a newer one, with fewer attempts, can come due before an older one still owed
-		// to the role (heldMessageOwed, wokenMessageOwed), and the role would act on the older list
-		// last. A row waits while an older role message of its issue to the same role is in the
-		// outbox. It waits on nothing newer, so no two rows wait on each other. The read sits with
-		// the debts' reads, which only a daemon that supervises its claims makes.
-		var older bool
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, row.ID)
-			return err
-		}); err != nil {
-			return err
-		}
-		if older {
-			return routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
-				row.Issue, payload.Role)}
-		}
-		held := r.supervisedClaim(claim.Token(payload.Role))
-		var err error
-		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
-			return err
-		}
-		// A released claim's debt is read before the publish, which would raise a wake the queued
-		// start already brings; a launched claim's only once the listener answers that no session
-		// holds the role's topic (below), so a row a live holder takes makes no wake-debt read.
-		if stopped == 0 && held.Released() {
-			if woken, err = r.wokenMessageOwed(ctx, held); err != nil {
-				return err
-			}
-		}
-		switch {
-		case stopped != 0 || woken:
-			if turn, parked := parkedLaunch(held); parked {
-				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role, waits for the role's launch, which the wake pacing holds until %s",
-					row.Issue, payload.Role, turn.UTC().Format(time.RFC3339)))
-			}
-			if woken && held.Released() {
-				return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role, which a wake's queued start is bringing back",
-					row.Issue, payload.Role)}
-			}
-		case held.Released():
-			r.log.Info("outbox role message finished undelivered: its role's pod is released, and the message is not worth a wake",
-				"row", row.ID, "issue", row.Issue, "role", payload.Role)
-			return nil
-		}
-	}
+	stopped, woken := read.stopped, read.woken
 	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
 	if errors.Is(err, notify.ErrNoHolder) && stopped == 0 && !woken && r.supervisor != nil {
 		if held := r.supervisedClaim(claim.Token(payload.Role)); !held.Released() {

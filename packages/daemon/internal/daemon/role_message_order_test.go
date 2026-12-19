@@ -119,7 +119,7 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 
 // A conflict notice is not ordered with the other role messages to its role: an older conflict
 // notice still in the outbox holds no newer CI message back, and an older CI message still in the
-// outbox holds no newer conflict notice back, which runs its own rules (conflictRoleMessage) and
+// outbox holds no newer conflict notice back, which runs its own rules (validateConflictNotice) and
 // here finishes as one the workflow no longer owes.
 func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T) {
 	t.Parallel()

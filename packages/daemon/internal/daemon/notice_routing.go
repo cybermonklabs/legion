@@ -396,7 +396,7 @@ func holdsRole(held supervise.ClaimView) bool {
 // (supervisor.supervisedMachine), so it never waits on a supervisor.Create either, which holds that
 // lock while its admission waits on the fact lock (intake.SerializeFacts). Two of its readers hold
 // the fact lock, and would wait on such a Create until PostgreSQL ended their transaction: the end
-// of a conflict notice (conflictRoleMessage) and the end of a merge-forward ask
+// of a conflict notice (validateConflictNotice) and the end of a merge-forward ask
 // (endMergeForwardAsk). Its other readers hold no fact lock, and would wait out the Create's store
 // write.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {

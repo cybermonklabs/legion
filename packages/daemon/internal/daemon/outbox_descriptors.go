@@ -76,34 +76,40 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, r.waitDue, none),
 		// record.LaneBoard
 		validated(r, r.validateStatus, r.status, dispatchWriteRetry),
-		effect(r, r.message, dispatchWriteRetry),
+		validated(r, r.validateMessage, func(ctx context.Context, row record.OutboxRow, p record.MessagePost, _ struct{}) error {
+			return r.postMessage(ctx, row, p)
+		}, dispatchWriteRetry),
 		validated(r, r.validateNotice, r.noticeEffect, none),
 		validated(r, r.validateControllerNotice, func(ctx context.Context, row record.OutboxRow, p record.ControllerNotice, _ struct{}) error {
 			return r.controllerNotice(ctx, row, p)
 		}, outboxkit.Retry{Permanent: alertHasNoTopic}),
-		effect(r, r.roleMessage, none),
+		validated(r, r.validateRoleMessage, r.roleMessage, none),
+		// No validator: a boot replaces the payload of the project's one row (record.Store.EnqueueGatedSteps), so it sends the newest list.
 		effect(r, func(ctx context.Context, _ record.OutboxRow, p record.GatedStepsPublish) error {
 			return r.publishGatedSteps(ctx, p)
 		}, none),
+		// No validator: it reads the controller's publication when it runs (store.ControllerPublication), so it is never stale.
 		effect(r, func(ctx context.Context, row record.OutboxRow, _ record.ProjectControllerPublish) error {
 			return r.publishProjectController(ctx, row.Issue)
 		}, outboxkit.Retry{RouteWait: true}),
+		// No validator: a gate change replaces the payload of the issue's one row (record.Store.EnqueueDesignGates), so it sends the newest set.
 		effect(r, func(ctx context.Context, _ record.OutboxRow, p record.DesignGatesPublish) error {
 			return r.publishDesignGates(ctx, p)
 		}, outboxkit.Retry{Permanent: designGatesRefused}),
+		// No validator: it reads the issue's role holders when it runs (record.Store.RoleHolders), so it is never stale.
 		effect(r, func(ctx context.Context, _ record.OutboxRow, p record.RoleHoldersPublish) error {
 			return r.publishRoleHolders(ctx, p)
 		}, outboxkit.Retry{Permanent: roleHoldersRefused, RouteWait: true}),
-		effect(r, r.closeWaitPublish, none),
+		validated(r, r.validateCloseWait, r.closeWaitPublish, none),
 		// record.LaneRoleMessage
 		validated(r, r.validatePhaseEnded, r.phaseEnded, none),
 		validated(r, r.validateHookPrompt, r.hookPrompt, outboxkit.Retry{Permanent: hookPromptUndelivered}),
 		validated(r, r.validateCapPrompt, r.capPrompt, none),
 		validated(r, r.validateUpdateAsk, r.updateAsk, none),
 		validated(r, r.validateMergeQueueRead, r.mergeQueueRead, none),
-		effect(r, r.mergeQueueRemoval, none),
+		validated(r, r.validateMergeQueueRemoval, r.mergeQueueRemoval, none),
 		validated(r, r.validateConflictConfirm, r.conflictConfirm, none),
-		effect(r, r.mergeForwardMessage, none),
+		validated(r, r.validateMergeForwardMessage, r.mergeForwardMessage, none),
 		// No validator: the read is the act, and the workflow fences what it read when its fact
 		// applies: a link its issue no longer takes records nothing (workflow's pullRequestLinkRead).
 		effect(r, r.pullRequestLinkRead, none),

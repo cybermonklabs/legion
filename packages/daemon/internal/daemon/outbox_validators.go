@@ -90,10 +90,11 @@ type noticeValidation struct {
 // validateNotice holds a notice to what is still true when its row runs, every attempt, and drops
 // one that is not: a row deleted under its lease, a changes request the person's approval
 // followed, a notice no architect can reach, a catch-up a newer one supersedes or of a child out
-// of the workflow, a task-stopped notice its own architect stopped, an owner-step whose run ended
-// and a notice of a phase its issue left. Each writes its line, and those that end a record of a
-// pod no path can read end it (noReaderNoticeEnded). The changes-request and catch-up checks say
-// why they stand where they do here; each other check says why beside it, below.
+// of the workflow, a task-stopped notice its own architect stopped, an owner-step whose run ended,
+// a notice of a phase its issue left and a notice whose architect stopped with its finished tree.
+// Each writes its line, and those that end a record of a pod no path can read end it
+// (noReaderNoticeEnded). The changes-request and catch-up checks say why they stand where they do
+// here; each other check says why beside it, below.
 //
 // A changes request the person's approval followed finishes first, with nothing published and
 // one line that names the approved version (stillOwed's changesSuperseded): the workflow
@@ -196,7 +197,7 @@ func (r *outbox) validateNotice(ctx context.Context, row record.OutboxRow, paylo
 		// child is out of the workflow (workflow's claimReady, the same rule) and its next launch
 		// writes a fresh one. A root's catch-up is not judged by this check: besides the endings
 		// every notice has, it ends when a newer one supersedes it (catchUpSuperseded, above), when
-		// its architect stopped with its finished tree (stoppedWithTree, deliverNotice), or when no
+		// its architect stopped with its finished tree (architectStoppedWithTree, below), or when no
 		// session holds its role and its claim will not hold it again (noticeAnswered's
 		// architectEnded).
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.InWorkflow(issue) {
@@ -253,6 +254,15 @@ func (r *outbox) validateNotice(ctx context.Context, row record.OutboxRow, paylo
 		r.log.Info("outbox notice finished without publishing: its issue left verifying",
 			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, phase.fields()...)...)
 		return drop("its issue left the phase the notice is of")
+	}
+	// An architect that stopped with its finished tree will not hold its role for the notice, so
+	// it finishes here, after every check above, before anything wakes that architect.
+	stopped, err := r.architectStoppedWithTree(ctx, row, payload, tree, architect)
+	if err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
+	if stopped {
+		return drop("its architect stopped with its finished tree")
 	}
 	return noticeValidation{tree: tree, payload: payload, architect: architect, withheld: withheld}, outboxkit.Verdict{}, nil
 }
