@@ -20,6 +20,16 @@
 # internal/component/input/async_reader.go lines 50-53), logging "Failed to connect to ..." at
 # each try (line 139); the other input reads on, and the stream is read with no restart once the
 # durable appears.
+#
+# The CI input drops two kinds of message before the insert, which INFRA-3663 puts on the CI lane for
+# Dispatch's CI record and the store does not keep: every check_run, check_suite and status delivery,
+# by the last token of its subject (notifications.ci.<owner>.<repo>.<kind>); and every repair of one
+# of those kinds, which Dispatch publishes on notifications.ci.<owner>.<repo>.repair with the kind
+# it repairs in its payload's "kind", never on the repaired kind's subject. A message a processor
+# deletes is acknowledged at once (benthos v4.86.0 internal/pipeline/processor.go: a transaction
+# whose processors answer no message is acknowledged), so no kind waits unacknowledged on
+# clickhouse-ci, and no byte of the three kinds reaches ClickHouse. Every other kind is inserted as
+# it comes, workflow_job, workflow_run and their repairs among them.
 input:
   broker:
     inputs:
@@ -47,6 +57,16 @@ input:
             password: "${LEGION_READER_NATS_PASSWORD}"
         processors:
           - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
+          - label: drop_dispatch_kinds
+            mapping: |
+              if ["check_run", "check_suite", "status"].contains(@nats_subject.split(".").index(-1)) {
+                root = deleted()
+              }
+          - label: drop_dispatch_kind_repairs
+            mapping: |
+              if @nats_subject.split(".").index(-1) == "repair" && ["check_run", "check_suite", "status"].contains(this.payload.parse_json().kind.catch("")) {
+                root = deleted()
+              }
 
 # One insert at a time, of at most 100 messages or 100 ms of them, into events.bus_in. The table
 # is a Null table the role legion_bus_writer may insert into and select from, not events.bus:

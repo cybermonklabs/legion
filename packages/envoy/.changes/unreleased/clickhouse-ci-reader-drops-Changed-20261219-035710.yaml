@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Legion's event store reader drops, on `clickhouse-ci`, every `check_run`, `check_suite` and
+  `status` delivery of the CI lane, by its subject, and every repair on
+  `notifications.ci.<owner>.<repo>.repair` whose payload names one of those three as its `kind`.
+  It acknowledges each at once, so none waits unacknowledged and none reaches `events.bus`;
+  `workflow_job` and `workflow_run` deliveries and their repairs are stored as before.
+time: 2026-12-19T03:57:10Z
+custom:
+  Issue: clickhouse-ci-reader-drops
