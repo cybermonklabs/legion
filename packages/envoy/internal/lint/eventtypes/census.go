@@ -164,7 +164,7 @@ func carried(pass *analysis.Pass, files []*ast.File) map[string]Package {
 	closure := map[string]Package{}
 	for _, imported := range pass.Pkg.Imports() {
 		var fact census
-		if !named[imported.Path()] || !pass.ImportPackageFact(imported, &fact) {
+		if !pass.ImportPackageFact(imported, &fact) { // control (k): every import counts, a test file's too
 			continue
 		}
 		for _, pkg := range fact.Packages {

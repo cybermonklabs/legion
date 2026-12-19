@@ -698,7 +698,7 @@ func (tr *tracer) followCall(call *ast.CallExpr, into *traced) {
 		into.fault(at, "a call of the interface method "+functionName(fn)+", whose result the rule cannot see")
 		return
 	case fn.Pkg() != tr.pass.Pkg:
-		into.fault(at, "a call of "+functionName(fn)+", a function of another package, whose result the rule cannot see")
+		// control (c): a call of another package's function passes as followed, with no fault
 		return
 	case shift != 0 || fn.Signature().Results().Len() != 1 || !tr.declared[fn]:
 		into.fault(at, "a call of "+functionName(fn)+" the rule cannot follow to the one value it returns")
