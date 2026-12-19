@@ -115,6 +115,11 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+/-- What an attesting step at `place` attests. An implementing task attests its own work from its last implementation
+on; any other task attests its implementation inputs, but a task carried from an ended change whose work did not merge
+(`endedUnmerged`, LEGION 2026-12-19 07:25:55Z): it attests what it joined, and no join reads such a task as an input
+once its steps passed (`joinIds`), so a tester the version adds attests the base it joined and is covered without it.
+Where the join is ready the two agree on every implementation input (`VersionRules.attested_agrees_join`). -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
@@ -122,14 +127,37 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
     if !ok || !step.attests then []
     else if implements t then
       if place < lastImplementation t then [] else [t.id]
-    else implementationInputs s.tasks t
+    else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
+/-- LEGION's decision of 2026-12-19 06:25:46Z (INFRA-6532, rule (1)'s change boundary): a need carried from an ended
+change joins only as what of it merged. Where its work merged (its own pull request merged to main, or its passed head
+stands on main: the copy's one on-main fact, `onMain`, read on the ended change at the carry) it is an input as any need
+is, at its passed head. Where it did not, its passed head empty or unmerged, the carry marks it (`endedUnmerged`) and it
+is no join input: it joins as nothing, and the join takes the base. The case reads a need whose steps passed, as the
+ended change left it: a carried need the running change sends back to work (a rejoin, a return) is the change's own work
+again, and its join waits for it to pass as any need's does. No need of a running change is so marked: its join reads
+its needs as before. -/
+def carriedUnmerged (u : Task) : Bool :=
+  u.endedUnmerged && stepsPassed u
+
+/-- A carried need that did not merge passed: the case reads a need whose steps passed. -/
+theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : stepsPassed u = true := by
+  unfold carriedUnmerged at h
+  simp only [Bool.and_eq_true] at h
+  exact h.2
+
+/-- The ids a join reads: each need and each implementation input (Go's `slices.Concat(row.Needs,
+p.ImplementationInputs(task))`, `record/attestations.go:92`), but a carried need that did not merge
+(`carriedUnmerged`). -/
+def joinIds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
+
 def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  for id in t.needs ++ implementationInputs tasks t do
+  for id in joinIds tasks t do
     let (need, ok) := taskOf tasks id
     if !ok || !stepsPassed need || need.passedHead == "" then
       return ([], false)

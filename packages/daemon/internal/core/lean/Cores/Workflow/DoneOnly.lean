@@ -17,8 +17,10 @@ namespace Workflow
 
 namespace DoneOnly
 
-/-- The fields of a task that say what it attests and what attests it: its id, needs and line. -/
-def shape (t : Task) : String × List String × List LineStep := (t.id, t.needs, t.line)
+/-- The fields of a task that say what it attests and what attests it: its id, needs and line, and whether it was
+carried from an ended change whose work did not merge, which no attester reads (`endedUnmerged`, LEGION 2026-12-19
+07:25:55Z). -/
+def shape (t : Task) : String × List String × List LineStep × Bool := (t.id, t.needs, t.line, t.endedUnmerged)
 
 /-- Every attester of `s` that reads `id` at a place of its line, as the gate reads them (`attesterCovered`), holds a
 pass for it there in `s`'s evidence. -/
@@ -30,7 +32,14 @@ def AttestedByAll (s : State) (id : String) : Prop :=
 /-! ## What an attester reads depends on the shapes alone -/
 
 theorem shape_eq {u v : Task} (h : shape u = shape v) : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line := by
-  simpa [shape] using h
+  have h4 : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.endedUnmerged = v.endedUnmerged := by
+    simpa [shape] using h
+  exact ⟨h4.1, h4.2.1, h4.2.2.1⟩
+
+theorem shape_ended {u v : Task} (h : shape u = shape v) : u.endedUnmerged = v.endedUnmerged := by
+  have h4 : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.endedUnmerged = v.endedUnmerged := by
+    simpa [shape] using h
+  exact h4.2.2.2
 
 theorem ids_of_shape {a b : List Task} (h : a.map shape = b.map shape) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -82,7 +91,7 @@ theorem visitInputs_shape {a b : List Task} (h : a.map shape = b.map shape) :
 theorem implementationInputs_shape {a b : List Task} (h : a.map shape = b.map shape) {t u : Task}
     (htu : shape t = shape u) : implementationInputs a t = implementationInputs b u := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep => v.2.1.length)) h
+    have := congrArg (List.map (fun v : String × List String × List LineStep × Bool => v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, shape] using this
   have hn := (shape_eq htu).2.1
   have hfuel : needsFuel a t = needsFuel b u := by unfold needsFuel; rw [hneeds, hn]
@@ -108,6 +117,11 @@ theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s
   unfold attestedInputs
   rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
     implementationInputs_shape h htu]
+  dsimp only
+  split <;> try rfl
+  split <;> try rfl
+  split <;> try rfl
+  exact List.filter_congr fun id _ => by rw [shape_ended (taskOf_shape h id).2]
 
 /-- What every attester reads, and the passes it holds, are the same in two states of the same attests, shapes and
 evidence. -/
@@ -301,7 +315,8 @@ theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id 
         · simp at h
         · simpa [himp] using h
       · rename_i himp
-        simpa [himp] using h
+        simp only [List.mem_filter] at h
+        simpa [himp] using h.1
 
 /-- The gate of the settle gives a pass from every attester that reads the task (`AttestationComplete` reads
 `taskAttested`). -/

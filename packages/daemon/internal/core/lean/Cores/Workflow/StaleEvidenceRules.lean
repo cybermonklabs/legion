@@ -257,13 +257,17 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
 
 theorem joinInputs_congr {a b : List Task} (h : RejoinLe a b) (t : Task)
     (hids : ∀ id ∈ t.needs ++ implementationInputs a t, taskOf b id = taskOf a id) : joinInputs b t = joinInputs a t := by
+  have hj : joinIds b t = joinIds a t := by
+    unfold joinIds
+    rw [implementationInputs_rej h t]
+    exact List.filter_congr fun id hid => by rw [hids id hid]
   unfold joinInputs
-  rw [implementationInputs_rej h t]
+  rw [hj]
   dsimp only
   congr 2
   apply forIn_congr_mem
   intro id hid r
-  rw [hids id hid]
+  rw [hids id (List.mem_filter.mp hid).1]
 
 /-- **The companion of `settle_rejoins_stale`**: the case it leaves out. A task of the settle's input (an attester
 that implements nothing and is not on main, passed or waiting for its attestation, holding stale own evidence, as
