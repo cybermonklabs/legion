@@ -304,9 +304,12 @@ test("a restore waits for a writer that holds a table of the set, and takes its 
 });
 
 test("a restore puts back a row an older transaction replaced in place", async ({ blockState }) => {
-  const { issue } = await blockState(stateSeed(1));
+  const { issue, other } = await blockState(stateSeed(1));
   const { schema } = blockKey(stateSeed(1));
+  // Both issues change, so the restore below writes two rows of `issues` under its own id, and one
+  // of them still holds the table's newest xmin after the older transaction replaces the other.
   await patchIssue(issue, { title: "Changed by the row" });
+  await patchIssue(other, { title: "Other changed by the row" });
   const writer = await interleavedWriter("dispatch-e2e-block-writer");
   try {
     await writer.run("BEGIN", "SELECT pg_current_xact_id()");
