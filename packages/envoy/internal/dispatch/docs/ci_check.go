@@ -481,7 +481,7 @@ func ciOKBaseline(ctx context.Context, tx pgx.Tx, read string, artifactID string
 		return nil, false, failed(err)
 	}
 	defer savepoint.Rollback(ctx)
-	if _, err := savepoint.Exec(ctx, ciOKBaselineBoundSet, strconv.FormatInt(bound.Milliseconds(), 10)); err != nil {
+	if _, err := savepoint.Exec(ctx, ciOKBaselineBoundSet, strconv.FormatInt(0, 10)); err != nil {
 		return nil, false, failed(err)
 	}
 	var markdown string
