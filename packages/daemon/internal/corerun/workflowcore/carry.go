@@ -2,6 +2,7 @@ package workflowcore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -213,35 +215,49 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	if err != nil {
 		return err
 	}
-	s := start{subject: subject, owe: f, on: on, identity: identity, enters: claimMove(ctx, o.Task, o.Place), release: claimRelease(ctx, o.Task, o.Place),
-		waited: o.FromAgentWait}
-	if !s.waited && !s.release {
-		reported := on
-		if o.Failed.Input != "" {
-			if reported, err = c.owedOn(ctx, tx, subject, o.Failed.Task, o.Failed.Place); err != nil {
-				return err
-			}
-		}
-		if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
-			return err
-		}
-		switch {
-		case o.Failed.Unread || len(o.Failed.Lacking) > 0:
-			s.reason = failedReason(o.Failed, reported.place.Position, "")
-		case ownHeadReturn(o):
-			s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
-				"generation stands to read it, so the task returns to its last implementation step", o.Failed.Task, reported.place.Position, o.Failed.Head)
-		case o.Failed.Input != "":
-			s.reason = failedReason(o.Failed, reported.place.Position, c.flow.AttestationReport(on.issue, s.handoff))
-		default:
-			s.reason = o.Reason
-		}
+	s, err := c.owedStart(ctx, tx, subject, f, on, identity, claimMove(ctx, o.Task, o.Place), claimRelease(ctx, o.Task, o.Place))
+	if err != nil {
+		return err
 	}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
 		q.queued = append(q.queued, queued{subject: subject, start: &s})
 		return nil
 	}
 	return c.start(ctx, tx, s)
+}
+
+// owedStart is the start of the step f, an owe_task, owes on on's task, as oweTask composes it:
+// naming identity, the obligation f opened and its opening generation, entering the place where
+// enters, the rest of a release where release, the start its agent wait kept where f says so
+// (Owe.FromAgentWait), and else carrying the report of the step before and the move's reason.
+func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, on owed, identity owedIdentity, enters, release bool) (start, error) {
+	o := f.Owe
+	s := start{subject: subject, owe: f, on: on, identity: identity, enters: enters, release: release, waited: o.FromAgentWait}
+	if s.waited || s.release {
+		return s, nil
+	}
+	reported := on
+	var err error
+	if o.Failed.Input != "" {
+		if reported, err = c.owedOn(ctx, tx, subject, o.Failed.Task, o.Failed.Place); err != nil {
+			return start{}, err
+		}
+	}
+	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
+		return start{}, err
+	}
+	switch {
+	case o.Failed.Unread || len(o.Failed.Lacking) > 0:
+		s.reason = failedReason(o.Failed, reported.place.Position, "")
+	case ownHeadReturn(o):
+		s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
+			"generation stands to read it, so the task returns to its last implementation step", o.Failed.Task, reported.place.Position, o.Failed.Head)
+	case o.Failed.Input != "":
+		s.reason = failedReason(o.Failed, reported.place.Position, c.flow.AttestationReport(on.issue, s.handoff))
+	default:
+		s.reason = o.Reason
+	}
+	return s, nil
 }
 
 // ownHeadReturn says whether o is the settle's own return of a task whose own head failed (the
@@ -481,18 +497,163 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 	if err != nil {
 		return err
 	}
-	at := on.place.StepPlace(on.line.runTask())
-	var entry int64
-	for _, run := range runs {
-		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == o.Role && run.Entry.Entry > entry {
-			entry = run.Entry.Entry
-		}
-	}
-	if entry != o.Entry {
+	if entry := entryAt(runs, on, o.Role); entry != o.Entry {
 		return fmt.Errorf("start the %s's step at place %d of task %s of %s: the core owes entry %d, and the engine's start left that place's run at entry %d (0: no run, the step waits for its agent or for its task's join)",
 			o.Role, o.Place, o.Task, on.issue.Key, o.Entry, entry)
 	}
 	return nil
+}
+
+// entryAt is the latest entry a run of role at on's place raised there in on's issue's generation,
+// 0 for none, read from runs (record.Store.EntryRuns).
+func entryAt(runs []record.Run, on owed, role string) int64 {
+	at := on.place.StepPlace(on.line.runTask())
+	var entry int64
+	for _, run := range runs {
+		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == role && run.Entry.Entry > entry {
+			entry = run.Entry.Entry
+		}
+	}
+	return entry
+}
+
+// refusedStart is a start of a task's step that the engine refused because the deployment no
+// longer defined the step's role or model (the engine's refuseLostStart), and that the core still
+// owes: the kept owe_task, the obligation it opened with that obligation's opening generation, and
+// its task and place.
+type refusedStart struct {
+	owe      workflow.Effect
+	identity owedIdentity
+	on       owed
+}
+
+// refusedStarts is each start of issue's steps the engine refused that the core still owes, in
+// the order of their obligations: an open step obligation of the issue's generation with a start
+// error recorded against its owed start (core_start_errors), whose kept owe_task names a task that
+// still stands running at the place it owes, and where no run of that place holds the entry it
+// owes. A start whose launch failed records its error too, but that start opened its run first, so
+// the run tells the two apart. An obligation whose task the plan no longer holds, or whose task
+// moved, stopped or was held since, is no refused start.
+func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]refusedStart, error) {
+	rows, err := tx.Query(ctx, `select o.subject, o.episode, k.effect from core_live_obligations o
+		join core_start_errors s on s.project = o.project and s.issue = o.issue and s.generation = o.generation and s.owed_effect = o.episode
+		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
+		where o.core = $1 and o.project = $2 and o.issue = $3 and o.generation = $4 and o.kind = $5
+		order by o.episode`, Name, issue.Project, issue.Key, int64(issue.Generation), workflow.ObligationStep)
+	if err != nil {
+		return nil, fmt.Errorf("read the refused starts of %s: %w", issue.Key, err)
+	}
+	type kept struct {
+		ref  record.ObligationRef
+		body []byte
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (kept, error) {
+		k := kept{ref: record.ObligationRef{Kind: workflow.ObligationStep}}
+		return k, row.Scan(&k.ref.Subject, &k.ref.Episode, &k.body)
+	})
+	if err != nil || len(found) == 0 {
+		if err != nil {
+			return nil, fmt.Errorf("read the refused starts of %s: %w", issue.Key, err)
+		}
+		return nil, nil
+	}
+	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	lines := linesOf(stored)
+	var refused []refusedStart
+	for _, k := range found {
+		var effect composed.WorkflowEffect
+		if err := json.Unmarshal(k.body, &effect); err != nil {
+			return nil, fmt.Errorf("decode the kept owed start %d of %s: %w", k.ref.Episode, issue.Key, err)
+		}
+		f := effect.Workflow
+		if effect.Part != composed.PartWorkflow || f.Kind != workflow.EffectOweTask || f.Owe.FromAgentWait {
+			continue
+		}
+		l, ok := lineOf(lines, f.Owe.Task)
+		if !ok || !l.planned {
+			continue
+		}
+		on := owed{issue: issue, line: l, place: l.taskPlace(f.Owe.Place)}
+		if l.task.State != record.TaskRunning || l.task.Place != on.place || entryAt(runs, on, f.Owe.Role) >= f.Owe.Entry {
+			continue
+		}
+		refused = append(refused, refusedStart{owe: f, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on})
+	}
+	return refused, nil
+}
+
+// HandBack starts again each start of issue's steps that the engine refused because the
+// deployment no longer defined the step's role or model, and that the core still owes
+// (refusedStarts): the engine's start of the step where its task stands (Engine.StartStep), composed
+// from the kept owe_task as its carrier composes it (owedStart) and naming the refused start's own
+// obligation and opening generation, so the core's owe closes at its delivery. The engine judges
+// the step's role and model again (its refuseLostStart): a start the deployment still refuses
+// starts nothing and tells nothing again. A start that starts has its start error cleared, since
+// the refusal no longer holds, and the run it opened must hold the entry the core owes (raised).
+// Nothing else of the core is replayed: an issue with no refused start reads one query. A record
+// key that is no issue key owes nothing.
+func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	refused, err := e.core.refusedStarts(ctx, tx, *stood)
+	if err != nil {
+		return err
+	}
+	for _, r := range refused {
+		if r.on.issue, err = e.core.issue(ctx, tx, issue); err != nil {
+			return err
+		}
+		s, err := e.core.owedStart(ctx, tx, issue, r.owe, r.on, r.identity, false, false)
+		if err != nil {
+			return err
+		}
+		o := r.owe.Owe
+		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
+			r.identity.ref, r.identity.generation)
+		if err != nil {
+			return err
+		}
+		if !started {
+			continue
+		}
+		if err := e.core.raised(ctx, tx, r.on, o); err != nil {
+			return err
+		}
+		if err := e.core.store.ClearStartFailure(ctx, tx, stood.Project, issue, int64(r.identity.generation), r.identity.ref.Episode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Refused says whether the start of task's step at place of issue is one the engine refused and
+// the core still owes (refusedStarts): no release started it, and the boot hands it back
+// (HandBack) where the deployment defines its role or model again.
+func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
+	if !claim.IsIssueKey(issue) {
+		return false, nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return false, err
+	}
+	refused, err := e.core.refusedStarts(ctx, tx, *stood)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(refused, func(r refusedStart) bool { return r.on.line.task.Task == task && r.on.place == place }), nil
 }
 
 // oweEntry sends the claim of the run o names the task of that run's entry, as the engine sends a
