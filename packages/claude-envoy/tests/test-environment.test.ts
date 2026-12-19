@@ -9,7 +9,7 @@ const scratch = temporaryDirectories("test-environment")
 // A Legion pod runs `bun test` with its own Dispatch behind the secrets broker. A session a test
 // starts in-process resolves Dispatch from that environment, so a test process that keeps it trades
 // a credential at the pod's real broker under the test's session name.
-test("a test of this package started with a Legion pod's environment has Dispatch off, so it trades at no broker", () => {
+test("a test of this package started with a Legion pod's environment has Dispatch off, so it trades at no broker, and keeps its test database", () => {
   const home = scratch()
   writeFileSync(join(home, "machine-token"), "a pod's token\n")
   writeFileSync(join(home, "envoy.json"), "{}\n")
@@ -27,6 +27,7 @@ test("a test of this package started with a Legion pod's environment has Dispatc
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "machine-token"),
         ENVOY_CONFIG_FILE: join(home, "envoy.json"),
+        DISPATCH_TEST_DATABASE_URL: "postgres://127.0.0.1:9/test",
       },
     },
   )
@@ -35,5 +36,5 @@ test("a test of this package started with a Legion pod's environment has Dispatc
     .toString()
     .split("\n")
     .find((line) => line.startsWith('{"enabled"'))
-  expect(printed).toBe('{"enabled":false}')
+  expect(printed).toBe('{"enabled":false,"testDatabase":true}')
 })
