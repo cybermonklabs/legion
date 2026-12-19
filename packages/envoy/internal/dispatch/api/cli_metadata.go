@@ -242,7 +242,7 @@ func (inputs cliOperationInputs) declares(input CLIInput, body reflect.Type) boo
 			return true
 		}
 		if inputs.bodyKind == bodyUpload {
-			if _, declared := openAPIMultipartSchema["properties"].(map[string]any)[input.Name]; declared {
+			if _, declared := MultipartSchema()["properties"].(map[string]any)[input.Name]; declared {
 				return true
 			}
 		}

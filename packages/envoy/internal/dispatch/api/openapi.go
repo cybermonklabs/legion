@@ -1521,7 +1521,7 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.
 		body.Content["application/json"] = openapi31.MediaType{Schema: schema}
 	}
 	if shape.Multipart {
-		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: openAPIMultipartSchema}
+		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: MultipartSchema()}
 	}
 	if !shape.OptionalRequest {
 		body.WithRequired(true)
@@ -1529,39 +1529,19 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.
 	return body, nil
 }
 
-// unionBody is the body of a route the decoder reads whose body is a union (Body.Arms): a state
-// body, keyed by its `state` member, and a mark, keyed by its `kind` (decode_v2.go, armOf). Each
-// distinct arm type is one member of the union, holding the values of the key that pick it, so a
-// body that names a value matches the one arm it is decoded into, and the discriminator maps each
-// value to its arm's schema (R6: each transition body is a union keyed by state). Where the
-// route's path holds the key - PATCH /api/v2/me/marks/{kind}/{id} - the body carries no member to
-// discriminate by, so the union is the arms alone, and x-discriminator names the path parameter
-// whose value picks the arm.
+// unionBody is the body of a route the decoder reads whose body is a union (Body.Arms), as
+// UnionSchema writes it: a state body, keyed by its `state` member, and a mark, keyed by its
+// `kind` (decode_v2.go, armOf).
 func (e *openAPIEmitter) unionBody(route apiRoute) (*openapi31.RequestBody, error) {
 	key := "state"
 	if route.Body.Kind == bodyKindUnion {
 		key = "kind"
 	}
-	arms, err := e.unionArms(route.Body.Arms)
+	arms, mapping, err := e.unionArms(route.Body.Arms)
 	if err != nil {
 		return nil, err
 	}
-	members := make([]any, 0, len(arms.types))
-	var union map[string]any
-	if patternNames(route.Pattern, key) {
-		for _, arm := range arms.types {
-			members = append(members, arms.refs[arm])
-		}
-		union = map[string]any{
-			"anyOf":           members,
-			"x-discriminator": map[string]any{"in": "path", "name": key, "mapping": arms.mapping},
-		}
-	} else {
-		union = map[string]any{
-			"oneOf":         arms.keyedMembers(key),
-			"discriminator": map[string]any{"propertyName": key, "mapping": arms.mapping},
-		}
-	}
+	union := UnionSchema(arms, mapping, key, patternNames(route.Pattern, key))
 	body := &openapi31.RequestBody{Content: map[string]openapi31.MediaType{"application/json": {Schema: union}}}
 	if !route.Body.Optional {
 		body.WithRequired(true)
@@ -1569,55 +1549,80 @@ func (e *openAPIEmitter) unionBody(route apiRoute) (*openapi31.RequestBody, erro
 	return body, nil
 }
 
-// openAPIArms are a union's arms as the document writes them: each distinct arm type once, in
-// the order of the first value that picks it, with its schema (a reference) and the values that
-// pick it, and the mapping of each value to its arm's schema.
-type openAPIArms struct {
-	types   []reflect.Type
-	picks   map[reflect.Type][]string
-	refs    map[reflect.Type]map[string]any
-	mapping map[string]any
+// UnionArm is one distinct arm of a union as the document writes it: its schema, a reference, and
+// the values of the union's key that pick it.
+type UnionArm struct {
+	Ref   map[string]any
+	Picks []string
 }
 
-// unionArms reflects the arms of a union by the values that pick them, in the values' order. An
-// arm is a named struct, since each is a schema of its own that the union refers to.
-func (e *openAPIEmitter) unionArms(byValue map[string]any) (openAPIArms, error) {
-	arms := openAPIArms{
-		picks: map[reflect.Type][]string{}, refs: map[reflect.Type]map[string]any{}, mapping: map[string]any{},
+// UnionSchema is the schema of a union body keyed by key, whose arms are each distinct arm in the
+// order of the first value that picks it, and whose mapping maps each value to its arm's schema.
+// Each arm is one member of the union, holding the values of the key that pick it, so a body that
+// names a value matches the one arm it is decoded into, and the discriminator maps each value to
+// its arm's schema (R6: each transition body is a union keyed by state). Where the route's path
+// holds the key (keyInPath) - PATCH /api/v2/me/marks/{kind}/{id} - the body carries no member to
+// discriminate by, so the union is the arms alone, and x-discriminator names the path parameter
+// whose value picks the arm.
+func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath bool) map[string]any {
+	if !keyInPath {
+		return map[string]any{
+			"oneOf":         KeyedMembers(arms, key),
+			"discriminator": map[string]any{"propertyName": key, "mapping": mapping},
+		}
 	}
+	members := make([]any, 0, len(arms))
+	for _, arm := range arms {
+		members = append(members, arm.Ref)
+	}
+	return map[string]any{
+		"anyOf":           members,
+		"x-discriminator": map[string]any{"in": "path", "name": key, "mapping": mapping},
+	}
+}
+
+// unionArms reflects the arms of a union by the values that pick them, in the values' order, and
+// maps each value to its arm's schema. An arm is a named struct, since each is a schema of its
+// own that the union refers to.
+func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[string]any, error) {
+	var arms []UnionArm
+	index := map[reflect.Type]int{}
+	mapping := map[string]any{}
 	for _, value := range slices.Sorted(maps.Keys(byValue)) {
 		arm := byValue[value]
-		goType := reflect.TypeOf(arm)
 		schema, err := e.schema(arm)
 		if err != nil {
-			return openAPIArms{}, err
+			return nil, nil, err
 		}
 		reference, named := schema["$ref"].(string)
 		if !named {
-			return openAPIArms{}, fmt.Errorf("the %s arm %T is no named struct, and a union's arm is a schema of its own", value, arm)
+			return nil, nil, fmt.Errorf("the %s arm %T is no named struct, and a union's arm is a schema of its own", value, arm)
 		}
-		arms.mapping[value] = reference
-		if _, seen := arms.picks[goType]; !seen {
-			arms.types = append(arms.types, goType)
-			arms.refs[goType] = schema
+		mapping[value] = reference
+		goType := reflect.TypeOf(arm)
+		at, seen := index[goType]
+		if !seen {
+			at = len(arms)
+			index[goType] = at
+			arms = append(arms, UnionArm{Ref: schema})
 		}
-		arms.picks[goType] = append(arms.picks[goType], value)
+		arms[at].Picks = append(arms[at].Picks, value)
 	}
-	return arms, nil
+	return arms, mapping, nil
 }
 
-// keyedMembers are the members of a union whose JSON carries its key: each distinct arm's schema
+// KeyedMembers are the members of a union whose JSON carries its key: each distinct arm's schema
 // with key required beside it, holding the values that pick that arm, so a value matches the one
 // arm it is decoded into.
-func (arms openAPIArms) keyedMembers(key string) []any {
-	members := make([]any, 0, len(arms.types))
-	for _, arm := range arms.types {
+func KeyedMembers(arms []UnionArm, key string) []any {
+	members := make([]any, 0, len(arms))
+	for _, arm := range arms {
 		members = append(members, map[string]any{"allOf": []any{
-			arms.refs[arm],
+			arm.Ref,
 			map[string]any{
 				"type":       "object",
 				"required":   []any{key},
-				"properties": map[string]any{key: map[string]any{"enum": arms.picks[arm]}},
+				"properties": map[string]any{key: map[string]any{"enum": arm.Picks}},
 			},
 		}})
 	}
@@ -1626,7 +1631,7 @@ func (arms openAPIArms) keyedMembers(key string) []any {
 
 // writeItemUnions adds to the schema of each type itemUnions names, where this document declares
 // it, the union its JSON is beside the type's own members: oneOf its arms, each keyed by the
-// values of its key that pick it (keyedMembers), so an item matches the one arm its key names. It
+// values of its key that pick it (KeyedMembers), so an item matches the one arm its key names. It
 // names its key in x-discriminator, not in discriminator: openapi-typescript writes a
 // discriminator's value into each schema the mapping names, and an arm is a body of its own
 // elsewhere that carries no key (PATCH /api/v2/me/marks/{kind}/{id} takes a mark's arm with its
@@ -1643,12 +1648,12 @@ func (e *openAPIEmitter) writeItemUnions() error {
 		if properties, _ := own["properties"].(map[string]any); properties[union.Key] == nil {
 			return fmt.Errorf("itemUnions keys %s by %s, which is no member of it", GoTypeName(goType), union.Key)
 		}
-		arms, err := e.unionArms(union.Arms)
+		arms, mapping, err := e.unionArms(union.Arms)
 		if err != nil {
 			return fmt.Errorf("%s: %w", GoTypeName(goType), err)
 		}
-		own["oneOf"] = arms.keyedMembers(union.Key)
-		own["x-discriminator"] = map[string]any{"propertyName": union.Key, "mapping": arms.mapping}
+		own["oneOf"] = KeyedMembers(arms, union.Key)
+		own["x-discriminator"] = map[string]any{"propertyName": union.Key, "mapping": mapping}
 	}
 	return nil
 }
