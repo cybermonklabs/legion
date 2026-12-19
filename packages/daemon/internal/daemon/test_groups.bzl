@@ -1510,6 +1510,7 @@ GROUPS = [
         "TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork",
         "TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder",
         "TestABootRelaunchRefusedAtEverySweepTakesOneTurn",
+        "TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval",
         "TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry",
         "TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase",
         "TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead",

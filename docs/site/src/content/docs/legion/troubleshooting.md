@@ -1791,6 +1791,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its task; the same relaunch is tried again every `probe_interval_seconds` until the store
   answers, and the agent is handed its task once it is ready. A daemon restart meanwhile launches
   the claim again as an unfinished launch. If the line keeps coming, look at the database.
+- **`supervise: the store did not answer the boot's relaunch of a launch the previous daemon left;
+  trying it again at the probe interval`** means the daemon's Postgres did not answer the boot's
+  relaunch of a launch the previous daemon began and never finished: the relaunch's admission, its
+  lifecycle check, or another of its store calls before the launch is written. The claim waits
+  `launching` with no process, so the boot writes no start row for it, and the same relaunch is
+  tried again every `probe_interval_seconds` until the store answers. A daemon restart meanwhile
+  finds the claim `queued`, and the boot starts it. If the line keeps coming, look at the database.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

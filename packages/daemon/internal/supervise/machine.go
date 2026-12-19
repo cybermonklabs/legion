@@ -2342,13 +2342,16 @@ type Machine struct {
 	relaunch *waitingRelaunch
 	// bootRelaunchOwed is whether the boot released this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
-	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
-	// decided with the claim left queued (an admission the store failed without refusing it, or a
-	// refusal of the tree's lifecycle) leaves nothing to launch the claim but the desired state's
-	// next start: the supervisor drops a failed decision's event (internal/daemon's
-	// decisionFailed). It is published with the claim (publishedView), and SignOffLaunchOwed,
-	// BootRelaunchOwed and startLeftWhileParked read it. It is memory only: a restart restores the
-	// claim launching with no process.
+	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch a
+	// store that did not answer left unmade leaves the claim launching with no process, and is made
+	// again at the probe interval over the claim as the boot released it, this mark set again for
+	// that decision (relaunchUnfinishedAtProbe). A relaunch decided with the claim left queued (a
+	// refusal of the tree's lifecycle, of the store or of the machine, or a start whose work its
+	// issue left) leaves nothing to launch the claim but the desired state's next start: the
+	// supervisor drops a failed decision's event (internal/daemon's decisionFailed). It is published
+	// with the claim (publishedView), and SignOffLaunchOwed, BootRelaunchOwed and
+	// startLeftWhileParked read it. It is memory only: a restart restores the claim launching with
+	// no process.
 	bootRelaunchOwed bool
 	// bootReleaseRefused is whether the boot's release of this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) met a claim write the store refused, so the boot holds the claim
@@ -3760,12 +3763,13 @@ func (m *Machine) SignOffLaunchOwed() bool {
 // boot's release of that launch commits (ReleaseUnfinishedLaunch publishes at its unlock, after the
 // store has taken the claim queued), and once the release is published, while the boot's relaunch
 // of it is still to be decided (bootRelaunchOwed). Any other claim that stands launching with no
-// process has a launch in flight, so a launch is owed to it too. The workflow's start of the queued
-// owners at the boot reads it (internal/daemon's bootRelaunches, workflow.Config.BootRelaunches)
-// and writes no start row for such a claim: a start row run beside the relaunch would be a second
-// start of the one launch, which waits on that launch's decision under the claim's lock (StartedBy)
-// while holding its lane of the outbox, and which, until it runs, keeps the claim's ready from
-// giving the worker its phase's task.
+// process has a launch in flight, so a launch is owed to it too, and a relaunch of the boot's that
+// a store did not answer waits so for its retry (relaunchUnfinishedAtProbe). The workflow's start
+// of the queued owners at the boot reads it (internal/daemon's bootRelaunches,
+// workflow.Config.BootRelaunches) and writes no start row for such a claim: a start row run beside
+// the relaunch would be a second start of the one launch, which waits on that launch's decision
+// under the claim's lock (StartedBy) while holding its lane of the outbox, and which, until it
+// runs, keeps the claim's ready from giving the worker its phase's task.
 func (m *Machine) BootRelaunchOwed() bool {
 	p := m.view.Load()
 	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()

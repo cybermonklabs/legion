@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A restarted daemon relaunches each launch the previous daemon began and never finished. Where
+    the database did not answer that relaunch's admission or its tree lifecycle check, the role
+    stayed queued with no process until its next start or the next restart. The daemon now tries
+    the relaunch again every `probe_interval_seconds` until the database answers, with the role
+    waiting `launching` meanwhile, and writes no start of its own for it. New log line:
+    `supervise: the store did not answer the boot's relaunch of a launch the previous daemon left;
+    trying it again at the probe interval`.
+time: 2026-12-19T18:45:52Z
+custom:
+    Issue: INFRA-3570
