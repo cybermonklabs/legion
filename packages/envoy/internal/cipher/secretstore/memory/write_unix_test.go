@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline: set, retag, delete and restore
@@ -88,9 +87,12 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 			before, _ := os.ReadFile(path)
 			done := make(chan error, 1)
 			go func() { done <- row.write(w) }()
-			// The lock stays held until the row lets it go below, so a write that waited on it past
-			// its call deadline would not return: the wait fails naming it, however slow the machine.
-			got := testwait.Receive(t, "the write waiting on the lock to end with its 50ms call deadline", done)
+			var got error
+			select {
+			case got = <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the write was still waiting on the lock 2s after its 50ms call deadline")
+			}
 			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 				t.Fatal(err)
 			}
