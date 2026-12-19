@@ -1,0 +1,33 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -19,6 +20,12 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-retention-below-ttl") })
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -884,7 +891,8 @@
+ // literal keeps it one TTL. It means nothing when the TTL is not positive: then nothing expires
+ // and no record is kept. Callers hold r.mu.
+ func (r *SessionRegistry) retention() time.Duration {
+-	return max(r.lastSeenRetention, r.ttl)
++	forcingG3Fired()
++	return r.lastSeenRetention
+ }
+ 
+ // CacheReady reports whether the cache is ready (kvwatch.Watcher.Ready). Observability for

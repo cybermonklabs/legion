@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "G3-pass-noadopt--registry.go.patch"
+}

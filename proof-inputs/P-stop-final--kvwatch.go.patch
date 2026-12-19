@@ -1,0 +1,66 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -533,21 +533,16 @@
+ // that installed it.
+ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
+ 	w.mu.Lock()
+-	stopped := w.stopped
+-	if stopped {
+-		w.kv = kv
+-	} else {
+-		w.watching++
++	if w.stopped {
++		fmt.Println("FORCING FIRED: P-stop-final")
+ 	}
++	w.watching++
+ 	disconnects := w.disconnects
+ 	// Counted before the stream read is sent, so a take stamped with this count or a later one
+ 	// came after it.
+ 	w.streamReads++
+ 	streamRead := w.streamReads
+ 	w.mu.Unlock()
+-	if stopped {
+-		return nil
+-	}
+ 	defer w.watchDone()
+ 	// The warm-up's cost as the caller waiting on readiness sees it: the stream read and the
+ 	// watcher's create request are part of it, not just the entries that follow.
+@@ -577,25 +572,6 @@
+ 	sub := &subscription{watcher: watcher, cancel: cancel}
+ 	w.applyMu.Lock()
+ 	w.mu.Lock()
+-	if w.stopped {
+-		// Stop ran while the watch was starting. Stopping this watcher here would be a server
+-		// request outside the drain's deadline, so it is kept for End, which runs within it; until
+-		// then it is read and dropped, since a drain waits for every pending message to be
+-		// delivered. Once End has taken the retired watchers, which it does only after this watch
+-		// returns or its deadline passes, nothing else would end this one, so the watch ends it.
+-		w.kv = kv
+-		ended, endCause := w.ended, w.endCause
+-		if !ended {
+-			w.retired = append(w.retired, sub)
+-		}
+-		w.mu.Unlock()
+-		w.applyMu.Unlock()
+-		go sub.discard()
+-		if ended {
+-			w.logEnd(lateStop(sub.stop(), endCause))
+-		}
+-		return nil
+-	}
+ 	// A newer watch already switched to a recreated bucket and its watcher is running. This
+ 	// watcher may be on the old stream, so installing it would begin a read of the old bucket over
+ 	// the copy the current watcher reads. The rule holds only against a live, healthy watcher (an
+@@ -768,6 +744,12 @@
+ // moves the generation.
+ func (w *Watcher) closed(sub *subscription, generation uint64) {
+ 	sub.cancel()
++	w.mu.RLock()
++	installedAfterStop := w.stopped && w.watcher == sub
++	w.mu.RUnlock()
++	if installedAfterStop {
++		time.Sleep(time.Second)
++	}
+ 	w.mu.Lock()
+ 	if w.watcher != sub {
+ 		// Replaced, stopped, or retired while a re-read waits (retire): the end belongs to no
