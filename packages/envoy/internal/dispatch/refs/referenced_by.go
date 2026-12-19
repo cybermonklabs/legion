@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"math"
 	"slices"
 	"strings"
@@ -159,6 +160,7 @@ func ReferencedByCount(ctx context.Context, q store.Queryer, who model.Actor, qu
 		return 0, err
 	}
 	var count int
+	args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	if err := q.QueryRow(ctx, statement, args...).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count the referenced by rows of %s: %w", query.Issue, err)
 	}
