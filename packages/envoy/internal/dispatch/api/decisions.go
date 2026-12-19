@@ -383,6 +383,11 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 // holds, or holds replaced, is 404 TARGET_NOT_FOUND, and one whose text sum is no longer the one
 // it was read at is 409 DECISION_CHANGED, each with nothing written.
 func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
+	// The Keep appends on the decision's node and writes the person's, so its transaction is a
+	// graph transaction of the person.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
 	own := issueOwner(*document.IssueKey)
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
@@ -433,7 +438,9 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	held := graphstore.PlanUncaused([]graphstore.Node{graphstore.PersonNode(login, actor, at, graphstore.NoEvent)}, tuples)
 	keep := model.DecisionKeep{ArtifactID: document.ID}
 	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	// The write phase is the transaction's last batch: writeDecisionKeep commits once this
+	// returns, so the batch carries the graph transaction's commit tail.
+	if err := store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, held)
 		b.Queue("", `
 			insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at)

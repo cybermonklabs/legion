@@ -456,6 +456,10 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	// The message's node is a graph write, so its transaction is a graph transaction of the actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		return model.Message{}, nil, err
+	}
 	// The issue's owner lock is taken first (lockIssue), the order recordPendingMessageDelivery
 	// states, without the closed refusal: a closed issue still takes a message.
 	var status string
@@ -616,7 +620,7 @@ func (s *server) createStoredMessage(
 	// read-mark statement after the insert sees session replies that held the root first.
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	if err := store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if block != nil && (!marksAgentRead || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
 		}

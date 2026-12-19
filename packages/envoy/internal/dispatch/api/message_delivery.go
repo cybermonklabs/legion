@@ -1356,6 +1356,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// A reply writes its message's node and the answered session's node, so its transaction is a
+	// graph transaction of the replying session; a branch that writes neither opens none.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The first read is for the issue key alone. A delete committing behind it leaves the row
 	// it holds stale, so the issue is locked first - the order createStoredMessage takes
 	// (messages.go) - and the row this route judges and answers from is the one read again
@@ -1522,18 +1528,30 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		reply, answered, err := s.insertSessionReply(r.Context(), tx, message, actor, plan)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		// The session answered, so the message reached it whatever the attempt recorded: a failed
 		// attempt (a stale receipt, an error the session itself reported) reads as sent and answered.
 		// So the session that attempt names is a node of the store from this write on, as a
 		// settle's is, written in the same batch as the attempt's update. The store records no
 		// delivery of a message yet, though a message is a node, so the answer states the
-		// session's node alone and no delivered_to (queueAnsweredDelivery).
-		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		// session's node alone and no delivered_to (queueAnsweredDelivery). That node is planned at
+		// the graph transaction's open, which the reply's first batch sends.
+		answeredSession := strings.TrimSpace(attempt.SessionID)
+		var also []store.GraphNode
+		if answeredSession != "" && graphstore.AddressFits(answeredSession) {
+			also = append(also, store.GraphNode{Kind: graphstore.KindSession, ID: answeredSession})
+		}
+		reply, answered, err := s.insertSessionReply(r.Context(), tx, message, actor, plan, also...)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// The attempt's update is the transaction's last write batch where no command outcome
+		// follows it, and carries the graph transaction's commit tail then.
+		run := store.RunLastWrite
+		if input.CommandOutcome != nil {
+			run = store.RunWrite
+		}
+		if err := run(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
 				update message_deliveries set reply_id = $3, state = 'sent', error = null
 				where message_id = $1 and attempt = $2
@@ -1685,9 +1703,11 @@ func followUpRequested(r *http.Request) (bool, error) {
 // node (planMessageReply). A follow-up names no block, and its thread and issue are the first
 // reply's, so the plan's serves both rows the route can insert. Nothing of the body and nothing
 // of the reply's own row is read here, so this write holds the transaction id for its own
-// statements alone, which the xid window tests count.
+// statements alone, which the xid window tests count. also names the nodes a later batch of the
+// same transaction writes, which the first batch's open of the graph transaction plans with the
+// reply's own: a node of no document cannot be locked by a later batch.
 func (s *server) insertSessionReply(
-	ctx context.Context, tx pgx.Tx, parent model.Message, actor model.Actor, plan messageReplyPlan,
+	ctx context.Context, tx pgx.Tx, parent model.Message, actor model.Actor, plan messageReplyPlan, also ...store.GraphNode,
 ) (model.Message, model.Event, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -1701,6 +1721,9 @@ func (s *server) insertSessionReply(
 	quote, occurrence := replyQuote(plan.replyBlock)
 	var reply model.Message
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, node := range also {
+			b.RegisterGraphNode(node.Kind, node.ID)
+		}
 		graphstore.QueueNodes(b, plan.node)
 		b.Queue("", `
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)

@@ -81,8 +81,9 @@ var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 // own address names and stays as it is.
 //
 // It takes the store's lock order: the issue's owner lock first (events.LockOwnerRows), as the
-// removal and every create of a document of that issue take it, then the node's row `for
-// update`, and only under that lock reads whether a row stands at the address. A create of this
+// removal and every create of a document of that issue take it, then, in one batch, the node's
+// head, which its graph transaction's open takes, and the node's row `for update`, and only under
+// that lock reads whether a row stands at the address. A create of this
 // build writes the node and then the row in one transaction under that owner lock, so a create
 // that got there first has committed its row when the read runs, and the node is left: the answer
 // is ErrNotOrphaned, as it is for every node it leaves. An address that names no issue is no
@@ -96,6 +97,11 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		return fmt.Errorf("%w: %s holds no issue key", ErrNotOrphaned, ref)
 	}
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		// The sweep writes the node in a graph transaction of the block-index tick, which takes the
+		// node's head at its open, before the node's row.
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(SweepActor)); err != nil {
+			return err
+		}
 		var isIssue bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
 			return fmt.Errorf("read the issue of %s: %w", ref, err)
@@ -109,12 +115,23 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 			return err
 		}
 		var state string
-		switch err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2 for update`,
-			graphstore.KindArtifact, ref).Scan(&state); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref)
-		case err != nil:
+		var locked error
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			b.RegisterGraphNode(graphstore.KindArtifact, ref)
+			b.Queue(fmt.Sprintf("lock the node of %s", ref), `select state from graph_nodes where kind = $1 and id = $2 for update`,
+				graphstore.KindArtifact, ref).QueryRow(func(row pgx.Row) error {
+				locked = row.Scan(&state)
+				return nil
+			})
+			return nil
+		}); err != nil {
 			return fmt.Errorf("lock the node of %s: %w", ref, err)
+		}
+		switch {
+		case errors.Is(locked, pgx.ErrNoRows):
+			return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref)
+		case locked != nil:
+			return fmt.Errorf("lock the node of %s: %w", ref, locked)
 		case state == graphstore.StateGone:
 			return fmt.Errorf("%w: the node of %s is gone", ErrNotOrphaned, ref)
 		}

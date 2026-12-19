@@ -1091,11 +1091,24 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		select mine from hold
 	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds) })
 	if err := deps.lanes.statement(func() error {
-		return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error { return batch.Send(ctx, tx) })
+		return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error { return sendRecord(ctx, tx, &batch) })
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	return holds, nil
+}
+
+// outboxGraphWriter is the writer of the graph transactions the outbox's records open, which
+// write the deliveries, sessions and roles a batch reached (recordBatch, recordFallbackCopies).
+var outboxGraphWriter = store.ServiceGraphWriter("outbox")
+
+// sendRecord sends a record's one batch in tx, the transaction's last, as a graph transaction of
+// the outbox: the batch opens it where its arms write the store, and carries its commit tail.
+func sendRecord(ctx context.Context, tx pgx.Tx, batch *store.WriteBatch) error {
+	if err := store.EnableGraphTransaction(tx, outboxGraphWriter); err != nil {
+		return err
+	}
+	return batch.SendLast(ctx, tx)
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope

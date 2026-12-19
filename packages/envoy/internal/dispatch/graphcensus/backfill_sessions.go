@@ -99,7 +99,10 @@ func writeSessionBatch(ctx context.Context, database *store.Store, batch []sessi
 		nodes = append(nodes, graphstore.SessionNode(row.id, backfillActor, row.at, row.event))
 	}
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+			return err
+		}
+		return store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
 			arms, params, err := graphstore.WriteArms(b, 1, nodes, nil, nil)
 			if err != nil {
 				return err

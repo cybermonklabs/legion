@@ -1979,7 +1979,7 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 	args = append(args, stored...)
 	var holds bool
 	batch.Queue("", fallbackRecordWrites+arms+fallbackRecordAnswer, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds) })
-	if err := pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error { return batch.Send(ctx, tx) }); err != nil {
+	if err := pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error { return sendRecord(ctx, tx, &batch) }); err != nil {
 		return false, err
 	}
 	return holds, nil

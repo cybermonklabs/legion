@@ -117,7 +117,10 @@ func writeRoleBatch(ctx context.Context, database *store.Store, batch []roleRow)
 		nodes = nodes[:stated+len(owed)]
 	}
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+			return err
+		}
+		return store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
 			arms, params, err := graphstore.WriteArms(b, 1, nodes, nil, claims)
 			if err != nil {
 				return err

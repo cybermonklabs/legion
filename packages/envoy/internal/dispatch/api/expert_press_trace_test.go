@@ -80,8 +80,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// Each of the five keyed writes (a browser's cookie POST carries an Idempotency-Key, whose mark
 	// is a BeforeCommit step) opens one graph transaction in its first graph batch (store's
 	// graphOpenStatement, no round trip of its own), and its commit path sends the tail after the
-	// mark: the head update and the flush in one batch, then the seal, so the graph transaction
-	// adds four statements and two round trips to each (store's trackedTx.sendCommitTail).
+	// mark as one batch: the head update, the flush and the seal, so the graph transaction adds
+	// four statements and one round trip to each (store's trackedTx.sendCommitTail).
 	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
 	// takes the count's generic plan (attachAskReadFields).
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
@@ -104,12 +104,12 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"bearer-get-ask":             8,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         13,
-		"cookie-post-comment":        12,
+		"cookie-post-answer":         12,
+		"cookie-post-comment":        11,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       18,
-		expertPressBlockAnswerChange: 22,
-		expertPressAskReply:          13,
+		expertPressBlockAnswer:       17,
+		expertPressBlockAnswerChange: 21,
+		expertPressAskReply:          12,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {

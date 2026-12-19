@@ -319,7 +319,9 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 	batch.Queue("", goingFrameRow, requestID, sequence, event.Name, data).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&sequence)
 	})
-	if err := batch.Send(ctx, tx); err != nil {
+	// The frame's batch is its transaction's last: it carries the commit tail, so the commit sends
+	// COMMIT alone.
+	if err := batch.SendLast(ctx, tx); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, err
 		}
