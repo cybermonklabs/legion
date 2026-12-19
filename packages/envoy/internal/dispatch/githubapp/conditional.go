@@ -144,9 +144,7 @@ type unconditionalKey struct{}
 // prove its head current; a GET whose URL never repeats, such as a listing whose window ends at the
 // caller's own moment, since a kept answer to it could never be sent as a validator and would only
 // push out answers that do repeat; and a GET GitHub charges nothing for whose body its caller reads
-// as GitHub's of that moment, the rate reading's GET /rate_limit. A list paged by GitHub's Link
-// header whose URL repeats does not take it: it is read conditionally, its kept Link taken as a
-// hint (ConditionalReads).
+// as GitHub's of that moment, the rate reading's GET /rate_limit.
 func Unconditional(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unconditionalKey{}, true)
 }

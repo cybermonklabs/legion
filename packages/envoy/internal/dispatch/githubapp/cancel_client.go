@@ -152,9 +152,9 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 // path-escaped), with owner/repo's read token: GitHub's complete answer within the client's
 // response limit of 1 MiB, past which it is a *ResponseTooLargeError. A non-empty etag is sent as
 // If-None-Match, so GitHub answers 304 with no body where nothing changed, at no cost to the rate
-// limit. Its caller keeps its own validators, as ReadConditionalWithin's do, so the read is never
-// conditional on an answer the client kept (Unconditional), whatever etag it passes. A path
-// outside that repository, or with an empty, `.` or `..` segment, is refused and sends nothing.
+// limit. The read is never conditional on an answer the client kept (Unconditional), whatever etag
+// it passes. A path outside that repository, or with an empty, `.` or `..` segment, is refused and
+// sends nothing.
 // Every status is the caller's to read, as Client.Read's is: a limit GitHub answers is recorded
 // under the installation's scope, and a 401, or a 403 that is no rate limit, drops the token
 // (refused).

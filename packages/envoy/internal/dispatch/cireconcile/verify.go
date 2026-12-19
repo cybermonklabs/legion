@@ -98,7 +98,7 @@ const (
 	// ciHeadReadConcurrency), each head's own read still one request after another. It bounds the
 	// requests in flight, not how many start, which VerifyRequestPace bounds for the REST requests
 	// for heads across every answer running at once (paceVerify): at that pace the loop answers up
-	// to 100 heads a minute.
+	// to 100 heads a minute at three requests a head.
 	verifyAnswerConcurrency = 8
 )
 

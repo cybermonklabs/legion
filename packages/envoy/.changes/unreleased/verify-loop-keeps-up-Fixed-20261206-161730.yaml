@@ -5,8 +5,8 @@ body: |-
   revision listed at the start of its pass, so a request written since was left unanswered and
   its head read again. Each answer now looks up the head's newest request just before its GitHub
   read and answers that one, a head whose request is gone is not read, and a pass answers up to 8
-  heads at once, still taking up the heads of open pull requests first, its requests started at
-  most five a second (`cireconcile.VerifyRequestPace`).
+  heads at once, still taking up the heads of open pull requests first, its REST requests for heads
+  started at most five a second (`cireconcile.VerifyRequestPace`).
 time: 2026-12-06T16:17:30Z
 custom:
     Issue: verify-loop-keeps-up
