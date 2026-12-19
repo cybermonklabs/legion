@@ -21,9 +21,11 @@ import (
 // is walked into, and its own type carries the marks of its members. writingCheck reads a decoded
 // request through this registry by reflection, so a route that calls it reads every prose member
 // its request carries, nested ones included. TestTheProseRegistryMarksEveryRequestStringField
-// holds the registry to every mounted request type, and
-// TestEveryRouteThatTakesProseReachesTheWritingCheck holds every write route whose request carries
-// a prose member to the check, but for a row whose Writing names a dry-run reason.
+// holds the registry to every mounted request type; TestEveryProseRouteNamesItsReaderRule holds
+// every route whose request carries a prose member to a reader rule in its Writing, or to the
+// reason its dry run is not read; and the analyzer internal/lint/writingcheckroute holds every
+// write route whose Writing names a reader rule to reaching the check, and every one whose Writing
+// names a dry-run reason to reaching it nowhere.
 
 // proseMark is what the registry says of one member.
 type proseMark struct {
@@ -325,8 +327,8 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 // artifactUploadFormValues marks the form values a multipart artifact upload reads
 // (multipartArtifactUpload) as the registry marks a JSON upload's members: the summary is prose on
 // a file upload too, and a Markdown file is read as an inline document's content is.
-// TestEveryFormValueTheUploadReadsIsMarked holds it to the form values the upload routes' source
-// reads by name, and to the fields a /api/v2 upload row declares.
+// The analyzer internal/lint/writingcheckform holds it to the form values the upload routes'
+// source reads by name, and to the fields a /api/v2 upload row declares.
 var artifactUploadFormValues = map[string]proseMark{
 	"content":      markProse,
 	"summary":      markProse,

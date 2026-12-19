@@ -34,6 +34,9 @@ const (
 	// own. The summaries keep both functions, so a rule can tell one gone.
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
+	// WritingCheck is the check that reads a write's prose for the person who reads it, named
+	// as DecisionBlockRefusal is. The summaries keep it, so a rule can tell it gone.
+	WritingCheck = "api.server.writingCheck"
 )
 
 // Each pattern writes the space between two words of SQL as \s+, so this package's own source
@@ -228,7 +231,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 func holds(fn *Function) bool {
 	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0
+		len(fn.DecisionChecks) > 0 || len(fn.WritingChecks) > 0
 }
 
 // declare adds a node for every function and method with a body and every function literal of
@@ -562,7 +565,7 @@ func (b *builder) readEffects(n *node) {
 	n.effects = holds(fn)
 	if n.object != nil {
 		switch guardName(n.object) {
-		case DecisionBlockRefusal, DecisionBlockCheck:
+		case DecisionBlockRefusal, DecisionBlockCheck, WritingCheck:
 			n.check = true
 		}
 	}
@@ -590,6 +593,9 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 		case projections && called.Pkg().Path() == "fmt" && called.Name() == "Sprintf":
 			fn.RuntimeWrites = append(fn.RuntimeWrites, b.formattedTableWrites(c.expr)...)
 		}
+	}
+	if guardName(called) == WritingCheck {
+		fn.WritingChecks = append(fn.WritingChecks, b.pos(c.expr.Pos()))
 	}
 	if guardName(called) == DecisionBlockRefusal {
 		checked := false

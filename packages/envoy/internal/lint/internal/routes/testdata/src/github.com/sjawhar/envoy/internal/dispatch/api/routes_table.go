@@ -43,6 +43,24 @@ const (
 	onlyV2
 )
 
+// readerRule is how the server finds the person who reads a route's prose.
+type readerRule string
+
+const readerComment readerRule = "comment"
+
+// quiesceDryRun is why the quiesce hook takes prose the writing check does not read.
+const quiesceDryRun = "a test hook stores none of its text"
+
+// writingRoute is a route's prose policy.
+type writingRoute struct {
+	Reader    readerRule
+	DryRun    string
+	Generated bool
+}
+
+// heldWriting is a prose policy held in a variable, which the reader does not read.
+var heldWriting = writingRoute{Reader: readerComment}
+
 type routeDecl struct {
 	Method      string
 	Pattern     string
@@ -51,6 +69,7 @@ type routeDecl struct {
 	TestHook    bool
 	OAuthScopes routeScopeSet
 	Shape       routeShape
+	Writing     writingRoute
 }
 
 type routeRow struct {
@@ -64,6 +83,7 @@ type routeRow struct {
 	Query       any
 	Body        requestBody
 	Shape       routeShape
+	Writing     writingRoute
 	// NoRequestKey keeps register from keying the row.
 	NoRequestKey bool
 	Novel        bool // want `^\Qprobe: unknown declaration: routeRow's field Novel is one the route reader neither reads nor names in routes.Unmodelled\E`

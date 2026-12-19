@@ -11,6 +11,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/writingcheck"
 )
 
+// mountedRequests is, for every route the table mounts with its test hooks in, by "<method>
+// <pattern>", the zero value of each Go type its request may be: what the writing check's tests
+// read a route's prose off. That is its shape's request (apiRoute.shape), or for a state or kind
+// union, whose shape leaves the request out, each of its arms. It reads the server's own table at
+// run time, not the package's source.
+func mountedRequests() map[string][]any {
+	requests := map[string][]any{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		name := route.Method + " " + route.Pattern
+		switch route.Body.Kind {
+		case bodyStateUnion, bodyKindUnion:
+			for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
+				requests[name] = append(requests[name], route.Body.Arms[arm])
+			}
+		default:
+			requests[name] = []any{route.shape().Request}
+		}
+	}
+	return requests
+}
+
 // unmarkedProseMembers is every member of request that holds text and that the registry marks
 // neither prose nor not prose: the members TestTheProseRegistryMarksEveryRequestStringField fails
 // on.

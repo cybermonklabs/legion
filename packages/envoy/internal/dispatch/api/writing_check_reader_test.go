@@ -33,7 +33,9 @@ func proseRoutesWithNoReaderRule(routes []apiRoute, requests map[string][]any) [
 // prose, in any arm of a union, to the rule that decides its reader, or to the reason its dry run
 // is not read; a row that carries no prose names neither; the generated-text mark is on the two
 // /api/v1 delivery replies alone; and the send to an agent and the broadcast, at each version, are
-// the only routes no person reads.
+// the only routes no person reads. The analyzer internal/lint/writingcheckroute reads a route's
+// prose off the reader rule and the dry-run reason, so this test is what holds every write whose
+// request carries prose to reaching the writing check.
 func TestEveryProseRouteNamesItsReaderRule(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()

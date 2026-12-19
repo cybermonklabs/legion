@@ -62,6 +62,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
+	"github.com/sjawhar/envoy/internal/lint/writingcheckform"
+	"github.com/sjawhar/envoy/internal/lint/writingcheckroute"
 )
 
 // Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
@@ -119,6 +121,8 @@ var Analyzers = []*analysis.Analyzer{
 	testsleep.Analyzer,
 	threadwrites.Analyzer,
 	v2rawquery.Analyzer,
+	writingcheckform.Analyzer,
+	writingcheckroute.Analyzer,
 }
 
 // FactAnalyzers is every analyzer that declares facts and that an analyzer of Analyzers is or

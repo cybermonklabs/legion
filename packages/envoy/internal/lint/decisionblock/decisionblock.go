@@ -240,34 +240,5 @@ func carriesBody(declaration *routes.Declaration, bodies []string) bool {
 // blockBoundError over a call of itemblocks.Check, or that calls or hands a call a function of api
 // that does, through interfaces and variables as package program resolves a call.
 func reachingTheCheck(p *program.Program) map[*program.Func]bool {
-	reaches := map[*program.Func]bool{}
-	callers := map[*program.Func][]*program.Func{}
-	var queue []*program.Func
-	for _, fn := range p.Functions {
-		if fn.Package.Path != apiPackage {
-			continue
-		}
-		if len(fn.Function.DecisionChecks) > 0 {
-			reaches[fn] = true
-			queue = append(queue, fn)
-		}
-		for _, call := range fn.Calls {
-			for callee := range call.Targets() {
-				if callee.Package.Path == apiPackage {
-					callers[callee] = append(callers[callee], fn)
-				}
-			}
-		}
-	}
-	for len(queue) > 0 {
-		fn := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		for _, caller := range callers[fn] {
-			if !reaches[caller] {
-				reaches[caller] = true
-				queue = append(queue, caller)
-			}
-		}
-	}
-	return reaches
+	return p.Reaching(apiPackage, func(fn *program.Function) bool { return len(fn.DecisionChecks) > 0 })
 }

@@ -61,6 +61,8 @@ go_library(
         "//packages/envoy/internal/lint/testsleep",
         "//packages/envoy/internal/lint/threadwrites",
         "//packages/envoy/internal/lint/v2rawquery",
+        "//packages/envoy/internal/lint/writingcheckform",
+        "//packages/envoy/internal/lint/writingcheckroute",
         "@org_golang_x_tools//go/analysis",
     ],
 )
