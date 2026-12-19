@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -52,7 +53,7 @@ func newKeptServers(t *testing.T) *keptServers {
 	if err != nil {
 		t.Fatalf("open the second process's store: %v", err)
 	}
-	t.Cleanup(second.Pool.Close)
+	testcleanup.Add(t, second.Pool.Close)
 	other, _, _ := newTestServer(t, testServerOptions{store: second})
 	return &keptServers{
 		t: t, database: database,
