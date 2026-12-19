@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"os"
 	"os/exec"
@@ -552,10 +553,11 @@ func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
 // `legion leak-check credentials` runs the credential rules, gitleaks' default rules and the rule
 // of Dispatch's agent token, over what it is piped, and nothing else: a credential is refused,
 // exit 3, with the line and the rule's id on standard error, then the ids of every rule that
-// matched, and never the token or its line; a customer's name in prose passes, exit 0 and nothing
-// printed; and so does the fixture's host while the fixture's rule file is named and the shared
-// check named refuses everything, since the form reads neither. A call it cannot read is 2, as the
-// text form's is (TestLeakCheckRefusesACallItCannotRead).
+// matched, and never the token or its line; so is a password that starts with true, which
+// gitleaks' global allowlist passes; a customer's name in prose passes, exit 0 and nothing
+// printed, and so does a flag set to true; and so does the fixture's host while the fixture's rule
+// file is named and the shared check named refuses everything, since the form reads neither. A
+// call it cannot read is 2, as the text form's is (TestLeakCheckRefusesACallItCannotRead).
 func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	sum := sha256.Sum256([]byte("a token the credentials form's test plants"))
@@ -567,9 +569,15 @@ func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 2: github-pat\n  rules: github-pat\n"; code != 3 || printed != want {
 		t.Errorf("legion leak-check credentials over a token = exit %d, stderr %q; want exit 3 and %q", code, printed, want)
 	}
+	password := "True" + base64.RawURLEncoding.EncodeToString(sum[18:30])
+	code, printed = leakCheck(t, "PGPASS"+"WORD="+password+" psql -h db.example\n", "credentials", kind)
+	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 1: generic-api-key\n  rules: generic-api-key\n"; code != 3 || printed != want {
+		t.Errorf("legion leak-check credentials over a password that starts with true = exit %d, stderr %q; want exit 3 and %q", code, printed, want)
+	}
 	for _, text := range []string{
 		"a reader could make Anthropic refuse every INFRA session\n",
 		"the runner answers at " + leakguardtest.RulesHost + " today\n",
+		"enabled=true\n",
 	} {
 		if code, printed := leakCheck(t, text, "credentials", kind); code != 0 || printed != "" {
 			t.Errorf("legion leak-check credentials over %q = exit %d, stderr %q; want exit 0 and nothing printed", text, code, printed)
