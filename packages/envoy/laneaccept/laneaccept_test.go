@@ -277,3 +277,39 @@ func TestAnAgentSendsKeyNamesItsEvent(t *testing.T) {
 		}
 	}
 }
+
+// The cases ClickHouse's reader of these lanes, which applies the same rule in its own language, is
+// tested against too: the CI lane's examples file carries this file whole under
+// notification_reader_cases, so the two readers decide each case alike. Each case is a stored
+// message (its subject, its headers and its envelope's encoding) and the reason the rule gives.
+func TestNotificationDecidesEachSharedCaseAsTheOtherReadersDo(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "notification_reader_cases.json"))
+	if err != nil {
+		t.Fatalf("read the shared cases: %v", err)
+	}
+	var shared struct {
+		Cases []struct {
+			Name     string            `json:"name"`
+			Subject  string            `json:"subject"`
+			Headers  map[string]string `json:"headers"`
+			Envelope json.RawMessage   `json:"envelope"`
+			Reason   laneaccept.Reason `json:"reason"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &shared); err != nil {
+		t.Fatalf("decode the shared cases: %v", err)
+	}
+	if len(shared.Cases) == 0 {
+		t.Fatal("UNKNOWN: the shared cases file holds no case")
+	}
+	for _, c := range shared.Cases {
+		header := natsgo.Header{}
+		for name, value := range c.Headers {
+			header.Set(name, value)
+		}
+		if _, reason := laneaccept.Notification(c.Subject, header, c.Envelope); reason != c.Reason {
+			t.Errorf("%s: reason %q, want %q", c.Name, reason, c.Reason)
+		}
+	}
+}

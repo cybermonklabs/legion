@@ -18,7 +18,7 @@ go_test(
         "laneaccept_test.go",
         "parallel_rule_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
     ],
     deps = [
