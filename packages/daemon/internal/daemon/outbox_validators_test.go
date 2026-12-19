@@ -81,12 +81,17 @@ func leasedRow(t *testing.T, pool *store.Pool, id int64) record.OutboxRow {
 }
 
 // A row its validator finds no longer owed finishes before its executor runs, with one INFO line
-// that names its kind, its issue and why: a supervise start of a generation its issue has left, a
-// start whose step no longer stands, a start of an entry its role has left, a suspend and an issue
-// close a newer start superseded, a catch-up a newer one supersedes, a notice deleted under its
-// lease, a changes request the person's approval followed, and an issue branch, a task branch, a
-// close of task pull requests and a merge read of a generation their issue has left. A relayed
-// changes request the person's approval followed is
+// that names its kind, its issue and why. The cases above are the first validators': a supervise
+// start of a generation its issue has left, a start whose step no longer stands, a start of an
+// entry its role has left, a suspend and an issue close a newer start superseded, a catch-up a
+// newer one supersedes, a notice deleted under its lease, a changes request the person's approval
+// followed, and an issue branch, a task branch, a close of task pull requests and a merge read of a
+// generation their issue has left. Each subtest after them holds one lane of kinds to a case for
+// every stale check its validators took from their executors: the lifecycle kinds
+// (staleLifecycleCases), the status write (staleStatusCases), the role-message, claim, document,
+// record and state kinds (staleMessagesCases), a supervise start (staleSuperviseStartCases), every
+// other supervise row (staleSuperviseStopCases), and the board kinds with the held deliveries
+// (staleBoardHeldCases). A relayed changes request the person's approval followed is
 // TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved's, and a stale tree close, which
 // its validator fences after it tries its tree's cleanup reservation, is
 // TestAStaleTreeCloseFinishesAfterItsReservationAndClosesNoClaim's.

@@ -18,8 +18,10 @@ import (
 // a stale row: the row finishes without acting, with the line its check writes and the runner's
 // "outbox row dropped by its validator" (execute). What it read is handed to the executor, so the
 // check and the act read the issue and the claim once. A drop does what the executor's own end did
-// after such a check: a supervise row settles the decisions it named (settleKept), and a notice
-// settles what its catch-up told (settleTold).
+// after such a check: a supervise row settles the decisions it named (settleKept), a notice settles
+// what its catch-up told (settleTold), a hand-over drops its fence (dropHandover), a release's
+// workspace check or teardown cancels the release (cancelRelease), and a held delivery ends
+// undelivered and releases its review hold (heldClaim).
 
 // validateGeneration is the validator of a kind whose row serves one generation of its issue
 // (generation reads it from the payload): a row of a generation the issue has left finishes
