@@ -992,7 +992,8 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	r.completesRetro(root, agent, mark, 4)
 	token := architect.token
 	endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
-	r.until(root+"'s architect retired by its linger's end", retroWait*3, func() bool {
+	r.lingerEndRan(root)
+	r.until(root+"'s architect queued by its linger's end", retroWait*3, func() bool {
 		return claimHeldIn(r.d.claim(token), supervise.StateQueued, nil)
 	})
 	time.Sleep(liveSettle)
@@ -1056,7 +1057,8 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	epoch := r.lifecycleEpoch(root)
 	if expired {
 		endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
-		r.until("every claim of "+root+" retired by its linger's end", retroWait*3, func() bool {
+		r.lingerEndRan(root)
+		r.until("every claim of "+root+" queued by its linger's end", retroWait*3, func() bool {
 			return claimHeldIn(r.d.claim(implementer.token), supervise.StateQueued, nil)
 		})
 		r.note("read back: %s's linger ended early (its linger_close row brought due), and its implementer's claim is retired with its session kept", root)
@@ -1460,6 +1462,21 @@ func (r *retroLive) waitState(token claim.Token, state supervise.ClaimState) {
 	r.t.Helper()
 	r.until(string(token)+" in state "+string(state), retroWait, func() bool {
 		return claimHeldIn(r.d.claim(token), state, func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) })
+	})
+}
+
+// lingerEndRan waits for root's linger_close row, which endLinger brought due, to have run: the
+// outbox deletes a row once it has run. The claims of root read queued before the linger's end as
+// after it, since the close or the park that began the linger left them queued, so no claim's
+// state can say the end ran.
+func (r *retroLive) lingerEndRan(root string) {
+	r.t.Helper()
+	r.until("the linger_close row of "+root+" run", retroWait*3, func() bool {
+		var left int
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'`, root).Scan(&left); err != nil {
+			r.fail("read the linger_close rows of %s: %v", root, err)
+		}
+		return left == 0
 	})
 }
 
