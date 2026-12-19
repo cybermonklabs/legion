@@ -3,10 +3,10 @@
 -- hold that it expects, the last one it saw land or one that got no answer, so a statement the
 -- holder gave up on that the database runs after a later write or a later take finds another id
 -- and changes nothing, whatever token that later write recorded. A compare on the token's value
--- alone let such a statement in where the later write put back the very token it expected, and a
--- delivery intake's late record of its deliver subject then erased the take-over start in it. Null
--- is no write of a hold that takes with this column, as every row written before it has; a holder
--- writes only rows it took, and its take sets the id.
+-- alone would let such a statement in where the later write puts back the very token it expected,
+-- as a delivery intake's take-over can, and its late record of a deliver subject would then erase
+-- the start that take-over recorded. A row written before this column has none (null); a holder
+-- writes the token only of a row it took, and its take sets the column.
 --
 -- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
 -- duty_holds only for the catalog write. While it waits for that lock, at most pgmigrate's

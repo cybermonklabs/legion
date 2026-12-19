@@ -25,9 +25,11 @@ import (
 // a start of its own, and with the hold's row recording a start before the first take, which the
 // later hold records again, as a take-over does that finds the durable where the earlier one left
 // it: a late write that compared tokens by value would find the token it expected. Both builds take
-// their hold in takeHold. The hold clock is a fake the row never moves, so neither hold renews, and
-// the first hold stays lost only as the row's lapse makes it: the take and the run loop's drop of a
-// lost hold (heldDurable.run) are the row's own steps.
+// their hold in takeHold today; the second runs the exported constructor with the production
+// tuning, so a change that gave the Legion state durable a hold path or tuning of its own meets
+// this row. The hold clock is a fake the row never moves, so neither hold renews, and the first
+// hold stays lost only as the row's lapse makes it: the take and the run loop's drop of a lost hold
+// (heldDurable.run) are the row's own steps.
 func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecorded(t *testing.T) {
 	t.Parallel()
 	for _, built := range []struct {
