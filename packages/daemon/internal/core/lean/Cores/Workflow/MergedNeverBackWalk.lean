@@ -856,7 +856,7 @@ theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carrie
 /-- Entering a review again keeps the walk when the reference does not hold the task passed on main. -/
 theorem KeepsMerged.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsMerged a x)
     (hti : ti < x.s.tasks.length) (hl : Low a.s ti) : KeepsMerged a (reenterReview x ti) := by
-  unfold reenterReview
+  unfold Workflow.reenterReview
   dsimp only
   split
   · refine KeepsMerged.mk (KeepsMerged.enter ?_ ?_) rfl
