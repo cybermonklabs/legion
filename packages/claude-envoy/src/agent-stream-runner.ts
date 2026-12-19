@@ -158,6 +158,14 @@ export interface AgentStreamRunner {
   readonly sessionAdopted: (previous: string, next: string) => void
 }
 
+/** One event's draw on the live view, waiting its turn in the mod's order, with the router's hold
+ *  of the event's own row where it has one (`AgentStreamOptions.heldRow`). */
+interface WaitingDraw {
+  hold: Promise<void> | undefined
+  readonly row: string | undefined
+  readonly draw: () => void
+}
+
 /**
  * Publish this session's conversation for the Agents page's live view (INFRA-1026).
  *
@@ -206,11 +214,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
    *  row where it has one (`heldRow`): an event is drawn as soon as nothing held is ahead of it,
    *  which is at once where no row is held, and no read of the transcript draws the rows whose
    *  draws wait here (`createClaudeTranscript`'s `liveHolds`). */
-  const behindHeld: {
-    hold: Promise<void> | undefined
-    readonly row: string | undefined
-    readonly draw: () => void
-  }[] = []
+  const behindHeld: WaitingDraw[] = []
 
   const readTwice = (uuid: string): boolean => {
     if (seenRows.has(uuid)) return true
@@ -438,6 +442,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (event.kind === "step" || event.kind === "model") publishSettings()
   }
 
+  /** Draws one frame that waited in `behindHeld`. A draw that throws is told, and the frames after
+   *  it are still drawn. */
+  const drawWaiting = (waiting: WaitingDraw): void => {
+    try {
+      waiting.draw()
+    } catch (error) {
+      warn(`the live view could not draw this session's events — ${messageFor(error)}`)
+    }
+  }
+
   /** Draws the frames that wait in `behindHeld`, in order, up to the first whose row the router
    *  still holds, and draws on from there once the router has decided that row. */
   const drawDecided = (): void => {
@@ -446,31 +460,21 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (hold !== undefined) {
         const head = next
         head.hold = undefined
-        void hold
-          .then(() => {
-            if (behindHeld[0] === head) drawDecided()
-          })
-          .catch((error: unknown) => {
-            warn(`the live view could not draw this session's events — ${messageFor(error)}`)
-          })
+        void hold.then(() => {
+          if (behindHeld[0] === head) drawDecided()
+        })
         return
       }
       behindHeld.shift()
-      next.draw()
+      drawWaiting(next)
     }
   }
 
   /** Draws every frame that waits in `behindHeld` now, in order, each row with the tag the router
    *  gives it now: the view stops, the mod's events end or the conversation ends, and nothing
-   *  would draw them later. A draw that throws is told, and the frames after it are still drawn. */
+   *  would draw them later. */
   const drawBehindHeld = (): void => {
-    for (const waiting of behindHeld.splice(0)) {
-      try {
-        waiting.draw()
-      } catch (error) {
-        warn(`the live view could not draw this session's events — ${messageFor(error)}`)
-      }
-    }
+    for (const waiting of behindHeld.splice(0)) drawWaiting(waiting)
   }
 
   function unavailableReason(): string | undefined {
@@ -814,15 +818,15 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
-      // A frame drawn from behind a held row can wait in a read through the journal head, or for
-      // its place, and only a transcript stopped while the view still runs publishes it: so the
-      // held frames are drawn first, and the transcript stops before the view.
-      if (behindHeld.length === 0) {
-        control.stop()
-        stopTranscript()
-      } else {
+      // Frames a held row delayed can still wait in a read through the journal head, or for their
+      // place, once nothing waits behind a held row, and only a transcript stopped while the view
+      // still runs publishes them: so what waits is drawn and the transcript stopped first.
+      try {
         drawBehindHeld()
         stopTranscript()
+      } catch (error) {
+        warn(`the live view could not publish what waited at its stop — ${messageFor(error)}`)
+      } finally {
         control.stop()
       }
       options.paneCards?.move(undefined)

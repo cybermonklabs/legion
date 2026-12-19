@@ -1,3 +1,4 @@
+import { appendFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
@@ -7,6 +8,7 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts"
+import { until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
 import {
   type AgentStreamOptions,
@@ -14,7 +16,7 @@ import {
   startAgentStream,
 } from "../src/agent-stream-runner"
 import type { ModLink } from "../src/mod-link"
-import { FakeNats } from "./channel-session-harness"
+import { FakeNats, waitFor } from "./channel-session-harness"
 
 export const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 export const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
@@ -247,4 +249,34 @@ export function journalLine(
     uuid,
     ...row,
   })}\n`
+}
+
+/** The replay `live` answers on `reply` for `route`. After a watch, the answer comes only once the
+ *  restore the watch began has read the transcript (`answerControl`). */
+export async function replayOf(live: Running, reply: string, route = SESSION) {
+  await live.control(route, replayRequest, reply)
+  return await until(`the replay on ${reply}`, () => live.answered(reply))
+}
+
+/**
+ * Watches `route` on a transcript that holds nothing yet, writes `lines` once the watch's restore
+ * has read it, and waits for the frame of `id`, the last row they hold. A row the transcript holds
+ * before a watch reaches a viewer by the replay that follows the watch: a frame carries it only
+ * when the follower reads it before the restore does. A row written after the restore has its
+ * frame from the follower alone, so once that frame is out the follower is live.
+ */
+export async function watchThenWrite(
+  live: Running,
+  path: string,
+  lines: string,
+  id: string,
+  route = SESSION,
+): Promise<void> {
+  await live.control(route, watchRequest)
+  await replayOf(live, "_INBOX.watched", route)
+  await appendFile(path, lines)
+  await waitFor(
+    async () => conversationFrames(live.frames(route)).some(({ message }) => message.id === id),
+    `the frame of ${id}`,
+  )
 }

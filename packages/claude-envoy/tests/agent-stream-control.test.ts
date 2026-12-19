@@ -20,7 +20,6 @@ import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/deliv
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
@@ -40,12 +39,14 @@ import {
   journalLine,
   prompt,
   type Running,
+  replayOf,
   replayRequest,
   running,
   SESSION,
   settle,
   transcriptPath,
   watchRequest,
+  watchThenWrite,
 } from "./agent-stream-harness"
 import {
   FakeNats,
@@ -3337,36 +3338,6 @@ function idsAndPlaces(frames: readonly AgentStreamFrame[]): { at: number; id: st
 function rising(frames: readonly AgentStreamFrame[]): boolean {
   return conversation(frames).every(
     (message, index, all) => index === 0 || message.at > (all[index - 1]?.at ?? message.at),
-  )
-}
-
-/** The replay `live` answers on `reply` for `route`. After a watch, the answer comes only once the
- *  restore the watch began has read the transcript (`answerControl`). */
-async function replayOf(live: Running, reply: string, route = SESSION) {
-  await live.control(route, replayRequest, reply)
-  return await until(`the replay on ${reply}`, () => live.answered(reply))
-}
-
-/**
- * Watches `route` on a transcript that holds nothing yet, writes `lines` once the watch's restore
- * has read it, and waits for the frame of `id`, the last row they hold. A row the transcript holds
- * before a watch reaches a viewer by the replay that follows the watch: a frame carries it only
- * when the follower reads it before the restore does. A row written after the restore has its
- * frame from the follower alone, so once that frame is out the follower is live.
- */
-async function watchThenWrite(
-  live: Running,
-  path: string,
-  lines: string,
-  id: string,
-  route = SESSION,
-): Promise<void> {
-  await live.control(route, watchRequest)
-  await replayOf(live, "_INBOX.watched", route)
-  await appendFile(path, lines)
-  await waitFor(
-    async () => conversation(live.frames(route)).some((message) => message.id === id),
-    `the frame of ${id}`,
   )
 }
 

@@ -5,9 +5,13 @@
  * message the router decided, and every frame behind it waits for it, never lost.
  */
 import { afterEach, expect, test } from "bun:test"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { legacyAgentSubject } from "@legion/contracts"
+import {
+  type AgentStreamFrame,
+  agentStreamFramesSubject,
+  legacyAgentSubject,
+} from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
@@ -22,12 +26,13 @@ import {
   conversationFrames,
   journalLine,
   type Running,
-  replayRequest,
+  replayOf,
   running,
   SESSION,
   settle,
   transcriptPath,
   watchRequest,
+  watchThenWrite,
 } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
 import { personSendFrame } from "./dispatch-frames"
@@ -187,17 +192,18 @@ function terminalView(
   }
 }
 
-/**
- * Runs `rows` on a terminal view (`terminalView`) whose Send of `MESSAGE` the mod is writing:
- * `write` settles the mod's answer to it, and `sending` settles once the write has ended. The view
- * is closed after.
- */
+/** A terminal view (`terminalView`) whose Send of `MESSAGE` the mod is writing: `write` settles
+ *  the mod's answer to it, and `sending` settles with the hand-over's outcome once the write has
+ *  ended, "rejected" where the hand-over failed. */
+interface Writing {
+  readonly view: TerminalView
+  readonly write: PendingAnswer
+  readonly sending: Promise<unknown>
+}
+
+/** Runs `rows` on a view while its Send writes (`Writing`), and closes the view after. */
 async function whileWriting(
-  rows: (writing: {
-    readonly view: TerminalView
-    readonly write: PendingAnswer
-    readonly sending: Promise<unknown>
-  }) => Promise<void>,
+  rows: (writing: Writing) => Promise<void>,
   transcript?: AgentStreamOptions["transcript"],
 ): Promise<void> {
   const write = pendingAnswer()
@@ -209,6 +215,30 @@ async function whileWriting(
   } finally {
     await view.close()
   }
+}
+
+/** Runs `rows` as `whileWriting` does, on a view whose transcript's follower is live and watched:
+ *  its frame `e:row-ready` of a row written after the watch's restore is out (`watchThenWrite`). */
+async function whileWritingFollowed(rows: (writing: Writing) => Promise<void>): Promise<void> {
+  const configDir = temp()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  await whileWriting(
+    async (writing) => {
+      await watchThenWrite(
+        writing.view.live,
+        path,
+        journalLine(SESSION, "row-ready", 1_000, {
+          attachment: { type: "date" },
+          type: "attachment",
+        }),
+        "e:row-ready",
+      )
+      await rows(writing)
+    },
+    { configDir, sessionId: SESSION },
+  )
 }
 
 // An idle session: the mod submits the Send as a prompt, and the prompt's row lands before the
@@ -257,6 +287,7 @@ test.each([
     "a Send's row appended in a running turn, reported before the answer that names it, is drawn once with its tag",
     [appendedRow("row-send"), step("turn-1", "Read it.")],
     { as: "row", uuid: "row-send" },
+    "taken",
     [
       ["u:row-send", MESSAGE],
       ["a:turn-1:0", undefined],
@@ -266,22 +297,24 @@ test.each([
     "a row held while a Send wrote is drawn untagged when the session refuses the Send's row",
     [sdkRow("row-typed")],
     { as: "row", deny: "the session is busy" },
+    "rejected",
     [["u:row-typed", undefined]],
   ],
   [
     "a row held while a Send wrote is drawn untagged when the session drops the Send's prompt",
     [sdkRow("row-typed")],
     { as: "prompt", deny: "a hook blocked it" },
+    "taken",
     [["u:row-typed", undefined]],
   ],
-] as const)("in a terminal session, %s", (_name, rows, end, drawn) =>
+] as const)("in a terminal session, %s", (_name, rows, end, handedOver, drawn) =>
   whileWriting(async ({ sending, view, write }) => {
     await view.live.control(SESSION, watchRequest)
     view.live.mod.push(...rows)
     await settle()
     expect(view.drawn()).toEqual([])
     write.settle(end)
-    await sending
+    expect(await sending).toBe(handedOver)
     await settle()
     expect(view.drawn()).toEqual(drawn)
   }),
@@ -347,11 +380,19 @@ test.each(ENDS)(
       ] as const
       expect(view.drawn()).toEqual(drawn)
       write.settle({ as: "prompt" })
-      await sending
+      expect(await sending).toBe("taken")
       await settle()
       expect(view.drawn()).toEqual(drawn)
     }),
 )
+
+/** What a followed view draws of a held row and the turn's first step behind it, after the row the
+ *  follower read first (`whileWritingFollowed`). */
+const STEP_DRAWN = [
+  ["e:row-ready", undefined],
+  ["u:row-send", undefined],
+  ["a:turn-1:0", undefined],
+] as const
 
 // A followed transcript: a turn's first step stamped with its time is drawn after a read through
 // the journal head, which holds the step's frame until that read ends. At each end while a row is
@@ -359,47 +400,52 @@ test.each(ENDS)(
 // dropped with the read the end stops.
 test.each(ENDS)(
   "in a terminal session, a held turn's first step that waited on a read of the journal head is published when %s",
-  async (_name, end) => {
-    const configDir = temp()
-    const path = transcriptPath(configDir, SESSION)
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, "")
-    await whileWriting(
-      async ({ sending, view, write }) => {
-        await view.live.control(SESSION, watchRequest)
-        await appendFile(
-          path,
-          journalLine(SESSION, "row-ready", 1_000, {
-            attachment: { type: "date" },
-            type: "attachment",
-          }),
-        )
-        await waitFor(
-          async () => view.drawn().some(([id]) => id === "e:row-ready"),
-          "the follower's read of the transcript",
-        )
-        view.live.mod.push(promptRow("row-send"), step("turn-1", "Shipped.", 2_000))
-        await settle()
-        expect(view.drawn()).toEqual([["e:row-ready", undefined]])
-        end(view.live)
-        const drawn = [
-          ["e:row-ready", undefined],
-          ["u:row-send", undefined],
-          ["a:turn-1:0", undefined],
-        ] as const
-        await waitFor(
-          async () => view.drawn().length === drawn.length,
-          "the held turn's first step",
-          () => JSON.stringify(view.drawn()),
-        )
-        expect(view.drawn()).toEqual(drawn)
-        write.settle({ as: "prompt" })
-        await sending
-      },
-      { configDir, sessionId: SESSION },
-    )
-  },
+  (_name, end) =>
+    whileWritingFollowed(async ({ sending, view, write }) => {
+      view.live.mod.push(promptRow("row-send"), step("turn-1", "Shipped.", 2_000))
+      await settle()
+      expect(view.drawn()).toEqual([["e:row-ready", undefined]])
+      end(view.live)
+      await waitFor(
+        async () => view.drawn().length === STEP_DRAWN.length,
+        "the held turn's first step",
+        () => JSON.stringify(view.drawn()),
+      )
+      expect(view.drawn()).toEqual(STEP_DRAWN)
+      write.settle({ as: "prompt" })
+      expect(await sending).toBe("taken")
+    }),
 )
+
+// The session ends while a row is held: its end draws the held row and the step behind it, whose
+// read through the journal head is still under way when the view stops, as Claude Code's exit
+// after a `prompt_input_exit` ends the server's input, which stops the view. The stop comes as the
+// held row goes out, with nothing left behind a held row, and still publishes the step's frame.
+test("in a terminal session, a step the session's end drew from behind a held row is published when the view stops during its read of the journal head", () =>
+  whileWritingFollowed(async ({ sending, view, write }) => {
+    const nats = view.live.nats
+    const publish = nats.publish.bind(nats)
+    nats.publish = (subject, data) => {
+      publish(subject, data)
+      if (subject !== agentStreamFramesSubject(SESSION)) return
+      const frame = JSON.parse(new TextDecoder().decode(data)) as AgentStreamFrame
+      if (frame.kind === "message" && frame.message.id === "u:row-send") {
+        queueMicrotask(() => view.live.runner.stop())
+      }
+    }
+    view.live.mod.push(promptRow("row-send"), step("turn-1", "Shipped.", 2_000))
+    await settle()
+    expect(view.drawn()).toEqual([["e:row-ready", undefined]])
+    view.live.mod.push({ kind: "session-end", reason: "prompt_input_exit" })
+    await waitFor(
+      async () => view.drawn().length === STEP_DRAWN.length,
+      "the held turn's first step",
+      () => JSON.stringify(view.drawn()),
+    )
+    expect(view.drawn()).toEqual(STEP_DRAWN)
+    write.settle({ as: "prompt" })
+    expect(await sending).toBe("taken")
+  }))
 
 // A read of the transcript during the hold, here the restore a viewer's first watch makes before
 // the transcript's follower has caught up, draws neither the held row nor the response after it:
@@ -439,30 +485,20 @@ test("in a terminal session, a read of the transcript while a row is held draws 
       view.live.mod.push(promptRow("row-send"), step("turn-1", "Shipped."))
       await settle()
       await view.live.control(SESSION, watchRequest)
-      await view.live.control(SESSION, replayRequest, "_INBOX.held")
-      await waitFor(
-        async () => view.live.answered("_INBOX.held") !== undefined,
-        "the replay after the restore",
-      )
-      const replayed = (reply: string) =>
-        conversationFrames(view.live.answered(reply)?.frames ?? []).map(({ message }) => [
+      const replayed = async (reply: string) =>
+        conversationFrames((await replayOf(view.live, reply)).frames).map(({ message }) => [
           message.id,
           message.dispatchMessageId,
         ])
-      expect(replayed("_INBOX.held")).toEqual([["u:row-earlier", undefined]])
+      expect(await replayed("_INBOX.held")).toEqual([["u:row-earlier", undefined]])
       write.settle({ as: "prompt" })
-      await sending
+      expect(await sending).toBe("taken")
       await settle()
       expect(view.drawn()).toEqual([
         ["u:row-send", MESSAGE],
         ["a:turn-1:0", undefined],
       ])
-      await view.live.control(SESSION, replayRequest, "_INBOX.decided")
-      await waitFor(
-        async () => view.live.answered("_INBOX.decided") !== undefined,
-        "the replay after the decision",
-      )
-      expect(replayed("_INBOX.decided")).toEqual([
+      expect(await replayed("_INBOX.decided")).toEqual([
         ["u:row-earlier", undefined],
         ["u:row-send", MESSAGE],
         ["a:turn-1:0", undefined],
