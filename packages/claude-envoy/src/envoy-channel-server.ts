@@ -636,6 +636,9 @@ export interface ChannelSession {
   /** The Dispatch message a delivered row of the conversation is, or undefined for a row of the
    *  session's own: what tags that row on the live view's frames. */
   messageOf(row: string): string | undefined
+  /** The end of the router's hold of the user row `row` (`UserTurnRouter.heldRow`), which the
+   *  live view waits for before it draws the row; undefined for a row no router holds. */
+  heldRow?(row: string): Promise<void> | undefined
   /** Close the relay and release local resources. Keep the listener route only when a shared
    *  owner is handing off a thread that is still loaded. */
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
@@ -4480,6 +4483,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     messageOf(row) {
       return routing?.state.messageOf(row)
     },
+    heldRow(row) {
+      return routing?.router.heldRow?.(row)
+    },
     async rememberRole(role) {
       await serialized(async () => {
         // A stopping session keeps no role (the write gate): a claim the listener granted after
@@ -5424,6 +5430,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           runsCommandRow: (row) => claude.runsCommandRow(row),
           runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
           tagFor: (row) => live.messageOf(row),
+          heldRow: (row) => live.heldRow?.(row),
         })
         // The session takes messages once the mod is there, and says so: a terminal session
         // advertises nothing until then, and a pane gains the side turn a BTW is. A hello is

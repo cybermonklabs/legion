@@ -65,6 +65,7 @@ import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import {
+  AWAITED_ROWS_MAX,
   acceptLanded,
   commandPrintedNothing,
   commandStillRunning,
@@ -1439,6 +1440,43 @@ test("in a terminal session, a held row goes to no Send handed over after it cam
     await session.router.idle()
     expect(session.state.messageOf("row-second")).toBe(SAME_WORDS_SECOND)
     expect(receipts).toEqual([SAME_WORDS_SECOND])
+  } finally {
+    await session.close()
+  }
+})
+
+// At most `AWAITED_ROWS_MAX` rows are held while a Send of their words writes. Past it the oldest
+// is no Send's: the router's log names it, and its hold ends at once, so the live view draws it
+// then, untagged. The rows still held go to the Send once the mod takes it as a prompt, oldest
+// first. Control: held rows with no bound.
+test("in a terminal session, the oldest row held past the bound is no Send's, which the log names, and its hold ends", async () => {
+  const write = pendingAnswer()
+  const { session, mod, send, append, receipts } = await sameWordsSession([write.answer])
+  try {
+    const writing = send(MESSAGE)
+    await waitFor(async () => mod.madeOf("session.message").length === 1, "the write")
+    const rows = Array.from({ length: AWAITED_ROWS_MAX + 1 }, (_, index) => `row-${index}`)
+    for (const row of rows.slice(0, -1)) append(row)
+    let oldestEnded = false
+    void session.nativeRouter.heldRow?.("row-0")?.then(() => {
+      oldestEnded = true
+    })
+    append(rows.at(-1) ?? "")
+    await Promise.resolve()
+    expect(session.logs).toEqual([
+      expect.stringMatching(new RegExp(`\\brow-0\\b.*\\b${AWAITED_ROWS_MAX}\\b`)),
+    ])
+    expect(oldestEnded).toBe(true)
+    expect(session.nativeRouter.heldRow?.("row-0")).toBeUndefined()
+    for (const row of rows.slice(1)) {
+      expect(session.nativeRouter.heldRow?.(row)).toBeInstanceOf(Promise)
+    }
+    write.settle({ as: "prompt" })
+    expect(await writing).toBe(true)
+    await session.router.idle()
+    expect(session.state.messageOf("row-0")).toBeUndefined()
+    expect(session.state.messageOf("row-1")).toBe(MESSAGE)
+    expect(receipts).toEqual([MESSAGE])
   } finally {
     await session.close()
   }

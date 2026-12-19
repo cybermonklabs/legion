@@ -30,7 +30,7 @@ import {
 } from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
-import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
+import type { BridgeTurn, PaneCard, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
 /** How long the live view waits for the mod to answer one of its reads (`$.session.model()`,
@@ -114,6 +114,12 @@ export interface AgentStreamOptions {
   /** The Dispatch message a row of the conversation is, which tags that row so the Agents page
    *  shows a person's own message once rather than beside its stored copy. */
   readonly tagFor?: (row: string) => string | undefined
+  /** The end of the router's hold of the user row `row` (`UserTurnRouter.heldRow`), which it
+   *  holds while a Send of the row's words writes, since only that write's answer or end can say
+   *  which Dispatch message the row is. The stream draws the row, and every frame after it, only
+   *  once the hold ends, so the row is drawn once, tagged with the message decided (`tagFor`).
+   *  Undefined for a row the router does not hold, which is drawn at its event. */
+  readonly heldRow?: (row: string) => Promise<void> | undefined
   /** Whether a row of the `command` door is the echo row a `$.command.run` of this session's
    *  claimed (`./mod-session`, `runsCommandRow`), asked by the row's own id. The order below is
    *  what makes it answer for the row being recorded - `observe` hands the session each event
@@ -196,6 +202,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
+  /** The draws of the mod's events that wait for a user row the router holds (`heldRow`), in the
+   *  mod's order, each with the router's hold of its own row where it has one. */
+  const behindHeld: {
+    hold: Promise<void> | undefined
+    readonly row: string | undefined
+    readonly draw: () => void
+  }[] = []
+  /** The rows whose draws wait in `behindHeld`, which no read of the transcript draws meanwhile
+   *  (`createClaudeTranscript`'s `liveHolds`). */
+  const heldRows = new Set<string>()
 
   const readTwice = (uuid: string): boolean => {
     if (seenRows.has(uuid)) return true
@@ -279,6 +295,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       configDir: options.transcript.configDir,
       sessionId: runtimeSession,
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
+      liveHolds: (uuid) => heldRows.has(uuid),
       warn,
     })
     publisher.attachHistory(session, nativeTranscript, () => !restored)
@@ -389,6 +406,68 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           warn(`the live view could not read the journal head — ${messageFor(error)}`)
         }
       })
+  }
+
+  /** Draws the mod's event `event`, as `named`, after every event drawn before it: the places it
+   *  gives, the read through the journal head a response or a delivery waits for, and the frames
+   *  the stream records of it. `paneCard` is the card the pane's inbox claimed its row as. */
+  const draw = (event: ModEvent, named: ModEvent, paneCard: PaneCard | undefined): void => {
+    const firstStep =
+      event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
+    if (firstStep) {
+      lastStepTurn = event.turnId
+      lastStepIndex = event.index
+      placement.endStep()
+    }
+    if (event.kind === "turn-start" || event.kind === "turn-complete") placement.endStep()
+    if (event.kind === "append" && event.door === "response") placement.anchorResponse(event.uuid)
+    const runtimeDelivery =
+      paneCard !== undefined ||
+      (event.kind === "append" &&
+        event.door === "delivery" &&
+        event.origin.kind !== "composer" &&
+        event.origin.kind !== "peer")
+    // Read through an already-followed file before a response or delivery is drawn. Only the
+    // projected frames wait; the next event still reaches the input router immediately.
+    if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
+      readThrough()
+    }
+    if (event.kind === "append" && placement.transcriptHolds(event.uuid)) return
+    stream.record(framesSubject(), named, paneCard?.text)
+    // A step is the one event that can change the thinking level, and the model event is the
+    // mod's own report of a model change: neither is worth a read of the mod to notice.
+    if (event.kind === "step" || event.kind === "model") publishSettings()
+  }
+
+  /** Draws the frames that wait in `behindHeld`, in order, up to the first whose row the router
+   *  still holds, and draws on from there once the router has decided that row. */
+  const drawDecided = (): void => {
+    for (let next = behindHeld[0]; next !== undefined; next = behindHeld[0]) {
+      const { hold } = next
+      if (hold !== undefined) {
+        const head = next
+        head.hold = undefined
+        void hold
+          .then(() => {
+            if (behindHeld[0] === head) drawDecided()
+          })
+          .catch((error: unknown) => {
+            warn(`the live view could not draw this session's events — ${messageFor(error)}`)
+          })
+        return
+      }
+      behindHeld.shift()
+      if (next.row !== undefined) heldRows.delete(next.row)
+      next.draw()
+    }
+  }
+
+  /** Draws every frame that waits in `behindHeld` now, in order, each row with the tag the router
+   *  gives it now: the view stops, the mod's events end or the conversation ends, and nothing
+   *  would draw them later. */
+  const drawBehindHeld = (): void => {
+    heldRows.clear()
+    for (const waiting of behindHeld.splice(0)) waiting.draw()
   }
 
   function unavailableReason(): string | undefined {
@@ -608,6 +687,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const moveTo = (next: string): void => {
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
+    drawBehindHeld()
     stopTranscript()
     runtimeSession = next
     options.paneCards?.move(next)
@@ -688,39 +768,28 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         }
         continue
       }
-      const firstStep =
-        event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
-      if (firstStep) {
-        lastStepTurn = event.turnId
-        lastStepIndex = event.index
-        placement.endStep()
+      if (event.kind === "append") placement.reported(event.uuid)
+      // Nothing decides a held row for a conversation that has ended, so what waits is drawn now.
+      if (event.kind === "session-end") drawBehindHeld()
+      // A row the router holds is drawn once the router decides it, and each later event after it.
+      const hold = event.kind === "append" ? options.heldRow?.(event.uuid) : undefined
+      if (hold === undefined && behindHeld.length === 0) {
+        draw(event, named, paneCard)
+        continue
       }
-      if (event.kind === "turn-start" || event.kind === "turn-complete") placement.endStep()
-      if (event.kind === "append") {
-        placement.reported(event.uuid)
-        if (event.door === "response") placement.anchorResponse(event.uuid)
-      }
-      const runtimeDelivery =
-        paneCard !== undefined ||
-        (event.kind === "append" &&
-          event.door === "delivery" &&
-          event.origin.kind !== "composer" &&
-          event.origin.kind !== "peer")
-      // Read through an already-followed file before a response or delivery is drawn. Only the
-      // projected frames wait; the next event still reaches the input router immediately.
-      if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
-        readThrough()
-      }
-      if (event.kind === "append" && placement.transcriptHolds(event.uuid)) continue
-      stream.record(framesSubject(), named, paneCard?.text)
-      // A step is the one event that can change the thinking level, and the model event is the
-      // mod's own report of a model change: neither is worth a read of the mod to notice.
-      if (event.kind === "step" || event.kind === "model") publishSettings()
+      behindHeld.push({
+        draw: () => draw(event, named, paneCard),
+        hold,
+        row: event.kind === "append" ? event.uuid : undefined,
+      })
+      if (event.kind === "append") heldRows.add(event.uuid)
+      if (behindHeld.length === 1) drawDecided()
     }
   })()
   void reading
     .finally(() => {
       try {
+        drawBehindHeld()
         stopTranscript()
       } finally {
         if (!isPane) {
@@ -747,6 +816,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
+      drawBehindHeld()
       control.stop()
       stopTranscript()
       options.paneCards?.move(undefined)

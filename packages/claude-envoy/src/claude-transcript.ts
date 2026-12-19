@@ -57,6 +57,10 @@ interface TranscriptOptions {
   readonly appendMessages: ClaudeAgentStream["appendMessages"]
   readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
   readonly tagFor?: (uuid: string) => string | undefined
+  /** Whether the live view holds its draw of the row `uuid` until the router decides which
+   *  Dispatch message the row is (`AgentStreamOptions.heldRow`): a read draws neither that row,
+   *  untagged, nor any row after it, which the live view draws once the hold ends. */
+  readonly liveHolds?: (uuid: string) => boolean
   readonly warn: (text: string) => void
   /** The clock each read's wait reads; `REAL_TIME` when absent. */
   readonly clock?: TranscriptClock
@@ -1233,6 +1237,7 @@ function transcriptMessages(
   const messages: NativeMessage[] = []
   const usedSteps = new Set<string>()
   for (const row of chain) {
+    if (options.liveHolds?.(row.uuid) === true) break
     const group = responses.get(row.uuid)
     const append = row.append
     const timestamp = row.time
