@@ -3,7 +3,8 @@ import Cores.Daemon.TableRules
 /-!
 The statements of the obligation table's theorems of R9: the table's part of `obligation_created`,
 `obligation_kept`, `outage_item_holds`, `deadline_met` under the runner allowance, and
-`owner_told_at_check`. Each is stated over a step function of the table's shape, so the copy's
+`owner_told_at_check`; `effects_emitted`; and R7's alert point, `alert_once`. Each is stated over a
+step function of the table's shape, so the copy's
 proof (`Cores.Daemon.TableProofs`) and a planted fault's refutation (`Cores.Daemon.Faults`) state the
 same thing; each quantifies over every `Limits`.
 -/
@@ -32,7 +33,7 @@ def effectsAt (step : StepFn) (l : Limits) (evs : List TableEvent) (i : Nat) : L
 /-- What no event changes once an entry exists: its identity, owner, creation time, points and
 deadline. -/
 def Entry.fixed (x : Entry) : ID × String × Time × Time × Time × Time × Time :=
-  (x.id, x.owner, x.created, x.workPoint, x.controllerPoint, x.outagePoint, x.deadline)
+  (x.id, x.owner, x.created, x.workPoint, x.alertPoint, x.outagePoint, x.deadline)
 
 /-- The copy's own reading of a permitted end: a Close with the copy's `validOutcome`, or a Moot
 with the copy's `withdrawing`. A proof device for the routed proofs (`WorkflowProofs.run_persist`);
@@ -155,7 +156,7 @@ def MadeAt (step : StepFn) (l : Limits) (evs : List TableEvent) (i : Nat) (id : 
   find? id (stateAt step l evs i).entries = none ∧ find? id (stateAt step l evs (i + 1)).entries ≠ none
 
 /-- The table's part of `obligation_created`. A valid Open of an episode above its Highest makes one
-entry, created at the event's runner time, with R7's work point, deadline, controller point and
+entry, created at the event's runner time, with R7's work point, deadline, alert point and
 outage point, raises its Highest to that episode, and asks the runner for a point event at each of
 the three points. An Open at or below its Highest changes nothing (a replay). An Open above it that
 names no work limit makes none and is answered `refuse_open`. No other event makes an entry. From
@@ -167,16 +168,16 @@ def Created (step : StepFn) : Prop :=
       x.owner = e.open_.owner ∧ x.created = e.at_ ∧
       x.workPoint =
         (if e.open_.until = 0 then e.at_ + (l.work e.open_.workLimit).1 else e.open_.until) ∧
-      x.deadline = x.workPoint + (l.start + 2 * l.turn + 5 * l.runner) ∧
-      x.controllerPoint = x.deadline - (l.start / 2 + l.turn + 3 * l.runner) ∧
+      x.deadline = x.workPoint + (l.start / 2 + l.turn + 4 * l.runner) ∧
+      x.alertPoint = x.deadline - 2 * l.runner ∧
       x.outagePoint = x.deadline - l.runner ∧
-      x.workDue = false ∧ x.ownerTold = false ∧ x.controllerTold = false ∧ x.outage = 0 ∧
+      x.workDue = false ∧ x.ownerTold = false ∧ x.alerted = false ∧ x.outage = 0 ∧
       highestOf e.open_.kind e.open_.subject (step l t e).1.highest = some e.open_.episode ∧
       (step l t e).2 =
         [{ id := t.lastEffect + 1, kind := "ask_point", ref := x.id, point := pointWork,
            at_ := x.workPoint },
-         { id := t.lastEffect + 1 + 1, kind := "ask_point", ref := x.id, point := pointController,
-           at_ := x.controllerPoint },
+         { id := t.lastEffect + 1 + 1, kind := "ask_point", ref := x.id, point := pointAlert,
+           at_ := x.alertPoint },
          { id := t.lastEffect + 1 + 1 + 1, kind := "ask_point", ref := x.id, point := pointOutage,
            at_ := x.outagePoint }]) ∧
   (∀ l t e, e.kind = "open" → above t.highest (openID e.open_) = false → step l t e = (t, [])) ∧
@@ -305,9 +306,9 @@ def OwnerToldAtCheck (step : StepFn) : Prop :=
         find? a.ref (stateAt step l evs i).entries = none
 
 /-- The table's four acts on an entry, each at one of its points (R7, "Escalation points"): the
-work point given to the core, the owner told, the controller told, the join to the outage item. -/
+work point given to the core, the owner told, the issue alerted, the join to the outage item. -/
 def ActKind (k : String) : Prop :=
-  k = "work_point" ∨ k = "owner_notice" ∨ k = "controller_notice" ∨ k = "outage_join"
+  k = "work_point" ∨ k = "owner_notice" ∨ k = "issue_alert" ∨ k = "outage_join"
 
 instance (k : String) : Decidable (ActKind k) := by unfold ActKind; infer_instance
 
@@ -322,8 +323,10 @@ its effect:
 - `owner_notice` only at an owner check of an open entry whose work point came and whose owner was
   not told, to its owner (R7: "only then, if the obligation is still open, it tells its owner";
   `table.go:23-25`: "tells its owner, once").
-- `controller_notice` only at a point event of an open entry's controller point, at or after it,
-  whose controller was not told (R7: "the step tells the project's controller in the same way").
+- `issue_alert` only at a point event of an open entry's alert point, at or after it, of an entry
+  not yet alerted, naming no recipient (R7, version of 2026-12-19: "The alert point is the deadline
+  minus 2r. If the obligation is still open, the step writes it on its issue as a Dispatch message
+  and posts once in #fleet-alerts ... No agent carries it, and the controller is not told").
 - `outage_join` only at a point event of an open entry's outage point, at or after it, of an entry
   in no item, naming the item it joins, which is not 0 and is open after the step (R7: "If the
   obligation is open, it joins the project's outage item"; R14).
@@ -336,10 +339,9 @@ its effect:
 - `refuse_end` only at a Close by one of its kind's work outcomes, or a Moot by a withdrawal, of an
   identity with no entry above its Highest (`table.go:30-32`).
 
-Tests: `TestStepTable` (`table_test.go:89`), whose cases compare every effect, among them "the work
-point goes to the core first, and its owner check tells the owner once" (`table_test.go:185`), "the
-controller point tells the controller once" (`:211`) and "a point of an entry that ended does
-nothing" (`:243`). -/
+Tests: `TestStepTable` (`table_test.go`), whose cases compare every effect, among them "the work
+point goes to the core first, and its owner check tells the owner once", "the alert point alerts
+the issue once, and tells no agent" and "a point of an entry that ended does nothing". -/
 def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffect) : Prop :=
   (a.kind = "ask_point" ∧ e.kind = "open" ∧ above t.highest (openID e.open_) = true ∧
     OpenValid l e.open_ ∧ a.ref = openID e.open_) ∨
@@ -347,8 +349,8 @@ def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffec
     ∃ x, find? e.ref t.entries = some x ∧ x.workDue = false ∧ x.workPoint ≤ e.at_) ∨
   (a.kind = "owner_notice" ∧ e.kind = "owner_check" ∧ a.ref = e.ref ∧
     ∃ x, find? e.ref t.entries = some x ∧ x.workDue = true ∧ x.ownerTold = false ∧ a.to = x.owner) ∨
-  (a.kind = "controller_notice" ∧ e.kind = "point" ∧ e.point = pointController ∧ a.ref = e.ref ∧
-    ∃ x, find? e.ref t.entries = some x ∧ x.controllerTold = false ∧ x.controllerPoint ≤ e.at_) ∨
+  (a.kind = "issue_alert" ∧ e.kind = "point" ∧ e.point = pointAlert ∧ a.ref = e.ref ∧ a.to = "" ∧
+    ∃ x, find? e.ref t.entries = some x ∧ x.alerted = false ∧ x.alertPoint ≤ e.at_) ∨
   (a.kind = "outage_join" ∧ e.kind = "point" ∧ e.point = pointOutage ∧ a.ref = e.ref ∧
     a.item ≠ 0 ∧ a.item = t'.outage ∧
     ∃ x, find? e.ref t.entries = some x ∧ x.outage = 0 ∧ x.outagePoint ≤ e.at_) ∨
@@ -371,8 +373,8 @@ effect but those its rules give, each act once.
 
 1-4. The if direction. At or after its work point, an entry whose work point had not come answers
    `work_point`, for the core that opened it; an owner check of an entry whose work point came and
-   whose owner was not told answers `owner_notice` to its owner; at or after its controller point,
-   an entry whose controller was not told answers `controller_notice`; at or after its outage point,
+   whose owner was not told answers `owner_notice` to its owner; at or after its alert point, an
+   entry not yet alerted answers `issue_alert`, to no recipient; at or after its outage point,
    an entry in no outage item answers `outage_join` with the item it joins, which is never 0 and is
    the item open after the step. The requests for the three points, when an entry is made, are
    `obligation_created`'s.
@@ -380,7 +382,7 @@ effect but those its rules give, each act once.
 6. A step answers each act at most once (`table.go:20-21`: "A point event at or after its point, of
    an entry, acts once"; `table.go:25`: "tells its owner, once").
 7. From the empty table, no two steps answer the same act of the same entry (the same lines; test
-   `TestStepTable` "the controller point tells the controller once", `table_test.go:211`). -/
+   `TestStepTable` "the alert point alerts the issue once, and tells no agent"). -/
 def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e x, e.kind = "point" → e.point = pointWork → find? e.ref t.entries = some x →
     x.workDue = false → x.workPoint ≤ e.at_ →
@@ -389,9 +391,9 @@ def EffectsEmitted (step : StepFn) : Prop :=
     x.workDue = true → x.ownerTold = false →
     (step l t e).2 =
       [{ id := t.lastEffect + 1, kind := "owner_notice", ref := e.ref, to := x.owner }]) ∧
-  (∀ l t e x, e.kind = "point" → e.point = pointController → find? e.ref t.entries = some x →
-    x.controllerTold = false → x.controllerPoint ≤ e.at_ →
-    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "controller_notice", ref := e.ref }]) ∧
+  (∀ l t e x, e.kind = "point" → e.point = pointAlert → find? e.ref t.entries = some x →
+    x.alerted = false → x.alertPoint ≤ e.at_ →
+    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "issue_alert", ref := e.ref }]) ∧
   (∀ l t e x, e.kind = "point" → e.point = pointOutage → find? e.ref t.entries = some x →
     x.outage = 0 → x.outagePoint ≤ e.at_ →
     ∃ k, k ≠ 0 ∧ (step l t e).1.outage = k ∧
@@ -400,5 +402,47 @@ def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e k, ActKind k → (step l t e).2.countP (fun a => a.kind == k) ≤ 1) ∧
   (∀ l evs i j a b, i < j → a ∈ effectsAt step l evs i → b ∈ effectsAt step l evs j →
     ActKind a.kind → b.kind = a.kind → b.ref ≠ a.ref)
+
+/-- The words of the table's effects (`table.go`, `TableEffectKind`). The controller's notice is
+none of them. -/
+def TableWord (k : String) : Prop :=
+  k = "ask_point" ∨ k = "work_point" ∨ k = "owner_notice" ∨ k = "issue_alert" ∨
+    k = "outage_join" ∨ k = "outage_end" ∨ k = "refuse_open" ∨ k = "refuse_close" ∨
+    k = "refuse_moot" ∨ k = "refuse_end"
+
+instance (k : String) : Decidable (TableWord k) := by unfold TableWord; infer_instance
+
+/-- How many alerts of `id` the effects `effs` hold. -/
+def alertsOf (id : ID) (effs : List TableEffect) : Nat :=
+  effs.countP (fun a => a.kind == "issue_alert" && a.ref == id)
+
+/-- `alert_once`, R7's alert point (INFRA-6532 R7, version of 2026-12-19): "The alert point is the
+deadline minus 2r. If the obligation is still open, the step writes it on its issue as a Dispatch
+message and posts once in #fleet-alerts, the route of a notice that reaches no agent (R14), also
+when a turn of the owner read the notice ... No agent carries it, and the controller is not told:
+it sees open obligations on its hourly list, and its only push is the project's outage alert". The
+table answers both writes as one effect, `issue_alert`, which the runner carries out as the
+issue's Dispatch message and one alert (`table.go`, `IssueAlert`).
+
+1. The controller is never told by the table: no step answers `controller_notice`, and every effect
+   a step answers is one of the table's own words (`TableWord`).
+2. Every `issue_alert` names no recipient (no agent carries it) and answers the runner's point event
+   of its entry's alert point, at or after that point, of an entry that is open and not yet
+   alerted: none comes before the alert point.
+3. Over a run from the empty table, an entry open at the runner's event of its alert point, at or
+   after that point, gets exactly one alert: exactly one step of the run, that event's or one
+   before it, answers an `issue_alert` of it, and that step answers one. It reads the effects the
+   run answers, not the flag a step writes, so a step cannot meet it by resetting its own flag; and
+   it holds whatever the owner did before, a turn that read the notice included, since the
+   premise asks only that the entry is open. -/
+def AlertOnce (step : StepFn) : Prop :=
+  (∀ l t e a, a ∈ (step l t e).2 → a.kind ≠ "controller_notice" ∧ TableWord a.kind) ∧
+  (∀ l t e a, a ∈ (step l t e).2 → a.kind = "issue_alert" →
+    a.to = "" ∧ e.kind = "point" ∧ e.point = pointAlert ∧ a.ref = e.ref ∧
+    ∃ x, find? e.ref t.entries = some x ∧ x.alertPoint ≤ e.at_ ∧ x.alerted = false) ∧
+  (∀ l evs i ev x, evs[i]? = some ev → ev.kind = "point" → ev.point = pointAlert →
+    find? ev.ref (stateAt step l evs i).entries = some x → x.alertPoint ≤ ev.at_ →
+    ∃ k, k ≤ i ∧ alertsOf ev.ref (effectsAt step l evs k) = 1 ∧
+      ∀ k', k' ≠ k → alertsOf ev.ref (effectsAt step l evs k') = 0)
 
 end Daemon

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -29,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -65,6 +65,9 @@ type overrides struct {
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
+	// claimIndexRetry is the pause after each failed attempt of the build of the indexes of claims
+	// (buildClaimIndexes), by the attempt's number from 1; nil is claimIndexPause.
+	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the daemon's stop waits for its own work once it begins; zero is
 	// stopBudget.
 	stopBudget time.Duration
@@ -375,6 +378,10 @@ type plan struct {
 	// launch of a review claim raised at raised (workflowRuntime.reviewCommits); nil without a
 	// workflow.
 	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	// firstMessageKeepEnds is when the keep of the first message that gave a claim its launch ends,
+	// zero for every other launch (workflowRuntime.firstMessageKeepEnds): the one reviewer launch
+	// with no recorded pull request that waits for one; nil without a workflow, which waits for none.
+	firstMessageKeepEnds func(ctx context.Context, c supervise.Claim) (time.Time, error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says
@@ -447,11 +454,6 @@ type plan struct {
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
-	// owesWork and issueRank are the workflow's answers to whether a claim owes work and to the rank
-	// admission reads of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
-	// where every claim owes work and no launch is ranked.
-	owesWork  func(ctx context.Context, c supervise.Claim) (bool, error)
-	issueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
 	// cacheRepositories is the repositories the runtime keeps a repository cache of: those of the
 	// project's live issue records and of the launches since their last read
 	// (workflowRuntime.cacheRepositories). A daemon with no workflow keeps none.
@@ -507,7 +509,10 @@ type plan struct {
 	tools         map[string]string
 	project       string
 	operatorToken string
-	secrets       map[string]string
+	// stateToken is the read-only bearer the state route admits beside the operator's
+	// (bootReads.stateToken, api.Options.StateToken), "" for none.
+	stateToken string
+	secrets    map[string]string
 	// privateNameRules is the deployment's private-name rule file as boot compiled it
 	// (bootReads.privateNameRules), which the outbox's branch create runs (ghbranch.Create); nil
 	// when the deployment names none, and the create then runs no private-name rule.
@@ -527,9 +532,6 @@ type plan struct {
 	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of
 	// instructionsCopies, which each launch reads again first; "" when the configuration names none.
 	planGuidance string
-	// dispatchToken is the Dispatch bearer dispatch_token_file names; "" without Dispatch, and
-	// under dispatch_token_broker, whose credential is the daemon's own (dispatchCredential).
-	dispatchToken string
 	// hookPrompts are the words boot read for each hook whose `prompt_file` names a file, by
 	// hook name (readBoot): the engine is given words and never a path (engineConfig).
 	hookPrompts map[string]string
@@ -572,18 +574,13 @@ type plan struct {
 	// kubernetes, whose probe reports it, and for a replaced runtime.
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
-	// started is the moment this daemon process began, on clock, which run takes before it opens
-	// the store. The stale-plugin lane reads it (supervise.Deps.Started,
-	// supervise.RelaunchesWithoutATask): a stale claim in a turn that began before it is relaunched
-	// at that turn's end, and one in a turn that began after it, with no confirmed task, waits for
-	// its next task. The zero time, in a supervision a test builds without run, holds no turn's
-	// start before it.
-	started     time.Time
-	orphanSweep time.Duration
+	orphanSweep   time.Duration
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
 	podLoadSettle time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
+	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
+	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
 	stopBudget time.Duration
 	// secretsEnroller is the daemon's agent-secrets token login as the machines' Enroller
@@ -627,6 +624,8 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
+	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
@@ -733,6 +732,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if controllerRetry == 0 {
 		controllerRetry = controllerRetryFirst
 	}
+	claimIndexRetry := o.claimIndexRetry
+	if claimIndexRetry == nil {
+		claimIndexRetry = claimIndexPause
+	}
 	stop := o.stopBudget
 	if stop == 0 {
 		stop = stopBudget
@@ -745,9 +748,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
-		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
-		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, stopBudget: stop,
+		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
+		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,

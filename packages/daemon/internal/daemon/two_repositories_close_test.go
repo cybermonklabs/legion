@@ -38,8 +38,9 @@ func (r *stepRecordsRig) linkedNumber() int {
 
 func newLinkedWalk(t *testing.T) *linkedWalk {
 	t.Helper()
-	// The broker is taken first: testnats.URL empties it of every stream, and the scratch Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it, which the daemon then consumes Dispatch's events from.
+	// The broker is taken first: testnats.URL empties it of every stream, then
+	// startScratchDispatchOn provisions ENVOY_NOTIFICATIONS on it (testnatsstream.Provision) before
+	// Dispatch starts, and the daemon consumes Dispatch's events from that stream.
 	natsURL := testnats.URL(t)
 	through := behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}))
 	walk := &linkedWalk{stepRecordsRig: newStepRecordsRigWith(t, newLiveProofWith(t, natsURL, false, true), through, 1)}

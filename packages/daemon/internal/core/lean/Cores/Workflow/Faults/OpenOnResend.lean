@@ -50,7 +50,7 @@ theorem refutes : ¬ RefusedAgainOpensNothing step := by
       (fun f => f.kind == EffectOpen) = true := by
     decide
   obtain ⟨f, hf, hk⟩ := List.any_eq_true.mp hopen
-  exact h reentered (NewReport 200 staleTester) rfl (by decide) f hf (beq_iff_eq.mp hk)
+  exact h reentered (NewReport 200 staleTester) rfl (by decide) (by decide) f hf (beq_iff_eq.mp hk)
 
 
 /-- info: 'Workflow.Faults.OpenOnResend.refutes_resend' depends on axioms: [propext, Classical.choice, Quot.sound] -/

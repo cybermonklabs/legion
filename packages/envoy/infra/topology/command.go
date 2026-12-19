@@ -22,19 +22,26 @@ import (
 
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
-  apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
-    updates toward the declared settings without deleting anything or lowering a limit.
+       envoy-infra topology list --json
+  apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
+    consumer Dispatch names afresh, and updates toward the declared settings without deleting
+    anything or lowering a limit.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
-    key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
+    key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
+    to Dispatch, not as a difference.
+  list prints the declared table as one JSON object without connecting: the table's version, its
+    inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
+    stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
+    store's name, kind, owner, byte and message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
   --help prints this help.
-  ENVOY_CONSUMER_NAMES: unset or fixed makes declared consumers; fresh leaves their creation to
-    Dispatch. Any other value is a usage error.
+  ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
+    each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
 `
 
@@ -53,10 +60,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	case "-h", "-help", "--help":
 		fmt.Fprint(stderr, usageText)
 		return 0
+	case "list":
+		return list(args[1:], stdout, stderr)
 	case "apply", "check":
 	default:
 		// A seed pasted as a word must never be repeated in a usage error.
-		fmt.Fprintln(stderr, "envoy-infra topology: the subcommand is apply or check")
+		fmt.Fprintln(stderr, "envoy-infra topology: the subcommand is apply, check or list")
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}

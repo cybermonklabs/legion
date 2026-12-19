@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -174,7 +175,9 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
-	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
+	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
+	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
+	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
@@ -200,9 +203,12 @@ var (
 // `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
-	Status []string `query:"status"`
-	Parent string   `query:"parent"`
-	Label  []string `query:"label"`
+	// Sort is status, the default, or rank, the one board order across every project
+	// (issuelist.SortRank); -status and -rank read each backwards.
+	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
+	Status []string  `query:"status"`
+	Parent string    `query:"parent"`
+	Label  []string  `query:"label"`
 	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
 	// the nearest issue above them that has one. `none` lists the issues that resolve none.
 	Priority []string `query:"priority"`
@@ -698,10 +704,31 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
+	var listed *routeRoster
+	var argument []byte
+	switch {
+	case filters.Sort.Field == issuelist.SortRank:
+		scope := rankScopeOf(len(projects))
+		if scope == rankScopeOneProject {
+			arguments[0] = projects[0]
+		}
+		var ok bool
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus); !ok {
+			return
+		}
+		if listed != nil { // the page is cut in SQL with the filter (rankListing)
+			inSQL, routeStatus = true, ""
+		}
+	case filters.Sort.Descending:
+		listQuery = reverseStatusListingsV2.query(filters.Pinned, inSQL, source)
+	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	if argument != nil {
+		arguments = append(arguments, argument)
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}

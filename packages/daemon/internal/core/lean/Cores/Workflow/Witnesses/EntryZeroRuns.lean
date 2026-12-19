@@ -12,9 +12,9 @@ read of `head-c`; or on `Proofs.lean`'s `Witness` line, for a report.
 
 - `entry_zero_only_run_is_read`: `c`'s only run in the generation has entry 0 (`cRun0`, a run whose start raised no
   entry), at the place `c` stands. Under the contract the loader reads it as `c`'s current run: the settle asks the
-  read of `head-c`, naming entry 0, and `c` stays passed, not returned. Today's loader drops the run (`load.go:489`),
-  which is the state `UnreadReturn.noRun`, on which the settle returns `c` (`UnreadReturn.no_run_returns`). It is also
-  the state the loader gives where `cRun0` is later than a run of `c` at a positive entry (12:11Z: the later alone).
+  read of `head-c`, naming entry 0, and `c` stays passed, not returned. This is also the state the loader gives where
+  `cRun0` is later than a run of `c` at a positive entry (12:11Z: the later alone). A loader that dropped the run would
+  give the state `UnreadReturn.noRun`, on which the settle returns `c` (`UnreadReturn.no_run_returns`).
 - `entry_zero_later_run_is_current`: where a run of the same task, place and role at entry 2 (`cRun2`) is the later,
   the loader gives it alone: the contract holds, and the read names entry 2. `cRun0` beside it fails the contract, in
   either order, though the copy would read `cRun2` either way.

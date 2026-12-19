@@ -35,8 +35,8 @@ Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the 
 
 ## Running the suite
 
-`bun run test` runs two `bun test` commands, each with the row-deadline preload
-(`--preload @legion/test-fixtures/row-deadline`, beside the one `bunfig.toml` names) and one
+`bun run test` runs two `bun test` commands, each with the row-deadline preload (which
+`bunfig.toml` loads for every `bun test` here) and one
 `--timeout`, the command's guard: 45000 ms for the first, and 120000 ms for the second, which runs
 the two files whose rows take far longer than the rest once they set no guard of their own
 (`broker-credential-signins.test.ts` and `dispatch-write-outcomes.test.ts`); the first runs every
@@ -58,7 +58,8 @@ No row's own guard is shorter than a shared wait inside it. Each says why beside
 
 Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
-So a bare `bun test` here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's script.
+So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
+The rows that run past 5,000 ms by design take a guard of their own (their command's, from `test/command-guards.ts`, or their file's `HANG_GUARD_MS` through `useRowGuard`), so they pass a bare run too; for the whole suite, run the package's script.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
@@ -162,8 +163,30 @@ changed, so a host writes only changes. A session with no resume point of its ow
 consumer created at the first message the stream holds on its own agent subject, and at the
 stream's end only when it holds none, so a message stored for it before it registered reaches it.
 A registration answer that reports a gap
-or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
+or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. A gap
+answered to a resume point above the consumer's start on the same stream (the stream went back
+under it, as after a restore that keeps its id) lowers the resume point to that start less one, so
+the next heartbeat is not answered the same gap; a gap answered to a resume point on another
+stream is told only as `stream_recreated`. `close`
 answers every unsettled frame, and every later one, `nak`.
+The delivery tells the listener why each frame is refused, and measures each refusal episode. A
+host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
+`claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
+throw from `deliver` is `busy`. Each such `nak` goes just after `refused:<class>` on each of the
+frame's reply subjects: a host's own `nak`, each `nak` of `close`, and the `nak` of a throw that
+comes again; the client's give-up and a frame that arrives after `close` send none. An episode
+runs from the host's first refusal to the next frame the host places (it answers the frame `done`,
+or its `deliver` returns without a throw, which for an async host is its promise resolving;
+`release` places nothing), or to `close`. A give-up's `done`, and the `done` of a frame the host
+never got, neither add to an episode nor end it. Its end writes one line to the host's `log`, and
+publishes `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on each
+reply subject of the frame that ends it while the relay still awaits that frame: at the placement
+for `taken`, and before the `refused:` body of the first frame `close` answers for `closed`. A
+`close` that answers no frame publishes none. The times are whole milliseconds on the host's
+monotonic clock (`monotonic`, `performance.now` by default), each number saturates at ten digits,
+and the classes are listed once each, in that order. An owning relay that predates these bodies
+ignores them; an edge's relay socket that predates them answers `publish_not_granted`, which the
+socket client logs once and which leaves the socket open.
 No client judges whether the stream stores a topic it registers or follows: the subjects a client
 was built with can be older than the deployed stream's, which during a roll hold a newer build's
 too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a
@@ -336,10 +359,13 @@ sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
-reconnects the connection with each new token, before the server drops the user the old one was
-admitted as; a renewal that fails is retried at 2 s doubling to a minute and warned about once,
-then every 30 minutes, never naming the token. It reads the connection's status too: a server
-that refuses the live token in hand is warned of at once, and at that token's second refusal the
+reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
+that fails is retried at 2 s doubling to a minute and warned about once, then every 30 minutes,
+never naming the token. The auth service answers a session's user with ten minutes at most,
+whatever the token's life, so the server also closes the connection then
+(`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
+the token. The keeper reads the connection's status too: a server that refuses the live token in
+hand (`AUTHORIZATION_VIOLATION`) is warned of at once, and at that token's second refusal the
 keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) and trades for
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
@@ -1685,9 +1711,9 @@ route", "nobody holds it" or "no reason". A listing of the present keeps `null`.
 
 Agents reach Dispatch through one command, `dispatch <command> [flags]`, which each host plugin
 bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agents' shell `PATH`
-through a `bin/dispatch` shim. The command line has one command per spec, and `proxy` and
-`login`, which no spec defines and `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`
-(both below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
+through a `bin/dispatch` shim. The command line has one command per spec, and `proxy`,
+`login` and `envoy-credential`, which no spec defines and `dispatch-command.ts` lists in
+`COMMANDS_OUTSIDE_THE_SPECS` (all below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
 command per spec, named by the spec's name without its `dispatch_` prefix and with hyphens for
 underscores (`issue-update`), except a command of more than one word, which `MULTI_WORD_COMMANDS`
 names: `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove` are `issue blocker add`
@@ -2602,9 +2628,19 @@ off with an error that says so, rather than writing with another credential besi
 `@legion/contracts` `src/dispatch-tools.ts` is the single source for the
 Dispatch specs behind the `dispatch` command: each one's name, description, field schemas
 and example. `dispatch-command.ts` derives one command and its flags from each spec, and no host
-adds aliases or descriptions of its own. No spec defines `dispatch proxy` or `dispatch login`,
-which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`: `dispatch-proxy-command.ts`
-holds the proxy's parser and help, and `dispatch-login-command.ts` holds the login's help.
+adds aliases or descriptions of its own. No spec defines `dispatch proxy`, `dispatch login` or
+`dispatch envoy-credential`, which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`:
+`dispatch-proxy-command.ts` holds the proxy's parser and help, `dispatch-login-command.ts` holds
+the login's help, and `dispatch-envoy-credential-command.ts` holds the credential command's
+parser and help.
+`dispatch envoy-credential --method <method> --url <url> [--session <id>]` prints the headers one
+request to the Envoy listener needs, one `Name: value` a line, for a shell command that calls the
+listener with curl and has no Envoy client of its own: the session's bearer, or its broker token
+with a DPoP proof bound to that method and URL, so each request asks again. It refuses a URL
+whose origin is not the listener the settings name, exits 3 where this machine has no credential
+at all (no bearer and no broker route), naming why on standard error, and 1 where it has one that
+could not be minted. Codex's `dispatch` tool refuses it: its answer would carry a live credential
+into the model's context.
 `dispatch issue-update` reads the issue first and sends `PATCH /api/v1/issues/{key}` as the
 session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label`, replacing the
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside
@@ -2616,8 +2652,9 @@ a move that makes the issue or a descendant inherit P0 follows the same scope ru
 `route`,
 and `external_links`: a non-empty list merges into the issue's existing links by URL rather than
 replacing them, and an explicit empty list (`--clear-external-links`) clears every link instead;
-`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue on its project's board —
-above that issue, below it, or between the two — and go as the server's `rank` field on the same
+`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue in the one board order
+across every project — directly above that issue, below it, or between the two, each an issue of
+any project the caller may see — and go as the server's `rank` field on the same
 PATCH only when a neighbour is named, since a `rank` with neither neighbour ranks the issue last
 in its project. Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
 message before the PATCH, so the close carries its note; an issue already closed when it is read
@@ -2721,6 +2758,8 @@ Neither command takes `--clear-blocked-by`, since `--blocked-by` must name a key
 `dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its status, its
 own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
 than that walk), parent and labels, as one JSON object and nothing else.
+With no `--project`, `dispatch issues` reads every project's issues in that one board order
+(`order=rank`), a page at a time with `--limit` and `--offset`, and each line names its project.
 `dispatch request-approval` refuses, before it sends anything, while the version the request would
 name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown

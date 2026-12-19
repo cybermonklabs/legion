@@ -44,7 +44,7 @@ func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, Summary: "planned",
 		HandoffVersion: 1, Verdict: workflow.VerdictPass})
-	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+	implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
 	owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
 		Report: workflow.Handoff{Version: 1, Role: "planner", Verdict: workflow.VerdictPass, Summary: "planned"}}
 	r.carry("move", func(s *workflow.State) { s.Tasks[0].At = 2 },
@@ -76,7 +76,7 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 				Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
 				Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Person: person}})
 		})
-		task := r.load(workflow.NewRestart(0)).Tasks[0]
+		task := r.load(workflow.Event{}).Tasks[0]
 		// The step after the owner's acceptance, which follows the review on the default line: a
 		// worker's step, whose start raises an entry, as the step after an attesting walk's review is.
 		at := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 2)
@@ -85,7 +85,7 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 			Report: workflow.Handoff{Word: "review", Role: "reviewer"}}
 		_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At = at },
 			workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe)).
-			Apply(t.Context(), issueKey, "own-approval", workflowcore.Event(issueKey, workflow.NewRestart(0)))
+			Apply(t.Context(), issueKey, "own-approval", workflowcore.Event(issueKey, workflow.Event{}))
 		return r, at, err
 	}
 
@@ -94,7 +94,7 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the move on the reviewer's own approval: %v", err)
 		}
-		task := r.load(workflow.NewRestart(0)).Tasks[0]
+		task := r.load(workflow.Event{}).Tasks[0]
 		if task.At != at || task.State != workflow.TaskRunning {
 			t.Errorf("the task stands at place %d, %s; want place %d, running", task.At, task.State, at)
 		}
@@ -147,7 +147,7 @@ func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
 			r.carry("hold", func(s *workflow.State) {
 				s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].Wait = 6, workflow.TaskHeldForChildren, ""
 			})
-			if task := r.load(workflow.NewRestart(0)).Tasks[0]; task.At != 6 || task.State != workflow.TaskHeldForChildren || task.Wait != "" {
+			if task := r.load(workflow.Event{}).Tasks[0]; task.At != 6 || task.State != workflow.TaskHeldForChildren || task.Wait != "" {
 				t.Errorf("the task loads back as %+v, want held for its children at its retro, place 6, its step waiting for nothing", task)
 			}
 			if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'held' and hold_reason = 'children' and step_wait = ''`, issueKey); n != 1 {
@@ -187,7 +187,7 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 					Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
 					Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "c3", Person: tc.person}})
 			})
-			task := r.load(workflow.NewRestart(0)).Tasks[0]
+			task := r.load(workflow.Event{}).Tasks[0]
 			accepting := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 1)
 			if accepting != task.At+1 {
 				t.Fatalf("the default line %+v holds accepting at place %d, want it right after the review at %d", task.Line, accepting, task.At)

@@ -66,23 +66,65 @@ def namedCode (inputs : List String) (row : Row) (r : Report) : String :=
   else if Fails row r ∧ r.failedTasks = [] ∧ 2 ≤ inputs.length then "FAILED_TASKS_REQUIRED"
   else ""
 
+/-- doc.go line 496, the tasks a report that refuses nothing over its named tasks fails: the tasks it names, or the one
+input of a failure that names none; none otherwise. -/
+def Names (inputs : List String) (row : Row) (r : Report) : List String :=
+  if r.failedTasks ≠ [] then r.failedTasks
+  else if Fails row r ∧ inputs.length = 1 then inputs
+  else []
+
+/-- The tasks `ids` are some, and each is on main by its own pull request (`onMain`, a merge into
+another issue's branch is none). -/
+def AllOnMain (s : State) (ids : List String) : Prop :=
+  ids ≠ [] ∧ ∀ id ∈ ids, onMain (taskOf s.tasks id).1 = true
+
+instance (s : State) (ids : List String) : Decidable (AllOnMain s ids) := by unfold AllOnMain; infer_instance
+
+/-- `r`, of `T`'s current step, would send `T` back, and `T`'s own pull request merged to main: a test or step that
+fails, or, at `T`'s review, the reviewer's row requests changes on `T`'s own pull request, which rejects its round. -/
+def OwnOnMain (t : Task) (row : Row) (r : Report) : Prop :=
+  onMain t = true ∧
+    ((standing t = Testing ∨ standing t = StepPhase) ∧ r.verdict = VerdictFail ∨
+      standing t = Reviewing ∧ row.decision.state = DecisionChangesRequested)
+
+instance (t : Task) (row : Row) (r : Report) : Decidable (OwnOnMain t row r) := by unfold OwnOnMain; infer_instance
+
+/-- LEGION's rulings of 2026-12-18 09:36Z and 15:40Z: the pull request `pr` can change no more and does not hold the
+commit `r` reports: it is closed without merging, or merged, into any branch, at another head. -/
+def Settled (pr : PullRequest) (r : Report) : Prop :=
+  pr.state = PullRequestClosed ∨ pr.state = PullRequestMerged ∧ pr.head ≠ r.commit
+
+instance (pr : PullRequest) (r : Report) : Decidable (Settled pr r) := by unfold Settled; infer_instance
+
 /-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
-row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review. The last
-code is LEGION's decision of 2026-12-16 16:46Z: a failure of a task that implements nothing, every input of which it
-fails (once its attestations are kept) is on main by its own pull request, is main's failure, and nothing is recorded
-(`onMainFailure`). -/
+row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
+
+Of the two codes FAILED_INPUTS_ON_MAIN, the first is LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes
+a task whose own pull request merged to main except to close it, so a report that would send it back is refused,
+first and whether or not the plan attests, also for an integration task whose failure names inputs not merged, their
+work being on main through its merged head (confirmed 2026-12-18 00:00Z). The second is the refusal of a failure that
+names only work on main (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the no-input case, so
+whatever evidence it would keep; it does NOT refuse a LATE report, which is taken as main takes it (LEGION 2026-12-18
+17:14Z; main 689380f4 `workflow/attestation.go:43-45` keeps no evidence for a late report, and `:510-529` with
+`:182-188` reads that evidence). HANDOFF_NO_PULL_REQUEST is LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its
+progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull request can change no more
+and does not hold its commit (`Settled`) is refused, with its reason, and the issue stays in implementing; one with no
+pull request known yet is held, as on main, and not refused. Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
-  if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
+  if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
+  else if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
+    "HANDOFF_NO_PULL_REQUEST"
+  else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
   else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
       row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
+  else if late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
   else if StaleRead t entry r (completionInputs s t t.«at»).1 then "ATTESTATION_STALE_READ"
   else if ∃ i ∈ (completionInputs s t t.«at»).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
-  else if onMainFailure s t entry.entry (attestationsKept s t row entry r) = true then "FAILED_INPUTS_ON_MAIN"
   else ""
 
 /-! ## The copy's two loops -/
@@ -310,12 +352,112 @@ theorem report_rule {task : String} {inputs : List String} {row : Row} {r : Repo
       rintro (hf | ⟨hFl, -⟩)
       · exact hf
       · exact fun hF => hR ⟨hFl, hF⟩
+/-- Where the copy's `attestationReport` refuses nothing, the failed tasks it settles on are the tasks doc.go line 496
+says the report names (`Names`). -/
+theorem report_names {task : String} {inputs : List String} {row : Row} {r : Report} {fails : Bool}
+    {f : List String} {c w : String}
+    (h : attestationReport task inputs r.failedTasks fails = (f, c, w)) (hP : fails = true ↔ Fails row r)
+    (hc0 : c = "") : f = Names inputs row r := by
+  have hfb : fails = decide (Fails row r) := by
+    rw [Bool.eq_iff_iff, hP, decide_eq_true_iff]
+  subst hfb
+  unfold attestationReport at h
+  simp only [Id.run, pure, bind_id] at h
+  unfold Names
+  by_cases h1 : inputs = []
+  · by_cases hF : r.failedTasks = []
+    · simp only [h1, hF, List.length_nil, beq_self_eq_true, ite_true, gt_iff_lt, Nat.lt_irrefl, decide_false,
+        ite_false, Prod.mk.injEq] at h
+      obtain ⟨rfl, -, -⟩ := h
+      simp [h1, hF]
+    · have hl : r.failedTasks.length > 0 := List.length_pos_iff.mpr hF
+      simp only [h1, List.length_nil, beq_self_eq_true, ite_true, hl, Prod.mk.injEq] at h
+      obtain ⟨-, rfl, -⟩ := h
+      exact absurd hc0 (by decide)
+  have hl : (inputs.length == 0) = false := by simp [h1]
+  simp only [hl, Bool.false_eq_true, ite_false] at h
+  by_cases hN : ¬ Fails row r ∧ r.failedTasks ≠ []
+  · have hc : (!decide (Fails row r) && decide (r.failedTasks.length > 0)) = true := by
+      simp [hN.1, List.length_pos_iff.mpr hN.2]
+    simp only [hc, ite_true, Prod.mk.injEq] at h
+    obtain ⟨-, rfl, -⟩ := h
+    exact absurd hc0 (by decide)
+  have hc : (!decide (Fails row r) && decide (r.failedTasks.length > 0)) = false := by
+    by_cases hFl : Fails row r
+    · simp [hFl]
+    · have hF : r.failedTasks = [] := Classical.byContradiction fun hF => hN ⟨hFl, hF⟩
+      simp [hF]
+  simp only [hc, Bool.false_eq_true, ite_false] at h
+  split at h
+  · rename_i o heq
+    obtain ⟨ho, -⟩ := named_some (inputs := inputs) (task := task) (by loop_steps) heq
+    subst h
+    simp only [Prod.mk.injEq] at ho
+    obtain ⟨-, rfl⟩ := ho
+    exact absurd hc0 (by decide)
+  · by_cases hR : Fails row r ∧ r.failedTasks = []
+    · have hb : (decide (Fails row r) && r.failedTasks.length == 0) = true := by simp [hR.1, hR.2]
+      simp only [hb, ite_true] at h
+      by_cases h2 : inputs.length = 1
+      · have hb2 : (inputs.length != 1) = false := by simp [h2]
+        simp only [hb2, Bool.false_eq_true, ite_false, Prod.mk.injEq] at h
+        obtain ⟨rfl, -, -⟩ := h
+        simp [hR.1, hR.2, h2]
+      · have hb2 : (inputs.length != 1) = true := by simp [h2]
+        simp only [hb2, ite_true, Prod.mk.injEq] at h
+        obtain ⟨-, rfl, -⟩ := h
+        exact absurd hc0 (by decide)
+    · have hb : (decide (Fails row r) && r.failedTasks.length == 0) = false := by
+        by_cases hFl : Fails row r
+        · have hF : r.failedTasks ≠ [] := fun hF => hR ⟨hFl, hF⟩
+          simp [hFl, hF]
+        · simp [hFl]
+      simp only [hb, Bool.false_eq_true, ite_false, Prod.mk.injEq] at h
+      obtain ⟨rfl, -, -⟩ := h
+      by_cases hF : r.failedTasks = []
+      · have hFl : ¬ Fails row r := fun hFl => hR ⟨hFl, hF⟩
+        simp [hF, hFl]
+      · simp [hF]
 
-/-- The copy's `attestationOf` refuses with the code doc.go rule 14c gives. -/
+theorem ownOnMainFailure_iff (t : Task) (row : Row) (r : Report) :
+    ownOnMainFailure t row r = true ↔ OwnOnMain t row r := by
+  unfold ownOnMainFailure returnsTask OwnOnMain
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
+
+theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s failed = true ↔ AllOnMain s failed := by
+  unfold onMainFailure AllOnMain
+  simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, ne_eq]
+
+theorem implementsOnSettledPullRequest_iff (s : State) (t : Task) (r : Report) :
+    implementsOnSettledPullRequest s t r = true ↔ standing t = Implementing ∧ Settled s.pullRequest r := by
+  unfold implementsOnSettledPullRequest Settled
+  simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne]
+
+/-- The copy's `attestationOf` refuses with the code doc.go rule 14c and LEGION's rule give. -/
 theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     (attestationOf s t row entry r current late).2.1 = attestCode s t row entry r current late := by
   unfold attestationOf attestCode
   simp only [Id.run, pure, bind_id]
+  by_cases hO : current = true ∧ OwnOnMain t row r
+  · have hb : (current && ownOnMainFailure t row r) = true := by
+      simp only [Bool.and_eq_true]
+      exact ⟨hO.1, (ownOnMainFailure_iff t row r).mpr hO.2⟩
+    rw [ite_t hb, ite_t hO]
+  have hb : ¬ ((current && ownOnMainFailure t row r) = true) := by
+    intro h
+    simp only [Bool.and_eq_true] at h
+    exact hO ⟨h.1, (ownOnMainFailure_iff t row r).mp h.2⟩
+  rw [ite_f hb, ite_f hO]
+  by_cases hP : current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r
+  · have hb2 : (current && implementsOnSettledPullRequest s t r) = true := by
+      simp only [Bool.and_eq_true]
+      exact ⟨hP.1, (implementsOnSettledPullRequest_iff s t r).mpr hP.2⟩
+    rw [ite_t hb2, ite_t hP]
+  have hb2 : ¬ ((current && implementsOnSettledPullRequest s t r) = true) := by
+    intro h
+    simp only [Bool.and_eq_true] at h
+    exact hP ⟨h.1, (implementsOnSettledPullRequest_iff s t r).mp h.2⟩
+  rw [ite_f hb2, ite_f hP]
   by_cases h0 : current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true
   rotate_left
   · have hc : (!current || !s.attests || !isStepPlace t t.«at») = true := by
@@ -346,6 +488,15 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
       row.decision.state = DecisionApproved
   · rw [ite_t (hrej.mpr hR), ite_t hR]
   rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
+  have hnames : failed = Names (attestedInputs s t t.«at») row r := report_names heq (fails_iff row r) hc0
+  by_cases hM : late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r)
+  · rw [ite_t (show (!late && onMainFailure s failed) = true by
+      simp only [Bool.and_eq_true, Bool.not_eq_true']
+      exact ⟨hM.1, by rw [hnames]; exact (onMainFailure_iff _ _).mpr hM.2⟩), ite_t hM]
+  rw [ite_f (show ¬ ((!late && onMainFailure s failed) = true) by
+    intro h
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+    exact hM ⟨h.1, by rw [hnames] at h; exact (onMainFailure_iff _ _).mp h.2⟩), ite_f hM]
   have hT : ((attestedInputs s t t.«at»).length == 0 && !(stepAt t t.«at»).1.implements || late) = true ↔
       (attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true) := by
     simp [List.length_eq_zero_iff]
@@ -375,7 +526,9 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
     exact h1
   · rename_i heq2
     rw [ite_f (head_none (t := t) (r := r) (by head_steps) heq2)]
-    by_cases hm : onMainFailure s t entry.entry (attestationsKept s t row entry r) = true <;> simp [hm]
+
+/-- info: 'Workflow.AttestRules.report_names' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_names
 
 /-- info: 'Workflow.AttestRules.report_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_rule

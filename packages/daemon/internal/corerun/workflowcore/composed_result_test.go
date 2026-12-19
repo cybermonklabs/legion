@@ -13,7 +13,7 @@ import (
 func TestApplyReturnsTheActualComposedEffects(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	result, err := workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock).Apply(t.Context(), issueKey, report.Key,
+	result, err := workflowcore.Runner(r.facts, r.adapter()).WithClock(r.clock).Apply(t.Context(), issueKey, report.Key,
 		workflowcore.Event(issueKey, workflow.NewReport(0, report)))
 	if err != nil {
 		t.Fatal(err)

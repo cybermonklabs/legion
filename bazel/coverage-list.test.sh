@@ -405,8 +405,7 @@ check "names the line" "$(contains "$(cat "$work/err")" "bad.list:1: a list line
 echo "case: each job a merge group runs that runs no unit holds the tests its own steps run"
 root="$work/root-native"
 cp -R "$script_dir/testdata/coverage-list-native" "$root"
-mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
-cp "$script_dir/../.github/scripts/"{go_legs,go_build_tags}.py "$root/.github/scripts/"
+mkdir -p "$root/scripts" "$work/native-bin"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh" \
   "$root/scripts/pr-only.test.sh" "$root/scripts/helper.py"
 cat > "$work/native-bin/bazel" <<'STUB'
@@ -445,16 +444,6 @@ case "$query" in
   *) echo "stand-in bazel: unexpected query $query" >&2; exit 2 ;;
 esac
 STUB
-cat > "$work/native-bin/go" <<'STUB'
-#!/usr/bin/env bash
-if [ "${NATIVE_INVENTORY_FAIL:-}" = go ]; then exit 42; fi
-case "$1 $2" in
-  "env GOROOT") printf '\n' ;; # No root binary: toolchain_go falls back to this stand-in on PATH.
-  "list -e") printf '%s\n' "$PWD/a" "$PWD/b" "$PWD/docs" "$PWD/fresh" ;;
-  "test -list") printf '%s\n' TestOne TestTwo TestFresh ;;
-  *) echo "unexpected Go inventory: $*" >&2; exit 2 ;;
-esac
-STUB
 cat > "$work/native-bin/bun" <<'STUB'
 #!/usr/bin/env bash
 if [ "${NATIVE_INVENTORY_FAIL:-}" = bun ]; then exit 43; fi
@@ -477,7 +466,7 @@ case "$*" in
   *) echo "unexpected Bun inventory: $*" >&2; exit 2 ;;
 esac
 STUB
-chmod +x "$work/native-bin/bazel" "$work/native-bin/go" "$work/native-bin/bun"
+chmod +x "$work/native-bin/bazel" "$work/native-bin/bun"
 native_list() {
   PATH="$work/native-bin:$PATH" NATIVE_ROOT="$root" BAZEL="$work/native-bin/bazel" \
     python3 "$tool" --from-graph --root "$root" --units "$1"
@@ -486,15 +475,6 @@ status=0
 list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "both plain legs' packages are held" "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}plain${tab}")" 2)"
-check "the real lister's last leg includes a package absent from its assignment file" \
-  "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}plain${tab}")"
-check "the split race pipeline preserves its build mode" \
-  "$(contains "$list" "^go${tab}mod/docs tags=- race=on${tab}race${tab}")"
-check "a projected matrix inventories both full-manifest legs" \
-  "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}projected${tab}")" 2)"
-check "a projected matrix retains the package assigned dynamically to the last full leg" \
-  "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}projected${tab}")"
 check "a native Bun script expands to its files" "$(contains "$list" "^bun${tab}lib/kept.test.ts${tab}plain${tab}")"
 check "its native exclusion remains an exclusion" "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
 check "native Python modules are held" "$(contains "$list" "^python${tab}kept_test${tab}plain${tab}")"
@@ -523,12 +503,10 @@ check "and the target is in no unit" \
   "$(has "$list" "target${tab}//scripts:modelled_test${tab}no-unit${tab}a test target in no job's unit")"
 
 echo "case: a failed native framework inventory cannot produce coverage"
-for framework in go bun; do
-  status=0
-  NATIVE_INVENTORY_FAIL="$framework" native_list "$root/units.json" > /dev/null 2> "$work/err" || status=$?
-  check "failed $framework inventory exits 2" "$(is "$status" 2)"
-  check "failed $framework inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
-done
+status=0
+NATIVE_INVENTORY_FAIL=bun native_list "$root/units.json" > /dev/null 2> "$work/err" || status=$?
+check "failed bun inventory exits 2" "$(is "$status" 2)"
+check "failed bun inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
 
 echo "case: graph-backed ask-card coverage retains all four specs in both projects"
 cp -R "$root" "$work/root-ask-card"

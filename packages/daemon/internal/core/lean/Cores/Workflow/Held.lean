@@ -36,4 +36,10 @@ field (head, base, branch, state) takes part. -/
 def ownPullRequest (s : State) (pr : PullRequest) : Bool :=
   s.pullRequest.state != "" && pr.repo == s.pullRequest.repo && pr.number == s.pullRequest.number
 
+/-- A completion at the head `pr` stands at applies: `pr` lets an implementation move, or it is merged, into any branch
+(LEGION's ruling of 2026-12-18 15:40Z: a pull request that can change no more holds no completion; one at its merged
+head applies, one at another head is refused, `implementsOnSettledPullRequest`). -/
+def appliesImplementation (pr : PullRequest) : Bool :=
+  letsImplementationMove pr || pr.state == PullRequestMerged
+
 end Workflow

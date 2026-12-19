@@ -17,6 +17,7 @@ go_test(
     srcs = [
         "counting_test.go",
         "githubrate_test.go",
+        "graphql_bound_test.go",
         "limits_test.go",
         "native_test.go",
         "window_expiry_test.go",
@@ -25,7 +26,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":githubrate"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",

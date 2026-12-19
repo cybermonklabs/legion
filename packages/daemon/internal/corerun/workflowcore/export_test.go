@@ -4,6 +4,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -55,3 +56,11 @@ type ComposedCore = composedCore
 
 // Composed is the adapter Runner drives over c.
 func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }
+
+// SettleSubject is the task whose pull request a Settle loads as the state's (settleSubject).
+var SettleSubject = settleSubject
+
+// PullRequestOf is pr as c's loader gives it to the core (pullRequestOf).
+func (c Core) PullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
+	return c.pullRequestOf(issue, pr)
+}

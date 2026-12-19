@@ -80,6 +80,20 @@
  *   s, and under the `short` bound rows of these runs were killed at 60 s in four whole-file runs.
  *   Three times 175.0 s, rounded up to the minute, is 540 s. A run that stops before any probe, at
  *   an input it refuses, stays under `short`.
+ * - `tailnetLeg`, against 169.3 s: the slowest of 432 runs of
+ *   `e2e/acceptance/outside-agent-tailnet.sh` against the stand-ins of
+ *   `outside-agent-tailnet-stand-ins.ts`, in three measurements of 36 runs each of the owner-rows
+ *   row of `outside-agent-acceptance.test.ts`, twelve rows at once, each in a pid namespace of
+ *   its own and pinned to two CPUs of a dev box of 288 beside 64 busy loops pinned to those two,
+ *   on 2026-12-16. Their median was 71.8 s and their 90th 113.1 s; the three measurements' largest
+ *   readings were 110.0 s, 115.7 s and 169.3 s, the last taken while a second such measurement
+ *   ran on the two CPUs beside it. Unloaded, the whole file's 74 leg runs read 26.3 s at most. A
+ *   leg is no `short` child, which starts nothing: an unloaded run starts about 380 processes one
+ *   after another (147 execs and 233 `$(...)` subshells, counted with
+ *   `strace -f -e trace=process`), and a run under load starts more, since each pass of a wait
+ *   loop of `outside-agent-lib.sh` starts about four (`jobs -rp`, `now`'s `date`, `sleep`), and
+ *   its cost is that count times what starting a process costs under load. Three times 169.3 s,
+ *   rounded up to the minute, is 540 s.
  * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
  *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
  *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
@@ -87,22 +101,26 @@
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a listing after 6 minutes, the generation after
- * 6.5 minutes, and a run of the edge check after 9 minutes.
+ * 6.5 minutes, and a run of the edge check or a leg of the outside agent's acceptance after
+ * 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
- * The lane ran in the `dispatch-ui-harness` job of `ci-job-dispatch-ui.yaml`, a workflow the
- * graph-only CI deleted, whose limit was 15 minutes; a test leg of `.github/workflows/ci.yaml`
- * runs it now. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
- * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
- * in. A stuck listing therefore failed about 8 minutes into the job, and a stuck run of the edge
- * check about 11: longer than any green run of the job, and inside its limit, so the job reported
- * the failure rather than losing it to a kill from outside. The edge check's host-name row, which
+ * In CI the lane is //packages/dispatch:bun_test_harness, whose targets :bun_test_harness_cached
+ * and :bun_test_harness_blackhole run in ci.yaml's test-arm64 legs, each under Bazel's `long`
+ * timeout of 900 s. The edge check's host-name row, which
  * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
  * the row's limit fires only when the row itself stalls outside its children. Each row that runs
  * the edge check once states 570 000 ms, and the two rows that start seven `short` children one
  * after another state 450 000 ms (the first rows of `harness-signin.test.ts` and of the
  * `DISPATCH_E2E_PROCESSES` block of `round-robin-proxy.test.ts`, each read from its lists through
  * a spread): a hung child of either fails at its own 60 s bound.
+ * The `bun_test_harness_cached` target that runs this directory has `deadline = 1620`, which
+ * `bazel/sh/deadline.sh` stops it at, naming it, by the same rule as a bound: its whole lane read
+ * 529.1 s and 342.7 s in the two test legs of 2026-12-16 that ran it (jobs 153313494678 and
+ * 153271400618, each with one leg killed at 60 s), and three times 529.1 s, rounded up to the
+ * minute, is 1 620 s. That also holds the lane with one leg hung to its 540 s bound, about
+ * 1 070 s, which `long`'s 900 s does not. `.github/scripts/ci-targets/targets.py` raises the
+ * test leg's job limit to cover that deadline.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -122,6 +140,9 @@ export const bounds = Object.freeze({
   generation: 390_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
+  /** One run of `e2e/acceptance/outside-agent-tailnet.sh` against the stand-ins of
+   *  `outside-agent-tailnet-stand-ins.ts`, which starts a few hundred processes of its own. */
+  tailnetLeg: 540_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
 });
@@ -1013,8 +1034,9 @@ async function drain(
  *  This never throws for an exit status. Ten files of this directory run children that are
  *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
- *  `outside-agent-acceptance.test.ts`, `outside-edge-refusals.test.ts`
- *  (through `outside-edge-refusals-fixtures.ts`), `real-broker-selection.test.ts`,
+ *  `outside-agent-acceptance.test.ts` (through `outside-agent-tailnet-stand-ins.ts`),
+ *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
+ *  `real-broker-selection.test.ts`,
  *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
  *  `visual-run.test.ts` - so a helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit

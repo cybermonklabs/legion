@@ -1476,7 +1476,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 1,
+  "claimsToRefresh": 6,
   "paused": {
     "id": 1,
     "since": "2126-09-22T09:18:00Z",

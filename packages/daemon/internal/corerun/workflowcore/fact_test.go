@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
@@ -30,11 +31,11 @@ func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 		return n
 	}
 	var inside, settled int
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
 		fact := handler.OpenFact(ctx)
 		if _, err := r.scripted(func(s *workflow.State) {
 			s.Tasks[0].State = workflow.TaskPassed
-		}).Apply(fact, issueKey, "inside", workflowcore.Event(issueKey, workflow.NewRestart(0))); err != nil {
+		}).Apply(fact, issueKey, "inside", workflowcore.Event(issueKey, workflow.Event{})); err != nil {
 			return err
 		}
 		inside = openPlanner(fact, tx)

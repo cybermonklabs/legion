@@ -267,9 +267,10 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 }
 
 // controllerGitHubCredential is `legion controller start`'s refresh call: proving the current
-// controller capability buys the review App's fresh read-only tokens for every owner that App
-// is installed on, each reaching every repository its own installation holds
-// (appauth.ControllerCredential), each rendered as the two files `gh` reads. The capability
+// controller capability buys the review App's fresh read-only tokens of the project's
+// repositories (Options.ProjectRepositories), one directory for each owner of one that App is
+// installed on, each lease naming that owner's repositories (appauth.ControllerCredential), each
+// rendered as the two files `gh` reads. The capability
 // compare runs under controllerMu, the same lock the mint and the controller-session grant take,
 // so a capability a concurrent mint just replaced is never matched; the token mints run after the
 // lock is released, since GitHub is the slow step and holding the lock across it would block every
@@ -288,8 +289,9 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 // account grants the App those permissions. A caller that names no owner is answered from the
 // owners the mint did reach, so this is the recorded default's case alone.
 //
-// A review App installed on no account (runtime.ErrNoGitHubOwner) leaves the controller no GitHub
-// owner, and the answer says exactly that. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
+// A bundle with no directory at all (runtime.ErrNoGitHubOwner) — the review App installed on no
+// account, or on none of the accounts the project's repositories are of — leaves the controller no
+// GitHub owner, and the answer says so. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
 // configuration names an owner: a `legion controller start` already deployed reads that code as a
 // daemon with nothing to act as (cmd/legion's controllerStartGitHubCredential), and a deployed
 // client must still read the answer.
@@ -334,10 +336,10 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 	// and reaches a `legion controller start` that rewrites its own gh directory every minute,
 	// so no pod's fixed projection is ever compared against it.
 	read := appauth.NewInstalled()
-	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.log)(r.Context(), req.Default)
+	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.projectRepositories, s.log)(r.Context(), req.Default)
 	switch {
 	case errors.Is(err, runtime.ErrNoGitHubOwner):
-		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account, so the controller has no GitHub owner")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner")
 		return
 	case errors.Is(err, appauth.ErrDefaultOwnerNotInstalled):
 		s.log.Warn("api: refused a controller GitHub credential: DEFAULT_OWNER_NOT_INSTALLED", "default", strings.ToLower(req.Default))
@@ -538,23 +540,30 @@ func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, 
 }
 
 // controllerSessionRegistered is the one authentication of a controller session against its
-// record: the current capability's registration, naming this session, whose secret hashes to the
-// recorded one. controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it.
-// The record holds the session as the store keeps it, so the caller's is compared as the store
-// would keep it (storetext.Text).
+// record: the controller's secret (controllerSecretHeld), held by the session the record names.
+// controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it. The record
+// holds the session as the store keeps it, so the caller's is compared as the store would keep it
+// (storetext.Text).
 func controllerSessionRegistered(stored controller.Record, session, secret string) bool {
-	return stored.Registered() && stored.Session == storetext.Text(session) &&
-		subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
+	return controllerSecretHeld(stored, secret) && stored.Session == storetext.Text(session)
+}
+
+// controllerSecretHeld is the one check of a secret against the controller's record: the current
+// capability's registration, whose secret hashes to the recorded one. controllerSessionRegistered
+// adds the session to it, and a state read presenting the controller token in Legion-Claim
+// (readsState) checks the bearer by it alone.
+func controllerSecretHeld(stored controller.Record, secret string) bool {
+	return stored.Registered() && subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
 }
 
 // refuseIfStaleController is the stale-caller refusal for the operator's controller record
 // (LEGION-164). When the deployment launches its own controller (`controller: daemon`), the caller named
 // by this record is a claim: its machine (claim.ControllerToken) carries the contract its own
-// registration recorded, and it is refused by staleController with claim.StalePluginContract's
-// sentence — no machine recorded means nothing is stale. Otherwise (the operator's own `legion
-// controller start`) the daemon never relaunches the operator's controller, so there is no
-// relaunch to wait for: it is stale, with claim.StaleControllerContract's sentence, whenever its
-// recorded contract differs at all.
+// registration recorded, so it is refused by the same rule and sentence (claim.StalePluginContract,
+// staleClaim) any other claim is — no machine recorded means nothing is stale. Otherwise (the
+// operator's own `legion controller start`) the daemon never relaunches the operator's controller,
+// so there is no relaunch to wait for: it is stale, with claim.StaleControllerContract's sentence,
+// whenever its recorded contract differs at all.
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
 	if !s.controllerLaunched {
 		if stored.PluginContract == DaemonAPIVersion() {
@@ -570,31 +579,14 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	c := m.Claim()
-	if !s.staleController(r.Context(), c) {
+	got, stale := s.staleClaim(r.Context(), c)
+	if !stale {
 		return false
 	}
-	s.logStaleRefusal(r, "session", stored.Session, c.PluginContract)
-	refusal := claim.StalePluginContract(c.PluginContract, DaemonAPIVersion())
+	s.logStaleRefusal(r, "session", stored.Session, got)
+	refusal := claim.StalePluginContract(got, DaemonAPIVersion())
 	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 	return true
-}
-
-// The daemon relaunches a stale controller without waiting for a task, so its ready and idle
-// calls are refused unlike a worker's. A working controller still needs its grants to push before
-// the relaunch held for its turn's end. A failed plan read establishes no relaunch to wait for.
-func (s *server) staleController(ctx context.Context, c supervise.Claim) bool {
-	if c.State == supervise.StateWorking {
-		return false
-	}
-	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",
-				"claim", c.Token, "pluginContract", c.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
-		}
-		return false
-	}
-	return stale
 }
 
 // refuseIfStaleControllerSession is readBody's identity check for the grants route's controller

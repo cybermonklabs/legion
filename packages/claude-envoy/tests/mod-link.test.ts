@@ -8,7 +8,7 @@ import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/deli
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { realTimeDeadline } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, timeLeft } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -705,13 +705,25 @@ function wrote(request: ModRequest): ModResult {
 test("a card no mod answered is written once, by its resend, when the mod finally polls", async () => {
   const dir = await directory()
   const link = await start(dir, "s23")
-  const session = sessionOn(link, 300)
+  // The first card's show bound is short only so the row does not wait a live session's 30 s for
+  // a frame no mod answers.
+  const stopped = sessionOn(link, 300)
 
   await expect(
-    session.show({ content: BLOCKS, eventId: "evt-1", text: CARD }),
+    stopped.show({ content: BLOCKS, eventId: "evt-1", text: CARD }),
   ).rejects.toBeInstanceOf(ModRequestNotSentError)
 
-  const showing = session.show({ content: BLOCKS, eventId: "evt-1", text: CARD })
+  // The resend waits for the mod's poll and its answer as long as the row has left, as a live
+  // session's show waits its 30 s: on a loaded runner a 300 ms bound here ran out before the poll
+  // below reached the link, or before its answer came back. Its outcome is read as it is made, so
+  // a row that fails before it reads `showing` leaves no rejection behind.
+  const showing = outcome(
+    modSession({ link, showMs: Math.floor(timeLeft()), warn: () => undefined }).show({
+      content: BLOCKS,
+      eventId: "evt-1",
+      text: CARD,
+    }),
+  )
   const requests = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
   expect(requests.map((request) => request.call)).toEqual(["session.message"])
   const asked = requests[0]
@@ -722,7 +734,7 @@ test("a card no mod answered is written once, by its resend, when the mod finall
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
     results: [wrote(asked)],
   })
-  await showing
+  unwrap(await showing)
 
   const next = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
   const model = link.request("session.model", undefined)
@@ -774,7 +786,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const session = modSession({ link, warn: () => undefined })
   const mode = "steer"
   const router = createUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     // A connected check can precede a close. The request still uses the real closed link.
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

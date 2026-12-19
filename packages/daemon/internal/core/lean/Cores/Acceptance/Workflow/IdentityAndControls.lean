@@ -7,8 +7,8 @@ import Cores.Acceptance.Workflow.Transport
 `idStep` changes nothing and emits nothing at every event.
 
 - `ValidReportAdvances` rejects it (`id_rejects_report`, clause 1: a `returnTo` below 0 is refused with one effect).
-- `OpenOnce` rejects it (`id_rejects_open`, its fourth part: a report the step takes is an applied retry after it).
-- The other twelve C5-side statements all hold of it (`id_satisfies_rest`): each is a safety shape ("only at",
+- `OpenOnce` rejects it (`id_rejects_open`, its third part: a report the step takes spends its key).
+- The other eleven C5-side statements all hold of it (`id_satisfies_rest`): each is a safety shape ("only at",
   "at most", "nothing") that the identity meets. None of them alone states that anything happens.
 
 `dropsPass` is the control v-live-n3 names on a plan that does not attest ("a valid passing report that opens no next
@@ -29,21 +29,20 @@ theorem id_rejects_report : ¬ ValidReportAdvances idStep := by
 
 theorem id_rejects_open : ¬ OpenOnce idStep := by
   intro h
-  have h4 := (h (at_ 1) (NewReport 200 planner)).2.2.2 rfl (by decide +kernel)
-  exact absurd h4 (by decide +kernel)
+  have h3 := (h (at_ 1) (NewReport 200 planner)).2.2 rfl (by decide +kernel) (by decide +kernel)
+  exact absurd h3.1 (by decide +kernel)
 
 theorem id_satisfies_rest :
     ResendOpensNothing idStep ∧ CloseOnlyAtOutcome idStep ∧ MootOnlyAtWithdrawal idStep ∧
-    WorkPointClosesNothing idStep ∧ RestartChangesNothing idStep ∧ RefusedAgainOpensNothing idStep ∧
+    WorkPointClosesNothing idStep ∧ RefusedAgainOpensNothing idStep ∧
     SettleStartOnlyEnds idStep ∧ SettleStartLeavesNothingOwed idStep ∧ AwaitAgentOpensOneStart idStep ∧
     AwaitAgentHeldChangesNothing idStep ∧ AwaitAgentAgainChangesNothing idStep ∧ SettleRunEndOwes idStep := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e; dsimp only; intro i hi; exact absurd hi (Nat.not_lt_zero _)
   · intro s e f hf; exact absurd hf List.not_mem_nil
   · intro s e f hf; exact absurd hf List.not_mem_nil
   · intro s e _; exact ⟨fun _ => rfl, fun f hf => absurd hf List.not_mem_nil⟩
-  · intro s e _; rfl
-  · intro s e _ _ f hf; exact absurd hf List.not_mem_nil
+  · intro s e _ _ _ f hf; exact absurd hf List.not_mem_nil
   · intro s e _ f hf; exact absurd hf List.not_mem_nil
   · intro s e _ g hg; exact absurd hg List.not_mem_nil
   · intro s e _; exact ⟨by simp [idStep], fun f hf => absurd hf List.not_mem_nil⟩

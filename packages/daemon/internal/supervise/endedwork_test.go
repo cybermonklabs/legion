@@ -116,8 +116,8 @@ func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 
 // The stale-plugin relaunch and the stale registration: both let a process that ran an older
 // plugin go and start it again on the current one, and both record what it ended under that
-// cause. The lane relaunches an idle claim where a post reaches it after its turn ended; the
-// registration path relaunches the process whose registration it refuses.
+// cause. The lane's own pass relaunches an idle claim; the registration path relaunches the
+// process whose registration it refuses.
 func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

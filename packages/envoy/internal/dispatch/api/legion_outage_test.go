@@ -143,6 +143,50 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 }
 
+// A join that comes after its item ended is applied, not refused: the daemon queues joins under
+// other issues than the end's, and its board rows of different issues run as they come due, so a
+// join can reach Dispatch after the end. It answers ended, as a repeat of a join the item took
+// before it ended does, records its effect, and posts no comment on the closed issue; the same
+// request sent again under its key replays that answer, and its effect sent with another body is
+// refused KEY_REUSED. The control is that repeat, which answers ended with or without the late
+// join's rule.
+func TestLegionOutageJoinAfterItsItemEndedAnswersEnded(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	first := r.send(t, "late-1", outageJoin(1, 51, "A/x", "launch refused"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	issue := decodeBody[legionOutageRecord](t, first).Issue
+	if ended := r.send(t, "late-end", map[string]any{"action": "end", "item": 1, "effect": 52}); ended.Code != http.StatusOK {
+		t.Fatalf("end: %d %s", ended.Code, ended.Body.String())
+	}
+	want := legionOutageRecord{Project: brokerTestProject, Item: 1, Issue: issue, Ended: true}
+	if repeat := r.send(t, "late-1b", outageJoin(1, 51, "A/x", "launch refused")); repeat.Code != http.StatusOK || decodeBody[legionOutageRecord](t, repeat) != want {
+		t.Fatalf("control: the first join sent again under a new key after the end: %d %s, want 200 %+v", repeat.Code, repeat.Body.String(), want)
+	}
+	late := outageJoin(1, 53, "B/y", "no start error is recorded")
+	for _, attempt := range []struct {
+		name     string
+		replayed string
+	}{{"first sent", ""}, {"sent again under its key", "?1"}} {
+		got := r.send(t, "late-2", late)
+		if got.Code != http.StatusOK || decodeBody[legionOutageRecord](t, got) != want || got.Header().Get(contracts.IdempotencyReplayedHeader) != attempt.replayed {
+			t.Fatalf("a new join of item 1 after it ended, %s: %d %s (%s %q), want 200 %+v (%q)", attempt.name, got.Code, got.Body.String(),
+				contracts.IdempotencyReplayedHeader, got.Header().Get(contracts.IdempotencyReplayedHeader), want, attempt.replayed)
+		}
+	}
+	if got := countRows(t, r.database, "select count(*) from comments where issue_key=$1", issue); got != 1 {
+		t.Fatalf("comments on the ended outage = %d, want 1: a join after the end posts none", got)
+	}
+	if got := countRows(t, r.database, "select count(*) from core_outage_effects where project=$1 and item=1 and effect=53 and operation='join' and subject='B/y'", brokerTestProject); got != 1 {
+		t.Fatalf("recorded effects of the late join = %d, want 1", got)
+	}
+	if changed := r.send(t, "late-2c", outageJoin(1, 53, "B/y", "a different error")); changed.Code != http.StatusUnprocessableEntity || decodeBody[refusalAnswer](t, changed).Code != "KEY_REUSED" {
+		t.Fatalf("the late join's effect sent with another body under a new key: %d %s, want 422 KEY_REUSED", changed.Code, changed.Body.String())
+	}
+}
+
 // Two concurrent opens of different items in one project leave one open outage issue: the other is
 // refused and writes nothing, to be sent again after the open one ends. A later open of another
 // item while one is open is refused 503 OUTAGE_NOT_READY and writes nothing; the same open, under
