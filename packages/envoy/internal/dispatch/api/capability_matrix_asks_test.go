@@ -66,8 +66,8 @@ const matrixAskResolvedReason = "The matrix settled this elsewhere."
 // The project documents of matrixAsks the fill writes: one the creates ask on, and one an earlier
 // build's delete marked, with an ask on it.
 const (
-	matrixAskedDocument   = "matrix-asked.md"
-	matrixDeletedDocument = "matrix-deleted.md"
+	matrixAskedDocument      = "matrix-asked.md"
+	matrixAskDeletedDocument = "matrix-deleted.md"
 )
 
 // matrixAskBy is the lookup of the ask whose question is question.
@@ -153,7 +153,7 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	approved := createIssueDocument(t, fill.handler, matrixAskIssue(matrixAskHolder), "matrix-approval.md", "# Approval\n\nA passage the person approves.\n")
 	requestApproval(t, fill.handler, approved.ID)
 	createProjectDocument(t, fill.handler, matrixAsks, matrixAskedDocument, "# Asked\n\nA document the matrix asks on.\n")
-	deleted := createProjectDocument(t, fill.handler, matrixAsks, matrixDeletedDocument, "# Deleted\n\nA document an earlier build deleted.\n")
+	deleted := createProjectDocument(t, fill.handler, matrixAsks, matrixAskDeletedDocument, "# Deleted\n\nA document an earlier build deleted.\n")
 	open("/api/v1/artifacts/"+deleted.ID+"/asks", matrixAskOnDeleted)
 	markDeleted(t, fill.database, deleted.ID, 1)
 	requireTaken(t, "close "+matrixAskIssue(matrixAskClosedIssue), fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue), map[string]any{"status": "done"}), http.StatusOK)
@@ -251,7 +251,7 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		lookup: matrixAskedSpec, policy: map[string]any{"question": "Which way does the issue's spec go?"},
 		want: matrixIssuesWant(wantDenied("ARTIFACT_LINKED"), nil)},
 	{tool: "dispatch_ask", state: "on-a-deleted-document",
-		lookup: matrixAskedArtifact(matrixDeletedDocument), policy: map[string]any{"question": "Does a deleted document take a question?"},
+		lookup: matrixAskedArtifact(matrixAskDeletedDocument), policy: map[string]any{"question": "Does a deleted document take a question?"},
 		want: matrixIssuesWant(wantDenied("ARTIFACT_DELETED"), nil)},
 	{tool: "dispatch_ask", state: "on-a-private-project",
 		targets: map[string]string{"issue": matrixAsksPrivate + "-1"}, policy: map[string]any{"question": "Which way does the private work go?"},

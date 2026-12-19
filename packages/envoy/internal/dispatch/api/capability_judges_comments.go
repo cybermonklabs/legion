@@ -292,6 +292,6 @@ func (s *server) threadMarkAtCall(ctx context.Context, q queryer, comment model.
 // projectMarkAtCall is the margin record of an anchored thread, which the write projects into the
 // live document (docs.Service.ProjectMark), held to the record's size bound there.
 func projectMarkAtCall() *ruleAtCall {
-	return ruleAtCallOf(apicode.RequestTooLarge,
+	return ruleAtCallOf(apicode.CapExceededTooLarge,
 		"the thread's margin record is projected into the live document, which only the call itself writes", (*docs.Service).ProjectMark)
 }
