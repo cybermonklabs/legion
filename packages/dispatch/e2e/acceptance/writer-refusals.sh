@@ -3319,6 +3319,7 @@ run_text() {
     docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md
     docs/site/src/content/docs/dispatch/server/document-edit-operations.md
     docs/site/src/content/docs/dispatch/server/element-weights.md
+    docs/site/src/content/docs/dispatch/server/identifier-warnings.md
     docs/site/src/content/docs/dispatch/server/identity.md
     docs/site/src/content/docs/dispatch/server/keyed-writes.md
     docs/site/src/content/docs/dispatch/server/large-test-database.md

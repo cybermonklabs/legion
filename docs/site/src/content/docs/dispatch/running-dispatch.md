@@ -643,11 +643,6 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
 threshold logs at ERROR however it was held.
 
-`envoy_dispatch_document_replacements_unguarded_total` counts whole-document uploads that replaced an existing document without naming its version token.
-`envoy_dispatch_file_replacements_unguarded_total` counts file and picture uploads that replaced an existing file or picture without naming its version token.
-`envoy_dispatch_result_roles_named_total` counts result writes that name a role, with `held="yes"` when Dispatch stored that role and `held="no"` otherwise.
-`envoy_dispatch_search_record_failures_total` counts search records Dispatch could not store, without affecting the search response.
-
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
 mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
@@ -671,7 +666,8 @@ every client names one, and `envoy_dispatch_file_replacements_unguarded_total` c
 files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; each of those searches still answered.
+stored; each of those searches still answered. What each of the four logs is in
+[`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go).
 
 The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
 signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each

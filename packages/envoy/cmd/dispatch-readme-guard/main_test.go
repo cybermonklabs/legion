@@ -436,6 +436,44 @@ func TestMergeGroupREADMEEntryIsHeldToItsOwnIdentities(t *testing.T) {
 	}
 }
 
+// Each entry of a merged range is held to the migrations it adds itself, as to
+// its routes: a migration the entry ahead adds is not charged to the entry
+// behind it that edits the README beside a file of its own, and the same
+// migration added beside the README edit is refused, naming that entry.
+func TestMergeGroupREADMEEntryIsHeldToItsOwnMigrations(t *testing.T) {
+	const migration = "999997_readme_guard_entry.up.sql"
+	added := map[string]string{migrationsDir + migration: "SELECT 1;\n"}
+	plain := map[string]string{"packages/envoy/plain.txt": "a plain file\n"}
+	for _, c := range []struct {
+		name               string
+		entryOne, entryTwo map[string]string
+		refused            bool
+	}{
+		{"the entry ahead adds the migration", added, plain, false},
+		{"the README entry adds the migration", plain, added, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			mergedRangeRun(t)
+			root, base := scratchHistory(t)
+			entryOne := commitScratch(t, root, "entry 1", c.entryOne)
+			f.revisionLikeHead(entryOne)
+			entryTwo := maps.Clone(c.entryTwo)
+			entryTwo[readme] = "Edited README.\n"
+			readmeEntry := commitScratch(t, root, "entry 2: edit the README", entryTwo)
+			if !c.refused {
+				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+			} else {
+				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+					"entry "+readmeEntry+" (entry 2: edit the README): leave "+readme+" unchanged", "  migration "+migration+"\n")
+			}
+			if !slices.Equal(f.built, []string{entryOne, "head"}) {
+				t.Errorf("built %v, want [%s head]: the README entry and the entry below it", f.built, entryOne)
+			}
+		})
+	}
+}
+
 // A merged range of one member is judged as an entry too: one that changes
 // only the README is judged without a build.
 func TestOneMemberGroupREADMEOnlyEntryBuildsNothing(t *testing.T) {
