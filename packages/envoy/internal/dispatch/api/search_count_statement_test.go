@@ -302,7 +302,9 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 		comments[index] = searchComment(t, handler, scope.Key, "alice", "The orrery case is cracked, note "+string(rune('a'+index))+".")
 	}
 	awaitBackgroundWrites(t, served)
-	ctx := context.Background()
+	// The runner's search runs on the request store; the steps below are the test's own, on
+	// database, the system store.
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	drainSearchItems(t, ctx, database)
 	runner := directServer(deps)
 	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
@@ -397,7 +399,8 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
-	ctx := context.Background()
+	// The searches run on the request store; the control's begin is the test's own, on database.
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	served := directServer(deps)
 	oneProject := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	cut := databaseCut(t, database)

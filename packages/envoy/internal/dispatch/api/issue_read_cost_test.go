@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,14 +53,24 @@ type artifactVersionStats struct {
 	tableRows    int64
 }
 
-func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionStats {
+// readArtifactVersionStats reads artifact_versions' counters, having flushed what each pool's
+// backend holds: a backend flushes its own statistics alone, and a request's reads run on the
+// request pool's backend, not on the one this reads the counters from. A request pool's statement
+// needs a viewer (store.WithViewer).
+func readArtifactVersionStats(t *testing.T, read *store.Pool, flush ...*store.Pool) artifactVersionStats {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
-		t.Fatalf("flush connection statistics: %v", err)
+	for _, pool := range append([]*store.Pool{read}, flush...) {
+		sent := ctx
+		if pool.IsRequest() {
+			sent = store.WithViewer(ctx, *model.ServerViewer)
+		}
+		if _, err := pool.Exec(sent, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush connection statistics: %v", err)
+		}
 	}
 	var got artifactVersionStats
-	if err := pool.QueryRow(ctx, `
+	if err := read.QueryRow(ctx, `
 		select coalesce((select sum(idx_tup_read) from pg_stat_user_indexes where relname = 'artifact_versions'), 0),
 		       coalesce((select seq_tup_read + idx_tup_fetch from pg_stat_user_tables where relname = 'artifact_versions'), 0)
 	`).Scan(&got.indexEntries, &got.tableRows); err != nil {
@@ -326,12 +337,12 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
 
-	singleHandler, _, _ := newTestServer(t, testServerOptions{
+	singleHandler, _, singleDeps := newTestServer(t, testServerOptions{
 		store:         single,
 		documentClock: clocktest.Held(),
 	})
 	// Flush seeding and server-setup stats before any measured request.
-	_ = readArtifactVersionStats(t, single.Pool)
+	_ = readArtifactVersionStats(t, single.Pool, singleDeps.Store.Pool)
 
 	// Control row: count(*) over deep's 1,000 versions must exceed the per-document probe bound,
 	// proving pg_stat_user_indexes / pg_stat_user_tables distinguishes a scan from a probe.
@@ -625,9 +636,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	for _, row := range rows {
 		measuredStats[row.name] = map[string]singleMeasure{}
 		for _, issue := range resolveIssues(row.sizes) {
-			before := readArtifactVersionStats(t, single.Pool)
+			before := readArtifactVersionStats(t, single.Pool, singleDeps.Store.Pool)
 			resp := dispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
-			delta := readArtifactVersionStats(t, single.Pool).sub(before)
+			delta := readArtifactVersionStats(t, single.Pool, singleDeps.Store.Pool).sub(before)
 			if resp.Code != http.StatusOK {
 				t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
 			}
@@ -705,9 +716,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	}
 	cutMeasures := make([]singleMeasure, len(cutCases))
 	for index, tc := range cutCases {
-		before := readArtifactVersionStats(t, single.Pool)
+		before := readArtifactVersionStats(t, single.Pool, singleDeps.Store.Pool)
 		resp := dispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
-		delta := readArtifactVersionStats(t, single.Pool).sub(before)
+		delta := readArtifactVersionStats(t, single.Pool, singleDeps.Store.Pool).sub(before)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
 		}

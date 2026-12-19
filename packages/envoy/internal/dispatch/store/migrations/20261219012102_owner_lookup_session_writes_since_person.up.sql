@@ -15,7 +15,7 @@
 
 create function public.dispatch_session_writes_since_person(issue text, session text)
 returns table (id bigint)
-language sql stable parallel safe rows 100 security definer set search_path = pg_catalog, public
+language sql stable parallel safe rows 100 security definer set search_path = pg_catalog, public, pg_temp
 as $$
 	select id from public.events
 	where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
