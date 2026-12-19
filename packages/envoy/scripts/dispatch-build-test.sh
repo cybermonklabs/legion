@@ -17,8 +17,8 @@
 # --base prepares the base release into $TEST_TMPDIR/dispatch-base, links its server as
 #   $TEST_TMPDIR/tmp/base-dispatch and runs the tests with TMPDIR=$TEST_TMPDIR/tmp, where
 #   baseRelease (previous_build_answer_test.go) reads it.
-# --tagged runs the tests of <package>'s files constrained by //go:build <tag> alone, the names
-#   <tagged-tests> prints (wrapper.sh --tagged).
+# --tagged runs the tests of <package>'s files constrained by //go:build <tag>, alone or in a
+#   disjunction of bare tags, the names <tagged-tests> prints (wrapper.sh --tagged).
 # --test runs the one top-level test <Test> (-test.run ^<Test>$), and wrapper.sh runs <check>
 #   over the inner's output once the inner passed: Bazel passes a target whose test skipped or
 #   whose filter matched no test, so the check fails the target unless <Test> passed alone
