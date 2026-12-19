@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // publishAcknowledgementTimeout bounds each send of a publish window (Client.WindowUntil): its wait
@@ -184,13 +185,46 @@ type window struct {
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
-// repeated sends under a non-empty id on the same topic store one copy (envelopeMsgID).
+// repeated sends under a non-empty id on the same topic store one copy (envelopeMsgID). A send on a
+// lane laneaccept covers that the stream answers as a duplicate of a copy that is not this
+// envelope's is sent again under a republish id (republishPastPlants), on the window, before its
+// outcome is given.
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return outcomeOf(w.send(item.Topic, item, envelopeMsgID(item)))
+	msgID := envelopeMsgID(item)
+	answer, err := w.send(item.Topic, item, msgID)
+	if err != nil || !laneaccept.Covers(item.Topic) {
+		return outcomeOf(withoutAck(answer), err)
+	}
+	return outcomeOf(func() error {
+		ack, err := answer()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), (maxLaneRepublishes+1)*publishAcknowledgementTimeout)
+		defer cancel()
+		_, err = w.client.republishPastPlants(ctx, item, msgID, ack, func(id string) (StoredAck, error) {
+			republish, err := w.send(item.Topic, item, id)
+			if err != nil {
+				return StoredAck{}, err
+			}
+			return republish()
+		})
+		return err
+	}, nil)
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return outcomeOf(w.send(subject, item, msgID))
+	answer, err := w.send(subject, item, msgID)
+	return outcomeOf(withoutAck(answer), err)
+}
+
+// withoutAck is answer's outcome with the acknowledgement dropped, for a send whose caller reads
+// only whether it was stored.
+func withoutAck(answer func() (StoredAck, error)) func() error {
+	return func() error {
+		_, err := answer()
+		return err
+	}
 }
 
 // outcomeOf is the channel a send's outcome comes in: err at once when the send failed before
@@ -208,7 +242,7 @@ func outcomeOf(answer func() error, err error) <-chan error {
 // send writes item to the window's connection on subject, under msgID as its Nats-Msg-Id when
 // that is not empty, and returns what waits for the stream's answer. The envelope is encoded as
 // it is, so a copy stored away from its own topic keeps that topic (PublishStoredAsync).
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() (StoredAck, error), error) {
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -402,7 +436,7 @@ var (
 // and notes the send time, so acknowledged can identify a denial of this send alone. A lost
 // connection answers ErrUnavailable. On a current connection, an acknowledgement timeout,
 // no responders, or a refusal of the expected stream answers ErrNotAcknowledged.
-func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
+func (w *window) sendJetStream(subject, msgID string, data []byte) (func() (StoredAck, error), error) {
 	options := noMsgIDSendOptions
 	if msgID != "" {
 		options = []nats.PubOpt{expectNotificationStream, nats.MsgId(msgID)}
@@ -418,7 +452,7 @@ func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error
 	if err != nil {
 		return nil, w.unsent(err, msg)
 	}
-	return func() error { return w.acknowledged(future, subject, sentAt, signal) }, nil
+	return func() (StoredAck, error) { return w.acknowledged(future, subject, sentAt, signal) }, nil
 }
 
 // requestReplies is how many replies to one Request wait to be read: it expects the stream's
@@ -794,7 +828,7 @@ func (w *window) probeFlush(timeout time.Duration) error {
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 
 // acknowledged waits for future's acknowledgement of a publish to topic, sent at sentAt, and names
-// what it came to: nil for a message Stream stored or holds, ErrPublishDenied for a publish
+// what it came to: the acknowledgement for a message Stream stored or holds, ErrPublishDenied for a publish
 // the server refused under the connection's own publish permissions, ErrUnavailable when
 // the connection failed or nats.go reported the disconnect, ErrNotAcknowledged when the
 // acknowledgement ran out of time, there were no responders on a current connection or the
@@ -807,7 +841,7 @@ var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 // message on the wire (refusalSignal), so any violation recorded since closes it, and the record is
 // read only then and on the error arm. A publish the stream acknowledges reads no record, as at
 // main.
-func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
+func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) (StoredAck, error) {
 	var expired <-chan struct{}
 	if w.client.customAcknowledgementClock() {
 		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
@@ -834,24 +868,24 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 	}
 	for {
 		select {
-		case <-ok:
-			return nil
+		case ack := <-ok:
+			return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
 		case err := <-failed:
-			return failure(err)
+			return StoredAck{}, failure(err)
 		case <-expired:
 			// As with Request, do not lose an answer ready at the deadline.
 			select {
-			case <-ok:
-				return nil
+			case ack := <-ok:
+				return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
 			case err := <-failed:
-				return failure(err)
+				return StoredAck{}, failure(err)
 			default:
-				return failure(nats.ErrAsyncPublishTimeout)
+				return StoredAck{}, failure(nats.ErrAsyncPublishTimeout)
 			}
 		case <-signal:
 			signal = w.client.refusalSignal()
 			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
-				return denied
+				return StoredAck{}, denied
 			}
 		}
 	}

@@ -1802,6 +1802,7 @@ func main() {
 	// so the line is the process's last and the process exits 1 at it.
 	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
 	startingClient.Store(client)
+	client.CountLaneRepublishes(bus.NewLaneRepublishCounter(met))
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
 	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
