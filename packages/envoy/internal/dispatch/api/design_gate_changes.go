@@ -102,7 +102,7 @@ func (s *server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
 		return
 	}
-	viewer, err := s.viewerOf(r.Context(), caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
