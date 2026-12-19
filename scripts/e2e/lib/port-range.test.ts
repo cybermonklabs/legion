@@ -27,8 +27,8 @@ const given = (range: string | null, ...ports: string[]) =>
   run("given_ports_problem", range, "a proof", ...ports);
 
 // freePorts takes N ports the kernel reports free, by binding port 0 and closing, so no case
-// depends on a fixed port nothing else holds. A range file of "65535 65535" puts them below the
-// ephemeral range whatever port they got.
+// depends on a fixed port nothing else holds. A range file of "65536 65536", above every port,
+// puts them below the ephemeral range whatever port they got.
 async function freePorts(n: number): Promise<string[]> {
   const servers = Array.from({ length: n }, () => createServer().listen(0, "127.0.0.1"));
   await Promise.all(
@@ -48,7 +48,7 @@ async function freePorts(n: number): Promise<string[]> {
 
 describe("given_ports_problem", () => {
   const gvisor = "16000\t65535\n";
-  const belowAll = "65535\t65535\n";
+  const belowAll = "65536\t65536\n";
 
   test("ports left empty are the run's to hold: nothing to check", () => {
     const ran = given(gvisor, "", "", "");
