@@ -431,7 +431,7 @@ func TestAV2CutTokenReadsAtItsCutWhateverAsOfItSends(t *testing.T) {
 	asOfWrite(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The body edited before the cut."}, "alice")
 	rig.settle(t)
 	cut := rig.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, rig.database, cut.Time())
 	asOfWrite(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The body edited after the cut."}, "alice")
 	rig.settle(t)
 	later := rig.cut(t)
@@ -1243,7 +1243,7 @@ func TestAV2SearchAtACutAnswersOneProjectAndRefusesSeveralAndAWindowEnd(t *testi
 	for _, path := range []string{"/api/v1/search/results", "/api/v2/search-results"} {
 		requireNotFilled(t, w.handler, withAsOf(t, path+"?"+keywords("lighthouse").Encode(), cut))
 	}
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 	later := w.comment(t, "The lighthouse log, written after the cut.")
 	w.fill(t, cut)
 
@@ -1313,7 +1313,7 @@ func TestAV2AskMadeAfterTheCutIsNotFoundAtTheCut(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	after := ask("Was this asked after the cut?")
 
 	read := func(target string) *httptest.ResponseRecorder {
@@ -1372,7 +1372,7 @@ func TestAV2AsksWaitingOnAtACutKeepWhatTheInboxKeeps(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+unknown+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
 
 	type row struct {

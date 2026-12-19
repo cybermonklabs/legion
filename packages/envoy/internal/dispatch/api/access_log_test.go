@@ -2079,8 +2079,8 @@ func TestAV2SearchsLineNamesItsKeyAndShape(t *testing.T) {
 // no hash of that request a reader could make without the key (unkeyedHashes).
 //
 // A search at a cut is answered only once the keyword table's fill has reached the cut
-// (store.TextVersionsAt), so the test takes its two cuts, the later 5 ms after the earlier, and
-// fills the table past the later before it searches, as TestEachSearchParameterMovesTheKey does.
+// (store.TextVersionsAt), so the test takes its two cuts, the later once the database's clock has
+// passed the earlier (awaitDatabasePast), and fills the table past the later before it searches, as TestEachSearchParameterMovesTheKey does.
 func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -2088,7 +2088,7 @@ func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	earlierCut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, earlierCut.Time())
 	laterCut := databaseCut(t, database)
 	fillTextVersionsPast(t, database, laterCut)
 	logged := captureLog(t)

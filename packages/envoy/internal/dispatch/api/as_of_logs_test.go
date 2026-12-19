@@ -444,7 +444,7 @@ func TestAListAtACutKeepsItsETagWhileOnlyWhatItLeavesOutMoves(t *testing.T) {
 		before[index] = value
 	}
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	then := make([]*httptest.ResponseRecorder, len(lists))
 	for index, list := range lists {
 		then[index], _ = read(t, list.route+" as of the cut, before the writes", withAsOf(t, list.target, cut))
