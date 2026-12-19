@@ -46,6 +46,8 @@ const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ]
 //   - the fixture's version is counted, and this tree's loop then ends a round with no drift; beside
 //     a build whose task progress runs at its boot alone, only this tree's loop can count it;
 //   - every item the previous build wrote reaches search_items, and the queue holds none of them;
+//   - once the previous build's process has exited, a comment this tree writes alone reaches
+//     search_items too, which only this tree's worker can do, on the pass the comment's commit wakes;
 //   - Postgres detected no deadlock in the database (pg_stat_database), read once every backend of
 //     both processes has ended, and neither process logged one.
 //
@@ -53,6 +55,11 @@ const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ]
 //
 // Control: atOnce running each build's jobs to their end before it releases the other build's; the
 // row fails, naming when each build's writes ran (requireOverlap).
+//
+// Control: configureWakes leaving the search items worker's wake nil (`var searchItemsEventsWake
+// <-chan struct{}` in startup_wakes.go): this tree's worker drains its queue at its boot pass alone,
+// and the row fails 30 s before the test binary's deadline, waiting for the comment this tree wrote
+// once the previous build's process had exited, which the queue still holds.
 func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -179,25 +186,7 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 		}
 	}
 	testwait.Until(t, "every item the previous build wrote to reach search_items", func() ([]string, bool) {
-		var missing []string
-		for _, item := range expected {
-			var text string
-			var queued bool
-			if err := database.Pool.QueryRow(testwait.Context(t), `
-				select coalesce((select text from search_items where kind = $1 and id = $2), ''),
-				       exists(select 1 from search_items_queue where kind = $1 and item_id = $2)`,
-				item.kind, item.id).Scan(&text, &queued); err != nil {
-				t.Fatalf("read the search item %s %s: %v", item.kind, item.id, err)
-			}
-			for _, token := range item.tokens {
-				if !strings.Contains(text, token) {
-					missing = append(missing, fmt.Sprintf("%s %s has no %s", item.kind, item.id, token))
-				}
-			}
-			if queued {
-				missing = append(missing, fmt.Sprintf("%s %s is still queued", item.kind, item.id))
-			}
-		}
+		missing := rollMissingSearchItems(t, database, expected)
 		return missing, len(missing) == 0
 	})
 	t.Logf("%d items the previous build wrote reached search_items", len(expected))
@@ -209,6 +198,24 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 
 	rollRequireProcessBackends(t, database)
 	stop(t, previous)
+	// The previous build's worker drains the queue the two builds share whatever wakes this tree's
+	// (each second, in a release that polls it), so every item above reaches search_items with this
+	// tree's worker never woken. With that process exited, only this tree's worker can take a
+	// write's row off the queue, on the pass the comment's commit earns through the wake
+	// configureWakes registers on api.EventsChannel: its boot pass ran long before the write.
+	writer := writers[perBuild]
+	word := writer.comment(rounds + 1)
+	answer := current.call(t, http.MethodPost, "/api/v1/issues/"+writer.key+"/comments", jsonBody(t, map[string]string{"body": "A comment " + word}), http.StatusCreated)
+	var alone struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(answer, &alone); err != nil || alone.ID == "" {
+		t.Fatalf("decode the comment the current build wrote alone: %v: %s", err, answer)
+	}
+	testwait.Until(t, "the comment the current build wrote once the previous build's process had exited to reach search_items", func() ([]string, bool) {
+		missing := rollMissingSearchItems(t, database, []rollSearchItem{{kind: "comment", id: alone.ID, tokens: []string{word}}})
+		return missing, len(missing) == 0
+	})
 	stop(t, current)
 	rollAwaitProcessBackendsEnded(t, database, own)
 
@@ -350,6 +357,32 @@ func rollStretch(spans []rollSpan) string {
 type rollSearchItem struct {
 	kind, id string
 	tokens   []string
+}
+
+// rollMissingSearchItems names each of items whose row of search_items lacks a word its text must
+// hold, and each that search_items_queue still holds.
+func rollMissingSearchItems(t *testing.T, database *store.Store, items []rollSearchItem) []string {
+	t.Helper()
+	var missing []string
+	for _, item := range items {
+		var text string
+		var queued bool
+		if err := database.Pool.QueryRow(testwait.Context(t), `
+			select coalesce((select text from search_items where kind = $1 and id = $2), ''),
+			       exists(select 1 from search_items_queue where kind = $1 and item_id = $2)`,
+			item.kind, item.id).Scan(&text, &queued); err != nil {
+			t.Fatalf("read the search item %s %s: %v", item.kind, item.id, err)
+		}
+		for _, token := range item.tokens {
+			if !strings.Contains(text, token) {
+				missing = append(missing, fmt.Sprintf("%s %s has no %s", item.kind, item.id, token))
+			}
+		}
+		if queued {
+			missing = append(missing, fmt.Sprintf("%s %s is still queued", item.kind, item.id))
+		}
+	}
+	return missing
 }
 
 type rollTuple struct {
