@@ -127,6 +127,12 @@ var Stops = []Exception{
 	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
 	// which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	// One whole sweep of the issue backlink count under the daily sweep's lease, which the test
+	// hook POST /api/v1/_test/backlink-sweep runs. Its writes are the sweep's own: the lease's
+	// pass, the definition's sweep times, the count's claims and the counts it repairs, each read
+	// again from the store as it stands, so a repeat after a takeover sweeps again and writes what
+	// a first sweep would.
+	{Function: Function{"internal/dispatch/refs/backlink_sweep.go", "SweepBacklinksOnce"}, Reason: "the count's daily sweep under its lease, whose writes are the sweep's and which a repeat runs again"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
