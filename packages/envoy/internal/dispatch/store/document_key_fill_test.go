@@ -774,8 +774,10 @@ func TestTheFillsKeyAGoneDocumentsRowsDeployment(t *testing.T) {
 // it and read the new key. A row that committed session:ses_race instead would stay readable by
 // every full member after the session went into a private project.
 //
-// Control: dispatch_share_session_key made to take no lock fails both orders at the keys: the
-// placement runs past the open writes, or the writes read the key the open placement replaces.
+// Control: dispatch_share_session_key made to take no lock fails both orders at the new file's
+// keys: the placement runs past the open insert, or the insert reads the key the open placement
+// replaces. The version keeps passing, since its trigger's `for key share` read of the earlier file
+// and the placement's update of that file serialize the two without the session-key lock.
 func TestAFileWrittenBesideItsSessionsPlacementTakesTheNewKey(t *testing.T) {
 	t.Parallel()
 	writes := []string{
