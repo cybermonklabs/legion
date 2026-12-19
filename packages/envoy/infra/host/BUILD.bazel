@@ -40,6 +40,7 @@ go_test(
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
@@ -56,8 +57,8 @@ go_test(
 # Pulumi over the held-port image this tree builds, which with-tools.sh loads into the test's
 # Docker under the tag its loader gives (ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64 machine. Not
 # race: the race build is host_test's. The live tests run the provider Bazel built (cmdtest's
-# ENVOY_TEST_BINARIES, pulumitest.Plugin), the declared pulumi and its docker provider plugin
-# (ENVOY_INFRA_DOCKER_PLUGIN), and the declared go, whose modules, `pulumi package add`'s
+# ENVOY_TEST_BINARIES, under pulumitest.PluginFlags), the declared pulumi and its docker provider
+# plugin (ENVOY_INFRA_DOCKER_PLUGIN), and the declared go, whose modules, `pulumi package add`'s
 # `go mod tidy` among them, come from the module proxy tree the go tool names.
 # keep
 go_test_part(

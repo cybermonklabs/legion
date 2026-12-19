@@ -170,8 +170,8 @@ go_binary(
     },
 )
 
-# The provider the live tests of //packages/envoy/infra/host:host_pulumilive_test load, as
-# pulumitest.Plugin asks cmdtest for it (version 0.0.1), Bazel-built in place of a host go build.
+# The provider the live tests of //packages/envoy/infra/host:host_pulumilive_test load, as they
+# ask cmdtest for it (pulumitest.PluginFlags), Bazel-built in place of a host go build.
 # keep
 go_binary(
     name = "pulumi-resource-envoy-infra_live",

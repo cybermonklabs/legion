@@ -1,8 +1,8 @@
 // Package pulumitest is the components' test harness. Its mock engine (Mocks, mocks.go) records
 // what a component registers under pulumi.WithMocks or the plugin's in-process Construct. The rest
-// is the live tests': it builds the envoy-infra plugin from this module and runs the pulumi CLI on
-// Pulumi YAML programs that use it, each stack on a file backend of its own in a temporary
-// directory, under a PULUMI_HOME the test binary makes for itself.
+// is the live tests': it names the envoy-infra plugin they build from this module, and runs the
+// pulumi CLI on Pulumi YAML programs that use it, each stack on a file backend of its own in a
+// temporary directory, under a PULUMI_HOME the test binary makes for itself.
 package pulumitest
 
 import (
@@ -17,8 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
 // localRun is how to run the live tests by hand, from the repository root.
@@ -70,12 +68,12 @@ var (
 	homeErr  error
 )
 
-// Main runs the package's tests under cmdtest.Run, which removes the plugin build they shared,
-// then removes the PULUMI_HOME they shared, and returns the exit code. A package whose tests use
-// NewCLI or Plugin calls it from TestMain: os.Exit(pulumitest.Main(m)).
+// Main runs the package's tests, then removes the PULUMI_HOME they shared, and returns the exit
+// code. A package whose tests use NewCLI calls it from TestMain, inside cmdtest.Run where its tests
+// also build the plugin: os.Exit(cmdtest.Run(func() int { return pulumitest.Main(m) })).
 func Main(m *testing.M) int {
 	mainRuns = true
-	code := cmdtest.Run(m.Run)
+	code := m.Run()
 	if home != "" {
 		if err := os.RemoveAll(home); err != nil {
 			fmt.Fprintf(os.Stderr, "remove the tests' PULUMI_HOME %s: %v\n", home, err)
@@ -87,21 +85,15 @@ func Main(m *testing.M) int {
 	return code
 }
 
-// requireMain fails the test when no TestMain calls Main, which removes what the tests share.
-func requireMain(t testing.TB) {
-	t.Helper()
-	if !mainRuns {
-		t.Fatal("pulumitest: call os.Exit(pulumitest.Main(m)) from the package's TestMain, " +
-			"which removes the PULUMI_HOME and the plugin build the tests share")
-	}
-}
-
 // pulumiHome returns the test binary's PULUMI_HOME, made on first use with the docker plugin
 // DockerPluginEnv names installed. It fails the test when that input is unset or the install
 // fails, and when no TestMain calls Main, which removes the home.
 func pulumiHome(t testing.TB) string {
 	t.Helper()
-	requireMain(t)
+	if !mainRuns {
+		t.Fatal("pulumitest: the package's TestMain does not run its tests through pulumitest.Main, " +
+			"which removes the PULUMI_HOME they share")
+	}
 	homeOnce.Do(func() { home, homeErr = newHome() })
 	if homeErr != nil {
 		t.Fatal(homeErr)
@@ -137,19 +129,14 @@ func newHome() (string, error) {
 // PluginName is the plugin binary's file name, which Pulumi looks for in a plugin directory.
 const PluginName = "pulumi-resource-envoy-infra"
 
-// Plugin returns the path of the plugin binary, version 0.0.1, from cmdtest: under Bazel the one
-// //packages/envoy/infra:pulumi-resource-envoy-infra_live declares (ENVOY_TEST_BINARIES), and
-// elsewhere the host go's build of this module, made once per test binary. A program only reads
-// the binary through its plugin path, the directory it is alone in.
-func Plugin(t testing.TB) string {
-	t.Helper()
-	requireMain(t)
-	return cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:   PluginName,
-		Target: "github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra",
-		Flags:  []string{"-ldflags", "-X main.version=0.0.1"},
-	})
-}
+// PluginTarget is the plugin's main package, which a live test's own _test.go file builds as
+// PluginName with PluginFlags through cmdtest.BuildCommand: envoy's test-support rule
+// (internal/textcheck) refuses cmdtest to a non-test file outside envoy's module, such as this one.
+const PluginTarget = "github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra"
+
+// PluginFlags returns the go build flags of the plugin the live tests load. A test target that
+// hands its tests a Bazel-built plugin declares it in ENVOY_TEST_BINARIES under these flags.
+func PluginFlags() []string { return []string{"-ldflags", "-X main.version=0.0.1"} }
 
 // CLI runs pulumi in one directory, on a file backend of its own.
 type CLI struct {
