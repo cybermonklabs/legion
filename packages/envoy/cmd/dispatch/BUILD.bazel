@@ -724,6 +724,21 @@ go_binary(
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
 
+# This tree's envoy-dispatch stamped with rankCutoverStamp (twobuild_delivery_rank_cutover_test.go):
+# the build TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone asks cmdtest
+# for as envoy-dispatch-rank-cutover, a commit the previous build is not, so the registry shows two
+# commits while both serve.
+_RANK_CUTOVER_STAMP = "6648664866486648664866486648664866486648"
+
+# keep
+go_binary(
+    name = "dispatch_test_rank_cutover",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
+)
+
 # This tree's own build, laid out as build-dispatch-build.sh lays out a release's: the earlier build
 # of dispatch_twobuild_same_test.
 dispatch_tree_build(
@@ -743,27 +758,40 @@ dispatch_tree_build(
 # of each set of migrations a next-release row edits (nextRelease, twobuild_migrations_test.go).
 _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
-    "ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [
-            {
-                "flags": [],
-                "path": "$(rlocationpath :dispatch_test_plain)",
-            },
-            {
+    "ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath :dispatch_test_plain)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.buildCommit=" + _CURRENT_COMMIT,
+                    ],
+                    "path": "$(rlocationpath :dispatch_test_current)",
+                },
+            ],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
                 "flags": [
                     "-ldflags",
-                    "-X main.buildCommit=" + _CURRENT_COMMIT,
+                    "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
                 ],
-                "path": "$(rlocationpath :dispatch_test_current)",
-            },
-        ],
-        "command": "envoy-dispatch",
-    }),
+                "path": "$(rlocationpath :dispatch_test_rank_cutover)",
+            }],
+            "command": "envoy-dispatch-rank-cutover",
+        },
+    ]),
 }
 
 _CURRENT_DATA = [
     ":dispatch_test_current",
     ":dispatch_test_plain",
+    ":dispatch_test_rank_cutover",
 ]
 
 _CURRENT_DECLARE = {
@@ -845,6 +873,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
+    timeout = "long",  # it runs the whole twobuild suite beside the newest release, about 900 s, within its deadline of 1,800 s
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_PREVIOUS_BUILD": "previous",
