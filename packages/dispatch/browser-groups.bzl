@@ -426,6 +426,17 @@ BROWSER_REAL_GROUPS = [
             "e2e/textarea-undo.e2e.ts",
         ],
     },
+    {
+        # PLACEHOLDER: these four specs' measured seconds at four workers, from the full-lane
+        # shard Job of this group (e2e_full_shard_25); 360 stands in until that Job has run.
+        "seconds": 360,
+        "specs": [
+            "e2e/inbox-document-place.e2e.ts",
+            "e2e/inbox-open-completion.e2e.ts",
+            "e2e/inbox-open-facts.e2e.ts",
+            "e2e/inbox-thread-parity.e2e.ts",
+        ],
+    },
 ]
 
 # Specs that run as several targets, each a part of the spec's rows (Playwright's --shard), with

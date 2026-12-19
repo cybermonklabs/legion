@@ -837,10 +837,13 @@ function layOutThread(height: number): ThreadLayout {
   };
 }
 
-/** Builds the document, waits on real turns - moving no clock - until it has placed the thread
- *  under its block, and lets the drawing passes that placement starts run. */
+/** Builds the document, waits on real turns until it has placed the thread under its block, and
+ *  lets the drawing passes that placement starts run. On a clock the row holds, the column's
+ *  settle (`DOCUMENT_SETTLE_MS`), the timer between its draw and its document's build, is spent
+ *  first, and no wait after it moves the clock. */
 async function placeThread(runtime: FakeDocumentRuntime, container: HTMLElement): Promise<void> {
-  await waitFor(() => expect(runtime.connections).toHaveLength(1));
+  if (jest.isFakeTimers()) await tick(DOCUMENT_SETTLE_MS);
+  await onRealTurns(() => runtime.connections.length === 1, "the document's one connection");
   act(() => runtime.sync());
   await onRealTurns(
     () => container.querySelector(`[${PLACED_TEST_HOOK}]`) !== null,
