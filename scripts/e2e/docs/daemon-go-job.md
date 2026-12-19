@@ -2,11 +2,24 @@
 
 Run named Go tests in a build Job on a checkout of a commit.
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
-The PostgreSQL server has the extensions installed by `legion-testpg`.
-The test role is a superuser.
-The server allows at most 1,055 connections and 10 prepared transactions.
-The Job checks these values and records them in `run.json`.
-The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
+CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
+The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
+It also has the service's password and a 1 GiB `/dev/shm`.
+Two differences remain:
+
+- The image is PostgreSQL 18.6, not 18.7.
+
+- The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+
+Before the first step, the Job reads each setting back and checks that the role is a superuser.
+A setting with another value stops the Job before any verdict.
+The Job records the settings and the database's locale in `run.json`.
+The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
+The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+A step runs on the server that CI runs its tests on.
+A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
+The client refuses a step when such a target names no list it can read.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The optional `namespace` defaults to `builds`.
@@ -31,7 +44,7 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
