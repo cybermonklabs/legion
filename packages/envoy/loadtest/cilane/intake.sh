@@ -342,6 +342,16 @@ fi
 if [ "$BACKLOG" != 0 ]; then
   check backlog-parked-within-1h "$(jq -r '.park_verdict // "UNKNOWN"' "$OUT/intake-report.json")" "$(grep '^report: backlog' "$OUT/intake-report.txt")"
   check backlog-live-lag-under-10m "$(jq -r '.live_lag_verdict // "UNKNOWN"' "$OUT/intake-report.json")" "$(grep '^report: backlog' "$OUT/intake-report.txt")"
+  # The drain's own figures: the batches from Dispatch's first delivery to the backlog's last
+  # acknowledgement, and the live load after it, read from the same samples.
+  bind_ms=$(jq -r '.bind_ms // 0' "$OUT/intake-report.json")
+  park_ms=$(jq -r '((.park_s // 0) * 1000 | floor)' "$OUT/intake-report.json")
+  if [ "$bind_ms" != 0 ] && [ "$park_ms" != 0 ]; then
+    printf 'phase start drain %s\nphase end drain %s\nphase start after-drain %s\nphase end after-drain %s\n' \
+      "$bind_ms" "$((bind_ms + park_ms))" "$((bind_ms + park_ms))" "$(awk '/^phase end/ {print $4}' "$PHASES_FILE" | tail -1)" > "$OUT/backlog-drain-phases.txt"
+    "$BIN/intake" report -samples "$OUT/intake-samples.jsonl" -phases "$OUT/backlog-drain-phases.txt" -out "$OUT/backlog-drain-report.json" |
+      grep '^report: phase' | tee "$OUT/backlog-drain-report.txt"
+  fi
 elif [[ " ${report_args[*]} " == *" -peak 10x "* ]]; then
   check intake-10x-lag-zero-within-10m "$(jq -r '.peak_verdict // "UNKNOWN"' "$OUT/intake-report.json")" "$(grep '^report: after' "$OUT/intake-report.txt")"
 fi
@@ -354,6 +364,25 @@ log "==== AUDIT"
 grep -v '^audit: fault' "$OUT/intake-audit.txt" | cut -c1-2000
 grep '^audit: fault' "$OUT/intake-audit.txt" | head -20 | cut -c1-600
 check intake-applied-or-parked-once "$(jq -r '.verdict // "UNKNOWN"' "$OUT/intake-audit.json" 2> /dev/null || echo UNKNOWN)" "$(grep -E '^audit: (PASS|FAIL|UNKNOWN)' "$OUT/intake-audit.txt" | cut -c1-1500)"
+# No gap on a stream that lost nothing: its first sequence stays 1, so a ci_event_gaps row or the
+# intake's gap ERROR is a false one. And the intake refused nothing. Dispatch's registry exports a
+# counter's series only from its first increment (the gap counter of run …-3b04 read absent for
+# 318 samples, then 1), so a refused counter with no series reads 0 only where /metrics declares
+# the family; with neither the check is UNKNOWN.
+gaps=$(psqlc -d cilane_intake -Atc 'select count(*) from ci_event_gaps' 2> /dev/null || echo unread)
+gap_lines=$(grep -c 'messages left the stream before Dispatch read them' "$DATA/dispatch.log")
+first_seq=$(jq -r '.stream_first_seq // "unread"' "$OUT/intake-audit.json" 2> /dev/null || echo unread)
+check intake-no-gap "$([ "$gaps" = 0 ] && [ "$gap_lines" = 0 ] && [ "$first_seq" = 1 ]; echo $?)" \
+  "ci_event_gaps rows $gaps, gap ERROR lines $gap_lines, ENVOY_CI_EVENTS first seq $first_seq"
+curl -fsS --max-time 10 "$DURL/metrics" > "$OUT/dispatch-metrics-end.txt" 2>&1
+refused=$(awk '/^envoy_dispatch_ci_intake_refused_total/ {n += $NF; seen = 1} END {if (seen) print n; else print "absent"}' "$OUT/dispatch-metrics-end.txt")
+declared=$(grep -c '^# \(TYPE\|HELP\) envoy_dispatch_ci_intake_refused_total' "$OUT/dispatch-metrics-end.txt")
+case $refused:$declared in
+  0:* | absent:[1-9]*) refused_verdict=PASS ;;
+  absent:0) refused_verdict=UNKNOWN ;;
+  *) refused_verdict=FAIL ;;
+esac
+check intake-refused-zero "$refused_verdict" "envoy_dispatch_ci_intake_refused_total at the end: $refused ($declared HELP/TYPE lines): $(grep '^envoy_dispatch_ci_intake_refused_total' "$OUT/dispatch-metrics-end.txt" | tr '\n' ' ')"
 
 log "==== DATABASE"
 psqlc -d cilane_intake -c "select relname, n_live_tup, pg_size_pretty(pg_total_relation_size(relid)) as total from pg_stat_user_tables
