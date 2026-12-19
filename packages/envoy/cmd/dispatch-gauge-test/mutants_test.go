@@ -54,8 +54,8 @@ func TestEachWrongDecoderIsOneCheckedSubstitution(t *testing.T) {
 	if err := json.Unmarshal(data, &identities); err != nil {
 		t.Fatal(err)
 	}
-	if len(identities.Mutants) != 5 {
-		t.Fatalf("identities.json names %d wrong decoders, want 5", len(identities.Mutants))
+	if len(identities.Mutants) != 6 {
+		t.Fatalf("identities.json names %d wrong decoders, want 6", len(identities.Mutants))
 	}
 	for _, decoder := range wrongDecoders {
 		identity := identities.Mutants[decoder.name]

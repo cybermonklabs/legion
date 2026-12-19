@@ -1074,7 +1074,7 @@
     },
     {
       "script": "database-gauge.sh",
-      "needs": "a builds Job with go, git and jq, a disk-backed TMPDIR, an empty absolute --output directory and network access for Go's module downloads. It is cf-gauge: the Cloud SQL gauge's tests over the committed captures of packages/envoy/internal/dispatch/dbgauge/dbgaugetest/testdata, then five wrong decoders that must each fail their named test, as scripts/e2e/docs/database-gauge.md states; run it in a builds Job, never in an issue pod"
+      "needs": "a builds Job with go, git and jq, a disk-backed TMPDIR, an empty absolute --output directory and network access for Go's module downloads. It is cf-gauge: the Cloud SQL gauge's tests over the committed captures of packages/envoy/internal/dispatch/dbgauge/dbgaugetest/testdata, then six wrong decoders that must each fail their named test, as scripts/e2e/docs/database-gauge.md states; run it in a builds Job, never in an issue pod"
     },
     {
       "script": "cycle-acceptance-probe.sh",

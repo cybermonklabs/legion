@@ -60,7 +60,7 @@ func writeMutants(root, output string) error {
 		// cf-freeze-all's: the catalog over the HNSW tables alone, each relation judged by its own
 		// age alone, and the population with the catalogs every database shares.
 		{"hnsw-only", "freeze.go", "\twhere ` + FreezePopulation + ` order by n.nspname, c.relname`", "\twhere ` + FreezePopulation + ` and ` + HNSWIndexed + ` order by n.nspname, c.relname`"},
-		{"main-age-only", "freeze.go", "` + Age + `", "pg_catalog.age(c.relfrozenxid)::bigint"},
+		{"main-age-only", "freeze.go", "c.relname), ` + Age + `, ` + HNSWIndexed + `", "c.relname), pg_catalog.age(c.relfrozenxid)::bigint, ` + HNSWIndexed + `"},
 		{"shared-catalogs", "population.go", " and not c.relisshared", ""},
 	} {
 		changed, err := replaceMutantOnce(sources[change.file], change.old, change.new)

@@ -3,7 +3,7 @@
 //	dispatch-gauge-test --mode mutants --root <checkout> --output <dir>
 //	dispatch-gauge-test --mode scrub --capture <raw capture> --output <dir> --replace <private>=<placeholder> ...
 //
-// mutants writes the five wrong decoders of internal/dispatch/dbgauge/cloudsql.go outside the
+// mutants writes the six wrong decoders of internal/dispatch/dbgauge/cloudsql.go outside the
 // checkout, each a checked substitution with its go test -overlay file, and identities.json, which
 // names each one's overlay, the test that must fail on it and the phrase its failure must print.
 //
