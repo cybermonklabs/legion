@@ -311,7 +311,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	}
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
-	delivery.relay = quietRelay{}
+	delivery.relay = &recordingRelay{}
 	return delivery
 }
 

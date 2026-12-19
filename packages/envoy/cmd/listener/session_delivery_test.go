@@ -104,7 +104,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
 	t.Cleanup(observer.Close)
-	delivery.relay = quietRelay{}
+	delivery.relay = &recordingRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
 	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
@@ -1086,13 +1086,6 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 	}
 	r.calls = append(r.calls, call)
 }
-
-// quietRelay is a sessionRelay that relays nothing, for a test's sessionDelivery that runs no
-// relay: subscribeHandler tells the relay of each registration answered consumer with no nil
-// check, so the field holds this rather than nil.
-type quietRelay struct{}
-
-func (quietRelay) registered(string, bool, uint64) {}
 
 // TestAHubRoleClaimSendsNoRelayResume: the resume a role claim's refresh sends is gated to the edge
 // (sessionDelivery.resumeHeld, heldProjects). On a hub heldProjects is false, so a claim tells the

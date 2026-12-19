@@ -149,9 +149,8 @@ func URL(t testing.TB) string {
 
 // sharedServer is the package's shared server, started by the first test that asks for it. A
 // start that fails fails the test that asked, with its own reason, and leaves nothing behind: the
-// next test that asks starts the server afresh. Under load a JetStream start can fail where a
-// later one succeeds, and a failed start once failed every later test of the binary that asked,
-// with no reason of its own.
+// next test that asks starts the server afresh, since under load a JetStream start can fail where
+// a later one succeeds.
 func sharedServer(t testing.TB) *accountServer {
 	t.Helper()
 	sharedMu.Lock()

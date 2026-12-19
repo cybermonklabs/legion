@@ -39,9 +39,9 @@ func TestEveryBucketIsCreatedAtThreeCopiesOnAThreeCopyDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	// The reads of the buckets' copies below go through a context of their own, which waits to the
-	// test's deadline, so the context above serves the start alone: testnats.AwaitStreamCopies
-	// bounds each of its reads by a wait it names, and sends it again.
+	// The reads of the buckets' copies below go through a context of their own, so the context above
+	// serves the start alone: testnats.AwaitStreamCopies bounds each of its reads by a wait it names,
+	// and sends it again.
 	checks, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the checks: %v", err)

@@ -441,7 +441,12 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	wait := rowWait(t)
 	conn := clusterConn(t, cluster)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	// The wait is a bound of one send, the ten seconds every production caller opens its context
+	// with (RequestTimeout): the start sends again a create the cluster leaves unanswered
+	// (sentAgain), and earlyAnswerJetStream sends that create with no context of its own, so a
+	// send that waited for the test's deadline would hold the start that long. The leader read
+	// (hasLeader) bounds each of its reads itself.
+	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
