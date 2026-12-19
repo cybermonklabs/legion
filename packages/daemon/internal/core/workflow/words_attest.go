@@ -30,7 +30,7 @@ func onMainWords(task string, failed []string) string {
 }
 
 // ownOnMainWords is the words of a refused failure that would send back task, whose own pull request
-// merged to main (ownOnMainFailure, LEGION 2026-12-17 22:52Z).
+// merged to main (ownOnMainFailure).
 func ownOnMainWords(task string) string {
 	return fmt.Sprintf("task %s's own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. "+
 		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded.", task)
@@ -38,7 +38,7 @@ func ownOnMainWords(task string) string {
 
 // failureOnMainWords is the words told the reviewer of task where a review of the pull request pull
 // at head requested changes and every task the review fails, failed, is on main by its own pull
-// request (LEGION 2026-12-17 22:48Z, (i)(b) and (iii)).
+// request.
 func failureOnMainWords(pull, head, task string, failed []string) string {
 	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
 		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, task, failed)
@@ -46,7 +46,7 @@ func failureOnMainWords(pull, head, task string, failed []string) string {
 
 // linkedUndecidedWords is the words told the reviewer of task where a review of the linked pull
 // request pull at head requested changes and task's own pull request holds no decision of the round,
-// so the request names no task (LEGION 2026-12-17 22:48Z, (iv)).
+// so the request names no task.
 func linkedUndecidedWords(pull, head, task string) string {
 	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and task %s's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. "+
 		"Review task %s's own pull request: approve it, or request changes there and name the tasks that fail.", pull, head, task, task, task)

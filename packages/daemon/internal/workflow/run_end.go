@@ -573,10 +573,9 @@ func (e *Engine) planOfRun(ctx context.Context, tx pgx.Tx, plans map[runGenerati
 // stopped where it named none (endOpenRun): the core decides that the run is over, and the engine
 // writes its end as it writes every end of a run. In any phase of issue, the settle judges the
 // start of its next change again once the core has settled it (changeAfterRunEnds), except for
-// the run a stop ends through the core (endStoppedRun, stoppedRun): the stop's end was the
-// engine's own write before the core decided the starts, and judged nothing, and a next change
-// started at the owner's stop would put the issue on a generation the owner's next version of it
-// is not for.
+// the run a stop ends through the core (endStoppedRun, stoppedRun): a stop's end judges no next
+// change, since a next change started at the owner's stop would put the issue on a generation the
+// owner's next version of it is not for.
 func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.Run) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {

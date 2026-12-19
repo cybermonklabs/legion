@@ -64,7 +64,7 @@ type Notice struct {
 	// catch-up the outbox writes in place of a launch when a start row finds an architect already
 	// running (the outbox's start, workflow's claimReady). Reading that catch-up is a wake of the
 	// architect, and what the organization's per-minute cap counts is the context it reads, so the
-	// row waits its turn in the pacing's second queue as a launch does (dispatch://INFRA-5682 R1).
+	// row waits its turn in the pacing's second queue as a launch does.
 	// It is CatchUpHeldAt while the row waits there, the let-out's moment once the pacer has let
 	// the row out (ReleaseHeldCatchUp), and the zero value on every other notice.
 	//

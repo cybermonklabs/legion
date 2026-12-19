@@ -268,9 +268,9 @@ func ownHeadReturn(o workflow.Owe) bool {
 		o.Report == (workflow.Handoff{})
 }
 
-// holdEnd says whether o is the start a merge's end of a held completion owes (the core's endHold,
-// LEGION 2026-12-18 16:29Z): the task's place entered again, moved back, with the refusal's reason,
-// no failed input and no report, since the merge refused the completion the task held.
+// holdEnd says whether o is the start a merge's end of a held completion owes (the core's endHold):
+// the task's place entered again, moved back, with the refusal's reason, no failed input and no
+// report, since the merge refused the completion the task held.
 func holdEnd(o workflow.Owe) bool {
 	return o.Failed.Input == "" && o.MovedBack && o.Reason != "" && o.Report == (workflow.Handoff{})
 }
@@ -297,9 +297,8 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
 // for a failed attestation, the step's position and report. A task whose own head's read lacks inputs
-// (Lacking) and a task no read can serve (Unread) get main's words (cybermonklabs/legion#9982,
-// workflow/attestation.go:787-808 at 22fa0ba1): the inputs not contained as key=head, sorted as main
-// sorts them, for its implementer to merge; or that its step has no run in this generation.
+// (Lacking) is told the inputs not contained, as key=head in sorted order, for its implementer to
+// merge; a task no read can serve (Unread), that its step has no run in this generation.
 func failedReason(f workflow.FailedInput, position int, report string) string {
 	switch {
 	case f.Unread:

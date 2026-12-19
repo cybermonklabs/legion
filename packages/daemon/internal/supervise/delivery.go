@@ -164,9 +164,9 @@ type Delivery struct {
 	// transition raised on the role's phases row when that entry handed this role work, which
 	// stands on the row beside the task itself. It is what tells one phase entry from the next
 	// within a run, so a turn that outlived its phase cannot complete the phase's next entry
-	// (intake.EntryFence). Zero for a task of no entry, including a level-entry resume; its start
-	// row uses the existing entry as a fence. The promotion's resume of a mid-phase worker carries
-	// the entry it raised (workflow.Engine.StartPromotedWorker).
+	// (rule 8 of the workflow core's report). Zero for a task of no entry, including a
+	// level-entry resume; its start row uses the existing entry as a fence. The promotion's resume
+	// of a mid-phase worker carries the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
 	// Role is the role of the step this task is of where that is a role other than the claim's own
 	// (Claim.Role), from the request that queued it (RequestDeliver.Role), and "" for a task of the

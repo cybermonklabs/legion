@@ -423,10 +423,9 @@ func TestAnImplementerHandoffAtAnotherHeadThanTheMergedOneLeavesTheIssueInImplem
 // completion before any pull request is held. When the pull request then merges to main at another
 // head, the hold ends by applying the task's step as work on main: the issue moves to testing, the
 // task's passed head is the merged head, and the implementer's row keeps the held commit, on no
-// merged head, for the close's unmerged heads (LEGION 2026-12-18 20:12Z). A merge at the
-// completion's own head applies it (15:40Z). A close without merging ends the hold as the refusal the
-// completion would have had, closed without merging: the issue stays in implementing and the
-// implementer is started again with those words (17:48Z). INFRA-3570.
+// merged head, for the close's unmerged heads. A merge at the completion's own head applies it. A
+// close without merging ends the hold as the refusal the completion would have had, closed without
+// merging: the issue stays in implementing and the implementer is started again with those words.
 func TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses(t *testing.T) {
 	t.Parallel()
 	const handoff = "handoff"

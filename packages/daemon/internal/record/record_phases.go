@@ -280,10 +280,9 @@ type PhaseEntry struct {
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
 // claimServes reads), and rowEntry, the one its role stands on (a phase worker's run's entry,
 // RunEntry.Entry, as its reader names the run; the architect's row's, PhaseRow.Entry), are both
-// set and differ. Either one 0 is nothing to compare, for the reasons
-// the completion route's entry fence gives (intake.EntryFence, which the route and the workflow
-// both run). That fence and the owed answer (api's owedBy, through PhaseOwed) make the one
-// comparison, so the two routes read one rule.
+// set and differ. Either one 0 is nothing to compare, as rule 8 of the workflow core's report
+// (core/workflow/doc.go) reads a report's entry against its run's. The owed answer (api's owedBy,
+// through PhaseOwed) reads the same comparison here.
 func EntriesDiffer(entry, rowEntry int64) bool {
 	return entry != 0 && rowEntry != 0 && entry != rowEntry
 }

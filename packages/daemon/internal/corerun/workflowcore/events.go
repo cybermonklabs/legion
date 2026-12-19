@@ -115,8 +115,8 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 // effect id owed is finished (workflow.NewDelivered, under DeliveredKey as the outbox's own report
 // of a delivery is): a writer of the fact finished that row unrun, so the start is no longer live,
 // and a later start of the same task at that place is decided again rather than answered "already
-// owed" and lost (INFRA-3570 S2). Delivery is the core's one event by which the outbox closes an
-// owe. A record key that is no issue key owes nothing. Its source time is the engine's clock.
+// owed" and lost. Delivery is the core's one event by which the outbox closes an owe. A record key
+// that is no issue key owes nothing. Its source time is the engine's clock.
 func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error {
 	if !claim.IsIssueKey(issue) {
 		return nil
@@ -128,8 +128,8 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 }
 
 // Start hands the core the start of task's step at place of issue that the engine made and the core
-// did not owe, busy or free, in the transaction of the engine's fact (INFRA-3570 S2): the core
-// decides (workflow.NewAwaitAgent), and Start answers what it made of it. Where the step's agent is
+// did not owe, busy or free, in the transaction of the engine's fact: the core decides
+// (workflow.NewAwaitAgent), and Start answers what it made of it. Where the step's agent is
 // free it owes the start at once, and the owe's carrier has the engine make the start it handed,
 // whole (Engine.StartHandedStep); where it is busy it takes the start onto its one wait for that
 // agent, opening that wait's start obligation where it holds none for it yet, and the wait's

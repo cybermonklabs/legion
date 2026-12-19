@@ -42,15 +42,14 @@ func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
 	}
 }
 
-// LEGION 2026-12-18 16:29Z and 20:12Z (INFRA-3570): a merge holds no completion. The completion
-// held at h2 whose pull request then merges into another issue's branch at another head ends as
-// the refusal it would have had at its own time: the implementer's start is owed again at its
-// place, moved back, with the words that name the merged head and no report; the held run ends
-// failed, returned to that place; the task stays there, its pass count raised; and its implementer's
-// row no longer holds the completion. Merged to main at another head, the hold ends by applying the
-// task's step as work on main: it moves on, its pass count kept, its passed head the merged head, and
-// the implementer's row keeps the held commit h2. At the merged head itself the completion applies,
-// whichever branch the pull request merged into.
+// A merge holds no completion. The completion held at h2 whose pull request then merges into another
+// issue's branch at another head ends as the refusal it would have had at its own time: the
+// implementer's start is owed again at its place, moved back, with the words that name the merged
+// head and no report; the held run ends failed, returned to that place; the task stays there, its
+// pass count raised; and its implementer's row no longer holds the completion. Merged to main at
+// another head, the hold ends by applying the task's step as work on main: it moves on, its pass
+// count kept, its passed head the merged head, and the implementer's row keeps the held commit h2.
+// At the merged head itself the completion applies, whichever branch the pull request merged into.
 func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	words := "pull request acme/widgets#42 of task a is merged at head h1, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
@@ -103,11 +102,11 @@ func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	}
 }
 
-// LEGION 2026-12-18 17:48Z (INFRA-3570): a close holds no completion either, a reopen being a new
-// pull request. The completion held at h2 whose pull request then closes without merging, at another
-// head or at its own, ends as the refusal it would have had at its own time, closed without merging:
-// the implementer's start is owed again at its place, moved back, with those words and no report,
-// and the held run ends failed, returned to that place. While the tree lingers, nothing ends.
+// A close holds no completion either, a reopen being a new pull request. The completion held at h2
+// whose pull request then closes without merging, at another head or at its own, ends as the refusal
+// it would have had at its own time, closed without merging: the implementer's start is owed again
+// at its place, moved back, with those words and no report, and the held run ends failed, returned
+// to that place. While the tree lingers, nothing ends.
 func TestACloseEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	words := "pull request acme/widgets#42 of task a is closed without merging, so this completion cannot move the task; nothing was recorded. " +
@@ -341,9 +340,9 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-18 17:48Z (INFRA-3570): a pull request closed without merging ends the hold, at the
-			// completion's commit too, as the close's refusal (TestACloseEndsAHeldCompletion, closed at h2); while
-			// the tree lingers it ends nothing, and the close at the completion's commit moves nothing either.
+			// A pull request closed without merging ends the hold, at the completion's commit too, as
+			// the close's refusal (TestACloseEndsAHeldCompletion, closed at h2); while the tree lingers
+			// it ends nothing, and the close at the completion's commit moves nothing either.
 			name:    "a pull request closed at the completion's commit moves nothing and ends nothing while the tree lingers",
 			control: "the end of a hold does not read Lingers; or the move on a pull request event does not ask whether the pull request lets an implementation move",
 			start:   lingering,
@@ -352,8 +351,8 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-18 15:40Z (INFRA-3570): a pull request merged, into any branch, holds no
-			// completion; at its merged head the completion applies.
+			// A pull request merged, into any branch, holds no completion; at its merged head the
+			// completion applies.
 			name:    "the implementer's completion at the head of a pull request merged into another issue's branch moves on to testing",
 			control: "a merge into another issue's branch holds the completion forever; or the completion is refused",
 			start:   atPullRequest(heldAt("h2"), stacked),

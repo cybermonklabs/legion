@@ -1325,7 +1325,7 @@ type ClaimView struct {
 	// behind is already rewriting a working copy the issue's roles may share. So a reader
 	// deciding who may adopt that working copy counts a send in flight as a turn (the daemon's
 	// claimInTurn, supervise's Deps.IssueInTurn, TurnIn): two roles of one issue that each read
-	// the other as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
+	// the other as idle would otherwise adopt it at the same moment.
 	SendInFlight bool
 	// SendCopy is the working copy the send in flight adopts and asks for a turn in, by its branch
 	// (Delivery.BranchOf): the copy of the phase task it sends (sending.copy). It is "" while no

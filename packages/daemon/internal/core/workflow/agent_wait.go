@@ -28,10 +28,9 @@ func agentsMatch(a, b agentIdentity) bool {
 
 // startIdentity is the agent a start of t's step at t's place runs under (the engine's busy read took
 // it at workflow/effects.go:951-958): the line's names, but the claim agent of the task's own running
-// step at that place where the record holds one. A run admitted before #9565 moved a cross-role step
-// onto its own role's claim keeps the agent-named claim it was stored with (record_running.go's
-// StepRunClaim), so the two names can differ until that run ends; the busy read uses the one the
-// claim runs as.
+// step at that place where the record holds one. A run stored with a cross-role step on an
+// agent-named claim keeps that claim (record_running.go's StepRunClaim), so the two names can differ
+// until that run ends; the busy read uses the one the claim runs as.
 func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 	a := agentOfStep(step, claim)
 	if !s.RunningAgentsKnown {
@@ -220,7 +219,7 @@ func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
 // on a run-end or task-change event it also withdraws obsolete owned waits and checks every waiter.
 // Each pass visits as many waiters as the list held when the pass began, as the copy's agentAvailable
 // does: a waiter that an entry parks again during the pass is not visited again in that pass, so the
-// pass ends whatever an entry does (the copy's CHECK of 2026-12-16).
+// pass ends whatever an entry does (the copy's CHECK).
 func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (State, []Effect) {
 	if generation != s.Generation {
 		return s, nil

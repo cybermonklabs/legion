@@ -85,7 +85,7 @@ func (l Limits) Work(b core.Bound) (core.Time, bool) {
 
 // Budget is the escalation budget P = s/2 + n + 4r from an obligation's work point to its deadline:
 // the owner's start s/2 and its turn n, one r for the owner's act, and one r each for the alert and
-// the outage item (R7, version of 2026-12-19).
+// the outage item (R7).
 func (l Limits) Budget() core.Time {
 	return l.Start/2 + l.Turn + 4*l.Runner
 }

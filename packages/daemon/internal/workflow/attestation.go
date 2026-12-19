@@ -87,7 +87,7 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 
 // A final head is the head of the last own-step pass, not a branch tip an ancestry read found, and
 // it counts only where a read of it stands for the inputs the task needs now (record.StoredPlan.
-// ReadStands): main's #9982 at 22fa0ba1.
+// ReadStands).
 func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
 	if !stored.ReadStands(task, evidence) {
 		return false, nil
@@ -360,7 +360,7 @@ func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // The task that merges stands as merged at its gate once its own pull request merged: no read of
 // its head can send merged work back, so its gate opens on the other tasks alone, and asks no read
 // of its head (rule 7b). Otherwise the read of its head is asked at once, while another task still
-// runs (main's #9982 at 22fa0ba1, workflow/attestation.go:842-889).
+// runs.
 func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
 	if s.plan == nil || !s.plan.TaskAttestations {
 		return true, nil
@@ -427,8 +427,7 @@ func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
 }
 
-// inputsDone is whether each task that task needs holds it no more (inputDone), as main's #9982
-// reads its needs at 22fa0ba1.
+// inputsDone is whether each task that task needs holds it no more (inputDone).
 func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
@@ -462,8 +461,7 @@ func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // failureOnMain is whether a failure that names failed is the failure of main: it names a task, and
 // none it names can go back (returnable). A completion's report of such a failure is the workflow
 // core's to refuse; a pull request review that requests changes, which this engine path still
-// applies (handleReview's round), asks it here (rejectionReturnsWork), as main's #9982 does at
-// 22fa0ba1 (workflow/attestation.go:176-188).
+// applies (handleReview's round), asks it here (rejectionReturnsWork).
 func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
 	if len(failed) == 0 {
 		return false, nil
@@ -473,11 +471,11 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied (main's #9982 at 22fa0ba1, workflow/attestation.go:891-959). rejected is the pull
-// request the issue links that the review rejected, nil for the task's own. A task that implements
-// is failed by its own review, applied unless its own pull request merged (rejectionReturnsWork); a
-// rejection of a linked pull request is of other work and is applied. A task that implements
-// nothing fails its inputs, never itself, and where every one is merged the failure is main's.
+// applied. rejected is the pull request the issue links that the review rejected, nil for the
+// task's own. A task that implements is failed by its own review, applied unless its own pull
+// request merged (rejectionReturnsWork); a rejection of a linked pull request is of other work and
+// is applied. A task that implements nothing fails its inputs, never itself, and where every one is
+// merged the failure is main's.
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	if s.plan.Implements(task.Task) {
@@ -544,7 +542,7 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 // them. Where the failure is main's (failureOnMain), the rejection is not applied, so nothing waits
 // on it or starts its reviewer again, and the reviewer is told once of the pull request the review
 // rejected: rejected where the issue links it, else the task's own, at the head of the round's
-// decision (main's #9982 at 22fa0ba1, workflow/attestation.go:961-993).
+// decision.
 func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string,
 	rejected *record.PullRequest,
 ) (bool, error) {
@@ -584,8 +582,7 @@ func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, e
 }
 
 // queueAttestationRead asks the ancestry read of task's own head where no read of it stands for the
-// inputs it needs now, its needs are done, and its place has a run of its own (main's #9982 at
-// 22fa0ba1).
+// inputs it needs now, its needs are done, and its place has a run of its own.
 func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
 	if stored.ReadStands(task, evidence) {
 		return nil
@@ -659,7 +656,7 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	}
 	// The read compared every input with this head, so its answer replaces what a pass carried, and
 	// it names the inputs it compared, the ones it answers for (record.StoredPlan.ReadStands, the
-	// core's ReadCompared): main's #9982 at 22fa0ba1, workflow/attestation.go:1083-1106.
+	// core's ReadCompared).
 	covered := maps.Clone(fact.Inputs)
 	if covered == nil {
 		covered = map[string]string{}

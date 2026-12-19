@@ -340,11 +340,10 @@ type pauseHold struct {
 // Dispatch observes. A state row carries the bare project key, which the pause's project scope
 // matches, so it runs through the pause only because its kind is none of these.
 // A forward_merge_read also runs through a pause: its fact records an answer and starts no turn.
-// So does a core_point (decision D11 of INFRA-3570's plan for the runner's due times): its run
-// applies an obligation point's event in the core and starts no turn; of what that event queues,
-// the owner's notice is a notice, which this list holds, and the alert point's message on its issue
-// (a Dispatch write) and its alert (a controller_notice row of the alert class), and the outage
-// join, run through the pause as they do for every obligation.
+// So does a core_point: its run applies an obligation point's event in the core and starts no
+// turn; of what that event queues, the owner's notice is a notice, which this list holds, and the
+// alert point's message on its issue (a Dispatch write) and its alert (a controller_notice row of
+// the alert class), and the outage join, run through the pause as they do for every obligation.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks

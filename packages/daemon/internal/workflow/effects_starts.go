@@ -412,8 +412,8 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if role == claim.RoleArchitect {
 		// The member's own architect at accepting is no step's worker the core starts: the core
 		// hands no architect's start back, and the promotion brings that architect back with the
-		// member's claims (CHECK's S2 promotion note). A promotion of it is made as it was before
-		// the core decided the starts: its resume task on the entry it raises (enter, started).
+		// member's claims (CHECK's S2 promotion note). The engine makes a promotion of it: its
+		// resume task on the entry it raises (enter, started).
 		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
 		if err != nil {
 			return false, err
