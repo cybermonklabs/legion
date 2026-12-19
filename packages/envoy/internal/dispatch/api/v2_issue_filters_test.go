@@ -2101,9 +2101,10 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	// (project=PB, of which a reader who may not read PB reads nothing): its keys and its count
 	// under parent=, a filter the index texts do not take and that does not count beside its page;
 	// the keys that count beside their page under open=true; its index keys and count with no
-	// filter; its routes under route_status=live; its pinned keys, count and routes; and the stored
-	// keys and count, which only priority= and advances= send once the fills read done, which the
-	// rows read below with each filter's oracle.
+	// filter; its routed routes under route_status=live, which the routes with the listener down stand
+	// beside; its pinned keys, count and routes; and the stored keys and count, which only priority=
+	// and advances= send once the fills read done, which the rows read below with each filter's
+	// oracle.
 	isRootChild := func(_ accessCred, m storedIssueMeta) bool { return m.Parent != nil && *m.Parent == corpus.Root }
 	for _, scope := range []struct {
 		prefix, query string
@@ -2122,7 +2123,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{[]string{"_keys", "_count"}, "parent=" + corpus.Root, false, false, isRootChild},
 			{[]string{"_counted_keys"}, "open=true", false, false, func(_ accessCred, m storedIssueMeta) bool { return m.ClosedAt == nil }},
 			{[]string{"_index_keys", "_index_count"}, "", false, false, func(accessCred, storedIssueMeta) bool { return true }},
-			{[]string{"_routes"}, "route_status=live", false, false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
+			{[]string{"_routed_routes"}, "route_status=live", false, false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
 			{[]string{"_pinned_keys", "_pinned_count"}, "pinned=true", true, false, isPinned},
 			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, false, func(c accessCred, m storedIssueMeta) bool {
 				return isPinned(c, m) && isLiveRoute(m)
@@ -2136,12 +2137,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 				}
 			}
 			for _, suffix := range text.suffixes {
-				inventory = append(inventory, textRow{
-					name: scope.prefix + suffix, target: target, pinned: text.pinned, stored: text.stored,
-					expected: func(c accessCred) []storedIssueMeta {
-						return filterOracle(c, func(m storedIssueMeta) bool { return scope.keep(m) && text.keep(c, m) })
-					},
-				})
+				expected := func(c accessCred) []storedIssueMeta {
+					return filterOracle(c, func(m storedIssueMeta) bool { return scope.keep(m) && text.keep(c, m) })
+				}
+				inventory = append(inventory, textRow{name: scope.prefix + suffix, target: target, pinned: text.pinned, stored: text.stored, expected: expected})
+				if suffix == "_routed_routes" {
+					inventory = append(inventory, textRow{name: scope.prefix + "_routes", target: target, refused: true, expected: expected})
+				}
 			}
 		}
 	}
@@ -2185,15 +2187,16 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 	// Every text but a count's and a changed_after set's is written in each order (v2Order): its row
-	// read with sort= answers that row's issues in that order. A plain page with route_status in
-	// the one board order is cut in SQL, reading the routed keys and count; where the roster cannot
-	// judge, it reads the routes in that order, and with a routed open issue in view each reader is
-	// refused as in the status order. A plain unpinned page in the one board order that names no
-	// project reads over every project for the member, who sees both projects, and its text over the
-	// projects named reads them named, PA and PB.
+	// read with sort= answers that row's issues in that order. A plain unpinned page with
+	// route_status is cut in SQL against the roster: in the one board order it reads the routed keys
+	// and count, and in the status order, either way, its routed routes. Where the roster cannot
+	// judge, it reads the routes in its order, and with a routed open issue in view each reader is
+	// refused. A plain unpinned page in the one board order that names no project reads over every
+	// project for the member, who sees both projects, and its text over the projects named reads
+	// them named, PA and PB.
 	bothProjects := url.Values{"project": {corpus.PublicProject, corpus.PrivateProject}}.Encode()
 	for _, row := range slices.Clone(inventory) {
-		if row.changedAfter || strings.HasSuffix(row.name, "_count") || strings.HasSuffix(row.name, "_counted_keys") {
+		if row.refused || row.changedAfter || strings.HasSuffix(row.name, "_count") || strings.HasSuffix(row.name, "_counted_keys") {
 			continue
 		}
 		for _, o := range []struct {
@@ -2211,12 +2214,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 				slices.SortStableFunc(ordered, o.compare)
 				return ordered
 			}
-			scope, routes := strings.CutSuffix(row.name, "_routes")
-			plainRoutes := routes && strings.HasPrefix(row.name, "plain") && !row.pinned
+			scope, plainRoutes := strings.CutSuffix(row.name, "_routed_routes")
 			names := []string{row.name + o.order.name()}
-			if plainRoutes && o.order.rank() {
-				names = []string{scope + "_routed_keys" + o.order.name(), scope + "_routed_count"}
-				inventory = append(inventory, textRow{name: row.name + o.order.name(), target: target, refused: true, expected: row.expected})
+			if plainRoutes {
+				inventory = append(inventory, textRow{name: scope + "_routes" + o.order.name(), target: target, refused: true, expected: row.expected})
+				if o.order.rank() {
+					names = []string{scope + "_routed_keys" + o.order.name(), scope + "_routed_count"}
+				}
 			}
 			everyProject := o.order.rank() && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
