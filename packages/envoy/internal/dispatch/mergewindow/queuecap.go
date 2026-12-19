@@ -262,7 +262,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: []string{w.s.QueueUnread}}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	blocked := w.blocked(candidates, freed)
 	needed := 0
@@ -330,7 +330,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		var f facts
 		w.addUnreadRanks(&f, c.sources)
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
-		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f, "; ")+" not read")
+		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
 	}
 	return admissions
 }

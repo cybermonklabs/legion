@@ -166,6 +166,7 @@ go_test(
         "revoke_withhold_session_test.go",
         "scope_token_drop_test.go",
         "scope_token_grace_test.go",
+        "scope_token_kms_test.go",
         "scope_token_test.go",
         "scope_tokens_waiter_test.go",
         "second_prefix_test.go",

@@ -88,10 +88,11 @@ const Freshness = time.Minute
 // issue can move where every issue under that issue stands (rowsTouchedBy). Over the rig's 252
 // issues one event of a worker session states 2.8 keys on average and 6 at most, where the keys
 // and the issues above them alone are 1.8 and 2. The issues below cost no read of their own:
-// metrics.ReadIssues reads the whole tree of every key it is given (treeScopeKeys), so an issue
-// below a key is read whether or not the set names it. upsert writes a row only where a value of
-// that row moved. A row the issues below added and the computation left where it stood is
-// therefore written by nothing.
+// metrics.ReadIssues computes the whole tree of every key it is given (treeScopeKeys), from the
+// inputs this process keeps of each issue of it (keptInputs) and the reads of the issues it holds
+// none of, so an issue below a key is in the computation whether or not the set names it. upsert
+// writes a row only where a value of that row moved. A row the issues below added and the
+// computation left where it stood is therefore written by nothing.
 const PassRetry = 10 * time.Second
 
 // horizonRetry is how far on a pass whose safe horizon held an event back asks for the next, the
@@ -175,6 +176,10 @@ type Deps struct {
 	// listener owe (WorkflowSignals). The server gives it ListenForWorkflow of its listener hub;
 	// nil is no workflow feed, which a rig that calls a pass itself runs with.
 	Workflow *WorkflowSignals
+	// kept is what this process keeps of each issue's inputs between its passes (keptInputs). run
+	// makes it, so every process starts holding nothing; a rig that calls a pass itself makes one
+	// for each process it stands for.
+	kept *keptInputs
 }
 
 // schedule is what a test replaces of the loop: page is the most rows a page reads of each feed
@@ -294,6 +299,7 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 	if sched.started.IsZero() {
 		sched.started = sched.now()
 	}
+	deps.kept = newKeptInputs()
 	ctx = poolguard.WithTransactionTracking(ctx)
 	held := heldBackoff()
 	// The loop's timer and each due time a pass answers read one clock (duty.WokenLoop.Clock), so
@@ -536,6 +542,7 @@ func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran ti
 	if err != nil {
 		return nil, nextPage{}, err
 	}
+	deps.kept.judge(cursors, committed)
 	page, err := readPage(ctx, deps, sched, cursors, committed, safe, ran, unfed)
 	if err != nil {
 		return nil, nextPage{line: pageLine{cursor: cursors.events}}, err
@@ -616,6 +623,18 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 			}
 		}
 	}
+	// The inputs this process keeps of an issue (keptInputs) that an event or a delivery change
+	// names may have moved, so the issue's computation reads them again by key: an event of the
+	// issue (its status, a role's event, an ask, a handoff), an event of a session whose title
+	// moved, which names the issues that session wrote on and the issue its title names
+	// (sessionIssues), and a change of a pull request, which names the issue that holds it and the
+	// issue it left (readChangePage). An observation forgets nothing: the computation reads the rows
+	// written since the last one and adds each to the issue it names (metrics.Kept).
+	for _, page := range []feed{read.events, read.changes} {
+		for _, touched := range page.touches {
+			deps.kept.inputs.Forget(touched.project, []string{touched.issue})
+		}
+	}
 	// A filing is the filer's project's, wherever the filed issue lives (legion.SessionTitle's
 	// OfProject, the rule metrics reads a filing by), so it is owed to the project its filer's
 	// newest title names, which computes and writes it. One project at most answers that: a
@@ -649,7 +668,14 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 		if err != nil {
 			return pageRead{}, err
 		}
+		// A write the workflow feed heard moved the plans or the runs of its issue; one no listener
+		// heard (the compare a new connection owes) may have moved any issue's, those of an issue
+		// with no stored row included, so the process forgets every issue's keyed inputs.
+		if workflow.compare {
+			deps.kept.inputs.ForgetKeyed()
+		}
 		for _, touched := range signalled {
+			deps.kept.inputs.Forget(touched.project, []string{touched.issue})
 			if work := needed(touched.project); work != nil {
 				work.keys[touched.issue] = true
 			}
@@ -702,7 +728,7 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 	// that takes those rows away.
 	computed := []projectPass{}
 	for _, project := range slices.Sorted(maps.Keys(work)) {
-		one, err := computeProjectWork(ctx, deps.Pool, project, work[project], now)
+		one, err := computeProjectWork(ctx, deps.Pool, project, work[project], now, deps.kept.inputs)
 		if err != nil {
 			return pageRead{}, err
 		}
@@ -762,9 +788,11 @@ func writePage(ctx context.Context, deps Deps, sched schedule, page pageRead) ([
 		return changed, nextPage{line: unwritten}, err
 	}
 	if reset {
+		deps.kept.forgetAll()
 		slog.Warn("dispatch: the event log or the Legion observations were reset under a Legion facts pass; it wrote nothing and the next pass reads them from their heads")
 		return nil, nextPage{held: true, line: unwritten}, nil
 	}
+	deps.kept.committed(page.to)
 	next := page.next
 	next.line.committed = committed
 	return changed, next, nil
@@ -807,8 +835,15 @@ type projectPass struct {
 // every filing a Legion session of the project made. Every other project is computed over the
 // rows its keys touch (rowsToCompute) and the filings named by its moved filings and by those
 // rows (filingsToCompute), and no row or filing outside those sets is written or deleted.
-func computeProjectWork(ctx context.Context, pool *store.Pool, project string, work *projectWork, now time.Time) (projectPass, error) {
+//
+// kept is the inputs this process keeps of each issue (keptInputs), which a narrow computation
+// reads from and adds to (computeKeys). A backfill forgets every input kept of the project first:
+// a project is read whole where an input no feed names can have moved, a release's phase-work
+// rule, an observation the previous release committed below the cursor or a hand edit of the
+// log among them (legionProjects), and the inputs kept of its issues may be those it moved.
+func computeProjectWork(ctx context.Context, pool *store.Pool, project string, work *projectWork, now time.Time, kept *metrics.Kept) (projectPass, error) {
 	if work.backfill {
+		kept.ForgetProject(project)
 		rows, filings, err := ComputeProject(ctx, pool, project, now)
 		if err != nil {
 			return projectPass{}, err
@@ -831,7 +866,7 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 	if err != nil {
 		return projectPass{}, err
 	}
-	rows, filings, err := computeKeys(ctx, pool, project, keys, filed, now)
+	rows, filings, err := computeKeys(ctx, pool, project, keys, filed, now, kept)
 	if err != nil {
 		return projectPass{}, err
 	}

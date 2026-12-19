@@ -169,15 +169,17 @@ def _command(instruction: str) -> tuple[str, str]:
 def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
     """(line, command, arguments) of each instruction of a Dockerfile, as Docker reads one: its
     lines as BuildKit ends them (docker_lines), comment lines dropped, also inside a continuation,
-    continuation lines joined, blank lines skipped, the command in upper case and ended by any white
-    space (_command), the line the one the instruction starts on. check-image-trigger-paths.sh
-    reads the context sources of each, and check-image-build-inputs.sh where each puts them."""
+    continuation lines joined, blank lines skipped, also inside a continuation (BuildKit carries the
+    instruction on past one, and warns NoEmptyContinuation), the command in upper case and ended by
+    any white space (_command), the line the one the instruction starts on.
+    check-image-trigger-paths.sh reads the context sources of each, check-image-build-inputs.sh
+    where each puts them, and check-go-work-sum.sh the go work edit flags of a stage's RUNs."""
     pending, start = "", 0
     for number, raw in enumerate(docker_lines(text), start=1):
         stripped = raw.strip()
         if not pending:
             start = number
-        if stripped.startswith("#") or (not pending and not stripped):
+        if stripped.startswith("#") or not stripped:
             continue
         if stripped.endswith("\\"):
             pending += stripped[:-1] + " "

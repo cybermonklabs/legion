@@ -2262,7 +2262,7 @@ func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
 
 func TestDurableConsumerRestart(t *testing.T) {
 	t.Parallel()
-	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("failed to connect publisher bus: %v", err)
 	}
@@ -3127,11 +3127,14 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	if err := client.Conn.Flush(); err != nil {
 		t.Fatalf("flush migrated listener subscriptions: %v", err)
 	}
-	if _, err := client.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable")); err != nil {
+	// The two setup publishes go out on a publisher of the test's own (connectPublisher): client is
+	// the one the listener's subscriptions run on.
+	publisher := connectPublisher(t, uri)
+	if _, err := publisher.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable"), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("publish durable migration message: %v", err)
 	}
 	testwait.Receive(t, "the migrated durable listener to receive a non-role message", durableReceived)
-	if err := client.Publish(contracts.Envelope{
+	if err := publisher.Publish(contracts.Envelope{
 		EventID:        "evt-listener-migration-role",
 		Source:         "agent",
 		SourceEventID:  "source-listener-migration-role",

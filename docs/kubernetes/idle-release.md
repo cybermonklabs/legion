@@ -251,6 +251,14 @@ Once a turn confirms that task, the claim serves the task's run and entry and ow
 For an issue the daemon records as waiting on another issue (its admission slot given back for the wait), the backstop wakes the pod only `WaitSilenceBound`, 24 hours, after the release armed it (`pod_wake_backstops.armed_at`), in place of `backstop_minutes`.
 The normal delay applies again at the first wake tick after the issue takes a slot, so a backstop already past it then wakes the pod at once.
 
+A tree root's architect that its own exit suspended (`suspendedBy: exit`) is woken by the same events as a released claim, though no release took its pod: a message published to its role topic, a message to its session or on a topic it follows, a notice the daemon holds for it, and a task.
+The listener's report queues one start of the architect, through the released claim's gate: its issue is in the workflow and its tree does not linger, a start already queued takes the wake, and a pause of the project holds the start (`listenerWakeExited`, `internal/workflow/wake.go`).
+A notice resumes the claim by rule and waits until the woken session holds its role (`exitWake`, `internal/daemon/wake.go`), except while a pause of the project stands.
+No such wake records a pod resume.
+Only the start that a listener's report queues carries a task that says the architect's own exit stopped its session and this wake starts it again (`WakeTask` with `StoppedByExit`): a notice resumes the claim with no such task, and a task's start carries that task.
+The suspension of an operator, of the controller and of the daemon still holds.
+The stranded report still names such an architect, as every suspended tree architect, once no admission start of it is queued, because no later message, notice or task is certain to come for it.
+
 The merge-queue removal message tells a merger that GitHub took its pull request out of the merge queue at the head the record holds, and that the daemon's read of the pull request found no merge, or that no read of it succeeded.
 While the root's design gate is closed, that message wakes no released merger, and it waits for the gate to open.
 It also waits while the merger is owed news of an approved new version whose change the daemon has not recorded yet.

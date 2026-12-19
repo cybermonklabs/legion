@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,28 +20,77 @@ import (
 // the runs happened: by generation, then by start, a run whose start never arrived first, then by
 // id. The attempt is the place of a run among the issue's runs of the same task, step and kind in
 // that order, from 1, so the retro and the merge, both at step 0, each count from 1. An issue
-// Legion never ran answers none. It reads the issue's runs as IssuesSteps reads them, and counts
-// none of their tuples, which its readers do not read.
+// Legion never ran answers none. It reads as IssuesStepReads reads.
 func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
-	runs, err := readSteps(ctx, q, []string{issue}, false)
+	reads, err := IssuesStepReads(ctx, q, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	steps := make([]StepRead, 0, len(runs[issue].Steps))
-	for _, step := range runs[issue].Steps {
-		steps = append(steps, StepRead{Step: step})
+	return reads[issue], nil
+}
+
+// IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
+// never ran with an empty list. It reads every issue's runs in one statement, as IssuesSteps reads
+// them, and counts none of their tuples, which its readers do not read.
+func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[string][]StepRead, error) {
+	runs, err := readSteps(ctx, q, keys, false)
+	if err != nil {
+		return nil, err
 	}
 	type place struct {
 		task, kind string
 		step       int
 	}
-	attempts := map[place]int{}
-	for index := range steps {
-		key := place{steps[index].Task, steps[index].Kind, steps[index].Place}
-		attempts[key]++
-		steps[index].Attempt = attempts[key]
+	reads := make(map[string][]StepRead, len(keys))
+	for _, issue := range keys {
+		steps := make([]StepRead, 0, len(runs[issue].Steps))
+		attempts := map[place]int{}
+		for _, step := range runs[issue].Steps {
+			key := place{step.Task, step.Kind, step.Place}
+			attempts[key]++
+			steps = append(steps, StepRead{Step: step, Attempt: attempts[key]})
+		}
+		reads[issue] = steps
 	}
-	return steps, nil
+	return reads, nil
+}
+
+// Record is the run as every reader outside Dispatch is given it, by the step routes and by
+// `envoy-dispatch issue-records`: an absent ReturnedTo, an empty report, commit or fix_check, a nil
+// Rating and a nil Experiment are a run that has none, which the record carries as null, the
+// rating and its reason both, and the experiment and the variant both; a return to place 0
+// carries 0. Answers the node does not hold are null, and an empty list of them is [].
+func (step StepRead) Record() model.StepRecord {
+	record := model.StepRecord{
+		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
+		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
+		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
+		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
+		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
+		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
+	}
+	if step.Answers != nil {
+		record.Answers = make([]model.StepAnswer, len(*step.Answers))
+		for index, answer := range *step.Answers {
+			record.Answers[index] = model.StepAnswer(answer)
+		}
+	}
+	if step.Rating != nil {
+		rating := *step.Rating
+		record.Rating, record.RatingReason = &rating.Rating, &rating.Reason
+	}
+	if step.Experiment != nil {
+		drawn := *step.Experiment
+		record.Experiment, record.Variant = &drawn.Experiment, &drawn.Variant
+	}
+	return record
+}
+
+func textOrNull(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // IssueRuns is what IssuesSteps answers of one issue: every run of every step of it, in the order
@@ -60,6 +110,21 @@ type IssueRuns struct {
 // count (legionfacts' run_tuples).
 func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {
 	return readSteps(ctx, q, keys, true)
+}
+
+// StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
+// issue has a run of a step written at or after since, the SQL of a timestamptz. Each write of a
+// run appends its facts as `value` tuples of the run's node stamped with the write's moment
+// (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
+// written, whatever time it states. It reads the `part_of` tuples into the issue as IssuesSteps
+// does. A run's write appends no event, so it moves no issues.updated_at, and a read of the issues
+// changed since a time asks this beside that column.
+func StepWrittenSince(issueKey, since string) string {
+	return `exists (select 1 from workflow_tuples t
+			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
+				and v.to_kind = '` + KindValue + `' and v.asserted and v.at >= ` + since + `
+			where t.to_kind = '` + KindIssue + `' and t.to_id = ` + issueKey + ` and t.kind = '` + RelationPartOf + `'
+				and t.from_kind = '` + KindStep + `' and t.asserted)`
 }
 
 // readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,

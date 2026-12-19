@@ -118,7 +118,7 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
+is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
 or `anthropic-federation`, or `none` for a stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
@@ -259,7 +259,8 @@ it, so a grant a person approved lasts to its own end and a request waits for it
 long the session waits between commands. It records its use, and a request it leaves waiting for a
 person, in the sign-in's renewal directory beside its record (a 0700 `<hash>.renewal` in the
 sign-in store), and starts `agent-secrets renew --sign-in` where no renewer holds that directory's
-`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there. It
+`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there and
+naming itself by its pid in `renewers` there while it runs. It
 renews at a third of the lease while a command used the sign-in less than one lease ago, a recorded
 request is still pending, or a grant of the enrollment that has an end is still live, and stops
 once none holds, once the record names no enrollment or is gone, once the broker refuses the

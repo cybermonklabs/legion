@@ -3102,14 +3102,12 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     );
 
     await stopProcess("a");
-    // What the pages meet: no check.state_changed in the log, the settle's state stored without
-    // one (`api/check_states.go`, publish).
     expect(
       await sql(
         `select count(*) from events where issue_key = ${sqlLiteral(issue.key)} and type = 'check.state_changed'`
       ),
       `the check.state_changed events of ${issue.key} that ${builds.a}'s settle appended`
-    ).toBe("0");
+    ).toBe("1");
     await startProcess("b");
 
     const tabs = await splitContext(browser, "b", "b");

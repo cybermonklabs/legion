@@ -481,6 +481,7 @@ docs/rollbacks/sections/rolling-back-the-release-that-takes-the-role-of-a-result
 docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-its-base-merged.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-tells-the-controller-of-a-start-that-waits-for-its-pod.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md	no
+docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-writes-an-acceptance-before-it-records-it.md	no
 docs/rollbacks/sections/rolling-back-the-release-whose-cap-counts-issues.md	no
 docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md	no

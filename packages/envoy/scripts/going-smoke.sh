@@ -444,6 +444,21 @@ issue_key="$(jq -er '.key' <<<"$issue")" || refuse "the seeded issue answered no
 readonly issue_key
 printf 'going-smoke: seeded %s %s\n' "$issue_key" "$title"
 
+# The answer's first step is a keyword search of the project, and the stand-in model refuses a call
+# whose items name no issue: so the question is asked once that search finds the issue, which the
+# server's search index holds a moment after the POST answered, and not at a guess of a time.
+findable=""
+for _ in $(seq 1 100); do
+  if api -G "${base}/api/v1/search" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
+    --data-urlencode "keywords_only=true" |
+    jq -e --arg href "/issues/${issue_key}" '[.results[]? | select(.kind == "issue" and .href == $href)] | length > 0' >/dev/null; then
+    findable=yes
+    break
+  fi
+  sleep 0.2
+done
+[[ -n "$findable" ]] || refuse "the search of ${project} did not find ${issue_key} within 20 s of its POST"
+
 run="$(api -X POST "${base}/api/v1/going/requests" \
   -d "$(jq -nc --arg words "$question" --arg project "$project" '{words: $words, project: $project}')")" ||
   refuse 'the question could not be asked'

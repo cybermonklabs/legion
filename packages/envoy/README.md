@@ -57,6 +57,11 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
 
+- `github-app-kms`: stores an App id and the full name of the Cloud KMS key version that holds the App's private key, and no key;
+  releases installation tokens as `github-app` does, each App JSON Web Token signed by Cloud KMS, and no App JSON Web Token itself.
+  `BROKER_KMS_APP_SECRETS` binds each such secret, by name, to its one key version (whitespace-separated `<SECRET NAME>=<key version>` entries), and the binding, not the value, chooses what Cloud KMS signs: a secret it binds to no version, or to another, is refused and signs nothing (`class=binding`).
+  The broker's Google identity needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` for each binding check to log the key version's public-key fingerprint, in the form the App's settings page lists its keys in.
+
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;

@@ -365,11 +365,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		t.Fatal(err)
 	}
 	h.startServer()
-	publisher, err := bus.Connect([]string{h.nats})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)

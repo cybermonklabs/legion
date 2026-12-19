@@ -849,6 +849,11 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+		// The consumer-age job's prefix is under the root from its start.
+		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
+		// subscribes nats.go's default root, as the listener does.
+		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -1243,6 +1248,8 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
 		"Topology()":          natsgrant.Topology(),
+		"ClickHouse()":        natsgrant.ClickHouse(),
+		"ConsumerAge()":       natsgrant.ConsumerAge(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),

@@ -159,6 +159,7 @@ func TestEveryHeadCutOfDispatchTextIsListed(t *testing.T) {
 		"docs/edits.go boundedReadBack":                     "a document edit's read-back, the edits route's written field: the markdown the writer just wrote, which the dispatch command prints back to that writer as its characters and no page draws",
 		"embed/embed.go boundBatch":                         "the input of an embedding, which no person reads",
 		"itemblocks/windows.go windowText":                  "the text of an embedding window, which no person reads",
+		"mergewindow/checkrun.go unreadText":                "the read's failure reason in a merge-window check summary, which GitHub draws, not Dispatch",
 		"outbox/publisher.go payloadSummary":                "an envelope's one-line summary, which an agent's notification carries",
 	}
 	plain := map[string]map[string]bool{

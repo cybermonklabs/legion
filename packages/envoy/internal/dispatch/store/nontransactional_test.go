@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -189,6 +190,56 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 	// connection handed back to the pool while it still holds the key shows up.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Errorf("migration lock leaked: %d advisory locks on the key after a failed migration", held)
+	}
+}
+
+// A unique concurrent build over a table that holds two rows of one key fails, and the runner
+// reports it: migrate returns Postgres's unique violation, which names the index, with the key the
+// rows share, records no version for the build, and leaves no valid index of that name, so nothing
+// counts the build as done. Once one of the two rows is gone, the next migrate drops the INVALID
+// index the failed build left, builds the index again and records the version, and the index then
+// refuses a second row of the key. The control is a runner that takes the failed build for one
+// that succeeded: its migrate returns nil over the duplicate and records the version.
+func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": {Data: []byte("create table things (kind text); insert into things values ('same'), ('same'), ('other')")},
+		"migrations/0002_index.up.sql":  {Data: []byte("-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists things_kind on things (kind);")},
+	}
+	err := store.migrate(ctx, set)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || !strings.Contains(err.Error(), `could not create unique index "things_kind"`) || !strings.Contains(err.Error(), "Key (kind)=(same) is duplicated") {
+		t.Fatalf("migrate = %v, want the unique violation of things_kind, naming the key two rows share", err)
+	}
+	t.Logf("the failed build: %v", err)
+	if got := schemaVersion(t, store); got != 1 {
+		t.Fatalf("schema version after the failed build = %d, want 1: the build's version was recorded", got)
+	}
+	leftover, valid, found := indexValidity(t, store, "things_kind")
+	if found && valid {
+		t.Fatalf("after the failed build things_kind is a valid index (oid %d), want none or an INVALID one", leftover)
+	}
+	if _, err := store.Pool.Exec(ctx, "delete from things where ctid in (select ctid from things where kind = 'same' limit 1)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate once the duplicate is gone = %v, want the index built and its version recorded", err)
+	}
+	oid, valid, found := indexValidity(t, store, "things_kind")
+	if !found || !valid || oid == leftover {
+		t.Fatalf("after the second migrate things_kind is oid %d, valid %t, found %t; want a valid index other than the leftover %d", oid, valid, found, leftover)
+	}
+	if got := schemaVersion(t, store); got != 2 {
+		t.Fatalf("schema version after the second migrate = %d, want 2", got)
+	}
+	_, err = store.Pool.Exec(ctx, "insert into things values ('same')")
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Fatalf("a second 'same' = %v, want the unique index to refuse it", err)
+	}
+	if held := migrationKeyLocks(t, store); held != 0 {
+		t.Errorf("migration lock leaked: %d advisory locks on the key after migrate returned", held)
 	}
 }
 

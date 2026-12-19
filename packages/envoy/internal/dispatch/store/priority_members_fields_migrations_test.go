@@ -501,11 +501,11 @@ var aboveShareUpdateExclusive = map[string]bool{
 //
 // Negative control: the same statement without `concurrently`. Kept as a marked migration, the set
 // does not load: every test that loads it fails with `load migrations: migration
-// 20261206010103_issues_in_flight.up.sql: non-transactional migration must be CREATE INDEX
-// CONCURRENTLY IF NOT EXISTS`, this one before it builds anything. Without the marker too, the
-// runner applies it as an ordinary migration in its transaction, which asks SHARE on issues behind
-// the second session's write, and the test fails naming ShareLock (granted false) and the third
-// session's write, which waits behind the build.
+// 20261206010103_issues_in_flight.up.sql: non-transactional migration must be CREATE [UNIQUE]
+// INDEX CONCURRENTLY IF NOT EXISTS`, this one before it builds anything. Without the marker too,
+// the runner applies it as an ordinary migration in its transaction, which asks SHARE on issues
+// behind the second session's write, and the test fails naming ShareLock (granted false) and the
+// third session's write, which waits behind the build.
 func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	t.Parallel()
 	requireTheConcurrentBuildHoldsOffNoWrite(t, concurrentBuild{
