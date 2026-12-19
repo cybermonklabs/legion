@@ -303,6 +303,12 @@ func (a Actor) Reader() Actor {
 	return a
 }
 
+// DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
+// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// the one rule and a process of the release before, which ranked each project by its own setting,
+// answers no decision.
+var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
+
 // MemberKind is how a person belongs to the deployment: a full member signed in under the
 // sign-in domain, and a restricted member signed in because a project's access list names them.
 // MemberNone is a login no `people` row holds.
@@ -555,14 +561,10 @@ type Project struct {
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
 	ProvenSessions bool `json:"proven_sessions"`
-	// RankOrder is the project's delivery-rank setting: priority_first uses an issue's
-	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
-	// A project with no stored value reads priority_first. A reader treats an absent
-	// rank_order from an older release as priority_first.
-	RankOrder string `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
-	// RankRevision is the project's delivery-rank revision, which a change of its rank setting or
-	// its visibility advances; a project whose setting and visibility never changed is at 0. The
-	// project reads answer it, and project.created and project.updated carry it as their row.
+	// RankRevision is the project's delivery-rank revision, which a change of its visibility, or
+	// of the rank setting that the delivery-rank cutover stores, advances; a project whose setting
+	// and visibility never changed is at 0. The project reads answer it, and project.created and
+	// project.updated carry it as their row.
 	RankRevision *int64    `json:"rank_revision,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
@@ -2635,6 +2637,17 @@ func StateFileTokens(kind string, versions []Version) {
 // nor reads its markdown, out of TOAST or otherwise.
 const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 
+// KeptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
+// under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
+// keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
+// counted only where the artifact has no row there: one whose versions were all written before
+// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// version written since its creation. Postgres reads the count's subquery only for such an
+// artifact, so a kept count reads no version. At a cut the table answers no row (asof's
+// noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
+// newest version's number: an import that keeps the numbers its events name can skip one.
+const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id))`
+
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
 	ID         string  `json:"id"`
@@ -3871,8 +3884,8 @@ const (
 // them and read the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
 // TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a guard reading a statement's SQL can read it (the keyed-write guard of
-// internal/dispatch/api).
+// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
+// keyedwrite, internal/lint/keyedwrite).
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -3924,7 +3937,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
 // internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call
-// (TestOnlyHolderReadsTheCopyRule).
+// (the code-rule analyzer copyrule, internal/lint/copyrule).
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all

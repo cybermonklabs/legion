@@ -223,6 +223,12 @@ from coverage_corpus_plan c
 cross join generate_series(1, greatest(c.versions - 5 * c.issues, 0)) g
 join coverage_corpus_pool pool on pool.p = (g * 13) % 20000;
 
+-- Each document's count of versions, which the triggers of artifact_versions store where they are
+-- on (artifact_version_counts, migration 20261203071000).
+insert into artifact_version_counts (artifact_id, version_count)
+select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
+from artifacts a;
+
 -- The issue rows, as embeddings_enqueue_issue writes them, embedded at their current text.
 insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
                         next_attempt_at, embedded_at, created_at, pending_since, project_key)

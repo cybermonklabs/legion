@@ -420,7 +420,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// writeNeedsChange or validateIssueParent under them. A status change asks the same about
 	// each issue a step of it writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
-	if callerProject != "" && (parentKey != "" || len(targets.targets) > 0) {
+	if (callerProject != "" || viewerHidesRows(ctx)) && (parentKey != "" || len(targets.targets) > 0) {
 		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -952,7 +952,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if call.gates != nil {
 		// The issue's row is held already (lock above), which is the row design_gates' key
 		// shares, so the set is written against the issue this patch read.
-		if err := writeDesignGates(ctx, tx, key, call.gates); err != nil {
+		if _, _, err := writeDesignGates(ctx, tx, key, call.gates, designGatePublication{by: actor}); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1520,13 +1520,19 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	for index, link := range links {
 		urls[index] = link.URL
 	}
-	rows, err := tx.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
+	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+		where l.url = any($1) and l.issue_key <> $2`, urls, key)
 	if err != nil {
 		return err
 	}
+	viewer, held := viewerFrom(ctx)
+	hides := held && !viewerSeesEveryRow(viewer)
 	owners := make(map[string]string, len(links))
-	var url, owner string
-	if _, err := pgx.ForEachRow(rows, []any{&url, &owner}, func() error {
+	var url, owner, project string
+	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
+		if hides && !slices.Contains(viewer.Sees, project) {
+			owner = "an issue of another project"
+		}
 		owners[url] = owner
 		return nil
 	}); err != nil {
