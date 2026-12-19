@@ -186,7 +186,19 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
   const specText = (await getArtifactText(specId)).markdown;
 
   await test.step("the routes read every word in order", async () => {
-    expectEveryLine(JSON.stringify(await getSpecForm(specId)), requirements, "spec-form");
+    // spec-form answers findings, each with its text's first 160 runes, not the text: a statement
+    // of more than two sentences is a "sentences" finding, which each list-bearing requirement is
+    // only when its items are read as its sentences.
+    const findings = (await getSpecForm(specId)).findings ?? [];
+    for (const block of requirements) {
+      const sentences = findings.find(
+        (finding) => finding.node === block.id && finding.rule === "sentences"
+      );
+      expect(sentences, `spec-form judges ${block.id} with its items as sentences`).toBeDefined();
+      expect(sentences?.excerpt, `spec-form: ${block.id}'s excerpt opens with its words`).toContain(
+        (block.lines[0] ?? "").slice(0, 60)
+      );
+    }
     expectEveryLine(JSON.stringify(await getIssueCoverage(issue.key)), requirements, "coverage");
     expectEveryLine(JSON.stringify(await getIssueResults(issue.key)), checks, "results");
     const named = await createNamedVersion(specId, "The spec with its lists");
