@@ -38,7 +38,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; R37's views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; and `events.github_rate_malformed`, which counts malformed `github_rate` messages and names no project. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.github_rate`, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; and `events.github_rate_malformed`, which counts malformed `github_rate` messages and names no project. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.github_rate`, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility` with the greatest (`event_id`, `is_snapshot`, `written_at`).
@@ -313,7 +313,8 @@ A row whose message breaks the contract names each field it breaks in `malformed
 
 ### events.github_rate_hour_cells
 
-R37's calls, kept as each `github_rate` message in the form is written: for each process's scope and hour by `read_at`, its calls by caller, rate resource and status class (`row_kind` 1), and on a row of `row_kind` 0 the messages written.
+The calls of GitHub API use, kept as each `github_rate` message in the form is written: for each process's scope and hour by `read_at`, its calls by caller, rate resource and status class (`row_kind` 1), and on a row of `row_kind` 0 the messages written.
+The key begins with `row_kind` and `status_class`, so a read of the rows that count the messages, of the calls, or of the refused calls reads those rows alone.
 A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one (`AggregatingMergeTree`). A message that lists one caller, resource and status class more than once adds them up first.
 A message written twice, a copy, adds its calls to `calls` twice, and counts twice in `messages`; `calls_by_seq` keeps each seq's count once.
 `events.github_use_hourly` reads `calls` where `messages` equals the seqs `events.github_rate_stream_hours` holds for the process's scope and hour, and `calls_by_seq` where they differ.
@@ -355,10 +356,7 @@ A materialized view of `events.github_rate` adds a row for each insert; rows of 
 | `process_started` | `DateTime64(9, 'UTC')` | When the process started. |
 | `seq_first` | `SimpleAggregateFunction(min, UInt64)` | The hour's first seq. |
 | `seq_last` | `SimpleAggregateFunction(max, UInt64)` | The hour's last seq. |
-| `seq_bits_0` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 0 to 63, a bit each. |
-| `seq_bits_1` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 64 to 127. |
-| `seq_bits_2` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 128 to 191. |
-| `seq_bits_3` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 192 to 255. |
+| `seq_bits` | `SimpleAggregateFunction(groupBitOr, UInt256)` | The seqs modulo 256, a bit each. |
 | `first_previous_read_at` | `SimpleAggregateFunction(min, DateTime64(9, 'UTC'))` | The `previous_read_at` of the hour's first seq, the least of the hour's, since it grows with the seq: the `read_at` of the message before it, sent or lost. 2105-12-31 where the hour holds seq 1 alone. |
 
 ### events.github_rate_stream_days
@@ -394,7 +392,6 @@ A materialized view of `events.github_rate` adds a row for each insert; rows of 
 | `program` | `LowCardinality(String)` | The program. |
 | `project` | `LowCardinality(String)` | The project the messages name; empty for Dispatch and the broker. |
 | `listed_callers` | `SimpleAggregateFunction(groupUniqArrayArray, Array(String))` | Every caller the hour's messages list, with calls or with none. |
-| `last_read_at` | `SimpleAggregateFunction(max, DateTime64(9, 'UTC'))` | The `read_at` of the hour's last message. |
 | `last_leaving` | `AggregateFunction(argMax, UInt8, DateTime64(9, 'UTC'))` | The `leaving` of the hour's last message by `read_at`. |
 
 ### events.github_rate_listed_callers
@@ -436,7 +433,7 @@ A materialized view of `events.github_rate` adds a row for each insert; rows of 
 
 ### events.github_rate_readings
 
-Each quota reading of an installation or an App: each window of each message in the form of scope `installation` or `app`, keyed by its reading, so a copy replaces it (`ReplacingMergeTree`).
+Each quota reading of an installation or an App: each window of each message in the form of scope `installation` or `app`, keyed by its scope and then its reading, so a copy replaces it (`ReplacingMergeTree`) and a read of one scope reads that scope's readings.
 A materialized view of `events.github_rate` adds them. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
@@ -446,14 +443,14 @@ A materialized view of `events.github_rate` adds them. `legion_reader` does not 
 | `scope_id` | `String` | The installation id or the App id. |
 | `program` | `LowCardinality(String)` | The program that read it. |
 | `project` | `LowCardinality(String)` | The project the message names; empty for Dispatch and the broker. |
-| `deployment` | `String` | The process's deployment. |
-| `process` | `String` | The process. |
+| `deployment` | `LowCardinality(String)` | The process's deployment. |
+| `process` | `LowCardinality(String)` | The process. |
 | `process_started` | `DateTime64(9, 'UTC')` | When the process started. |
 | `window_index` | `UInt32` | The window's place in the message's `windows`, from 1. |
 | `app_id` | `UInt64` | The App. |
 | `installation_id` | `UInt64` | The installation; 0 for an App's own key. |
-| `account` | `String` | The installation's account; empty for an App. |
-| `resource` | `String` | The window's rate resource. |
+| `account` | `LowCardinality(String)` | The installation's account; empty for an App. |
+| `resource` | `LowCardinality(String)` | The window's rate resource. |
 | `window_limit` | `UInt64` | The window's limit. |
 | `remaining` | `UInt64` | What was left of it. |
 | `used` | `UInt64` | What was used of it. |
@@ -734,7 +731,7 @@ The `github_rate` messages that break their contract (`events.github_rate`'s `ma
 
 ### events.github_use_hourly
 
-R37's calls, the one engine of the panel's call figures: for each hour by `read_at` and each scope (an installation, an App's own key, or a program's `none` scope), each program's and caller's calls to GitHub by rate resource and status class, of no project or of a project marked public. A call of status class `refused`, which the program refused locally under a hold, never reached GitHub: it is in no row here, and `events.github_refused_hourly` gives it. It reads `events.github_rate_hour_cells`, `events.github_rate_stream_hours` and `events.github_rate_hour_callers`, never `events.github_rate`'s rows, so each message in the form counts once. No view and no reader calls GitHub.
+The calls of GitHub API use, the one engine of the panel's call figures: for each hour by `read_at` and each scope (an installation, an App's own key, or a program's `none` scope), each program's and caller's calls to GitHub by rate resource and status class, of no project or of a project marked public. A call of status class `refused`, which the program refused locally under a hold, never reached GitHub: it is in no row here, and `events.github_refused_hourly` gives it. It reads `events.github_rate_hour_cells`, `events.github_rate_stream_hours` and `events.github_rate_hour_callers`, never `events.github_rate`'s rows, so each message in the form counts once. No view and no reader calls GitHub.
 
 - A caller reads 0 only where the hour's messages list it with no call to GitHub, `calls: []` or calls refused alone: one row with an empty `resource` and `status_class`.
 - An hour of a program on a scope reads `not collected`, with a row of null `calls` for each caller the program lists on that scope, in two cases. Either a `seq` of one (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`) is missing in that hour, or the program sent no message of that scope in the hour and was expected. It is expected when it sent one in the 7 days before and the last one it sent before the hour did not carry `leaving`. A missing `seq`'s hour is read from the message after it: its `previous_read_at` is the `read_at` of the last missing message. One missing message's hour is known, and two or more span the hours from the message before them to that time.
@@ -754,7 +751,7 @@ R37's calls, the one engine of the panel's call figures: for each hour by `read_
 
 ### events.github_refused_hourly
 
-R37's refused calls, apart from the calls to GitHub: for each row of `events.github_use_hourly`'s hours, scopes, programs and callers, the calls the caller had refused locally under a hold (status class `refused`), by rate resource, of no project or of a project marked public. It reads `events.github_use_hourly` for the hours and their state, and `events.github_rate_hour_cells`' refused calls by seq, so a message written twice counts once.
+The refused calls, apart from the calls to GitHub: for each row of `events.github_use_hourly`'s hours, scopes, programs and callers, the calls the caller had refused locally under a hold (status class `refused`), by rate resource, of no project or of a project marked public. It reads `events.github_use_hourly` for the hours and their state, and `events.github_rate_hour_cells`' refused calls by seq, so a message written twice counts once.
 
 - A caller with no refused call in a `collected` hour reads 0, with an empty `resource`.
 - An hour `not collected` reads null for each caller, never a figure.
@@ -772,7 +769,7 @@ R37's refused calls, apart from the calls to GitHub: for each row of `events.git
 
 ### events.github_quota
 
-R37's quota: each installation's and App's rate windows at each reading of each process, of no project or of a project marked public, read from `events.github_rate_readings`, whose key begins with the reading's time: a read of a time range reads that range.
+The quota: each installation's and App's rate windows at each reading of each process, of no project or of a project marked public, read from `events.github_rate_readings`, whose key begins with the scope and then the reading's time: a read of one scope over a time range reads that range of that scope.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -793,7 +790,7 @@ R37's quota: each installation's and App's rate windows at each reading of each 
 
 ### events.github_holds
 
-R37's holds: one row for each program and `hold_id` of the messages' `holds_set`, of no project or of a project marked public, read from `events.github_rate_holds`. Two processes that set the same hold report one `hold_id`, so they give one row. Two holds of one scope with a free time between them have two ids, so they are two rows. A hold of under a minute is in the next message, so it is a row. A hold whose end a later write moved keeps its id, so it is one row with its latest end and the detail written with that end (`argMax(detail, until)`).
+The holds: one row for each program and `hold_id` of the messages' `holds_set`, of no project or of a project marked public, read from `events.github_rate_holds`. Two processes that set the same hold report one `hold_id`, so they give one row. Two holds of one scope with a free time between them have two ids, so they are two rows. A hold of under a minute is in the next message, so it is a row. A hold whose end a later write moved keeps its id, so it is one row with its latest end and the detail written with that end (`argMax(detail, until)`).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -900,19 +897,12 @@ WHERE minute > now() - INTERVAL 1 HOUR
 GROUP BY stream, lane
 ```
 
-Each caller's calls to GitHub under one installation by hour, rate resource and status class, as `legion_dispatch_reader` reads them, from the messages in the form; a caller listed with no call is listed with 0, and a call refused under a hold, which never reached GitHub, is left out:
+Each caller's calls to GitHub under one installation by hour, rate resource and status class over the last day, as `legion_reader` reads them; a caller listed with no call reads 0, and an hour with missing figures reads `not collected`:
 
 ```sql
-SELECT toStartOfHour(read_at) AS hour, program, caller, resource, status_class, sum(count) AS calls
-FROM (
-    SELECT read_at, program, tupleElement(c, 'caller') AS caller, tupleElement(x, 'resource') AS resource,
-        tupleElement(x, 'status_class') AS status_class, tupleElement(x, 'count') AS count
-    FROM events.github_rate FINAL
-    ARRAY JOIN callers AS c
-    LEFT ARRAY JOIN arrayFilter(x -> tupleElement(x, 'status_class') != 'refused', tupleElement(c, 'calls')) AS x
-    WHERE scope_kind = 'installation' AND scope_id = '171974194' AND empty(malformed)
-)
-GROUP BY hour, program, caller, resource, status_class
+SELECT hour, program, caller, resource, status_class, calls, state
+FROM events.github_use_hourly
+WHERE scope_kind = 'installation' AND scope_id = '171974194' AND hour >= now() - INTERVAL 1 DAY
 ORDER BY hour, program, caller, resource, status_class
 ```
 
