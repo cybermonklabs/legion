@@ -485,6 +485,34 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	})
 }
 
+// mainEdgesInIssueOpening is how readEdgeRows' in read of an issue opens on main, at commit
+// 08b377c8d86b, for Query{Direction: "in", Kind: "issue"}, which names none of the paged
+// Referenced by list's restrictions: the statement's own select and its first arm, up to the
+// arm's tests of the edge's source, which heldByABlock and gatedEnd write. It binds $1 the
+// issue's key. It is held letter for letter as main holds it, as the constants above are, so it
+// moves only with main's text.
+const mainEdgesInIssueOpening = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, (case when g.from_kind = 'artifact' and g.kind = 'changed_by_run'
+		then coalesce((select edge_artifact.id::text from artifacts edge_artifact where edge_artifact.ref_key = g.from_id), g.from_id)
+		else g.from_id end), g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = 'issue' and g.to_id = (select $1::text) and `
+
+// The statement edgeRowsStatement writes for an in read of an issue that names none of the paged
+// Referenced by list's restrictions opens as main's does, letter for letter
+// (mainEdgesInIssueOpening). TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid compares the
+// rows a statement answers, so an edit of main's text that answers the same rows, such as a
+// comment after its select, passes it whether or not edge_rows_statement.go carries the edit;
+// this test fails on such an edit left out of edge_rows_statement.go.
+func TestTheEdgeRowsStatementOpensAsMainsStatementDoes(t *testing.T) {
+	t.Parallel()
+	statement, _, err := edgeRowsStatement(privateReader, Query{Direction: "in", Kind: "issue", ID: "ACME-1"})
+	if err != nil {
+		t.Fatalf("write the in statement of an issue: %v", err)
+	}
+	if opening := statement[:min(len(statement), len(mainEdgesInIssueOpening))]; opening != mainEdgesInIssueOpening {
+		t.Errorf("the in statement of an issue opens\n  %q\nmain's opens\n  %q", opening, mainEdgesInIssueOpening)
+	}
+}
+
 // edgesOutsideNodes is how many issues the outside graph holds, and under them as many
 // documents, asks, comments and messages, each with one block and one link from it: the least
 // number of rows every table the statements read holds.

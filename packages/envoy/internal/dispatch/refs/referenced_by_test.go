@@ -95,7 +95,7 @@ func referencedByQueryFor(issue string, surface ReferencedBySurface, reader refe
 // stand on both sides of the first page's end, the issue's own comment, ask and message, a
 // document attached to the issue that also cites it from a block, and a comment reserved for
 // alice. A read that draws fewer edge kinds lists only the edges of those kinds. Each page holds
-// the issue's node as Node answers it.
+// the issue's node as the seed wrote it.
 func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -123,16 +123,35 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 		requirePagesJoinTo(t, ctx, fixture.database.Pool, referencedByBob.who, query, 20, want)
 	})
 	t.Run("the issue's node", func(t *testing.T) {
-		node, found, err := Node(ctx, fixture.database.Pool, referencedByBob.who, "issue", fixture.issue, true)
-		if err != nil || !found {
-			t.Fatalf("read the issue's node: found %v, %v", found, err)
-		}
 		page, err := ReferencedByRows(ctx, fixture.database.Pool, referencedByBob.who, referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob), 0, 20)
 		if err != nil {
 			t.Fatalf("read the first page: %v", err)
 		}
-		if !reflect.DeepEqual(page.Node, node) {
-			t.Errorf("the page holds the node %+v; Node answers %+v", page.Node, node)
+		// ACME-1 as the seed writes it (referencedBySeed.issue): of ACME, under no parent, made
+		// by alice at minute 0 and changed by no event since, with no row of the store.
+		madeAt := referencedByEpoch
+		alice := []model.Actor{{Kind: "user", ID: "alice"}}
+		want := model.GraphNode{
+			Kind: "issue", ID: "ACME-1", IssueKey: new("ACME-1"), Project: "ACME", Ref: "dispatch://ACME-1",
+			MadeBy: alice, MadeAt: &madeAt, ChangedBy: alice, ChangedAt: &madeAt,
+			State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		}
+		got := page.Node
+		// The database answers a time in the process's zone, the seed writes it in UTC.
+		inUTC := func(at *time.Time) *time.Time {
+			if at == nil {
+				return nil
+			}
+			utc := at.UTC()
+			return &utc
+		}
+		got.MadeAt, got.ChangedAt = inUTC(got.MadeAt), inUTC(got.ChangedAt)
+		if !reflect.DeepEqual(got, want) {
+			shown := func(node model.GraphNode) string {
+				encoded, _ := json.Marshal(node)
+				return string(encoded)
+			}
+			t.Errorf("the page holds the node\n  %s\nthe seed wrote\n  %s", shown(got), shown(want))
 		}
 		missing, err := ReferencedByRows(ctx, fixture.database.Pool, referencedByBob.who, referencedByQueryFor("ACME-404", ReferencedByDetails, referencedByBob), 0, 20)
 		if err != nil {
@@ -692,7 +711,7 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "ACME")
 	for _, step := range []struct {
 		what, statement string

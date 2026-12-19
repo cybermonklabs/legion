@@ -129,7 +129,7 @@ func TestABlockRefAtItsBoundsIsWrittenWithTheNodeLinkIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Each target is a block of another document, whose id is the prefix, the target and `#x`.
 	const server = "https://dispatch.example"

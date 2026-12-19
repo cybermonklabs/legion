@@ -160,7 +160,7 @@ func seedNodeLinkBlocks(t *testing.T, pool *store.Pool, seed nodeLinkSeed) {
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	blockID := seed.blockIDSQL
 	for _, step := range []struct {
 		what, statement string
