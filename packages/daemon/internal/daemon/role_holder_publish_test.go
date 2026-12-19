@@ -173,15 +173,15 @@ func heldClaim(t *testing.T, issue string, role claim.Role) string {
 
 // The executor reads the issue's set from the claims at run time and sends it whole: a claim
 // counts while it holds its role (supervise.HoldsRole) and records a session. A claim whose
-// session the daemon ended stands queued and still holds its role, so it counts; a retired and a
-// failed claim leave the set, and so does a claim with no session yet. The set is read when the
-// row runs, not when it is queued, so a claim that ended between the two is gone.
+// session the daemon ended stands queued and still holds its role, so it counts; a failed claim
+// leaves the set, and so does a claim with no session yet. The set is read when the row runs, not
+// when it is queued, so a claim that failed between the two is gone.
 func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateReady, time.Minute)
-	r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateQueued, time.Minute)
+	r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateFailed, time.Minute)
 	r.seedClaim(issue, claim.RoleReviewer, "ses-3", supervise.StateQueued, time.Minute)
 	r.seedClaim(issue, claim.RolePlanner, "", supervise.StateQueued, time.Minute)
 	reviewer := dispatch.RoleHolder{Role: "reviewer", Session: "ses-3", Claim: heldClaim(t, issue, claim.RoleReviewer), WorksStep: true}
@@ -203,16 +203,16 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 
 // A live claim of a role the deployment defines is published beside Legion's six: the checker's
 // session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
-// The control is a retired claim of another role of the deployment, the linter's, which leaves the
-// set as a retired claim of one of Legion's roles does: the set is the live claims, whatever their
-// role.
+// The control is a failed claim of another role of the deployment, the linter's, which leaves the
+// set as a failed claim of one of Legion's roles does: the set is the claims that hold their role,
+// whatever their role.
 func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	r.seedClaim(issue, claim.RoleTester, "ses-t", supervise.StateWorking, time.Minute)
 	r.seedClaim(issue, "checker", "ses-c", supervise.StateReady, time.Minute)
-	r.seedClaim(issue, "linter", "ses-l", supervise.StateQueued, time.Minute)
+	r.seedClaim(issue, "linter", "ses-l", supervise.StateFailed, time.Minute)
 
 	r.enqueue(issue)
 	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{
@@ -411,21 +411,38 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 }
 
 // Each boot queues the publication of every issue of the project that has a claim that holds its
-// role, or a claim that changed in the last seven days: a daemon that upgrades from a release that
-// published nothing starts over sessions Dispatch has never been told of, and a roll forward finds
-// the claims that release ended. A claim that changed longer ago and holds no role, and a claim of
-// another project, are left out; a queued claim whose session the daemon ended long ago holds its
-// role (supervise.HoldsRole), so its issue is read.
+// role, or a recent over claim whose tree is still shown: a daemon that upgrades from a release
+// that published nothing starts over sessions Dispatch has never been told of, and a roll forward
+// finds the claims that release ended. A queued claim whose session the daemon ended long ago
+// holds its role (supervise.HoldsRole), so its issue is read whatever its age. An over claim holds
+// no role: a recent one of a lingering tree is read (LEGION-6), and one of a tree no longer shown
+// (LEGION-2) or an older one (LEGION-3) is left out, as is a claim of another project.
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
+	for _, issue := range []struct {
+		key    string
+		linger any
+	}{{"LEGION-2", nil}, {"LEGION-3", nil}, {"LEGION-6", r.clock().Add(time.Hour)}} {
+		if _, err := r.pool.Exec(r.ctx, `insert into issues
+			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
+			values ($1, $1, $2, 'done', 'done', 0, 'done', $1, 0, $3)`, issue.key, gatePublishProject, issue.linger); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r.seedClaim("LEGION-1", claim.RoleTester, "ses-1", supervise.StateIdle, 30*24*time.Hour)
 	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateQueued, 24*time.Hour)
+	r.seedClaim("LEGION-6", claim.RoleTester, "ses-6", supervise.StateQueued, 24*time.Hour)
 	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateQueued, 10*24*time.Hour)
 	r.seedClaim("OTHER-1", claim.RoleTester, "ses-4", supervise.StateReady, time.Minute)
 	r.seedClaim("LEGIONX-1", claim.RoleTester, "ses-5", supervise.StateReady, time.Minute)
 	r.seedClaim("LEGION-40", claim.RoleArchitect, "ses-ended", supervise.StateQueued, 30*24*time.Hour)
-	want := []string{"LEGION-1", "LEGION-2", "LEGION-40"}
+	var over int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from claims where over and issue = any($1)`,
+		[]string{"LEGION-2", "LEGION-3", "LEGION-6"}).Scan(&over); err != nil || over != 3 {
+		t.Fatalf("the seeded claims of the three done issues are over: %d of 3 (%v)", over, err)
+	}
+	want := []string{"LEGION-1", "LEGION-40", "LEGION-6"}
 	slices.Sort(want)
 	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: gatePublishProject, log: quietLogger()}
 
@@ -861,12 +878,12 @@ func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders
 
 // Two changes of one issue's role holders fall inside one send: the architect's registration
 // queues the publication, and while the lane's PUT of that set is in flight the architect's claim
-// retires, which marks the lease of the run that sends it queued again (store.EnqueueRoleHolders).
+// fails, which marks the lease of the run that sends it queued again (store.EnqueueRoleHolders).
 // Once that PUT answers, the run's finish frees the row (record's finishLease) and the lane runs it
 // again at once with the newer set: Dispatch is sent the empty set within one second of the first
 // answer. Dispatch takes the role of each check result from the set it holds, so until the newer
-// set lands the ended session still records as the architect. The lanes run as the daemon runs
-// them (outbox.Run), and the store wakes the issue's board lane for each publication its claim
+// set lands the failed claim's session still records as the architect. The lanes run as the daemon
+// runs them (outbox.Run), and the store wakes the issue's board lane for each publication its claim
 // writes queue, as the daemon's workflow does (workflowRuntime.wakeRoleHolders).
 func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	t.Parallel()
@@ -897,15 +914,15 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	if want := []dispatch.RoleHolder{{Role: "architect", Session: "ses-1", Claim: string(r.token), WorksStep: true}}; !reflect.DeepEqual(first.holders, want) {
 		t.Fatalf("the first PUT carried %+v, want %+v", first.holders, want)
 	}
-	// The fake holds that PUT, so the retirement is queued while the run that sends it is in its
-	// send; the PUT answers only once the retirement has committed.
-	write("the retirement", supervise.StateQueued)
+	// The fake holds that PUT, so the failure is queued while the run that sends it is in its
+	// send; the PUT answers only once the failure has committed.
+	write("the failure", supervise.StateFailed)
 	close(d.release)
 	answered := testwait.Receive(t, "the answer to the first PUT", d.answered)
-	second := testwait.ReceiveWithin(t, time.Second, "the PUT of the retirement's set",
+	second := testwait.ReceiveWithin(t, time.Second, "the PUT of the failure's set",
 		"the row waits for the lease of the first send to lapse", d.arrived)
 	if len(second.holders) != 0 {
-		t.Fatalf("the second PUT carried %+v, want the empty set: the architect's claim retired", second.holders)
+		t.Fatalf("the second PUT carried %+v, want the empty set: the architect's claim failed", second.holders)
 	}
 	if gap := second.at.Sub(answered); gap >= time.Second {
 		t.Fatalf("the second PUT came %s after the first one answered, want less than a second", gap)

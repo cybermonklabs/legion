@@ -63,9 +63,11 @@ func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			named := strings.Contains(tc.payload, `"roundNamed":true`)
-			want := tc.task
+			// A reviewing task is sent behind the session's working-copy line.
+			want := "Make this task's working copy before you change a file: `legion working-copy --branch " +
+				claim.IssueBranch("LEGION-208") + "`.\n\n" + tc.task
 			if !named {
-				want = tc.task + reviewround.Sentences("", 0)
+				want += reviewround.Sentences("", 0)
 			}
 			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
 			if prompt != want {

@@ -100,16 +100,24 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	}
 }
 
-// line is the working copy line of a task of the issue on repo (lineOn).
+// line is the working copy line of a task of the issue on repo as its start composes it (lineOn).
 func (r *workingCopyRig) line(repo string) string {
 	r.t.Helper()
-	return r.lineOn(ghrepo.MustParse(repo))
+	return r.lineOn(ghrepo.MustParse(repo), workingCopyIssue)
+}
+
+// sentLine is the working copy line a send of the implementer's task on repo writes: each agent
+// works its own copy of the branch (workspace.CopyName), so the send names the implementer's copy
+// in the workspace of repo (workflow.Engine.WorkingCopyAtSend).
+func (r *workingCopyRig) sentLine(repo string) string {
+	r.t.Helper()
+	return r.lineOn(ghrepo.MustParse(repo), workspace.CopyName(workingCopyIssue, claim.Agent(claim.RoleImplementer)))
 }
 
 // lineOn is the working copy line of a task of the issue on repo, under the directory the rig's
-// runtime places that repository's workspace of the issue in: the pod's under Kubernetes, the
-// pane's under tmux. Every phase task opens with it.
-func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
+// runtime places that repository's copy named name in: the pod's under Kubernetes, the pane's
+// under tmux. Every phase task opens with it.
+func (r *workingCopyRig) lineOn(repo ghrepo.Repository, name string) string {
 	r.t.Helper()
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(r.stateDir, repo, issue)
@@ -117,7 +125,7 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 	if r.runtime == "kubernetes" {
 		place = sandbox.WorkspaceDir
 	}
-	dir, err := place(repo, workingCopyIssue)
+	dir, err := place(repo, name)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -231,7 +239,7 @@ func (r *workingCopyRig) prompt(n int) string {
 // line break, and fails here.
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
-	want, wrong := r.line(works), r.line(other)
+	want, wrong := r.sentLine(works), r.sentLine(other)
 	opening := want + "\n" + "Continue "
 	held := r.machine().Claim().Pending
 	if held == nil {
@@ -335,7 +343,7 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 
 		earlier.WorkingRepository = &ghrepo.Repository{}
 		task, _, err = r.workflow.workingCopy(r.ctx, earlier, held)
-		unnamed := r.lineOn(ghrepo.Repository{})
+		unnamed := r.lineOn(ghrepo.Repository{}, workspace.CopyName(workingCopyIssue, claim.Agent(claim.RoleImplementer)))
 		if want := unnamed + strings.TrimPrefix(composed, r.line(left)); err != nil || task != want {
 			t.Fatalf("a claim whose launch named no repository is sent %q (error %v), want its line to name the pane's workspace of no repository, %q:\n%s",
 				task, err, unnamed, want)

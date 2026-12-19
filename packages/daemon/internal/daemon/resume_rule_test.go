@@ -208,8 +208,9 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	}
 }
 
-// suspendedBefore0038 creates role's claim on issue as migration 0038 leaves a claim that was
-// suspended before it: suspended, its session kept, its source unknown.
+// suspendedBefore0038 creates role's claim on issue as the upgrade leaves a claim that was
+// suspended before migration 0038 recorded its source: queued with no process, its session kept
+// (migration 20261218151500 queues every suspended claim, whatever recorded the suspension).
 func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken("legion")
@@ -225,10 +226,11 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	return token
 }
 
-// A claim suspended before migration 0038 recorded who suspended it is resumed by every trigger
-// main resumed it on, here its phase's start, as on re-admission or a child's re-entry. Most such
-// rows are the daemon's own (a lingering tree, a parked child, a re-entry's interrupted worker), so
-// holding them for the operator would leave the trees main ran again parked.
+// A claim the upgrade queued from a suspension made before migration 0038 recorded its source is
+// resumed by every trigger main resumed it on, here its phase's start, as on re-admission or a
+// child's re-entry. Most such rows are the daemon's own (a lingering tree, a parked child, a
+// re-entry's interrupted worker), so holding them would leave the trees main ran again parked.
+// The start provisions the session's working copy, as every start does.
 func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -239,7 +241,10 @@ func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	tester := suspendedBefore0038(t, sup, issue.Tree, issue.Key, claim.RoleTester)
 	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, tokens: outboxTokens{}, stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
+		}}}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: "Test it."}, clock))
 

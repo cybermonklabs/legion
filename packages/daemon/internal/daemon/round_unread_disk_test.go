@@ -195,10 +195,7 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(podUpdateBound.Add(time.Hour))},
 			readyWorker(claim.RoleArchitect), readyWorker(claim.RoleReviewer), failed, parked)
 		rig.heldStart(claim.RoleImplementer)
-		// The implementer's start is owed from the rig's start, so the pacing lets it out within
-		// the owed start's bound, ten minutes (supervise's startOwedBound, wake_place.go), not at
-		// the pace's own later turn.
-		rig.wantLaunchParked(claim.RoleImplementer, podUpdateStart.Add(10*time.Minute))
+		rig.wantLaunchParked(claim.RoleImplementer, podUpdateBound.Add(time.Hour))
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 		live := []claim.Role{claim.RoleArchitect, claim.RoleReviewer}
 

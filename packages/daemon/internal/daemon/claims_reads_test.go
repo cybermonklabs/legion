@@ -81,7 +81,7 @@ func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 					t.Errorf("%s's %s plan of\n%s\nscans claims whole", name, measured.Form, statement.SQL)
 				}
 			}
-			if strings.Contains(statement.SQL, "union all") && strings.Contains(statement.SQL, "c.retired") {
+			if strings.Contains(statement.SQL, "union all") && strings.Contains(statement.SQL, "c.over") {
 				every++
 			}
 		}
