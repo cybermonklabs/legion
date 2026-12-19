@@ -271,7 +271,7 @@ func TestPickTakesAnOwedFillWithNoPassBeforeADuePassedOne(t *testing.T) {
 		{"a due passed fill, and the fill with no pass done", []historyFillRow{passed(2 * retry), done}, 0, 0},
 		{"a passed fill not yet due, and nothing else owed", []historyFillRow{passed(retry / 4), done}, -1, retry * 3 / 4},
 		{"two due passed fills", []historyFillRow{passed(2 * retry), passed(3 * retry)}, 1, 0},
-		{"no fill owed, and one whose progress table is absent", []historyFillRow{done, {}}, -1, 0},
+		{"no fill owed, and one whose progress row is absent", []historyFillRow{done, {}}, -1, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var rows [len(HistoryEntities)]historyFillRow
@@ -285,6 +285,35 @@ func TestPickTakesAnOwedFillWithNoPassBeforeADuePassedOne(t *testing.T) {
 				t.Errorf("pick takes %d with a rest of %v, want %d with a rest of %v", got, rest, row.want, row.rest)
 			}
 		})
+	}
+}
+
+// TestAnAbsentProgressRowOrTableReadsOwed holds ReadHistoryDone's reading of what is not there, as
+// a CursorFill's absent row reads: a fill whose progress row was deleted, and one whose progress
+// table was dropped, each read owed, so the gate keeps that entity on its payload derivation, while
+// every other fill still reads done.
+func TestAnAbsentProgressRowOrTableReadsOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := historyFillFixture(t, nil)
+	migrateHistoryFills(t, database)
+	if read, err := database.ReadHistoryDone(ctx); err != nil || read != AllHistoriesDone {
+		t.Fatalf("over a log of no event ReadHistoryDone = %b (%v), want every fill done, %b", read, err, AllHistoriesDone)
+	}
+	rowless, tableless := HistoryEntities[1], HistoryEntities[2]
+	want := AllHistoriesDone &^ (1 << HistoryIndex(rowless))
+	if _, err := database.Pool.Exec(ctx, `delete from `+historyFillTable(rowless)); err != nil {
+		t.Fatalf("delete the %s fill's progress row: %v", rowless, err)
+	}
+	if read, err := database.ReadHistoryDone(ctx); err != nil || read != want {
+		t.Errorf("with the %s fill's progress row deleted ReadHistoryDone = %b (%v), want %b: every fill but that one", rowless, read, err, want)
+	}
+	want &^= 1 << HistoryIndex(tableless)
+	if _, err := database.Pool.Exec(ctx, `drop table `+historyFillTable(tableless)); err != nil {
+		t.Fatalf("drop the %s fill's progress table: %v", tableless, err)
+	}
+	if read, err := database.ReadHistoryDone(ctx); err != nil || read != want {
+		t.Errorf("with the %s fill's progress table dropped ReadHistoryDone = %b (%v), want %b: every fill but %s and %s", tableless, read, err, want, rowless, tableless)
 	}
 }
 
