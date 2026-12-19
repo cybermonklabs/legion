@@ -107,7 +107,8 @@ func rankAcrossOwnerOrder(t *testing.T, ctx context.Context, database *store.Sto
 
 // seedRankAcrossBoard creates the board's projects and issues through process, then sets their
 // ranks and creation times (setRankAcrossCards): y "K", a and x "U", a created first, and moved
-// "k".
+// "k". It answers once the board's spec documents owe no background work
+// (awaitRankAcrossDocumentsIdle).
 func seedRankAcrossBoard(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess) rankAcrossBoard {
 	t.Helper()
 	p, q, y, x, a := rankAcrossOwnerOrder(t, ctx, database)
@@ -116,10 +117,10 @@ func seedRankAcrossBoard(t *testing.T, ctx context.Context, database *store.Stor
 	for _, project := range []string{b.p, b.q, b.s} {
 		process.createProject(t, project, "Rank across projects")
 	}
-	created := make([]string, 0, 4)
+	created, specs := make([]string, 0, 4), make([]string, 0, 4)
 	for i, project := range []string{b.p, b.q, b.q, b.s} {
-		key, _ := process.createIssueIn(t, project, fmt.Sprintf("Board card %d", i+1), "A spec.\n")
-		created = append(created, key)
+		key, spec := process.createIssueIn(t, project, fmt.Sprintf("Board card %d", i+1), "A spec.\n")
+		created, specs = append(created, key), append(specs, spec)
 	}
 	if want := []string{b.a, b.q + "-1", b.q + "-2", b.moved}; !slices.Equal(created, want) {
 		t.Fatalf("seeded issues %v, want %v", created, want)
@@ -128,7 +129,32 @@ func seedRankAcrossBoard(t *testing.T, ctx context.Context, database *store.Stor
 	if order := rankAcrossOrder(t, ctx, database, b.keys()...); !slices.Equal(order, b.keys()) {
 		t.Fatalf("the seeded board's one order is %v, want %v", order, b.keys())
 	}
+	awaitRankAcrossDocumentsIdle(t, ctx, database, specs)
 	return b
+}
+
+// awaitRankAcrossDocumentsIdle waits until each of the board's spec documents, specs, owes no
+// background work: no settlement, and a block index and windows that stand for its stored
+// version, as freeze_warm_test.go waits for a fixture's owners. Each create writes its issue's
+// spec, which this build settles a moment later, and then the block-index tick of either build
+// indexes and windows; each takes the issue's owner lock, the lock every writer of the issue's
+// documents takes. A row's schedule reads who holds the board's owner locks, so it starts only
+// once that work is done (INFRA-8196): otherwise the settlement of a waits behind the test's hold
+// of a's owner lock and takes it the moment the test lets it go, and the tick of the rank-first
+// release that starts mid-schedule windows the board's documents, each beside the moves the row
+// stages.
+func awaitRankAcrossDocumentsIdle(t *testing.T, ctx context.Context, database *store.Store, specs []string) {
+	t.Helper()
+	testwait.Eventually(t, "the board's spec documents to be settled, indexed and windowed", func() bool {
+		var idle bool
+		if err := database.Pool.QueryRow(ctx, `select not exists (select from doc_settlements_pending where artifact_id = any($1::uuid[]))
+			and (select count(*) from document_block_versions where artifact_id = any($1::uuid[])
+				and version > 0 and store_version = version and store_owed_at is null and windows_owed_at is null) = cardinality($1::uuid[])`,
+			specs).Scan(&idle); err != nil {
+			t.Fatalf("read whether the board's spec documents owe background work: %v", err)
+		}
+		return idle
+	})
 }
 
 // setRankAcrossCards sets each card's rank, its key first and its rank second, and creation
