@@ -340,24 +340,20 @@ theorem clause_atOne {ev : List Attestation} {att : Bool} {T : Task} (hN : T.lin
     omega
   · exact hw hB
 
-/-- A task ended where it stands (`endTasks`: a task not finished to done, its wait ended) keeps the clause: no place
-is behind it that was not behind it before, and it passed only where it had. -/
-theorem clause_endTask {ev : List Attestation} {att : Bool} {t : Task} (hc : SelfClause ev att t) :
-    SelfClause ev att { t with state := (if Finished t then t.state else TaskDone), wait := "" } := by
+/-- A task the engine ends where it stands (`endTasks`: done, or verifying where it merges on an ended change, its
+wait ended) keeps the clause: it is not passed, so no place is behind it that was not behind it before, and its
+passed clause is vacuous. -/
+theorem clause_endTask {ev : List Attestation} {att : Bool} {t : Task} (leave : Bool) (hc : SelfClause ev att t) :
+    SelfClause ev att
+      { t with state := (if leave = false ∧ merges t = true then TaskVerifying else TaskDone), wait := "" } := by
   refine clause_shrink hc rfl rfl rfl (fun p hB => ?_) (fun himp hs => ?_)
   · rcases hB with hB | hB | ⟨hB, -⟩
     · dsimp only at hB
-      split at hB
-      · exact Or.inl hB
-      · exact absurd hB (by decide)
+      split at hB <;> exact absurd hB (by decide)
     · exact Or.inr (Or.inl hB)
     · exact absurd hB (by dsimp only; decide)
-  · have hst : t.state = TaskPassed := by
-      dsimp only at hs
-      split at hs
-      · exact hs
-      · exact absurd hs (by decide)
-    exact (hc himp).2 hst
+  · dsimp only at hs
+    split at hs <;> exact absurd hs (by decide)
 
 /-- **The engine's own move keeps the clause** under its narrowing: it writes the place, the state, the wait and the
 heads, goes back, stays, or moves past a step that attests nothing, writes a head only at the last implementation, and
@@ -553,7 +549,8 @@ rows and sign-offs, the retro's opening, a new generation (whose plan does not a
 carries each task where it stood), a member's clear, the owner, the tree, the tree's wait, the children's wait and
 the default plan at the close. The plan's version keeps a started task's line as a prefix (`clause_prefix`), and the
 run's start finds every task unstarted or at its first place (`clause_unstarted`, `clause_atOne`), as does the ready
-task's join. The end of the tasks where they stand (`endTasks`) only shrinks what is behind each (`clause_endTask`).
+task's join. The end of the tasks where they stand (`endTasks`: done, or verifying at an ended change's merge) passes
+none and only shrinks what is behind each (`clause_endTask`).
 The rest move a task: the engine's own move (`engineMove`, under its narrowing and its own pass at the place it passes
 at), the wait for an attestation (`waitAttest`, at the merge's gate with its own pass there), the pass's head
 (`passHead`, written only at the last implementation or for a task that implements nothing) and the review writes
@@ -658,12 +655,12 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     rcases hstate with ⟨hr, -, -⟩ | ⟨hd, -⟩
     · rw [hr] at hs; exact absurd hs (by decide)
     · rw [hd] at hs; exact absurd hs (by decide)
-  | endTasks ts hlen hT =>
+  | endTasks ts leave hlen hT =>
     refine frame_of_loader hC hL ?_
     show ∀ u ∈ ts, SelfClause s.evidence s.attests u
     refine ind_pointwise (old := s.tasks) hF.ind fun k hk hc => ?_
     rw [hT k (by omega), taskAt_eq]
-    exact clause_endTask hc
+    exact clause_endTask leave hc
   | defaultPlanAtClose st at' old line hout htasks hdone =>
     refine frame_of_loader hC hL ?_
     intro u hu
@@ -691,7 +688,7 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     rcases hplace _ (getD_mem' (show k < s.tasks.length by omega)) with hun | ⟨hat1, hst, hw, -, -⟩
     · exact clause_unstarted hNnew hun
     · exact clause_atOne hNnew hat1 hst hw
-  | replan tasks rows planRoles hli hstarted hfresh hnodup hrows =>
+  | replan tasks rows planRoles hli _hover hstarted hfresh hnodup hrows =>
     refine frame_of_loader hC hL ?_
     show ∀ u ∈ tasks, SelfClause _ _ u
     intro u hu
@@ -706,7 +703,7 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
       subst this
       exact clause_prefix (hF.ind t ht) (hC.1.2.2 _ hu) hfields hpre
         (fun step hs => htail step hs) hchg (hL.1 _ hu)
-  | engineMove i t merger ra hi hfields hpass hhead hahead hrec hown _hstart _hready hcase hmerger hsnap =>
+  | engineMove i t merger ra hi hfields hpass hhead hahead hrec hown _hstart _hready _hfin hcase hmerger hsnap =>
     obtain ⟨ht1, ht2, ht3⟩ := moveWrite_fields s i t merger
     refine frame_of_loader hC hL (ind_congr (ind_set hF.ind ?_) ht1 ht2 ht3)
     have hN := (hF.lines _ (getD_mem' hi)).1
