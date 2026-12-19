@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -14,8 +15,8 @@ import (
 )
 
 // AppSource is the stored secret an App operation is made as (GitHubApp.AppOperation): its policy
-// name, its type, its stored value, and the App id the deployment's binding expects that value to
-// name.
+// name, its type, github-app or github-app-kms, its stored value, and the App id the deployment's
+// binding expects that value to name.
 type AppSource struct {
 	Name  string
 	Type  string
@@ -23,30 +24,37 @@ type AppSource struct {
 	AppID string
 }
 
-// AppRequest is the one request an App operation sends GitHub.
+// AppRequest is the one request an App operation sends GitHub. Once marks a request GitHub may act
+// on (a redelivery): GitHub's 401 to a JSON Web Token Cloud KMS signed earlier sends any other
+// request once more with a new one, and answers a Once request's 401 as it came.
 type AppRequest struct {
 	Method string
 	Path   string
 	Query  url.Values
+	Once   bool
 }
 
 // The failures of an App operation that GitHub did not answer, each wrapping its cause.
 var (
-	// ErrAppNotBound is a stored value that names another App than the binding expects, or that
-	// is no github-app value: the operation's token is not signed, and nothing is sent.
+	// ErrAppNotBound is a stored value that names another App than the binding expects, that is
+	// no github-app or github-app-kms value, or whose Cloud KMS key version the deployment does
+	// not bind to its secret: the operation's token is not signed, and nothing is sent.
 	ErrAppNotBound = errors.New("the stored source is not the App the binding names")
-	// ErrAppUnsigned is an operation with no JSON Web Token to send: the key did not sign. The
-	// operation itself is not sent.
-	ErrAppUnsigned = errors.New("no App JSON Web Token could be signed")
+	// ErrAppUnsigned is an operation with no JSON Web Token to send for a cause other than Cloud
+	// KMS's (ErrKMSUnsigned): the key did not sign, or GitHub's GET /app did not answer the check of
+	// a binding the broker had not checked (signKMSJWT). The operation itself is not sent.
+	ErrAppUnsigned = errors.New("no App JSON Web Token could be signed and checked")
 	// ErrAppUnanswered is a request GitHub gave no answer to: it failed before or after it was
 	// sent, so GitHub may or may not have acted on it.
 	ErrAppUnanswered = errors.New("GitHub gave the App operation no answer")
 )
 
-// AppOperation sends GitHub request once, as the App app's value names, with a JSON Web Token
-// signed here (operationJWT), and sends nothing again, whatever GitHub answers: a redelivery is a
-// request GitHub may act on, and the caller decides whether to make any operation again. It
-// answers GitHub's response with its body unread, which the caller reads and closes. The token
+// AppOperation sends GitHub request as the App app's value names, with a JSON Web Token signed
+// here: by the private key a github-app value holds, or by Cloud KMS with the key version a
+// github-app-kms value names (kmsJWT, which reuses one for up to eight minutes). Where GitHub
+// answers 401 to a reused token, a request that is not Once is signed again and sent once more; a
+// Once request's 401 is its answer, and its token is dropped so the next operation signs a new one.
+// It answers GitHub's response with its body unread, which the caller reads and closes. The token
 // goes to GitHub's API alone, at the minter's base, over m.HTTP with no redirect followed, and
 // never into the answer or an error. A value that names another App than app.AppID, or that is of
 // a type the operations do not sign for, is ErrAppNotBound before the operation's token is signed.
@@ -59,23 +67,69 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	switch app.Type {
 	case typeGitHubApp:
 		appID = parsed.GitHubApp.AppID
+	case typeGitHubAppKMS:
+		appID = parsed.GitHubAppKMS.AppID
 	default:
-		return nil, fmt.Errorf("%w: %s is a %s secret, not a github-app one", ErrAppNotBound, app.Name, app.Type)
+		return nil, fmt.Errorf("%w: %s is a %s secret, not a github-app or github-app-kms one", ErrAppNotBound, app.Name, app.Type)
 	}
 	if appID != app.AppID {
 		return nil, fmt.Errorf("%w: %s names App %s, and the binding App %s", ErrAppNotBound, app.Name, appID, app.AppID)
 	}
-	token, err := m.operationJWT(parsed)
+	token, err := m.operationJWT(ctx, app.Name, app.Type, parsed)
 	if err != nil {
 		return nil, err
 	}
-	return m.sendAsApp(ctx, m.withoutRedirects(), request, token)
+	client := m.withoutRedirects()
+	response, err := m.sendAsApp(ctx, client, request, token.token)
+	if err != nil || response.StatusCode != http.StatusUnauthorized || token.again == nil {
+		return response, err
+	}
+	if request.Once {
+		m.KMS.forget(appID, token.token)
+		return response, nil
+	}
+	renewed, err := token.again(ctx)
+	if err != nil {
+		slog.Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
+		return response, nil
+	}
+	response.Body.Close()
+	return m.sendAsApp(ctx, client, request, renewed)
 }
 
-func (m GitHubApp) operationJWT(parsed Value) (string, error) {
-	token, err := githubappjwt.Sign(parsed.GitHubApp.AppID, parsed.GitHubApp.Key, m.now())
-	if err != nil {
-		return "", fmt.Errorf("%w: github app %s: %w", ErrAppUnsigned, parsed.GitHubApp.AppID, err)
+// AppOperationUnrenewedMessage is logged, at WARN, when GitHub answers 401 to a JSON Web Token
+// Cloud KMS signed earlier and Cloud KMS signs no new one, followed by app=, method=, path= and
+// error=: the operation is answered GitHub's 401 as it came, sent once.
+const AppOperationUnrenewedMessage = "broker: GitHub refused a reused App JSON Web Token and no new one could be signed, so its refusal is the App operation's answer"
+
+// operationJWT is the App JSON Web Token an operation of parsed, a value of secretType that source
+// holds, carries: one the PEM key signs now, or one Cloud KMS signed (kmsJWT), whose again signs a
+// new one where it is a token KMS reused. A github-app-kms value is held to the deployment's
+// binding of source first (boundKeyVersion), as a release is: neither field of the value is
+// secret, so without it whoever may write a secret could have the broker sign as the App.
+func (m GitHubApp) operationJWT(ctx context.Context, source, secretType string, parsed Value) (*appJWT, error) {
+	if secretType == typeGitHubApp {
+		token, err := githubappjwt.Sign(parsed.GitHubApp.AppID, parsed.GitHubApp.Key, m.now())
+		if err != nil {
+			return nil, fmt.Errorf("%w: github app %s: %w", ErrAppUnsigned, parsed.GitHubApp.AppID, err)
+		}
+		return &appJWT{token: token}, nil
+	}
+	secret := parsed.GitHubAppKMS
+	if err := m.boundKeyVersion(source, secret); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrAppNotBound, err)
+	}
+	if m.KMS == nil {
+		return nil, fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrKMSUnsigned, secret.AppID)
+	}
+	token, err := m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), source, secret)
+	switch {
+	case errors.Is(err, ErrMintStoredValue):
+		return nil, fmt.Errorf("%w: %w", ErrAppNotBound, err)
+	case errors.Is(err, ErrKMSUnsigned):
+		return nil, err
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrAppUnsigned, err)
 	}
 	return token, nil
 }
