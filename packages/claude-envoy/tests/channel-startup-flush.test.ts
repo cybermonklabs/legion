@@ -3,6 +3,7 @@
 // come up once the connection is back, not end the Claude Code session's channel for good.
 import { expect, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { settled } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -68,8 +69,9 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
       startSignal: signal,
     }),
   )
-  const late = Bun.sleep(3_000).then(() => "still starting" as const)
-  const outcome = await Promise.race([
+  // A start that never ends fails at the row's deadline, naming this wait.
+  const outcome = await settled(
+    "the start's outcome",
     started.then(
       async (session) => {
         await session.shutdown()
@@ -77,8 +79,7 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
       },
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     ),
-    late,
-  ])
+  )
   return { outcome, registered: calls.some((call) => call.startsWith("subscribe ses_stop_")) }
 }
 

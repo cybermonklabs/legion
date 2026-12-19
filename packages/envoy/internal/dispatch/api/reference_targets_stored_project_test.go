@@ -7,7 +7,9 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // TestAReferenceTargetIsHeldToItsRecordsProjectNotItsKey: GET /api/v1/reference-targets and GET
@@ -66,4 +69,33 @@ func TestAReferenceTargetIsHeldToItsRecordsProjectNotItsKey(t *testing.T) {
 			}
 		}
 	}
+}
+
+// referenceTargetMembers is the members a reference-targets read answers: the targets of GET
+// /api/v1/reference-targets, or the items of the page GET /api/v2/reference-targets answers.
+func referenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
+	t.Helper()
+	answer := decodeBody[struct {
+		Targets []displaymodel.ReferenceTarget `json:"targets"`
+		Items   []displaymodel.ReferenceTarget `json:"items"`
+	}](t, response)
+	return append(answer.Targets, answer.Items...)
+}
+
+// carriedBeyondGone is member as JSON where it carries anything but its reference, its kind and
+// gone, which is all a target no row holds is answered, and "" where it carries nothing more.
+func carriedBeyondGone(t *testing.T, member displaymodel.ReferenceTarget) string {
+	t.Helper()
+	got, err := json.Marshal(member)
+	if err != nil {
+		t.Fatalf("encode %+v: %v", member, err)
+	}
+	want, err := json.Marshal(displaymodel.ReferenceTarget{Ref: member.Ref, Kind: member.Kind, Gone: true})
+	if err != nil {
+		t.Fatalf("encode the gone member of %s: %v", member.Ref, err)
+	}
+	if string(got) == string(want) {
+		return ""
+	}
+	return string(got)
 }
