@@ -164,6 +164,19 @@ harness_test(
     ],
 )
 
+# The check the worker image's final probe runs first (image/probes/60-final.sh), which refuses a
+# CI-stamped image in a release, over a stand-in legion (docker/release-revision-check.test.sh
+# names each case).
+# keep
+harness_test(
+    name = "release_revision_check_test",
+    src = "docker/release-revision-check.test.sh",
+    data = [
+        "docker/release-revision-check.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Job test-x86_64: the worker image's CodeGraph text tests (docker/omp-plugins/codegraph-text.test.ts,
 # through docker/omp-plugins/codegraph-text-test.sh) against the plugin and CLI as the image's
 # plugin-deps stage installs them: @codegraph_plugin_deps and @codegraph_cli_deps install each from
@@ -599,6 +612,7 @@ exports_files(
         "docker/githooks/pre-push",
         "docker/githooks/prepush-work",
         "docker/legion-carry-check/check.sh",
+        "docker/release-revision-check.sh",
         "docker/resolve-playwright-core.mjs",
         "docker/retry-fetch.sh",
         "docker/tar/apply-patches.sh",
