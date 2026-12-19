@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -887,13 +888,17 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 // writer's access as its own first read, under the check's allowance and inside its time
 // (relatedInput.viewer), so a read of that access that waits on a lock past the allowance
 // answers the check not made, for time, and records it so, rather than holding the write's answer
-// for as long as the lock is held.
+// for as long as the lock is held. The check runs on a connection of its own, so the wait watches
+// its backend queue behind the lock (storetest.WaitForQueuedBehind), and no other session waiting
+// on people is taken for its access read.
 func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SLOWACC")
 	source := createSearchIssue(t, handler, "SLOWACC", "Zymurgy ledger totals drift", "")
 	awaitTermStatsRefresh(t, served, "SLOWACC")
+	var checkPID uint32
+	deps.Store, checkPID = oneConnectionStore(t, deps)
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -918,7 +923,9 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 			record: true,
 		})
 	}()
-	waitForDatabaseLocks(t, lockTx, 1)
+	if suggestions, early := storetest.WaitForQueuedBehind(t, lockTx, checkPID, answered); early {
+		t.Fatalf("the check answered %+v before its access read queued behind the lock on people", suggestions)
+	}
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	suggestions := testwait.Receive(t, "the check's answer once its allowance ran out", answered)
 	if err := lockTx.Rollback(context.Background()); err != nil {

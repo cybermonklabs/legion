@@ -22,11 +22,14 @@ import (
 
 // reasoningRig is one issue whose spec opens with a paragraph and holds a requirement, r1, with a
 // Verification document holding one check, k1, and a second, k2: the nodes the routes of the
-// reasoning kinds point at. Its people write through their cookies, which prove them.
+// reasoning kinds point at. Its people write through their cookies, which prove them. deps is
+// what its server runs on, so a test serves one write from a connection of its own
+// (oneConnectionHandler) and watches that write's backend.
 type reasoningRig struct {
 	t        *testing.T
 	handler  http.Handler
 	database *store.Store
+	deps     Deps
 	issue    string
 	// spec, requirement, paragraph and check are dispatch:// addresses; requirementNode is the
 	// requirement's store id, which a tuple names it by.
@@ -42,10 +45,10 @@ func newReasoningRig(t *testing.T) reasoningRig {
 // newReasoningRigOn is newReasoningRig on a server built with options.
 func newReasoningRigOn(t *testing.T, options testServerOptions) reasoningRig {
 	t.Helper()
-	handler, database, _ := newTestServer(t, options)
+	handler, database, deps := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
-	rig := reasoningRig{t: t, handler: handler, database: database, issue: issue.Key}
+	rig := reasoningRig{t: t, handler: handler, database: database, deps: deps, issue: issue.Key}
 	rig.spec = "dispatch://" + issue.Key + "/spec"
 	rig.requirement = refs.BlockRef(rig.spec, "r1")
 	rig.paragraph = refs.BlockRef(rig.spec, firstBlockOf(t, handler, issue.PrimaryArtifactID))

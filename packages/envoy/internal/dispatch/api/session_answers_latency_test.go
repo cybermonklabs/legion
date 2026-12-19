@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,6 +40,11 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	deps.AnswersLatency = latency
 	records := &logtest.Recorder{}
 	deps.Logger = slog.New(records)
+	// The routes run on a connection of their own, so the held read's wait below watches that
+	// read's backend alone (storetest.WaitForQueuedBehind), and no other session queued on
+	// message_deliveries is taken for it.
+	var readPID uint32
+	deps.Store, readPID = oneConnectionStore(t, deps)
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
@@ -66,7 +72,9 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() { responses <- dispatchRequest(t, mux, http.MethodGet, answers, nil, "alice") }()
 	began = nextInstant(t, instants, "the held read's begin")
-	waitForDatabaseLocks(t, holder, 1)
+	if response, early := storetest.WaitForQueuedBehind(t, holder, readPID, responses); early {
+		t.Fatalf("the held read answered %d %s before it queued behind the lock on message_deliveries", response.Code, response.Body.String())
+	}
 	// The read waits behind the lock while the clock moves 900 ms, past SlowRead.
 	held := began.Add(900 * time.Millisecond)
 	fake.Set(held)

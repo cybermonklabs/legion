@@ -12,16 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // retireDuring retires artifactID through docs.RetireDocument in a transaction that holds the
 // document owner's lock the retirement takes (lockArtifactOwner) until write, started on a
-// goroutine of its own, waits on that lock, and then commits it: write's reads before the lock
-// find the document standing, and every read after it finds it retired. It answers write's
-// response.
-func retireDuring(t *testing.T, database *store.Store, artifactID string, write func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+// goroutine of its own through a handler of deps' routes whose store is one connection
+// (oneConnectionHandler), queues behind that lock - that connection's backend, watched alone
+// (storetest.WaitForQueuedBehind) - and then commits it: write's reads before the lock find the
+// document standing, and every read after it finds it retired. It answers write's response.
+func retireDuring(t *testing.T, database *store.Store, deps Deps, artifactID string, write func(through http.Handler) *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
+	writeHandler, writePID := oneConnectionHandler(t, deps)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)
@@ -30,9 +33,8 @@ func retireDuring(t *testing.T, database *store.Store, artifactID string, write 
 	if _, err := docs.RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", artifactID, err)
 	}
-	request := startRequest(write)
-	waitForDatabaseLocks(t, tx, 1)
-	if request.finished() {
+	request := startRequest(func() *httptest.ResponseRecorder { return write(writeHandler) })
+	if _, early := storetest.WaitForQueuedBehind(t, tx, writePID, request.done); early {
 		t.Fatalf("the write answered before the retirement committed, holding no lock of the document's owner: %s", request)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -63,15 +65,15 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 	for _, race := range []struct {
 		what     string
 		document func(t *testing.T) model.Artifact
-		write    func(document model.Artifact) *httptest.ResponseRecorder
+		write    func(through http.Handler, document model.Artifact) *httptest.ResponseRecorder
 		code     string
 	}{{
 		what: "an edit of an issue document by its id",
 		document: func(t *testing.T) model.Artifact {
 			return uploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 		},
-		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", ops, "alice")
+		write: func(through http.Handler, document model.Artifact) *httptest.ResponseRecorder {
+			return dispatchRequest(t, through, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", ops, "alice")
 		},
 		code: "DOCUMENT_RETIRED",
 	}, {
@@ -80,8 +82,8 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 			id := seedDecisionsDocument(t, database, deps.Docs.(*docs.Service), issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 			return model.Artifact{ID: id, Name: "decisions.md", Slug: "decisions-md"}
 		},
-		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/edits", ops, "alice")
+		write: func(through http.Handler, document model.Artifact) *httptest.ResponseRecorder {
+			return dispatchRequest(t, through, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/edits", ops, "alice")
 		},
 		code: apicode.DecisionsAreNodes.V1Name(),
 	}, {
@@ -89,8 +91,8 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 		document: func(t *testing.T) model.Artifact {
 			return createProjectDocument(t, handler, "RACE", "Roadmap", "# Roadmap\n")
 		},
-		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/RACE/artifacts",
+		write: func(through http.Handler, document model.Artifact) *httptest.ResponseRecorder {
+			return dispatchRequest(t, through, http.MethodPost, "/api/v1/projects/RACE/artifacts",
 				map[string]string{"name": document.Name, "content": "# Roadmap\n\nNew text.\n"}, "alice")
 		},
 		code: "DOCUMENT_RETIRED",
@@ -99,8 +101,8 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 		document: func(t *testing.T) model.Artifact {
 			return uploadIssueDocument(t, handler, issue.Key, "log.md", "Log.\n")
 		},
-		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		write: func(through http.Handler, document model.Artifact) *httptest.ResponseRecorder {
+			return dispatchRequest(t, through, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 				map[string]string{"name": document.Name, "content": "Log, rewritten.\n"}, "alice")
 		},
 		code: "DOCUMENT_RETIRED",
@@ -108,7 +110,9 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 		t.Run(race.what, func(t *testing.T) {
 			document := race.document(t)
 			before := latestVersion(t, database, document.ID).Number
-			response := retireDuring(t, database, document.ID, func() *httptest.ResponseRecorder { return race.write(document) })
+			response := retireDuring(t, database, deps, document.ID, func(through http.Handler) *httptest.ResponseRecorder {
+				return race.write(through, document)
+			})
 			body := strings.TrimSpace(response.Body.String())
 			if after := latestVersion(t, database, document.ID).Number; after != before {
 				t.Fatalf("%s racing its retirement wrote version %d into the retired document %s, past its version %d: status=%d body=%s",

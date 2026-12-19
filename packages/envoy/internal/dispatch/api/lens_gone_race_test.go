@@ -7,14 +7,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // holdGone takes the node target names to gone in a transaction it holds open - writeNodeState,
 // which takes the issue's owner lock first and then moves the node, and its whole part_of subtree
-// with it - sends post meanwhile, waits until post waits on that transaction or answers,
-// commits it, and answers what post answered. name names the post in a failure.
-func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, post func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+// with it - sends post meanwhile through rig served from a connection of its own
+// (oneConnectionHandler), waits until that connection's backend queues behind the gone or post
+// answers, commits it, and answers what post answered. name names the post in a failure.
+func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, post func(on reasoningRig) *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := rig.database.Pool.Begin(ctx)
@@ -37,40 +38,18 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 	}); err != nil {
 		t.Fatalf("take %s to gone: %v", target.address, err)
 	}
-	// The sessions already waiting on the gone's owner lock before the post is sent: a pass of
-	// the server's own may queue there too, and the post is the one more that waits.
-	var gone int64
-	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&gone); err != nil {
-		t.Fatalf("read the gone's backend: %v", err)
-	}
-	waitingOnGone := func() int {
-		t.Helper()
-		var waiting int
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)) and query = $2
-		`, gone, store.OwnerLockStatement).Scan(&waiting); err != nil {
-			t.Fatalf("read what waits on the gone: %v", err)
-		}
-		return waiting
-	}
-	before := waitingOnGone()
+	// The post waits at the issue's owner lock (lockIssueOwner), the lock the gone holds: only then
+	// has it found what it names live and not yet written. It may wait there behind a pass of the
+	// server's own that queued at that lock first, so the wait watches the post's own backend
+	// queued behind the gone, directly or behind such a pass (storetest.WaitForQueuedBehind), and
+	// never counts the sessions waiting there.
+	postHandler, postPID := oneConnectionHandler(t, rig.deps)
+	posting := rig
+	posting.handler = postHandler
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- post() }()
-	var answer *httptest.ResponseRecorder
-	waitUntil(t, name+" waiting on the gone of "+target.address+", or answering", func() bool {
-		select {
-		case answer = <-answered:
-			return true
-		default:
-		}
-		// The post waits at the issue's owner lock (lockIssueOwner), the lock the gone holds:
-		// only then has it found what it names live and not yet written. It may wait there
-		// behind a pass of the server's own that queued at that lock first, so it is found as
-		// one more session waiting on the gone at the owner lock's statement.
-		return waitingOnGone() > before
-	})
-	if answer != nil {
+	go func() { answered <- post(posting) }()
+	answer, early := storetest.WaitForQueuedBehind(t, tx, postPID, answered)
+	if early {
 		t.Errorf("%s answered %d %s while the gone of %s was still open, want it held at the issue's owner lock",
 			name, answer.Code, answer.Body.String(), target.address)
 	}
@@ -118,15 +97,15 @@ func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	}
 
 	lens := rig.invoke(rig.spec, "trade-off", "alice", nil)
-	finding := holdGone(t, rig, "the finding added to "+lens.Address, lensTarget(lens), func() *httptest.ResponseRecorder {
-		return rig.post(nodePath(lens.Address, "findings"), map[string]any{"text": "A finding written as its lens is taken out."}, "alice")
+	finding := holdGone(t, rig, "the finding added to "+lens.Address, lensTarget(lens), func(on reasoningRig) *httptest.ResponseRecorder {
+		return on.post(nodePath(lens.Address, "findings"), map[string]any{"text": "A finding written as its lens is taken out."}, "alice")
 	})
 	requireGoneRefused(t, "the finding added to "+lens.Address+" as it is taken gone", finding, lens.Address)
 	requireNothingUnder(lens)
 
 	premortem := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
-	risk := holdGone(t, rig, "the risk written under "+premortem.Address, lensTarget(premortem), func() *httptest.ResponseRecorder {
-		return rig.post("/risks", map[string]any{
+	risk := holdGone(t, rig, "the risk written under "+premortem.Address, lensTarget(premortem), func(on reasoningRig) *httptest.ResponseRecorder {
+		return on.post("/risks", map[string]any{
 			"lens": premortem.Address, "heading": "A risk written as its lens is taken out",
 			"early_warning": "The lens reads gone", "prevention": "The write reads its lens again",
 		}, "alice")

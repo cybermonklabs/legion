@@ -160,12 +160,13 @@ const holdVersionEvents = `
 // the heading's section read at before the pass, queues behind the pass, and the test's
 // transaction then lets the pass go on and commit.
 //
-// Only the step's version waits on the holder's key itself (holdVersionEvents); the Keep waits
-// behind the step, so it queues behind the holder indirectly. The Keep runs on its own backend
-// (oneConnectionHandler), and storetest.WaitForQueuedBehind follows that backend's lock wait from
-// the holder, through the step. A settlement also takes the issue's owner lock, but it runs on
-// another backend, so a settlement queued on that lock cannot stand in for the Keep's wait, and a
-// Keep that answers before queuing fails even if it answers 404.
+// The step's pass runs on a connection of its own (oneConnectionOf), and so does the Keep
+// (oneConnectionHandler). Only the step's version waits on the holder's key itself
+// (holdVersionEvents); the Keep waits behind the step, so it queues behind the holder indirectly.
+// storetest.WaitForQueuedBehind follows each one's backend from the holder, the Keep's through the
+// step. A settlement also takes the issue's owner lock, but it runs on another backend, so a
+// settlement queued on that lock cannot stand in for either wait, and a Keep that answers before
+// queuing fails even if it answers 404.
 func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -187,6 +188,8 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	if _, err := database.Pool.Exec(ctx, holdVersionEvents); err != nil {
 		t.Fatalf("install the trigger that holds the step's first version: %v", err)
 	}
+	// Opened before the holding transaction, so their pools close after it rolls back.
+	stepStore, stepPID := oneConnectionOf(t, database)
 	keepHandler, keepPID := oneConnectionHandler(t, deps)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -196,7 +199,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1150005)`); err != nil {
 		t.Fatalf("take the key the step's version waits on: %v", err)
 	}
-	step := docs.NewDecisionStep(database, "", nil)
+	step := docs.NewDecisionStep(stepStore, "", nil)
 	step.UseDocuments(service)
 	type pass struct {
 		done   []docs.DecisionIssue
@@ -208,7 +211,9 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 		answered, err := step.RestoreAndConvert(ctx, "KEPT", true, false)
 		passed <- pass{answered.Done, answered.Failed, err}
 	}()
-	waitForDatabaseLocks(t, holder, 1)
+	if result, early := storetest.WaitForQueuedBehind(t, holder, stepPID, passed); early {
+		t.Fatalf("the step's pass answered %+v, %+v, %v before it queued behind the key its first version waits on", result.done, result.failed, result.err)
+	}
 	kept := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",

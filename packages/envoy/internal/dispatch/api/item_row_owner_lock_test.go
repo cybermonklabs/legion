@@ -228,8 +228,8 @@ var itemRowLockTable = []itemRowLockCase{
 // way out. Every route of this module writes its owner's event, and appending an event takes
 // that owner's lock (events.Broker.Append), so a route whose own read went to the pool still
 // stops at the lock - after its insert or update has run, with a transaction id already open.
-// A writer takes its owner's lock in its read phase, before its first write
-// (storetest.OwnerLockWaiters), so a waiter holding a transaction id wrote the row it writes
+// A writer takes its owner's lock in its read phase, before its first write, so a waiter holding a
+// transaction id (holdsTransactionID, read of the writer's own backend) wrote the row it writes
 // before it locked it, which is the writer the advisory lock does not exclude.
 //
 // A row with a meanwhile gets a third question. The holder, which is the other writer of this
@@ -1065,7 +1065,14 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 // it.
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	config := deps.Store.Pool.Config()
+	return oneConnectionOf(t, deps.Store)
+}
+
+// oneConnectionOf is oneConnectionStore onto database itself, for a call under test that runs on
+// a store or a pool rather than on a server's dependencies: a sweep, a fill, a frame's append.
+func oneConnectionOf(t *testing.T, database *store.Store) (*store.Store, uint32) {
+	t.Helper()
+	config := database.Pool.Config()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0

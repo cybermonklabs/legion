@@ -33,8 +33,8 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 
 	trigger := rig.invoke(rig.spec, "trade-off", "alice", nil)
 	lenses, _ := rig.counts(graphstore.KindLens, graphstore.TupleTriggeredBy)
-	invoked := holdGone(t, rig, "a lens triggered by "+trigger.Address, lensTarget(trigger), func() *httptest.ResponseRecorder {
-		return rig.post("/lenses", map[string]any{"on": rig.spec, "kind": "botec", "triggered_by": trigger.Address}, "alice")
+	invoked := holdGone(t, rig, "a lens triggered by "+trigger.Address, lensTarget(trigger), func(on reasoningRig) *httptest.ResponseRecorder {
+		return on.post("/lenses", map[string]any{"on": rig.spec, "kind": "botec", "triggered_by": trigger.Address}, "alice")
 	})
 	requireRefusedNaming(t, "a lens triggered by "+trigger.Address+" as it is taken gone", invoked, http.StatusNotFound, "NOT_FOUND", trigger.Address)
 	requireNothingAt(graphstore.TupleTriggeredBy, graphstore.KindLens, trigger.ID)
@@ -44,8 +44,8 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 
 	earlier := rig.invoke(rig.spec, "trade-off", "alice", nil)
 	later := rig.invoke(rig.spec, "botec", "alice", nil)
-	pointed := holdGone(t, rig, "a triggered_by at "+earlier.Address, lensTarget(earlier), func() *httptest.ResponseRecorder {
-		return rig.post(nodePath(later.Address, "pointers"), map[string]any{
+	pointed := holdGone(t, rig, "a triggered_by at "+earlier.Address, lensTarget(earlier), func(on reasoningRig) *httptest.ResponseRecorder {
+		return on.post(nodePath(later.Address, "pointers"), map[string]any{
 			"kind": graphstore.TupleTriggeredBy, "action": pointerAppend, "to": earlier.Address,
 		}, "alice")
 	})
@@ -58,8 +58,8 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	}
 	constraint := decodeBody[constraintRead](t, written)
 	target := stateTarget{kind: graphstore.KindConstraint, address: constraint.Address, end: storedEnd{kind: graphstore.KindConstraint, id: constraint.ID}}
-	constrained := holdGone(t, rig, "a constrained_by at "+constraint.Address, target, func() *httptest.ResponseRecorder {
-		return rig.post(nodePath(rig.requirement, "pointers"), map[string]any{
+	constrained := holdGone(t, rig, "a constrained_by at "+constraint.Address, target, func(on reasoningRig) *httptest.ResponseRecorder {
+		return on.post(nodePath(rig.requirement, "pointers"), map[string]any{
 			"kind": graphstore.TupleConstrainedBy, "action": pointerAppend, "to": constraint.Address,
 		}, "alice")
 	})

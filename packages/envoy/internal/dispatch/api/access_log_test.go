@@ -1285,7 +1285,9 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 // is held at that thread's row (holdGateThread) once it holds the Agent row's root; the second,
 // naming the Agent row alone, waits at that root. Once the test lets go, the first names
 // inbox_dismissed=2 and the second inbox_dismissed=0. No line carries an id or a text the test
-// seeded.
+// seeded. The second Dismiss runs on a connection of its own (heldDismissalHandler), so the wait
+// watches the two Dismisses' backends (awaitQueuedBehind), and no other session queued behind the
+// Reply thread's row is taken for either.
 func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedHeldInboxRead(t)
@@ -1297,9 +1299,10 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	logged := captureLog(t)
 	firstAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
 	// When the first Dismiss queues on the Reply thread's row, it already holds the Agent root.
-	storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
-	secondAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
-	awaitWaitersBehind(t, held.tx, 2, "both Dismisses", "the Reply thread's row", func() {
+	firstPID := storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
+	secondHandler, secondPID := heldDismissalHandler(t, seed.deps)
+	secondAnswer := serveRequest(t, secondHandler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
+	awaitQueuedBehind(t, held.tx, []uint32{firstPID, secondPID}, "both Dismisses", "the Reply thread's row", func() {
 		select {
 		case response := <-firstAnswer:
 			t.Fatalf("the first Dismiss answered %d %s before the second queued behind it", response.Code, response.Body.String())
