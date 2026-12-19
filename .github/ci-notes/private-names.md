@@ -17,7 +17,8 @@ it can change reads. On `pull_request`, `pull_request_review` and `merge_group` 
 pull request's own workflow files, and a push or a dispatched run of any branch runs that
 branch's, so no job a pull request can change holds a secret, and every other job reads one only
 from a GitHub Environment that admits main alone.
-The graph-selected private-name test, docs-site.yaml's build job and both pr-title jobs run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
+ci.yaml's private-names job, the graph-selected Bazel tests that run the check (over the tree, the built site and the packed Claude Code plugin), docs-site.yaml's build job and both pr-title jobs run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
+Such a run's stdout says, beside its verdict, that the list was not checked, names the jobs that check it (this workflow, docs-pages.yaml's site_names job and the names jobs of the release workflows) and gives the command that checks it by hand, `agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]`: a public-only pass is no pass of the list.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
 runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.

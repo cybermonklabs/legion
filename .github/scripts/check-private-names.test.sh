@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
 # identifiers and the English word it must pass, what it skips, its two modes (the repository, and
-# named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (each one's message), issue comments, reviews and review comments; and
+# named paths such as the built site), what a public-only run says on stdout, file names, and a
+# pull request's title, body, branch name, commits (each one's message), issue comments, reviews
+# and review comments; and
 # `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
 # beside a check of a text that reads stdin. The deployment's own term list, the script's fourth
 # rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
@@ -433,6 +434,45 @@ root=${root%$'\n'x}
 run_check "$root" docs/notes.md
 check "exits 0" "$(is "$status" 0)"
 check "scans the file" "$(contains "$out" '(1 files under docs/notes\.md)')"
+
+echo "case: a public-only run says on stdout that the deployment's own list was not checked"
+# Its notice is stderr's, so a reader of stdout alone would take a public-only pass for a pass of
+# the list: stdout says, beside the verdict, that the list was not checked and how to check it.
+# run_public_only_stdout <root> [path...]: the check public-only with no list, as CI's public-only
+# jobs run it; sets `out` to its stdout alone, and `status`.
+run_public_only_stdout() {
+  local root=$1
+  shift
+  set +e
+  out=$(cd "$root" && PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' \
+    .github/scripts/check-private-names.sh "$@" 2> /dev/null)
+  status=$?
+  set -e
+}
+unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
+by_hand='agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
+root=$(fixture public-only-stdout)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+run_public_only_stdout "$root"
+check "a public-only run over a term of the list: exits 0" "$(is "$status" 0)"
+check "its verdict line on stdout says the list was not checked" \
+  "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+check "names the jobs that check the list in Actions" "$(contains "$out" 'workflows/private-names\.yaml')"
+check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+run_public_only_stdout "$root" docs/notes.md
+check "a public-only run over a named path says so too" \
+  "$(is "$status:$(contains "$out" "$unchecked")" 0:true)"
+run_check "$root"
+check "a run with the list over the same file: fails" "$(is "$status" 1)"
+check "names the term's line" "$(contains "$out" 'docs/notes.md:1: names a term')"
+check "and says nothing of an unchecked list" "$(is "$(contains "$out" 'was not checked')" false)"
+printf '%s\n' "$key-7" >> "$root/docs/notes.md"
+run_public_only_stdout "$root"
+check "a public-only run with a hit of the rules the script spells: fails" "$(is "$status" 1)"
+check "and its stdout still says the list was not checked" \
+  "$(contains "$out" "^check-private-names: $unchecked")"
+check "with the command that checks it by hand" "$(contains "$out" "$by_hand")"
 
 echo "case: a pull request's title, body, branch name and commits, which reach main and its release notes"
 run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"

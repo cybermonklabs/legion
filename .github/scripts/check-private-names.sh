@@ -72,8 +72,11 @@
 # scan and for .github/workflows/private-names.yaml, which checks a pull request with the base
 # branch's copy of this script). A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
-# check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
-# handed a list anyway. Without it, with the variable unset or empty (no
+# check runs the rules it spells, on any event, keeps their exit, and fails with exit 2 if it was
+# handed a list anyway. It says so in a notice on stderr, and on stdout, which a caller or an agent
+# may read alone: the verdict line (after a finding, a line of its own) says the list was not
+# checked, names the jobs above that check it, and ends with the command below that runs the check
+# with it by hand. Without it, with the variable unset or empty (no
 # term left after the dropping above) the fourth rule cannot run, and GITHUB_EVENT_NAME decides what
 # follows. On a pull_request or a pull_request_review event, which GitHub runs with no secret for a
 # fork's pull request, and with no event at all (a run outside Actions), the check prints a warning
@@ -119,7 +122,7 @@
 # Run from anywhere: .github/scripts/check-private-names.sh [path...]
 # Outside Actions, where a secrets broker holds the deployment's list under the same name, run it
 # under the broker's client, so the fourth rule runs too; a names run outside Actions with no list
-# names this command in its warning:
+# names this command in its warning, and a public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
 # CI runs it with the deployment's list over a pull request's head and its title, body, branch
 # name, commits, issue comments, reviews and review comments, with the base branch's copy of this
@@ -409,7 +412,17 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A public-only run's stdout says, beside its verdict, that the list was not checked: a public-only
+# pass is no pass of the list, and the notice below is stderr's.
+list_unchecked=''
 if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
+  list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since this run"
+  list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, the jobs that hold the"
+  list_unchecked+=" list check it: .github/workflows/private-names.yaml over a pull request's head and"
+  list_unchecked+=" text, docs-pages.yaml's site_names job over the built site, and the names jobs of"
+  list_unchecked+=" release.yaml and release-envoy-listener.yaml over what a release publishes. By hand,"
+  list_unchecked+=" run the check with the list:"
+  list_unchecked+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
   echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
     "the rules this script spells; the deployment's own list is checked where a pull request" \
     "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
@@ -592,6 +605,7 @@ if [ -s "$hits" ]; then
   echo "    that fits it (\"the deployment repository\", \"the company\", a placeholder id). The list"
   echo "    is an Actions secret, so this log never prints the term: read the reported line;"
   echo "  - for a file or directory whose path is reported with <name> in it, rename it."
+  if [ -n "$list_unchecked" ]; then echo "check-private-names: $list_unchecked"; fi
   exit 1
 fi
 
@@ -601,4 +615,4 @@ if [ ${#terms[@]} -gt 0 ]; then
   named+=" (${#terms[@]} terms)"
 fi
 echo "check-private-names: no file or path names $named, and no text names a private internal" \
-  "host ($scanned)"
+  "host ($scanned)${list_unchecked:+; $list_unchecked}"
