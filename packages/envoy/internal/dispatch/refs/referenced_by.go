@@ -157,11 +157,14 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 // q is a pool or one connection, never a transaction: the count reads in a read-only transaction
 // of its own, which opens, sets its plan, counts and rolls back in one pipeline (BatchSender), one
 // round trip on a connection that has the statement prepared and two on its first count, where
-// pgx prepares it. The statement is pgx's cached one, planned once for each connection under
-// force_generic_plan and read again under that plan until an analyze invalidates it. Planning it
-// with its values took 25 of the count's 133 ms on every request on a preview seeded to
-// production's links, for a plan no better: the issue's id is read behind `(select $1::text)` in
-// either plan, and the generic plan of this statement held after each of 8 analyzes there.
+// pgx prepares it. A count that fails leaves its connection in its failed transaction, since the
+// pipeline skips the rollback after a failed statement: the pool closes such a connection as it
+// takes it back, and a caller that passes one connection rolls it back. The statement is pgx's
+// cached one, planned once for each connection under force_generic_plan and read again under
+// that plan until an analyze invalidates it. Planning it with its values took 25 of the count's
+// 133 ms on every request on a preview seeded to production's links, for a plan no better: the
+// issue's id is read behind `(select $1::text)` in either plan, and the generic plan of this
+// statement held after each of 8 analyzes there.
 func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, query ReferencedByQuery) (int, error) {
 	if err := query.valid(); err != nil {
 		return 0, err
@@ -548,12 +551,8 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 	var condition strings.Builder
 	condition.WriteString(`e.kind = any(` + bind(c.edgeKinds) + `) and case e.other_kind`)
 	for _, kind := range tested {
-		readable := ""
-		if viewer != nil {
-			readable = viewer()
-		}
 		condition.WriteString(`
-			when '` + kind + `' then ` + referencedByNodeTests[kind](own, seen, readable))
+			when '` + kind + `' then ` + referencedByNodeTests[kind](own, seen, viewer))
 	}
 	condition.WriteString(`
 			else false end`)
@@ -573,23 +572,25 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 // the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry resolves that
 // the table lacks, and writes a source of each kind that names no node.
 //
-// viewer is "" or the placeholder of the reader's access argument, and then the test also holds
-// the source to the access rule. A document, a document's block, an item and an item's block are
+// viewer is nil or answers the placeholder of the reader's access argument, and then the test
+// also holds the source to the access rule, calling viewer only where it writes the argument, as
+// own is called: the rule of a page reads no viewer, and Postgres refuses a statement that binds an
+// argument no parameter reads. A document, a document's block, an item and an item's block are
 // held to it over the rows the test reads already, in the same exists, as sourceAccess holds them
 // with access's own clauses: a block's node id names one row of its table (its document's or its
 // item's id, '#' and its block id), so the one row passing both tests is each row passing its own.
 // Measured on a preview seeded to production's links, the count read each of those rows twice
 // with the two tests apart, 25 ms of its 133. Every other kind is held to sourceAccess beside its
 // test (accessOf).
-var referencedByNodeTests = map[string]func(own func() string, seen, viewer string) string{
+var referencedByNodeTests = map[string]func(own func() string, seen string, viewer func() string) string{
 	// loadIssueNodes.
-	graphstore.KindIssue: func(_ func() string, seen, viewer string) string {
+	graphstore.KindIssue: func(_ func() string, seen string, viewer func() string) string {
 		return `exists (select 1 from issues x where x.key = e.other_id` + loaderVisible(graphstore.KindIssue, "x.key", seen) + `)` +
 			accessOf(graphstore.KindIssue, viewer)
 	},
 	// loadArtifactNodes, by uuid, as the from side of an edge names a document, whose predicate
 	// reads the store's row by its ref_key.
-	graphstore.KindArtifact: func(_ func() string, seen, viewer string) string {
+	graphstore.KindArtifact: func(_ func() string, seen string, viewer func() string) string {
 		return `exists (select 1 from artifacts x where x.id::text = e.other_id` + loaderVisible(graphstore.KindArtifact, "x.ref_key", seen) +
 			documentAccess("x", viewer) + `)`
 	},
@@ -598,14 +599,14 @@ var referencedByNodeTests = map[string]func(own func() string, seen, viewer stri
 	string(ItemComment): referencedByItemTest(ItemComment),
 	string(ItemMessage): referencedByItemTest(ItemMessage),
 	// loadComponentNodes.
-	"component": func(_ func() string, seen, viewer string) string {
+	"component": func(_ func() string, seen string, viewer func() string) string {
 		return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id` +
 			loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", viewer)
 	},
 	// loadBlockNodes: a current block of a document its delete has not marked.
-	BlockNodeKind: func(_ func() string, seen, viewer string) string {
+	BlockNodeKind: func(_ func() string, seen string, viewer func() string) string {
 		document := ""
-		if viewer != "" {
+		if viewer != nil {
 			document = ` join artifacts source_document on source_document.id = x.artifact_id`
 		}
 		return `exists (select 1 from document_blocks x` + document + ` where x.node_id = e.other_id
@@ -631,13 +632,13 @@ var referencedByNodeTests = map[string]func(own func() string, seen, viewer stri
 	graphstore.KindRisk:      referencedByStoreNodeTest(graphstore.KindRisk),
 	// loadResultNodes resolves a result only for a read that opts in (WithResultNodes), which
 	// neither this list nor its count is.
-	ResultNodeKind: func(func() string, string, string) string { return `false` },
+	ResultNodeKind: func(func() string, string, func() string) string { return `false` },
 }
 
-// accessOf is ` and ` the access rule of kind's source, e.other_id, for the viewer bound at viewer
-// (sourceAccess), and "" where viewer is "".
-func accessOf(kind, viewer string) string {
-	if viewer == "" {
+// accessOf is ` and ` the access rule of kind's source, e.other_id, for the viewer whose
+// placeholder viewer answers (sourceAccess), and "" where viewer is nil.
+func accessOf(kind string, viewer func() string) string {
+	if viewer == nil {
 		return ""
 	}
 	return ` and ` + sourceAccess[kind]("e.other_id", viewer)
@@ -645,12 +646,12 @@ func accessOf(kind, viewer string) string {
 
 // documentAccess is ` and ` access's clause over the artifacts row alias names, the last condition
 // of the exists that reads it, which `offset 0` ends so it stays a probe of the row's key for each
-// row, as sourceAccess's probes stay; "" where viewer is "".
-func documentAccess(alias, viewer string) string {
-	if viewer == "" {
+// row, as sourceAccess's probes stay; "" where viewer is nil.
+func documentAccess(alias string, viewer func() string) string {
+	if viewer == nil {
 		return ""
 	}
-	return ` and ` + access.DocumentClause(alias, viewer) + ` offset 0`
+	return ` and ` + access.DocumentClause(alias, viewer()) + ` offset 0`
 }
 
 // loaderVisible is ` and ` the predicate of kind at address, for the credential bound at seen,
@@ -684,12 +685,12 @@ func endGateKeeps(kind string) bool {
 // referencedByItemTest is the test of an ask, a comment or a message of kind: the item, by the
 // uuid its edges name it by, and where viewer names the reader's access argument, readable by it
 // (itemReadable) in the same exists.
-func referencedByItemTest(kind ItemKind) func(own func() string, seen, viewer string) string {
+func referencedByItemTest(kind ItemKind) func(own func() string, seen string, viewer func() string) string {
 	tables, _ := kind.tables()
-	return func(own func() string, seen, viewer string) string {
+	return func(own func() string, seen string, viewer func() string) string {
 		owners, rule := "", ""
-		if viewer != "" {
-			owners, rule = itemReadable(kind, "x", viewer)
+		if viewer != nil {
+			owners, rule = itemReadable(kind, "x", viewer())
 			rule = ` and ` + rule + ` offset 0`
 		}
 		test := `exists (select 1 from ` + tables.items + ` x` + owners + ` where x.id::text = e.other_id` + loaderVisible(string(kind), "x.id::text", seen)
@@ -704,9 +705,9 @@ func referencedByItemTest(kind ItemKind) func(own func() string, seen, viewer st
 // and of a message only where the message has an issue, since a direct message has no address and
 // loadMessageBlockNodes resolves none of its blocks; where viewer names the reader's access
 // argument, its item readable by it (itemReadable) in the same exists.
-func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen, viewer string) string {
+func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen string, viewer func() string) string {
 	tables, _ := kind.tables()
-	return func(own func() string, seen, viewer string) string {
+	return func(own func() string, seen string, viewer func() string) string {
 		where := ""
 		if kind == ItemMessage {
 			where = ` and t.issue_key is not null`
@@ -716,9 +717,9 @@ func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen, view
 			where += ` and t.issue_key is distinct from ` + issue
 		}
 		join, rule := "", ""
-		if viewer != "" {
+		if viewer != nil {
 			var owners string
-			owners, rule = itemReadable(kind, "t", viewer)
+			owners, rule = itemReadable(kind, "t", viewer())
 			join, rule = owners, ` and `+rule+` offset 0`
 		}
 		if where != "" || rule != "" {
@@ -732,8 +733,8 @@ func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen, view
 // referencedByStoreNodeTest is the test of a node of kind the store holds itself: its row, under
 // the kind the store keys it by (StoredKindOf: a finding of a lens is a block whose id names its
 // lens), not gone, and visible by the predicate over that row where the gate spares it.
-func referencedByStoreNodeTest(kind string) func(own func() string, seen, viewer string) string {
-	return func(_ func() string, seen, viewer string) string {
+func referencedByStoreNodeTest(kind string) func(own func() string, seen string, viewer func() string) string {
+	return func(_ func() string, seen string, viewer func() string) string {
 		test := `exists (select 1 from graph_nodes x where x.kind = '` + StoredKindOf(kind) + `' and x.id = e.other_id and x.state <> '` +
 			graphstore.StateGone + `'`
 		if kind == graphstore.KindLensBlock {
