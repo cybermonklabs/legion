@@ -261,14 +261,14 @@ function stageCase(
  * session, a person's message as the person's Send. Under the head's plugin, the typed line and
  * each hand-run line show as the person's own, and each SessionStart context as the plugin's
  * hook's. A pair's delivery that no one hook context carries has no line to build its case on, so
- * a failed report (`unbuilt`) stands for that case.
+ * a failed report stands for that case among the step's `reports`.
  */
 export function stepSixCases(
   facts: StageFacts,
-  rows: readonly RolloutLine[]
-): { cases: Check[]; unbuilt: Report[] } {
+  rows: readonly RolloutLine[],
+  reports: Report[]
+): Check[] {
   const cases: Check[] = [];
-  const unbuilt: Report[] = [];
   const add = (
     kind: string,
     operation: string,
@@ -285,7 +285,7 @@ export function stepSixCases(
     expected: Expected
   ) => {
     if (at !== undefined) return add(kind, operation, at, expected);
-    unbuilt.push({
+    reports.push({
       baseline: "shown",
       failures: [
         "no one hook context of the pair's turn carries it, so the step built no case of its sender",
@@ -381,7 +381,7 @@ export function stepSixCases(
       person
     );
   }
-  return { cases, unbuilt };
+  return cases;
 }
 
 /**
@@ -921,9 +921,7 @@ async function codexStages(
   let cases: Check[] = [];
   await operation("the cases of the lines the step names", async () => {
     await log("facts", { facts });
-    const built = stepSixCases(facts, await lines());
-    cases = built.cases;
-    reports.push(...built.unbuilt);
+    cases = stepSixCases(facts, await lines(), reports);
   });
   await operation("each line's sender, live and after a reload", async () => {
     reports.push(...(await judgeLive(view, journal, cases)));

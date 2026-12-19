@@ -3987,14 +3987,15 @@ function stagesReadings(): StageReadings {
  *  report of each case it could not build. */
 async function judgeStages(readings: StageReadings): Promise<Report[]> {
   const journal = new Journal(join(stagesData, "rollout.jsonl"));
-  const { cases, unbuilt } = stepSixCases(stagesRun.facts, await rolloutLines(journal));
+  const reports: Report[] = [];
+  const cases = stepSixCases(stagesRun.facts, await rolloutLines(journal), reports);
   const live = snapshotView([{ opening: readings.live }, { opening: readings.reload }]);
   const earlier = snapshotView([
     { opening: readings.opening, earlier: readings.pages },
     { opening: readings.reopening, earlier: readings.repages },
   ]);
   return [
-    ...unbuilt,
+    ...reports,
     ...(await judgeLive(live, journal, cases)),
     ...(await judgeEarlier(earlier, journal, cases)),
   ];
@@ -4064,7 +4065,7 @@ test("Step 6's cases refuse a fact whose byte starts no line, a hook context's f
   }
   const refusal = (facts: StageFacts) => {
     try {
-      stepSixCases(facts, rows);
+      stepSixCases(facts, rows, []);
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -4085,28 +4086,10 @@ test("Step 6's cases refuse a fact whose byte starts no line, a hook context's f
   );
 });
 
-test("A pair's delivery that no one hook context carries leaves its case unbuilt, and that case's report fails the step", async () => {
+test("A pair's delivery that no one hook context carries leaves its case unbuilt, and that case's report among the step's reports fails the step", async () => {
   const rows = await rolloutLines(new Journal(join(stagesData, "rollout.jsonl")));
   const { main2 } = stagesRun.facts;
   if (main2 === undefined) throw new Error("the run's facts hold no second pair");
-  const { cases, unbuilt } = stepSixCases(
-    { main2: { ...main2, card: { ...main2.card, context: undefined } } },
-    rows
-  );
-  expect(cases.map(({ kind }) => kind)).toEqual([
-    `MAIN-2 person's message ${main2.message.stored.id}'s hook context`,
-  ]);
-  expect(unbuilt).toEqual([
-    {
-      baseline: "shown",
-      failures: [
-        "no one hook context of the pair's turn carries it, so the step built no case of its sender",
-      ],
-      kind: `MAIN-2 card ${main2.card.id}'s hook context`,
-      operation: "main's plugin: the second pair",
-      phase: "c-sender-origin step 6",
-    },
-  ]);
   const pairs = ["MAIN-1", "MAIN-2", "HEAD"].flatMap((label) =>
     (["card", "message"] as const).map((path) => ({
       baseline: "shown" as const,
@@ -4117,8 +4100,28 @@ test("A pair's delivery that no one hook context carries leaves its case unbuilt
       verdict: "shown" as const,
     }))
   );
-  expect(stagesDriven(pairs)).toBe(true);
-  expect(stagesDriven([...pairs, ...unbuilt])).toBe(false);
+  const reports: Report[] = [...pairs];
+  expect(stagesDriven(reports)).toBe(true);
+  const cases = stepSixCases(
+    { main2: { ...main2, card: { ...main2.card, context: undefined } } },
+    rows,
+    reports
+  );
+  expect(cases.map(({ kind }) => kind)).toEqual([
+    `MAIN-2 person's message ${main2.message.stored.id}'s hook context`,
+  ]);
+  expect(reports.slice(pairs.length)).toEqual([
+    {
+      baseline: "shown",
+      failures: [
+        "no one hook context of the pair's turn carries it, so the step built no case of its sender",
+      ],
+      kind: `MAIN-2 card ${main2.card.id}'s hook context`,
+      operation: "main's plugin: the second pair",
+      phase: "c-sender-origin step 6",
+    },
+  ]);
+  expect(stagesDriven(reports)).toBe(false);
 });
 
 test("Step 6's judgement fails a line drawn under another sender live, one lost after the reload, one drawn twice in the earlier turns and lines the opening replay holds, each under its case's name", async () => {
