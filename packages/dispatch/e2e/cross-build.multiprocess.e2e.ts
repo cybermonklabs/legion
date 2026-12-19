@@ -3927,6 +3927,11 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
   browser,
 }) => {
   test.setTimeout(120_000);
+  // Beside the first-rollout build this tree's server admits every page read-only, its own
+  // included (pageWritable), so its page's edit at count 1 is not judged there and the row ends
+  // UNKNOWN once it has judged the rest. The queued edit and the request are HTTP writes, which
+  // the server judges without reading the fleet, so they are judged beside every build.
+  const writable = await pageWritable("a", "a");
   const [document] = await savedEditDocuments("A restored document", ["Restored notes"]);
   if (document === undefined) throw new Error("one document");
   const editsPath = `/api/v1/artifacts/${document.id}/edits`;
@@ -3947,14 +3952,16 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     await page.goto(document.path);
     await expect(documentEditor(page)).toContainText(document.shows);
     await expect(connectedDot(page)).toHaveText("connected");
-    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
-    await typeAtEnd(page, written.pageAt1);
-    await expect
-      .poll(() => storedText(document.id), {
-        message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
-        timeout: 30_000,
-      })
-      .toContain(written.pageAt1);
+    await expect(documentEditor(page)).toHaveAttribute("contenteditable", String(writable));
+    if (writable) {
+      await typeAtEnd(page, written.pageAt1);
+      await expect
+        .poll(() => storedText(document.id), {
+          message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
+          timeout: 30_000,
+        })
+        .toContain(written.pageAt1);
+    }
     held.end();
     await expect
       .poll(() => answered(pageEdits), {
@@ -3994,6 +4001,11 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     expect(stored, "doc_updates holds the page's edit at count 0").not.toContain(written.pageAt0);
     expect(stored, "doc_updates holds the request's edit at count 0").not.toContain(
       written.requestAt0
+    );
+    skipFor(
+      writable
+        ? undefined
+        : `UNKNOWN: ${builds.a}'s server admits its own page read-only beside ${builds.b}, so the page's edit at count 1 is not judged`
     );
   } finally {
     await context.close();
