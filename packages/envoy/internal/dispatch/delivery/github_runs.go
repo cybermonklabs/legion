@@ -72,6 +72,7 @@ type FetchedRun struct {
 	Event        *string // GitHub's event (push, pull_request, workflow_dispatch, ...); nil likewise
 	Status       string  // GitHub's status (queued, in_progress, completed, ...)
 	DisplayTitle string
+	Actor        string // GitHub's actor.login, the account whose event started the run; empty where it names none
 }
 
 // FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
@@ -138,6 +139,9 @@ type workflowRunItem struct {
 	HeadCommit *struct {
 		Timestamp time.Time `json:"timestamp"`
 	} `json:"head_commit"`
+	Actor *struct {
+		Login string `json:"login"`
+	} `json:"actor"`
 }
 
 func fetchedRunFromItem(item workflowRunItem) FetchedRun {
@@ -153,6 +157,9 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		Event:        nonEmpty(item.Event),
 		Status:       item.Status,
 		DisplayTitle: item.DisplayTitle,
+	}
+	if item.Actor != nil {
+		run.Actor = item.Actor.Login
 	}
 	if item.HeadCommit != nil {
 		run.HeadCommitAt = item.HeadCommit.Timestamp

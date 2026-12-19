@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -86,18 +87,21 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
 // binary made for itself (Open's, the server's, stays on the server), and inside it through
-// testnats.Main, which removes the NATS server the CI verification tests share. The contract rows'
-// broker databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so
-// no broker harness wraps the run. cmdtest.Run around it makes the directory the commands a test
-// builds go into (cmdtest.BuildCommand) and removes it once the tests end. Once the tests end it
-// also removes the counted test binary that the walks of the list of terms share
+// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
+// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
+// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
+// cleanup, so no broker harness wraps the run. cmdtest.Run around it makes the directory the
+// commands a test builds go into (cmdtest.BuildCommand) and removes it once the tests end. Once the
+// tests end it also removes the counted test binary that the walks of the list of terms share
 // (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := cmdtest.Run(func() int { return storetest.Run(func() int { return testnats.Main(m) }) })
+	code := cmdtest.Run(func() int {
+		return storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	})
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
@@ -413,7 +417,7 @@ type testServerOptions struct {
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
-	projectRepositoryReaders []string
+	projectRepositoryReaders []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -1281,6 +1285,10 @@ func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, e
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {

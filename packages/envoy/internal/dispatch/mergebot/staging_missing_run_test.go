@@ -9,34 +9,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-type missingStagingRun struct {
-	*stagingReads
+type deletedStagingRun struct{ *stagingReads }
+
+func (deletedStagingRun) RunJobs(context.Context, string, int64) ([]mergebot.RunJob, error) {
+	return nil, errors.New("recorded run was deleted")
+}
+
+type unreadableRunListing struct {
+	mergebot.StagingReads
 	listingErr error
 }
 
-func (g *missingStagingRun) StagingRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
-	if g.listingErr != nil {
-		return nil, g.listingErr
+func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+	if d.listingErr != nil {
+		return nil, d.listingErr
 	}
-	return g.stagingReads.StagingRuns(ctx, repo, sha)
-}
-
-func (*missingStagingRun) RunJobs(context.Context, string, int64) ([]mergebot.RunJob, error) {
-	return nil, errors.New("recorded run was deleted")
+	return d.StagingReads.EventRuns(ctx, repo, sha, event)
 }
 
 func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.noRuns = true
-	r.b.StagingGitHub = &missingStagingRun{stagingReads: r.g}
-	r.step(t)
+	r.b.StagingGitHub = deletedStagingRun{r.g}
+	r.g.everyRun([]mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}})
 	for n := 1; n <= 3; n++ {
+		r.g.noRuns = false
+		r.step(t)
 		s := r.first(t)
-		run := int64(n * 101)
-		if ok, err := r.s.RecordStagingRun(t.Context(), stagingRepo, s.ID, n, run); err != nil || !ok {
-			t.Fatalf("record run: %v %v", ok, err)
+		if got := s.Pushes[n-1]; got.Run != int64(n*100) {
+			t.Fatalf("push %d did not bind its run: %+v", n, got)
 		}
+		r.g.noRuns = true
 		r.step(t)
 		if got := r.first(t); got.Cancels["start"] != n-1 {
 			t.Fatalf("missing run cancelled before its grace: %+v", got)
@@ -65,7 +68,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 		t.Fatalf("third deleted run has %d departures, want four", len(left))
 	}
 	for _, row := range left {
-		if row.Reason != mergebot.LeftCancelledThrice || row.Test != "start" || row.Run != 303 {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Test != "start" || row.Run != 300 {
 			t.Fatalf("deleted-run cause lost its selected identity: %+v", row)
 		}
 	}
@@ -80,22 +83,23 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.noRuns = true
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	r.step(t)
 	s := r.first(t)
-	if ok, err := r.s.RecordStagingRun(t.Context(), stagingRepo, s.ID, 1, 101); err != nil || !ok {
-		t.Fatal(ok, err)
+	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+		t.Fatalf("the push did not bind its run: %+v", s)
 	}
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes' where staging=$1`, s.ID); err != nil {
 		t.Fatal(err)
 	}
-	g := &missingStagingRun{stagingReads: r.g, listingErr: errors.New("listing unavailable")}
-	r.b.StagingGitHub = g
+	r.g.noRuns = true
+	d := &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
+	r.b.StagingGitHub = d
 	r.step(t)
 	if got := r.first(t); len(got.Cancels) != 0 || len(got.Pushes) != 1 || got.Verdict != "" {
 		t.Fatalf("unreadable listing invented a disappearance: %+v", got)
 	}
-	g.listingErr = nil
+	d.listingErr = nil
 	r.step(t)
 	if got := r.first(t); got.Cancels["start"] != 1 || len(got.Pushes) != 2 {
 		t.Fatalf("readable disappearance control did not recover: %+v", got)

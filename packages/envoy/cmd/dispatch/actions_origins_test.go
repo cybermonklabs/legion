@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The verifier comes from resolveBootConfig, loadEnvoyConfig and actionsTokenVerifier, as in
@@ -294,19 +295,16 @@ func TestActionsTokenVerifierTakesTheDiscoveryRetry(t *testing.T) {
 		t.Fatalf("a token while GitHub's discovery fails: %v, want ErrIssuerUnavailable", err)
 	}
 	issuer.FailDiscovery(0)
-	// Two seconds is far past the 10ms wait and short of a deployment's five-second spacing.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	restored := time.Now()
+	err = testwait.Until(t, "the verifier to answer a token once GitHub's discovery answers again", func() (error, bool) {
 		_, err := verifier.Verify(t.Context(), token)
-		if err == nil {
-			return
-		}
-		if !errors.Is(err, oidc.ErrIssuerUnavailable) {
-			t.Fatalf("a token once GitHub's discovery answers again: %v, want it verified", err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("GitHub's discovery answers again, and the verifier still answers %v 2s later: it keeps a deployment's spacing, not DISPATCH_TEST_OIDC_DISCOVERY_RETRY's 10ms", err)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return err, !errors.Is(err, oidc.ErrIssuerUnavailable)
+	})
+	if err != nil {
+		t.Fatalf("a token once GitHub's discovery answers again: %v, want it verified", err)
+	}
+	// Two seconds is far past the 10ms wait and short of a deployment's five-second spacing.
+	if took := time.Since(restored); took > 2*time.Second {
+		t.Fatalf("GitHub's discovery answers again, and the verifier took a token only %s later: it keeps a deployment's spacing, not DISPATCH_TEST_OIDC_DISCOVERY_RETRY's 10ms", took)
 	}
 }
