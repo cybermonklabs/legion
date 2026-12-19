@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { Fragment, type ReactNode, useCallback } from "react";
+import { Fragment, type ReactNode, type Ref, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -9,6 +9,8 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   badgeLow,
   calloutSuccessBg,
@@ -275,6 +277,38 @@ export function OrphanedAnchorNotice({
   );
 }
 
+/** A closed ask's record, the element its test id names, around the ask body's root (`AskBody`). */
+function AskRecord({
+  askId,
+  children,
+  recordRef,
+  spaced,
+  tone,
+}: {
+  askId: string;
+  children: ReactNode;
+  recordRef: Ref<HTMLElement> | undefined;
+  spaced: boolean;
+  tone: string;
+}): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  return (
+    <article
+      className={`relative rounded-xl p-4 text-sm ${spaced ? "mt-3" : ""} ${tone}`}
+      data-ask-record={askId}
+      data-testid={`ask-${askId}`}
+      ref={recordRef}
+    >
+      <div
+        data-ask-body=""
+        {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
+      >
+        {children}
+      </div>
+    </article>
+  );
+}
+
 function AnsweredAsk({
   agentNames,
   answers,
@@ -328,111 +362,108 @@ function AnsweredAsk({
   const otherText =
     (ask.options ?? []).length > 0 && answer !== null && chosen.length === 0 ? answer.text : null;
   return (
-    <article
-      className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`}
-      data-ask-record={ask.id}
-      data-testid={`ask-${ask.id}`}
-      ref={recordRef}
+    <AskRecord
+      askId={ask.id}
+      recordRef={recordRef}
+      spaced={inBlock || notchRoom}
+      tone={tones.answered}
     >
-      {/* The ask body's root (`AskBody`), inside the record its test id names. */}
-      <div data-ask-body="">
-        {/* The one header every place draws an ask's fields through:
+      {/* The one header every place draws an ask's fields through:
             its urgency, its anchor, and the record's line "Asked … · Answered by …", which the
             state label opens and the copy control ends. */}
-        <AskHeader
+      <AskHeader
+        agentNames={agentNames}
+        ask={ask}
+        inBlock={inBlock}
+        labelTone={tones.badge}
+        lineTone={tones.answeredQuiet}
+        owner={owner}
+        palette={palette}
+        place="answered"
+        trailing={
+          answer === null ? null : (
+            <>
+              {RECORD_DOT}
+              {`${ASK_RECORD_WORDS.answered_by} `}
+              <span
+                className="font-semibold"
+                data-ask-answer-at={answer.at}
+                data-ask-answer-result={ask.id}
+                {...{ elementtiming: "issue-answer-result" }}
+                key={`${ask.id}:${answer.at}`}
+              >
+                {actorActText(answer.user, answer.act)}
+              </span>{" "}
+              <Timestamp at={answer.at} />
+            </>
+          )
+        }
+      >
+        <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
+        {inBlock ? null : (
+          <div className={`font-medium ${tones.answeredInk}`}>
+            {renderText({
+              markdown: ask.question,
+              source: askTextSource(ask),
+              surface: "answered-ask",
+              tree: ask.question_tree,
+            })}
+          </div>
+        )}
+        {ask.kind === "approval" && documentLink ? (
+          <p className={`mt-1 text-sm font-medium ${tones.answeredInk}`}>
+            <AskApprovalLink ask={ask} />
+          </p>
+        ) : null}
+        <AskEditHistory
           agentNames={agentNames}
           ask={ask}
-          inBlock={inBlock}
-          labelTone={tones.badge}
-          lineTone={tones.answeredQuiet}
-          owner={owner}
+          edits={edits}
           palette={palette}
-          place="answered"
-          trailing={
-            answer === null ? null : (
-              <>
-                {RECORD_DOT}
-                {`${ASK_RECORD_WORDS.answered_by} `}
-                <span
-                  className="font-semibold"
-                  data-ask-answer-at={answer.at}
-                  data-ask-answer-result={ask.id}
-                  {...{ elementtiming: "issue-answer-result" }}
-                  key={`${ask.id}:${answer.at}`}
-                >
-                  {actorActText(answer.user, answer.act)}
-                </span>{" "}
-                <Timestamp at={answer.at} />
-              </>
-            )
-          }
-        >
-          <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
-          {inBlock ? null : (
-            <div className={`font-medium ${tones.answeredInk}`}>
-              {renderText({
-                markdown: ask.question,
-                source: askTextSource(ask),
-                surface: "answered-ask",
-                tree: ask.question_tree,
-              })}
-            </div>
-          )}
-          {ask.kind === "approval" && documentLink ? (
-            <p className={`mt-1 text-sm font-medium ${tones.answeredInk}`}>
-              <AskApprovalLink ask={ask} />
-            </p>
-          ) : null}
-          <AskEditHistory
-            agentNames={agentNames}
-            ask={ask}
-            edits={edits}
-            palette={palette}
-            renderText={renderText}
-          />
-          <AskOptionList
-            options={ask.options ?? []}
-            palette={palette}
-            renderText={renderText}
-            selected={chosen}
-            source={askTextSource(ask)}
-          />
-          {otherText !== null && otherText !== "" ? (
-            <div className="mt-2">
-              <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>
-              <div className="mt-1">
-                {renderText({
-                  markdown: otherText,
-                  source: askTextSource(ask),
-                  surface: "answered-ask",
-                  tree: answer?.text_tree,
-                })}
-              </div>
-            </div>
-          ) : answer === null || answer.text === null || answer.text === "" ? null : (
+          renderText={renderText}
+        />
+        <AskOptionList
+          options={ask.options ?? []}
+          palette={palette}
+          renderText={renderText}
+          selected={chosen}
+          source={askTextSource(ask)}
+        />
+        {otherText !== null && otherText !== "" ? (
+          <div className="mt-2">
+            <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>
             <div className="mt-1">
               {renderText({
-                markdown: answer.text,
+                markdown: otherText,
                 source: askTextSource(ask),
                 surface: "answered-ask",
-                tree: answer.text_tree,
+                tree: answer?.text_tree,
               })}
             </div>
-          )}
-        </AskHeader>
-        <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
-        {onChangeAnswer === undefined ? null : (
-          <button
-            className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
-            data-ask-change-answer=""
-            onClick={onChangeAnswer}
-            type="button"
-          >
-            {ASK_RECORD_WORDS.change_answer}
-          </button>
+          </div>
+        ) : answer === null || answer.text === null || answer.text === "" ? null : (
+          <div className="mt-1">
+            {renderText({
+              markdown: answer.text,
+              source: askTextSource(ask),
+              surface: "answered-ask",
+              tree: answer.text_tree,
+            })}
+          </div>
         )}
-      </div>
-    </article>
+      </AskHeader>
+      <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
+      {onChangeAnswer === undefined ? null : (
+        <button
+          className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
+          data-ask-change-answer=""
+          onClick={onChangeAnswer}
+          type="button"
+        >
+          {ASK_RECORD_WORDS.change_answer}
+        </button>
+      )}
+    </AskRecord>
   );
 }
 
@@ -463,77 +494,74 @@ function ResolvedAsk({
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
   return (
-    <article
-      className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`}
-      data-ask-record={ask.id}
-      data-testid={`ask-${ask.id}`}
-      ref={quoteRef}
+    <AskRecord
+      askId={ask.id}
+      recordRef={quoteRef}
+      spaced={inBlock || notchRoom}
+      tone={tones.resolved}
     >
-      {/* The ask body's root (`AskBody`), inside the record its test id names. */}
-      <div data-ask-body="">
-        {/* The one header: the record's line "Asked … · <how it
+      {/* The one header: the record's line "Asked … · <how it
             closed>", which the state label - the badge that names how it closed - opens. */}
-        <AskHeader
+      <AskHeader
+        agentNames={agentNames}
+        ask={ask}
+        inBlock={inBlock}
+        labelTone={tones.badge}
+        lineTone={tones.quiet}
+        owner={owner}
+        palette={palette}
+        place="resolved"
+        trailing={
+          <>
+            {RECORD_DOT}
+            <AskResolutionActor agentNames={agentNames} resolution={resolution} />
+            {reason === undefined ? null : (
+              <>
+                {" "}
+                -{" "}
+                {renderText({
+                  markdown: reason,
+                  source: askTextSource(ask),
+                  surface: "resolved-ask",
+                  tree: ask.resolution.reason_tree,
+                  variant: "inline",
+                })}
+              </>
+            )}
+          </>
+        }
+      >
+        {inBlock ? null : (
+          <div className={`font-medium ${tones.ink}`}>
+            {renderText({
+              markdown: ask.question,
+              source: askTextSource(ask),
+              surface: "resolved-ask",
+              tree: ask.question_tree,
+            })}
+          </div>
+        )}
+        {ask.kind === "approval" && documentLink ? (
+          <p className={`mt-1 text-sm ${tones.link}`}>
+            <AskApprovalLink ask={ask} />
+          </p>
+        ) : null}
+        <AskOptionList
+          options={ask.options ?? []}
+          palette={palette}
+          renderText={renderText}
+          selected={[]}
+          source={askTextSource(ask)}
+        />
+        <AskEditHistory
           agentNames={agentNames}
           ask={ask}
-          inBlock={inBlock}
-          labelTone={tones.badge}
-          lineTone={tones.quiet}
-          owner={owner}
+          edits={edits}
           palette={palette}
-          place="resolved"
-          trailing={
-            <>
-              {RECORD_DOT}
-              <AskResolutionActor agentNames={agentNames} resolution={resolution} />
-              {reason === undefined ? null : (
-                <>
-                  {" "}
-                  -{" "}
-                  {renderText({
-                    markdown: reason,
-                    source: askTextSource(ask),
-                    surface: "resolved-ask",
-                    tree: ask.resolution.reason_tree,
-                    variant: "inline",
-                  })}
-                </>
-              )}
-            </>
-          }
-        >
-          {inBlock ? null : (
-            <div className={`font-medium ${tones.ink}`}>
-              {renderText({
-                markdown: ask.question,
-                source: askTextSource(ask),
-                surface: "resolved-ask",
-                tree: ask.question_tree,
-              })}
-            </div>
-          )}
-          {ask.kind === "approval" && documentLink ? (
-            <p className={`mt-1 text-sm ${tones.link}`}>
-              <AskApprovalLink ask={ask} />
-            </p>
-          ) : null}
-          <AskOptionList
-            options={ask.options ?? []}
-            palette={palette}
-            renderText={renderText}
-            selected={[]}
-            source={askTextSource(ask)}
-          />
-          <AskEditHistory
-            agentNames={agentNames}
-            ask={ask}
-            edits={edits}
-            palette={palette}
-            renderText={renderText}
-          />
-        </AskHeader>
-      </div>
-    </article>
+          renderText={renderText}
+        />
+      </AskHeader>
+    </AskRecord>
   );
 }
 

@@ -36,6 +36,7 @@ import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { appKeymap } from "../shell/keymap";
@@ -53,6 +54,7 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
+  mockMissingCommentReads,
   movableReadingPaneWidth,
   narrowIssueOf,
   renderInbox,
@@ -61,6 +63,7 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import { holdSection } from "./pane-placement";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -558,9 +561,10 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
     total: threads.length,
   });
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockImplementation(async (issueKey) =>
-    roots ? threads.map((thread) => rootComment(thread.thread_id, issueKey)) : []
-  );
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => {
+    if (!roots) throw new ApiError(404, { code: "NOT_FOUND", error: "no comment seeded" });
+    return { comment: rootComment(id, "CORE-1"), replies: [] };
+  });
   const settle = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   return {
@@ -568,7 +572,7 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
       await act(async () => {
         settle.resolve({ dismissed: 1 });
       });
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -733,6 +737,182 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
     await user.keyboard("x");
     await screen.findByText("1 selected");
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+/** The open row's strip, at 390 px. */
+function readingStrip(): HTMLElement {
+  const drawn = screen
+    .getByTestId("inbox-reading-view")
+    .querySelector<HTMLElement>("[data-inbox-reading-bar]");
+  if (drawn === null) throw new Error("the reading view draws no strip");
+  return drawn;
+}
+
+/** Reports a scroll of `scroller` as a browser would: happy-dom scrolls nothing and reports none. */
+function reportScroll(scroller: HTMLElement): void {
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+}
+
+// At 390 px the strip slides away from a scroll of the item the reader asked for, Skip to the
+// answer's among them, which lets the column's placement go first. The scroll the placement
+// itself writes while it holds the column (`thePlacementLeftItThere`) opens the row, which opens
+// with the strip in place, so the strip stays for it, also where the browser reports it only after
+// the placement has let go, as WebKit does once its next rendering update comes; a scroll nothing
+// on the page wrote is somebody's move all the same. happy-dom scrolls nothing and reports no
+// scroll, so each step writes the offset and reports the scroll as a browser would.
+test("at 390 px the strip stays for the scroll the column's placement writes, reported before or after it lets go, and slides away from the page's next scroll and from one the page did not write", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    const scroller = viewMark();
+
+    const placement = holdSection(scroller);
+    moveTheBox(scroller, 600);
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+
+    moveTheBox(scroller, 600);
+    placement.release();
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+
+    moveTheBox(scroller, 600);
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+
+    scroller.scrollTop = 0;
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    const next = holdSection(scroller);
+    scroller.scrollTop = 600;
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+    next.release();
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// A step to another row puts the column at its top before that row's placement holds it
+// (`PhoneReadingView`'s `step`), and the browser can report the scroll of that write once the
+// hold is on. A column at its top shows the strip, as any scroll up to there does: the
+// placement's own write only ever keeps the strip from sliding away.
+test("at 390 px a strip the reader slid away comes back with the page's write of the column to its top, though a placement holds the column when that scroll is reported", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    const scroller = viewMark();
+    scroller.scrollTop = 600;
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+
+    putTheBoxAt(scroller, 0);
+    const placement = holdSection(scroller);
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    placement.release();
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// Each row opens with the strip in place. A reader who slid it away on one row, stepped to the
+// next and back, comes back to the strip in place, even where nothing but the placement's own
+// write - which keeps the strip where it stands - scrolls the column once they are back.
+test("at 390 px a row the reader slid the strip away on opens again with its strip in place once they step away and back", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    viewMark().scrollTop = 600;
+    reportScroll(viewMark());
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+
+    await user.click(within(readingStrip()).getByRole("button", { name: "Next item" }));
+    await waitFor(() => expect(viewRow()).toBe("ask-c"));
+    await user.click(within(readingStrip()).getByRole("button", { name: "Previous item" }));
+    await waitFor(() => expect(viewRow()).toBe("ask-b"));
+    const scroller = viewMark();
+    const placement = holdSection(scroller);
+    moveTheBox(scroller, 600);
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    placement.release();
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// The column keeps the strip's band as its scroll padding while the strip is slid away too. A
+// padding that left with the strip would let a scroll the page makes up the column, which shows
+// the strip again, land its target under the returning strip, and a Skip to the answer's later
+// re-run move the column by the band with no act of the reader's. happy-dom reads no Tailwind
+// rule, so the row reads the class that gives the scroller its padding.
+test("at 390 px the column keeps the strip's band as its scroll padding after the reader slides the strip away", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  const padded = (scroller: HTMLElement) =>
+    scroller.closest('[class*="[&_[data-testid=inbox-pane-scroller]]:scroll-pt-11"]') !== null;
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    const scroller = viewMark();
+    expect(padded(scroller)).toBe(true);
+
+    scroller.scrollTop = 600;
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+    expect(padded(scroller)).toBe(true);
   } finally {
     unmount();
     disarm();
@@ -932,7 +1112,7 @@ function serveHeldDismiss() {
     read(page.state === "inbox" ? inbox : [])
   );
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockImplementation(async (body) => {
     const taken = await answer.promise;
@@ -952,7 +1132,7 @@ function serveHeldDismiss() {
         await answer.promise.catch(() => undefined);
       }),
     restore: () => {
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -2456,7 +2636,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   // The history a reload keeps: the entry the open pushed over the list's own names the thread.
   const { unmount } = renderInbox([
@@ -2484,7 +2664,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   } finally {
     unmount();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -3275,7 +3455,7 @@ function serveOpenedRows(): () => void {
       rows: [replyRow("c1"), plannerAgentRow()],
       total: 2,
     }),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
     // An Agent row's pane reads its session's messages and the live sessions.
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

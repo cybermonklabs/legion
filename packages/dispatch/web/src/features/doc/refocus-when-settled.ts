@@ -1,11 +1,6 @@
+import { thePageLeftIt, thePageLeftItThere, whereTheReaderIs } from "../../lib/readers-offset";
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
-import {
-  scrollportTop,
-  thePageLeftIt,
-  thePageLeftItThere,
-  whatScrolls,
-  whereTheReaderIs,
-} from "./readers-place";
+import { scrollportTop, whatScrolls } from "./readers-place";
 import { followThePress, movesTheReader, THE_READERS_EVENTS } from "./readers-scroll";
 
 /** How long a correction is made at all. A drawing that never settles - a card that re-measures

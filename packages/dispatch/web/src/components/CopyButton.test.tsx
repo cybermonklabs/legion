@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock } from "../__tests__/fake-clock";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../__tests__/user";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
@@ -249,6 +250,45 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipb
     });
   });
 });
+
+// The reader pressed the copy button and can scroll it away before the clipboard answers: the
+// focus goes back to it through the page's own record of its scrolls (`landWhole`), which brings it
+// back into view and scrolls nothing where it stands in view.
+test.each(COLUMN_PLACES)(
+  "inside NoTooltips the focus a refused copy gives back to the copy button drawn %s leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<void>();
+    const writeText = spyOn({ writeText: () => refused.promise }, "writeText");
+    await withCopyFallback(async () => {
+      await withClipboard({ writeText }, async () => {
+        const view = render(copyBeside(false));
+        const moves = watchMoves();
+        try {
+          const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+          button.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+          await user.click(button);
+          await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+          const column = layOutColumn(view.container, at);
+          try {
+            await act(async () => refused.reject(new Error("denied")));
+            expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+            expect(document.activeElement).toBe(button);
+            expect(column.landing(button)).toEqual(landingFrom(at));
+          } finally {
+            column.restore();
+          }
+          expect(moves.focused.filter(({ target }) => target === button).at(-1)?.options).toEqual({
+            preventScroll: true,
+          });
+        } finally {
+          moves.restore();
+          view.unmount();
+        }
+      });
+    });
+  }
+);
 
 // Where an element above the copy button takes a focus, as the page's main element does on every
 // page, Safari's pointer press of the button focuses that element. Where the clipboard then

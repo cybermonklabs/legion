@@ -1,17 +1,22 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, within } from "@testing-library/react";
+import { act, render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { expectCutByline } from "../../__tests__/cut-byline";
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
+import { CUT_LINE_INK_MUTED_STRONG } from "../refs/byline-classes";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
+import { ASK_LINE_WORDS } from "./ask-body-words";
 
 /** Every header here names a session, which reads the registry; no test turns on a live one. */
 const listAgents = spyOn(api, "listAgents");
@@ -288,5 +293,66 @@ test("a decision block with no ask row shows one header with the fields its attr
   } finally {
     view.unmount();
     section.remove();
+  }
+});
+
+/** A session whose write's title runs past any line a block's header gives it. */
+const longAsker = {
+  ...asker,
+  origin: { session_title: "Architect for CORE-1 reviewing every decision block of the rollout" },
+} as const;
+
+/** A block's header as an Inbox result draws it, under `generation`, or as any other surface
+ *  does where `generation` is undefined. */
+function blockHeader(queryClient: QueryClient, generation: string | undefined): ReactNode {
+  const header = <AskHeader ask={{ ...ask, author: longAsker }} place="block" />;
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        {generation === undefined ? (
+          header
+        ) : (
+          <InboxOpenGenerationContext value={generation}>
+            <InboxOpenPaintScope threadId="ask-1">{header}</InboxOpenPaintScope>
+          </InboxOpenGenerationContext>
+        )}
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// "Asked by" cuts its one line. Inside an Inbox result the name is a box of its own, which the
+// line's ellipsis would hide whole, so the line is a row that draws as `main` draws the line
+// (`expectCutByline`).
+test("inside an Inbox result a block's long \"Asked by\" name is cut in a box of its own, in the header's ink, its words in the link's colour and underline, from the same first letters, and the link keeps its element and focus through a reselection", () => {
+  listAgents.mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const base = render(blockHeader(queryClient, undefined));
+  const view = render(blockHeader(queryClient, "1"));
+  try {
+    const named = (root: HTMLElement) =>
+      within(header(root)).getByRole("link", { name: longAsker.origin.session_title });
+    const link = named(view.container);
+    const box = expectCutByline({
+      baseLink: named(base.container),
+      ink: CUT_LINE_INK_MUTED_STRONG,
+      link,
+      words: `${ASK_LINE_WORDS.asked_by} `,
+    });
+    // The header's words are drawn in the ink the row hands the box's ellipsis.
+    expect(header(view.container).className).toContain("text-ink-muted-strong");
+
+    act(() => link.focus());
+    view.rerender(blockHeader(queryClient, "2"));
+    // A new generation builds the box again, tagged for it, inside the link the reader holds.
+    expect(named(view.container) === link).toBe(true);
+    expect(document.activeElement === link).toBe(true);
+    const rebuilt = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
+    expect(rebuilt === box).toBe(false);
+    expect(rebuilt?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "ask-1"));
+  } finally {
+    base.unmount();
+    view.unmount();
+    queryClient.clear();
   }
 });

@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect } from "react";
 
+import { InboxOpenTextBox } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
 import { POST_MARK_WORDS, type PostDeletion } from "./post-marks";
@@ -28,6 +30,7 @@ export function DeletedBody({
   actorName,
   className = "",
   deleted,
+  inboxOpenTiming,
   marks,
   onRendered,
 }: {
@@ -36,6 +39,9 @@ export function DeletedBody({
   actorName?: string;
   className?: string;
   deleted: PostDeletion;
+  /** The `elementtiming` of the line inside an Inbox result (`useInboxOpenElementTiming`): the
+   *  line is then a block of its own, built again for each value. */
+  inboxOpenTiming?: string | undefined;
   /** The attributes a host marks its own words with (`own`), which the line carries, and those
    *  it marks words it did not write with (`theirs`), which the actor's name and the time carry
    *  (the issue page's `pageChrome` and `authorText`). */
@@ -52,12 +58,8 @@ export function DeletedBody({
       ? undefined
       : (actorName ?? <AgentName actor={deleted.by} inline kind="static" />);
   const time = <Timestamp at={deleted.at} />;
-  return (
-    <span
-      className={`italic ${textMutedOnSurface} ${className}`}
-      data-post-deleted=""
-      {...marks?.own}
-    >
+  const line = (
+    <>
       {actor === undefined ? (
         POST_MARK_WORDS.deleted
       ) : (
@@ -67,7 +69,26 @@ export function DeletedBody({
         </>
       )}{" "}
       · {marks === undefined ? time : <span {...marks.theirs}>{time}</span>}
-    </span>
+    </>
+  );
+  const attributes = {
+    className: `italic ${textMutedOnSurface} ${className}`,
+    "data-post-deleted": "",
+    ...marks?.own,
+  };
+  return inboxOpenTiming === undefined ? (
+    <span {...attributes}>{line}</span>
+  ) : (
+    <div {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
+      <InboxOpenTextBox
+        attributes={attributes}
+        element="div"
+        identifier={inboxOpenTiming}
+        shows={[deleted.at, deleted.by?.id ?? "", actorName ?? ""]}
+      >
+        {line}
+      </InboxOpenTextBox>
+    </div>
   );
 }
 

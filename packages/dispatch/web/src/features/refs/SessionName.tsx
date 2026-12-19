@@ -4,22 +4,33 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import type { MouseEventHandler, ReactNode } from "react";
+import { createContext, type MouseEventHandler, type ReactNode, useContext, useState } from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
   liveDotBg,
   offlineDotBorder,
-  pageInkText,
   pageSegmentDoneBg,
   stalledDotBorder,
   unknownDotBorder,
 } from "../../theme/shell-classes";
-import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
+import { type AgentRegistry, type AgentState, useRegistrySettled } from "./agent-registry";
+import {
+  AGENT_SPAN_CLASS,
+  BYLINE_LINK_GROUP,
+  BYLINE_TAIL_ATTRIBUTE,
+  INLINE_LINK_CLASS,
+  LINK_CLASS,
+  LINK_WORDS_CLASS,
+  MARK_CLASS,
+  NAME_BOX_CLASS,
+  PAGE_LINK_CLASS,
+  PAGE_LINK_WORDS_CLASS,
+  WRAPPING_NAME_CLASS,
+} from "./byline-classes";
 import { buildAgentLivePath } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
@@ -134,16 +145,11 @@ export type AgentVariant =
       replace?: never;
     };
 
-const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
-
-/** `LINK_CLASS` inside `NoTooltips`: the new issue page's link, in the ink with its underline,
- *  since ink beside ink says link by the underline alone; the focus ring stays `main`'s, the
- *  application's one focus indicator. */
-const PAGE_LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${pageInkText} underline`;
-
-const MARK_CLASS = "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle";
-
-export const AGENT_SPAN_CLASS = "min-w-0 [overflow-wrap:anywhere]";
+/** Whether the byline's host cuts its one line around the name (`CUT_LINE_HOST`), as AskHeader's
+ *  "Asked by" and ReplyQuote's "Replying to" do inside an Inbox result: the name is then drawn in
+ *  a box that cuts its own words (`NAME_BOX_CLASS`). A host that wraps its line provides nothing,
+ *  and the name is drawn in an inline box that breaks as its words do (`WRAPPING_NAME_CLASS`). */
+export const BylineCutsLine = createContext(false);
 
 /** Filled, amber-ringed, hollow and dashed: the states read apart without colour. */
 const STATE_MARK_CLASS: Record<AgentState, string> = {
@@ -244,10 +250,19 @@ export function SessionAgentName({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const registry = useAgentRegistry({
-    sessions: ["actor" in subject ? subject.actor.id : subject.sessionId],
-  });
+  // Inside an Inbox result a byline says while its registry entry has not settled, so a part of
+  // the result that can still change its name or its state mark is not taken as drawn. Once
+  // settled it stays settled: a new read of its session's chunk - another session named beside
+  // it - starts from no failed attempt, and the name it settled on stays as drawn meanwhile.
+  const identifier = useInboxOpenElementTiming();
+  const { registry, settled } = useRegistrySettled(
+    { sessions: ["actor" in subject ? subject.actor.id : subject.sessionId] },
+    identifier !== undefined
+  );
   const { attribution, sessionId } = resolveAgent(subject, registry);
+  const [settledFor, setSettledFor] = useState<string | undefined>(undefined);
+  if (identifier !== undefined && settled && settledFor !== sessionId) setSettledFor(sessionId);
+  const naming = identifier !== undefined && !settled && settledFor !== sessionId;
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
   // never by its short id, an address that names nobody. `data-agent-name` keeps the full id.
@@ -255,8 +270,42 @@ export function SessionAgentName({
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
+  const words = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
+  const cuts = useContext(BylineCutsLine);
+  const linked = variant.kind !== "static" && variant.kind !== "control";
+  // Inside an Inbox result the name is a box of its own, built again for each name and state it
+  // shows, so Chromium times the paint of what it shows now. Where the host wraps its line, the
+  // box is inline and positioned (`WRAPPING_NAME_CLASS`): the name breaks across lines and takes
+  // its link's colour and underline, as its words do. Where the host cuts the line, the box is
+  // an inline-block (`NAME_BOX_CLASS`), which takes neither its link's colour and underline nor
+  // its host's ellipsis: it cuts its own words in the ink of the host, while the words carry the
+  // link's colour, its hover and its underline, as the link's own words do.
+  const shownName =
+    identifier === undefined ? (
+      words
+    ) : !cuts ? (
+      <InboxOpenTextBox
+        className={WRAPPING_NAME_CLASS}
+        identifier={identifier}
+        shows={[state, name]}
+      >
+        {words}
+      </InboxOpenTextBox>
+    ) : (
+      <InboxOpenTextBox className={NAME_BOX_CLASS} identifier={identifier} shows={[state, name]}>
+        {linked ? (
+          <span
+            className={`${tooltips ? LINK_WORDS_CLASS : PAGE_LINK_WORDS_CLASS}${inline === true || !tooltips ? " underline" : ""}`}
+          >
+            {words}
+          </span>
+        ) : (
+          words
+        )}
+      </InboxOpenTextBox>
+    );
+  const cutBox = identifier !== undefined && cuts;
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 
@@ -282,9 +331,10 @@ export function SessionAgentName({
     // read once, as text. Inside a sentence it is underlined, as every other inline link of the
     // app is: the link blue alone does not reach 3:1 against the text around it in dark, so
     // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
+    const sentenceClass = inline ? `${linkClass} ${INLINE_LINK_CLASS}` : linkClass;
     named = (
       <WorkspaceLink
-        className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
+        className={cutBox ? `${sentenceClass} ${BYLINE_LINK_GROUP}` : sentenceClass}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
         to={to}
@@ -306,6 +356,7 @@ export function SessionAgentName({
       className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
       data-agent-name={sessionId}
       data-agent-state={state}
+      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
       title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
@@ -318,7 +369,18 @@ export function SessionAgentName({
         >
           {attribution}
         </span>
-      ) : fallbackMark === undefined || attribution === "" ? (
+      ) : attribution === "" ? (
+        attribution
+      ) : cutBox ? (
+        // In a host that cuts its line the attribution is a part of its own, which the host
+        // gives up before the name (`CUT_LINE_HOST`).
+        <span
+          {...{ [BYLINE_TAIL_ATTRIBUTE]: "" }}
+          {...(fallbackMark === undefined ? undefined : page?.authorText)}
+        >
+          {attribution}
+        </span>
+      ) : fallbackMark === undefined ? (
         attribution
       ) : (
         <span {...page?.authorText}>{attribution}</span>

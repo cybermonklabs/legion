@@ -8,6 +8,7 @@ import {
   QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, a press held down while the clock moves, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -28,6 +29,12 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import {
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
@@ -163,6 +170,8 @@ const createdComment: Comment = {
 
 interface ComposerOptions {
   agents?: readonly Agent[];
+  /** The composer takes the focus as it mounts (`MentionComposer`'s `autoFocus`). */
+  autoFocus?: boolean;
   anchor?: { artifact: string; mark_id: string; quote: string };
   /** Which box of the writing list this mount stands for; `boxFor` picks the one a host with
    *  these props would be (`DISPATCH_WRITING_BOXES`). */
@@ -193,6 +202,8 @@ interface ComposerOptions {
   inMain?: boolean;
   /** Drawn beside the composer, inside its providers: the page's other readers. */
   beside?: ReactNode;
+  /** The element the composer is drawn in, where a row lays it out before the mount. */
+  container?: HTMLElement;
 }
 
 /** The box a host passing these props would be, in the order the composer reads its own write
@@ -221,6 +232,7 @@ function renderComposer(options: ComposerOptions = {}) {
       <MentionComposer
         agents={props.agents}
         anchor={props.anchor}
+        autoFocus={props.autoFocus}
         box={props.box ?? boxFor(props)}
         closed={props.closed}
         edit={props.edit}
@@ -254,7 +266,10 @@ function renderComposer(options: ComposerOptions = {}) {
       </MemoryRouter>
     );
   };
-  const view = render(composer(options));
+  const view = render(
+    composer(options),
+    options.container === undefined ? undefined : { container: options.container }
+  );
   return { queryClient, rerender: (next: ComposerOptions) => view.rerender(composer(next)), view };
 }
 
@@ -2174,6 +2189,71 @@ test("the Enter that confirms an input method's word in an option's label adds n
     view.unmount();
   }
 });
+
+// The composer's own focus moves go through the page's own record of its scrolls (`landWhole`):
+// each brings the field into view where it stands out of it and scrolls nothing where it stands in
+// view, so a composer in the Inbox's reading column moves the column by no scroll of the engine's
+// own. A field that takes the focus as it mounts is laid out before the mount.
+test.each(
+  (
+    [
+      "its mount's autofocus",
+      "a reply it is opened for",
+      "Keep in Discard draft?",
+      "an added option",
+    ] as const
+  ).flatMap((way) => COLUMN_PLACES.map(([place, at]) => [way, place, at] as const))
+)(
+  "the composer's field takes the focus %s gives it, drawn %s, and stands in view, scrolling only where it was out of it",
+  async (way, _place, at) => {
+    const user = userEvent.setup();
+    const moves = watchMoves();
+    const container = document.body.appendChild(document.createElement("div"));
+    let column =
+      way === "its mount's autofocus" || way === "a reply it is opened for"
+        ? layOutColumn(container, at)
+        : undefined;
+    const { view } = renderComposer({
+      container,
+      ...(way === "its mount's autofocus"
+        ? { autoFocus: true }
+        : way === "a reply it is opened for"
+          ? { replyTo: { actor: plannerAuthor, excerpt: "", id: "comment-9" } }
+          : way === "an added option"
+            ? { kind: "ask" }
+            : {}),
+    });
+    try {
+      let field: HTMLElement;
+      if (way === "Keep in Discard draft?") {
+        field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+        await user.click(field);
+        await user.paste("Keep me");
+        await user.keyboard("{Escape}");
+        const keep = screen.getByRole("button", { name: "Keep" });
+        column = layOutColumn(container, at);
+        await user.click(keep);
+      } else if (way === "an added option") {
+        await user.type(screen.getByLabelText("Option 1 label"), "Wait for review");
+        column = layOutColumn(container, at);
+        await user.keyboard("{Enter}");
+        field = screen.getByLabelText("Option 2 label");
+      } else {
+        field = await screen.findByLabelText("Comment");
+      }
+      await waitFor(() => expect(field).toHaveFocus());
+      expect(column?.landing(field)).toEqual(landingFrom(at));
+      expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      column?.restore();
+      moves.restore();
+      view.unmount();
+      container.remove();
+    }
+  }
+);
 
 test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
@@ -5865,6 +5945,75 @@ test("a reply that lands while its composer is unmounted refreshes the thread an
     createComment.mockRestore();
   }
 });
+
+for (const mounted of [true, false]) {
+  test(`an own reply appears in its focused thread without a live event (composer mounted: ${mounted})`, async () => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(answer.promise);
+    const client = newQueryClient();
+    let saved = false;
+    function Host(): ReactNode {
+      const [shown, setShown] = useState(true);
+      const read = useQuery({
+        queryKey: ["comment", "root"],
+        initialData: [] as string[],
+        queryFn: async () => (saved ? ["My saved reply"] : []),
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      return (
+        <>
+          <button type="button" onClick={() => setShown(false)}>
+            Leave composer
+          </button>
+          <ol aria-label="Thread replies">
+            {read.data.map((body) => (
+              <li key={body}>{body}</li>
+            ))}
+          </ol>
+          {shown ? (
+            <MentionComposer
+              box="inbox-thread-reply"
+              inline
+              mutationKey={["conversation-composer", "CORE-1", "scoped"]}
+              onClose={() => {}}
+              onSent={() => {}}
+              owner={{ issueKey: "CORE-1", kind: "issue" }}
+              replyTo={{ actor: plannerAuthor, excerpt: "", id: "root", parentKind: "comment" }}
+              standing
+            />
+          ) : null}
+        </>
+      );
+    }
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Host />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("textbox", { name: "Reply" }));
+      await user.paste("My saved reply");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      if (!mounted) await user.click(screen.getByRole("button", { name: "Leave composer" }));
+      await act(async () => {
+        saved = true;
+        answer.resolve(createdComment);
+        await answer.promise;
+      });
+      await within(screen.getByRole("list", { name: "Thread replies" })).findByText(
+        "My saved reply"
+      );
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+      client.clear();
+    }
+  });
+}
 
 const remountedDraftKey: MutationKey = ["conversation-composer", "CORE-1", "remounted-draft"];
 

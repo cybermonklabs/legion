@@ -12,6 +12,7 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
 import { RUM_MARKS } from "../../web/src/lib/timing-contract";
 import { shellQuote } from "../shell-quote";
 import { matchDeliveryRequests } from "./expert-path-delivery";
+import { qualifyInboxServers } from "./expert-path-inbox-open";
 import {
   ACCEPT_WINDOW,
   addIssueAskAttribution,
@@ -55,6 +56,7 @@ import {
   deploymentSpan,
   type Evidence,
   type EvidenceSources,
+  type InboxRepair,
   type Inputs,
   type RequestDelivery,
   type ReviewedCause,
@@ -192,6 +194,7 @@ export interface Logging {
 
 export interface ReadOptions {
   login: string;
+  inboxRepair?: InboxRepair | undefined;
   issues: readonly [string, string];
   window: Window;
   requestWindow: Window;
@@ -247,6 +250,11 @@ async function readCommand(argv: string[], source: string, keepWarnings = false)
   const { out, warnings, exit } = await runCommand(argv, true, keepWarnings);
   if (exit === 0) return { out, warnings };
   return fail(`${source} failed. Check the tool and its read access.`);
+}
+
+export async function commitContains(base: string, commit: string): Promise<boolean | undefined> {
+  const { exit } = await runCommand(["git", "merge-base", "--is-ancestor", base, commit]);
+  return exit === 0 ? true : exit === 1 ? false : undefined;
 }
 
 // Exit 1 is git's answer that the merge is not an ancestor; any other failure leaves it unknown.
@@ -758,7 +766,12 @@ function rumQuery(scope: RumScope, mark?: Mark): string {
   const [open, close] = builds.length > 1 ? ["(", ")"] : ["", ""];
   const versions = builds.map((build) => JSON.stringify(build.toLowerCase())).join(" OR ");
   const assets = builds.map((build) => JSON.stringify(build)).join(" OR ");
-  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} version:${open}${versions}${close} @context.web_build:${open}${assets}${close} @action.target.name:${action}${id}${request}`;
+  const selected = `version:${open}${versions}${close} @context.web_build:${open}${assets}${close} @action.target.name:${action}`;
+  const population =
+    scope.everyInboxAsset && mark === undefined
+      ? `((${selected}) OR @action.target.name:"dispatch.inbox.open")`
+      : selected;
+  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} ${population}${id}${request}`;
 }
 
 function rumLink(scope: RumScope, window: Window, mark?: Mark): URL {
@@ -927,6 +940,13 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
     const { merge, selection } = opts.provenance;
     for (const deployment of selection.deployments) await holdsMerge(merge, deployment);
   }
+  if (opts.inboxRepair && opts.provenance)
+    await qualifyInboxServers(
+      opts.inboxRepair,
+      opts.provenance.selection,
+      opts.window,
+      commitContains
+    );
   const queries: string[] = [];
   const marks = opts.rum === undefined ? [] : await readRum(opts.rum, opts.window, queries);
   const requestReadWindow =
@@ -999,8 +1019,11 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
     unmappedMarginRequests = admitted.unmappedMarginRequests;
   }
   const assets = selection === undefined ? undefined : selectionAssets(selection);
-  const pairs = matchDeliveryRequests(deliveryRequests, opts.requestWindow, assets);
-  if (opts.logging !== undefined) {
+  const pairs =
+    opts.inboxRepair === undefined
+      ? matchDeliveryRequests(deliveryRequests, opts.requestWindow, assets)
+      : [];
+  if (opts.logging !== undefined && opts.inboxRepair === undefined) {
     // A listener can log completion after the acceptance request starts or the Send exits.
     const listenerWindow = {
       from: opts.requestWindow.from,
@@ -1036,6 +1059,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       : undefined;
   return {
     input: {
+      inboxRepair: opts.inboxRepair,
       window: opts.window,
       requestWindow: opts.requestWindow,
       login: opts.login,

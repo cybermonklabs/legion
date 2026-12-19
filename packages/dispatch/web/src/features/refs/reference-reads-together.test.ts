@@ -8,15 +8,21 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "../../api/client";
+import { unknownEventTargets } from "../../api/event-refresh";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
-import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
+import {
+  hearRefresh,
+  refreshQueries,
+  settleHeardRefreshes,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import {
   fullBatches,
   type ReadMember,
   type ReadSeveralAnswer,
   ReadsTogether,
 } from "./reference-reads-together";
-import { readTogetherOptions } from "./reference-target";
+import { cancelGatheredFetch, readTogetherOptions } from "./reference-target";
 
 /**
  * One turn of the loader's own flush: a zero-delay timer made after the loader scheduled its
@@ -104,24 +110,25 @@ function holdingEach(): HeldReads {
   };
 }
 
-function gatheredAskReads(reads: StubReads = answeringEach()) {
+/** An ask's read and its thread's, gathered under one read path; `id` keys both. */
+function gatheredAskReads(reads: StubReads = answeringEach(), id = "shared") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const together = new ReadsTogether(reads.readSeveral);
-  const path = "/api/v1/asks/shared";
+  const path = `/api/v1/asks/${id}`;
   together.open();
   return {
     client,
     path,
     reads,
     target: readTogetherOptions(
-      { meta: { referenceRead: path }, queryFn: replacedRead, queryKey: ["ask", "shared"] },
+      { meta: { referenceRead: path }, queryFn: replacedRead, queryKey: ["ask", id] },
       together
     ),
     thread: readTogetherOptions(
       {
         meta: { referenceRead: path, referenceReadAnswersSiblings: true },
         queryFn: replacedRead,
-        queryKey: ["ask-thread", "shared"],
+        queryKey: ["ask-thread", id],
       },
       together
     ),
@@ -218,6 +225,62 @@ test("a first read does not take a sibling's answer while an event's check waits
   } finally {
     unsubscribe();
     held.release();
+    client.clear();
+  }
+});
+
+// The feed hears an event as it arrives and hands its refresh to the scheduler at the end of its
+// batch window: inside the window the thread holds no stale mark and owes the scheduler nothing,
+// though its answer is older than the event.
+test("a first read does not take a sibling's answer that an event the feed has heard owes", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held);
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    await until("the thread's first read is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the thread holds its first answer", () => client.getQueryData(thread.queryKey));
+    const beforeTheEvent = client.getQueryData<AskBody>(thread.queryKey);
+    hearRefresh(client, [{ queryKey: ["ask-thread"] }, { queryKey: ["ask"] }]);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await afterTheLoadersTurn();
+    held.release();
+    expect<AskBody>(await answer).not.toEqual(beforeTheEvent);
+  } finally {
+    unsubscribe();
+    held.release();
+    settleHeardRefreshes(client);
+    client.clear();
+  }
+});
+
+// An event this build cannot read reaches a read only through a test of its key or data, so its
+// arrival owes nothing the sibling rule reads, and an ask in the cache but not yet read - one a
+// component has just mounted - takes the thread's answer from before the event. The batch's
+// refresh must still mark the ask stale. The keys name the event's issue, as
+// `unknownEventTargets`' first target tests.
+test("an ask that took its thread's answer while the feed held an event this build cannot read is marked stale by the batch's refresh", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held, "CORE-1");
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    await until("the thread's first read is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the thread holds its first answer", () => client.getQueryData(thread.queryKey));
+    const beforeTheEvent = client.getQueryData<AskBody>(thread.queryKey);
+    client.getQueryCache().build(client, target);
+    const targets = unknownEventTargets({ issue_key: "CORE-1", type: "dispatch.unread_kind" });
+    hearRefresh(client, targets);
+    expect<AskBody | undefined>(await client.fetchQuery(target)).toEqual(beforeTheEvent);
+    refreshQueries(client, targets, { heard: true });
+    expect(client.getQueryState(target.queryKey)?.isInvalidated).toBe(true);
+  } finally {
+    unsubscribe();
+    held.release();
+    settleHeardRefreshes(client);
     client.clear();
   }
 });
@@ -465,6 +528,69 @@ test("a first read does not reuse a sibling that names another read path", async
     await client.fetchQuery(other);
     expect<AskBody>(await client.fetchQuery(target)).toEqual({ read: "/api/v1/asks/shared" });
     expect(reads.sent).toEqual([["/api/v1/asks/other"], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+// A reader that must send its own read of a record - an Inbox open - takes back a fetch of it that
+// waits on the page's reads (`cancelGatheredFetch`): its query stands as it did before that fetch,
+// and the read leaves the page's next request unless another key still waits on it there. A
+// fetch sent alone is left out.
+test("a gathered fetch taken back before it is sent stands as before and leaves the page's request unless another key waits on its read", async () => {
+  const { client, path, reads, target, thread, together } = gatheredAskReads();
+  const threadQuery = () => client.getQueryCache().find({ exact: true, queryKey: thread.queryKey });
+  try {
+    let release = together.pause();
+    void client.prefetchQuery(thread);
+    expect(threadQuery()?.state.fetchStatus).toBe("fetching");
+    cancelGatheredFetch(threadQuery());
+    expect(threadQuery()?.state).toMatchObject({
+      data: undefined,
+      fetchStatus: "idle",
+      status: "pending",
+    });
+    release();
+    await afterTheLoadersTurn();
+    expect(reads.sent).toEqual([]);
+
+    release = together.pause();
+    void client.prefetchQuery(thread);
+    const answer = client.fetchQuery(target);
+    cancelGatheredFetch(threadQuery());
+    release();
+    expect<AskBody>(await answer).toEqual({ read: path });
+    expect(reads.sent).toEqual([[path]]);
+    expect(threadQuery()?.state.data).toBeUndefined();
+
+    const alone = { queryFn: () => new Promise<AskBody>(() => {}), queryKey: ["ask", "alone"] };
+    void client.prefetchQuery(alone);
+    const aloneQuery = client.getQueryCache().find({ exact: true, queryKey: alone.queryKey });
+    cancelGatheredFetch(aloneQuery);
+    expect(aloneQuery?.state.fetchStatus).toBe("fetching");
+  } finally {
+    client.clear();
+  }
+});
+
+// A read the page's reads have already sent goes on as it went: the fetch taken back stands as
+// before it, and that request's answer does not land in its query.
+test("a gathered fetch taken back once its read is sent stands as before, and the read's answer does not land in it", async () => {
+  const held = holdingEach();
+  const { client, thread } = gatheredAskReads(held);
+  const threadQuery = () => client.getQueryCache().find({ exact: true, queryKey: thread.queryKey });
+  try {
+    void client.prefetchQuery(thread);
+    await until("the thread's read is sent", () => held.sent.length === 1);
+    cancelGatheredFetch(threadQuery());
+    expect(threadQuery()?.state).toMatchObject({ fetchStatus: "idle", status: "pending" });
+    held.release();
+    await afterTheLoadersTurn();
+    expect(threadQuery()?.state).toMatchObject({
+      data: undefined,
+      fetchStatus: "idle",
+      status: "pending",
+    });
   } finally {
     client.clear();
   }

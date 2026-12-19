@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { PAGE_CHROME_ATTRIBUTE } from "../features/issue-page/page-structure";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
@@ -251,6 +252,42 @@ test("Escape, Tab and an item that moves no focus each leave the focus on the ch
   }
 });
 
+// The reader pressed the chevron to open the menu and can scroll it away while the menu is open:
+// Tab out of the menu, and an item that moves no focus, put them back on it through the page's own
+// record of its scrolls (`landWhole`), which brings it back into view and scrolls nothing where it
+// stands in view.
+test.each(
+  (["Tab", "an item"] as const).flatMap((way) =>
+    COLUMN_PLACES.map(([place, at]) => [way, place, at] as const)
+  )
+)(
+  "%s puts the reader back on the chevron drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (way, _place, at) => {
+    const user = userEvent.setup();
+    const view = render(<SplitButton groups={[[item("rewrite", "Rewrite", "r")]]} />);
+    const moves = watchMoves();
+    try {
+      const chevron = screen.getByRole("button", { name: "More actions" });
+      await user.click(chevron);
+      const column = layOutColumn(view.container, at);
+      try {
+        if (way === "Tab") await user.keyboard("{Tab}");
+        else await user.click(screen.getByRole("menuitem", { name: "Rewrite" }));
+        expect(document.activeElement).toBe(chevron);
+        expect(column.landing(chevron)).toEqual(landingFrom(at));
+      } finally {
+        column.restore();
+      }
+      expect(moves.focused.filter(({ target }) => target === chevron).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
+
 test("the menu is placed under the whole split button rather than beside its chevron", async () => {
   const user = userEvent.setup();
   const view = render(<SplitButton groups={[[item("rewrite", "Rewrite", "r")]]} />);
@@ -270,6 +307,23 @@ test("the menu is placed under the whole split button rather than beside its che
     expect(menu.style.left).toBe("40px");
   } finally {
     spy.mockRestore();
+    view.unmount();
+  }
+});
+
+test("changing the action keeps the focused button", () => {
+  const draw = (action: string) => (
+    <SharedSplitButton action={action} groups={[]} menuOpen={false} onMenuOpenChange={() => {}} />
+  );
+  const view = render(draw("Answer"));
+  try {
+    const button = view.getByRole("button", { name: "Answer" });
+    button.focus();
+    view.rerender(draw("Ask back"));
+    expect(view.getByRole("button", { name: "Ask back" })).toBe(button);
+    expect(button).toHaveFocus();
+    expect(button.textContent).toBe("Ask back");
+  } finally {
     view.unmount();
   }
 });

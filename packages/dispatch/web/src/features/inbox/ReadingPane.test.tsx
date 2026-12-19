@@ -1,24 +1,44 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  type Query,
+  QueryClient,
+  QueryClientProvider,
+  type QueryObserverOptions,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect } from "react";
+import { Profiler, type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
+import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { spyOnRum } from "../../__tests__/first-screen-timing";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { myAsksKey } from "../../api/queries";
+import { markAskThreadsSeededByAnInFlightInbox, useEventFeed } from "../../api/event-feed";
+import { askThreadsIssue, eventRefreshTargets } from "../../api/event-refresh";
+import { type EventsHandlers, liveSocketFor } from "../../api/live-socket";
+import { inboxQuery, inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import type {
   Agent,
   Anchor,
@@ -28,28 +48,42 @@ import type {
   AskAnchorArtifact,
   AskSnooze,
   Comment,
+  DispatchEvent,
   DisplayTree,
   InboxRow,
   IssueDetails,
   Message,
   MessageRead,
+  MyRepliesResponse,
   MyReplyRow,
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
+import { INBOX_OPEN_PAINTED_HOLDERS, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
+import { agentStatesQuery } from "../refs/agent-registry";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
+import { startRequestDocumentReads } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { decisionReadinessQuery } from "./decision-readiness";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { type InboxOpenTiming, inboxOpenResultSelector } from "./inbox-open-timing";
+import { mockMissingCommentReads } from "./inbox-page-fixture";
+import { startInboxRowRead } from "./inbox-row-reads";
+import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
+import { artifactQueryOptions, EARLY_READ_GRACE_MS, FIRST_DRAW_WAIT_MS } from "./PaneDocument";
+import { PLACED_TEST_HOOK } from "./placed-test-hook";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -356,12 +390,21 @@ function PhoneSlots({
 
 function renderPane({
   ask,
+  atCommitEnd = () => {},
   createEditor,
+  openTiming,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
+  /** Reads the page at the end of each commit that draws the column: from its `Profiler`'s
+   *  `onRender`, which React calls once every layout effect of that commit has run, so it reads
+   *  what the browser paints for that commit, which it paints no sooner, while a passive effect
+   *  can run after that paint. */
+  atCommitEnd?: () => void;
   createEditor?: (inner: CreateEditor) => CreateEditor;
+  /** The open of the question the column draws, where a press timed one. */
+  openTiming?: InboxOpenTiming;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
 }) {
@@ -382,6 +425,8 @@ function renderPane({
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const answered: string[] = [];
+  /** The commits that drew anything in the column. */
+  const commits = { count: 0 };
   // Record the sets of pending ask IDs in the order each provider reports them.
   const snoozesOut: string[][] = [];
   const handOnsOut: string[][] = [];
@@ -399,11 +444,20 @@ function renderPane({
     : undefined;
   const tree = (row: InboxRow) => {
     const pane = (
-      <ReadingPane
-        onAnswered={(id) => answered.push(id)}
-        row={{ ask: row, kind: "ask" }}
-        viewer="alice"
-      />
+      <Profiler
+        id="reading-pane"
+        onRender={() => {
+          commits.count++;
+          atCommitEnd();
+        }}
+      >
+        <ReadingPane
+          onAnswered={(id) => answered.push(id)}
+          openTiming={openTiming}
+          row={{ ask: row, kind: "ask" }}
+          viewer="alice"
+        />
+      </Profiler>
     );
     return (
       <MemoryRouter>
@@ -434,6 +488,7 @@ function renderPane({
   return {
     answered,
     client,
+    commits,
     handOnsOut,
     opened,
     rerender: (row: InboxRow) => view.rerender(tree(row)),
@@ -1143,6 +1198,76 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
   }
 });
 
+test("an approval request's documents read at its selection are the column's own queries: one request each, under the column's key and in its cache, joined by the column and drawn from their answers", async () => {
+  await warmMarkdownRenderer();
+  const ask = twoDocumentApproval();
+  const ids = ["artifact-1", "artifact-v"];
+  const reads = new Map<
+    string,
+    { resolve: (value: Artifact) => void; reject: (reason: Error) => void }
+  >();
+  getArtifact.mockImplementation((id) => {
+    const read = Promise.withResolvers<Artifact>();
+    reads.set(id, read);
+    return read.promise;
+  });
+  let documents: (Artifact | undefined)[] = [];
+  let sent: (Query | undefined)[] = [];
+  const { client, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      documents = ids.map((id) => client.getQueryData<Artifact>(["artifact", id]));
+      for (const id of ids) client.removeQueries({ exact: true, queryKey: ["artifact", id] });
+      startRequestDocumentReads(client, ask.approval);
+      sent = ids.map((id) =>
+        client.getQueryCache().find({ exact: true, queryKey: artifactQueryOptions(id).queryKey })
+      );
+    },
+  });
+  const cached = () =>
+    ids.map((id) => client.getQueryCache().find({ exact: true, queryKey: ["artifact", id] }));
+  try {
+    expect(getArtifact.mock.calls, "the reads the selection sent").toEqual([
+      ["artifact-1"],
+      ["artifact-v"],
+    ]);
+    expect(sent.map((query) => query?.state.fetchStatus)).toEqual(["fetching", "fetching"]);
+    const settings = (query: Query | undefined) => {
+      const options = query?.options as QueryObserverOptions | undefined;
+      return [options?.retry, options?.staleTime];
+    };
+    const options = sent.map(settings);
+    await waitFor(() =>
+      expect(cached().every((query) => (query?.getObserversCount() ?? 0) > 0)).toBe(true)
+    );
+    expect(
+      cached().map((query, index) => query === sent[index]),
+      "the column's queries, against those the selection's reads built"
+    ).toEqual([true, true]);
+    expect(cached().map(settings)).toEqual(options);
+    expect(getArtifact, "the reads once the column joined them").toHaveBeenCalledTimes(2);
+    await act(async () => {
+      ids.forEach((id, index) => {
+        const answer = documents[index];
+        if (answer !== undefined) reads.get(id)?.resolve(answer);
+      });
+    });
+    const list = await screen.findByRole("list", { name: "Documents of this request" });
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual(["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"])
+    );
+    expect(getArtifact, "the reads once their answers drew the request").toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    for (const read of reads.values()) read.reject(new Error("the row ended"));
+  }
+});
+
 test("an approval of two documents answers the ask at the revision shown", async () => {
   await warmMarkdownRenderer();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
@@ -1602,6 +1727,46 @@ test("a second approval request opens the column at its own start, wherever the 
     );
     // The same element throughout: the column was scrolled, not rebuilt.
     expect(screen.getByTestId("inbox-pane-scroller")).toBe(scroller);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The start is written in the commit that draws the next request's version, so the browser never
+// paints that version at the offset the first request left: what Chromium paints out of view, it
+// times as painted out of view.
+test("a second approval request's column is at its start in the commit that draws it, before the browser paints it", async () => {
+  await warmMarkdownRenderer();
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  /** Where the column stood at the end of each commit that drew the second request. */
+  const painted: number[] = [];
+  const { rerender, view } = renderPane({
+    ask: approvalAsk(),
+    atCommitEnd: () => {
+      const question = globalThis.document.querySelector('[data-testid="pane-approval-question"]');
+      const scroller = globalThis.document.querySelector('[data-testid="inbox-pane-scroller"]');
+      if (question?.getAttribute("data-inbox-approval-question") === SECOND_REQUEST.id) {
+        painted.push(scroller?.scrollTop ?? Number.NaN);
+      }
+    },
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
+        { 4: latest }
+      ),
+  });
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    screen.getByTestId("inbox-pane-scroller").scrollTop = 240;
+
+    rerender(approvalAsk(undefined, SECOND_REQUEST));
+
+    await waitFor(() => expect(painted.length).toBeGreaterThan(0));
+    expect(painted[0]).toBe(0);
   } finally {
     view.unmount();
   }
@@ -2833,7 +2998,7 @@ test("Open page of the Reply thread of a question in no document opens the threa
 });
 
 test("Open page of a comment thread anchored in a project document opens the thread's own page at its section heading", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -2861,7 +3026,7 @@ test("Open page of a comment thread anchored in a project document opens the thr
     );
   } finally {
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -2985,9 +3150,12 @@ function renderThread(
   thread: MyReplyRow,
   {
     createEditor,
+    openTiming,
     seed = () => {},
   }: {
     createEditor?: (inner: CreateEditor) => CreateEditor;
+    /** The open of the thread the column draws, where a press timed one. */
+    openTiming?: InboxOpenTiming;
     seed?: (client: QueryClient) => void;
   } = {}
 ) {
@@ -2996,16 +3164,21 @@ function renderThread(
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
+  /** The commits that drew anything in the column. */
+  const commits = { count: 0 };
   const tree = (row: MyReplyRow) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
-            <ReadingPane
-              onAnswered={() => {}}
-              row={{ kind: "thread", thread: row }}
-              viewer="alice"
-            />
+            <Profiler id="reading-pane" onRender={() => commits.count++}>
+              <ReadingPane
+                onAnswered={() => {}}
+                openTiming={openTiming}
+                row={{ kind: "thread", thread: row }}
+                viewer="alice"
+              />
+            </Profiler>
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
@@ -3014,6 +3187,7 @@ function renderThread(
   const view = render(tree(thread));
   return {
     client,
+    commits,
     /** The column moved to another row, as the Inbox moves it: the same column, drawn again. */
     rerender: (row: MyReplyRow) => view.rerender(tree(row)),
     runtime: fake,
@@ -3030,7 +3204,7 @@ async function paneBody(): Promise<HTMLElement> {
 }
 
 test("a comment thread on an issue shows the issue and the thread, with no document", async () => {
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const { view } = renderThread(threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } }));
   try {
     const body = await paneBody();
@@ -3042,10 +3216,10 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
       "href",
       "/issues/CORE-1?comment=comment-1"
     );
-    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await waitFor(() => expect(getComment).toHaveBeenCalled());
   } finally {
     view.unmount();
-    listComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3053,7 +3227,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
 // no subject left and reads as the deleted line, an edited one carries ` · edited`, and one that
 // stands unedited carries neither.
 test("a thread's subject line reads as deleted for a deleted root and marks an edited one", async () => {
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const subject = async (overrides: Partial<MyReplyThreadRow>) => {
     const { view } = renderThread(
       threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, ...overrides })
@@ -3079,12 +3253,14 @@ test("a thread's subject line reads as deleted for a deleted root and marks an e
     expect(deleted).toContain("Deleted by alice");
     expect(deleted).not.toContain("edited");
   } finally {
-    listComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
-test("an issue message conversation reads the issue's messages", async () => {
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
+test("an issue message conversation reads its focused message", async () => {
+  const getMessage = spyOn(api, "getMessage").mockRejectedValue(
+    new ApiError(404, { error: "no message seeded" })
+  );
   const { view } = renderThread(
     threadRow({
       issue: { key: "CORE-1", title: "Fix the thing" },
@@ -3095,12 +3271,10 @@ test("an issue message conversation reads the issue's messages", async () => {
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
-    await waitFor(() =>
-      expect(listIssueMessages.mock.calls.map(([key]) => key)).toContain("CORE-1")
-    );
+    await waitFor(() => expect(getMessage).toHaveBeenCalledWith("CORE-1", "message-1", undefined));
   } finally {
     view.unmount();
-    listIssueMessages.mockRestore();
+    getMessage.mockRestore();
   }
 });
 
@@ -3150,7 +3324,7 @@ test("an ask's thread shows the ask's own card", async () => {
 });
 
 test("a comment thread in a document opens that document at its block", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3166,7 +3340,7 @@ test("a comment thread in a document opens that document at its block", async ()
     expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
   } finally {
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3174,7 +3348,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   // On the fake clock from before the first render, so the settle the pane starts there is a
   // timer this test moves the clock past rather than a wait of its own.
   jest.useFakeTimers();
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const thread = threadRow({
     anchor: anchor({ orphaned: true }),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3184,23 +3358,23 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
   });
   try {
+    await tick(DOCUMENT_SETTLE_MS * 2);
     const body = await paneBody();
     expect(body).toHaveAttribute("data-inbox-pane-body", "document");
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
     expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
     // Nothing opened the document: an anchor nothing can be placed at opens no room.
-    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
 test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3246,7 +3420,7 @@ test("a comment thread in a document does not fall back while earlier batches ar
   } finally {
     build.resolve();
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3357,10 +3531,16 @@ test("the next thread's reply box shows no upload refused in the thread before i
     threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false }),
     {
       seed: (client) => {
-        client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+        client.setQueryData(["comment", "comment-1"], {
+          comment: rootComment("comment-1", "CORE-1"),
+          replies: [],
+        });
         // The second thread's comments are read already, as they are once the reader has been
         // on its row, so the column draws its box at once, with no skeleton between the two.
-        client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+        client.setQueryData(["comment", "comment-9"], {
+          comment: rootComment("comment-9", "CORE-2"),
+          replies: [],
+        });
       },
     }
   );
@@ -3408,10 +3588,16 @@ test("text typed and not sent in a thread's reply box waits there for the reader
   const first = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false });
   const { rerender, view } = renderThread(first, {
     seed: (client) => {
-      client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+      client.setQueryData(["comment", "comment-1"], {
+        comment: rootComment("comment-1", "CORE-1"),
+        replies: [],
+      });
       // The second thread's comments are read already, as they are once the reader has been on
       // its row, so the column draws its box at once, with no skeleton between the two.
-      client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+      client.setQueryData(["comment", "comment-9"], {
+        comment: rootComment("comment-9", "CORE-2"),
+        replies: [],
+      });
     },
   });
   try {
@@ -3547,5 +3733,4047 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     listAgentStates.mockRestore();
     listAgentMessages.mockRestore();
     createAgentMessage.mockRestore();
+  }
+});
+
+/** The column over any row, a question's or a thread's, as the Inbox draws it: one column,
+ *  drawn again for each row the reader moves to, over a document whose editor draws `blocks`. */
+function renderColumn(row: InboxListRow, blocks: string, seed: (client: QueryClient) => void) {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const runtime = runtimeWith(fake, drawBlocks(blocks));
+  const client = createQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  seed(client);
+  const tree = (shown: InboxListRow) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={runtime}>
+          <MarginProvider>
+            <AnswerWrites>
+              <HandOnWrites onOut={() => {}}>
+                <SnoozeWrites onOut={() => {}}>
+                  <AskAssignWritesProvider>
+                    <ReadingPane onAnswered={() => {}} row={shown} viewer="alice" />
+                  </AskAssignWritesProvider>
+                </SnoozeWrites>
+              </HandOnWrites>
+            </AnswerWrites>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(row));
+  return { rerender: (shown: InboxListRow) => view.rerender(tree(shown)), runtime: fake, view };
+}
+
+test("a comment thread, a decision block and another block's thread of one document keep its one editor", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => ({
+    comment: rootComment(id, "CORE-1"),
+    replies: [],
+  }));
+  const issue = { key: "CORE-1", title: "Fix the thing" };
+  const first = threadRow({ anchor: anchor({ block_id: "b-1" }), issue });
+  const other = threadRow({
+    anchor: anchor({ block_id: "b-2", mark_id: "mark-2" }),
+    issue,
+    ref: "/issues/CORE-1?comment=comment-3",
+    thread_id: "comment-3",
+  });
+  const { rerender, runtime, view } = renderColumn(
+    { kind: "thread", thread: first },
+    '<h2 data-block-id="rollout">Rollout</h2><p data-block-id="b-1">Three attempts.</p>' +
+      '<p data-block-id="b-2">One lease.</p><section data-block-id="ship_it">Ship?</section>',
+    (client) => seedDocument(client, document())
+  );
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-pane").querySelector('[data-block-id="b-1"]')).not.toBeNull()
+    );
+    expect(runtime.connections[0]?.destroyed).toBe(false);
+    for (const row of [
+      { ask: decisionAsk(), kind: "ask" },
+      { kind: "thread", thread: other },
+    ] satisfies InboxListRow[]) {
+      rerender(row);
+      await act(async () => {});
+      expect(runtime.connections).toHaveLength(1);
+      expect(runtime.connections[0]?.destroyed).toBe(false);
+      expect(runtime.editors).toHaveLength(1);
+      expect(runtime.editors[0]?.destroyed).toBe(false);
+    }
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
+    listAgents.mockRestore();
+  }
+});
+
+/** The decision block `ship_it` as its document holds it. */
+const SHIP_IT_BLOCK = ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n";
+
+/** What the readiness read answers for `markdown`'s block, with `admission` and the block's
+ *  server-owned `serverAttrs`, such as an `invalid` settlement wrote. */
+function readinessOf(
+  admission: BlockReadiness["admission"],
+  serverAttrs: Readonly<Record<string, unknown>> = {},
+  markdown = SHIP_IT_BLOCK
+): BlockReadiness {
+  const node = askNodeOf(markdown);
+  return {
+    admission,
+    ask: null,
+    document: `sha256:${"a".repeat(64)}`,
+    node: node.type.create({ ...node.attrs, ...serverAttrs }, node.content).toJSON(),
+  };
+}
+
+/** The decision's early form in the column, once it has drawn. */
+async function earlyDecision(container: HTMLElement): Promise<HTMLElement> {
+  return waitFor(() => {
+    const early = container.querySelector<HTMLElement>(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early === null) throw new Error("the column drew no early decision");
+    return early;
+  });
+}
+
+/** The answer box of a decision's hosted card, by the name it has in either mode. */
+const ANSWER_BOX = { name: /^(Your answer|Ask a question back)$/ };
+
+test("a decision draws no question, controls or footer while its readiness is held, then all of it at once before its document", async () => {
+  const ask = decisionAsk();
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { runtime, view } = renderPane({ ask });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalled());
+    expect(readiness.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", "ship_it"]);
+    expect(screen.queryByRole("textbox", ANSWER_BOX)).toBeNull();
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(view.container.querySelector("[data-ask-card]")).toBeNull();
+
+    await act(async () => held.resolve(readinessOf({ state: "writable" })));
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("Decision");
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    expect(await within(early).findByRole("textbox", ANSWER_BOX)).toBeVisible();
+    expect(runtime.connections).toHaveLength(0);
+    expect(runtime.editors).toHaveLength(0);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision waits for its owner's closed state as well as its readiness, in either order", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const owner = Promise.withResolvers<IssueDetails>();
+  getIssue.mockImplementation(() => owner.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderPane({ ask });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalled());
+    await act(async () => {});
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.queryByRole("textbox", ANSWER_BOX)).toBeNull();
+    await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
+    expect(
+      await within(await earlyDecision(view.container)).findByRole("textbox", ANSWER_BOX)
+    ).toBeVisible();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A decision's Reply row learns which block it is of from its ask's own read, so nothing of the
+// decision draws while that read is out, however the readiness and the owner answered.
+test("a decision's Reply row draws nothing of its own until its ask read answers, its readiness and owner already in", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const held = Promise.withResolvers<void>();
+  const asks = mockAskReads([ask]);
+  const answered = asks.getMockImplementation();
+  if (answered === undefined) throw new Error("the ask read has no fixture");
+  asks.mockImplementation(async (...read) => {
+    await held.promise;
+    return answered(...read);
+  });
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => {
+      void client.prefetchQuery(decisionReadinessQuery("artifact-1", "ship_it"));
+      void client.prefetchQuery(issueQuery("CORE-1"));
+    },
+  });
+  try {
+    await waitFor(() => expect(asks).toHaveBeenCalled());
+    await act(async () => {});
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(view.container.querySelector("[data-ask-card]")).toBeNull();
+    expect(within(screen.getByTestId("inbox-pane")).queryAllByRole("radio")).toEqual([]);
+    await act(async () => held.resolve());
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a flag?");
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A question row comes with its ask's facts in the row (`startInboxRowRead` sends no ask read for
+// it), so its early form waits on the readiness and the owner alone.
+test("a decision's question row draws its early form from its row while an ask read is held", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {}));
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    expect(await within(early).findByRole("textbox", ANSWER_BOX)).toBeVisible();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision the document admits read-only draws its record and nothing to answer", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "read_only" })
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(within(early).getByRole("list", { name: "Options" })).toBeVisible();
+    expect(within(early).queryByRole("textbox", ANSWER_BOX)).toBeNull();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision settlement marked invalid draws its reason and no card, though its ask is open", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" }, { invalid: "The question is longer than a decision holds." })
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("The question is longer than a decision holds.");
+    expect(early).toHaveTextContent(
+      "Fix the block text; the decision re-activates once it parses."
+    );
+    expect(within(early).queryByRole("textbox", ANSWER_BOX)).toBeNull();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The watcher ends an open only on a paint of each body in view, so the malformed block's own
+// content, which its early form draws in a body of its own, builds every text holder tagged.
+test("a malformed decision's early form builds each text holder of its block's content tagged as its open's result", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" }, { invalid: "The question is longer than a decision holds." })
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderPane({ ask });
+  const prefix = inboxOpenPrefix("0", ask.id);
+  try {
+    const early = await earlyDecision(view.container);
+    await waitFor(() => expect(early).toHaveTextContent("Release it"));
+    const content = early.querySelector<HTMLElement>(".dispatch-markdown[data-inbox-open-body]");
+    if (content === null) throw new Error("the early form drew no block content");
+    const holders = [...content.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)];
+    expect(holders.map((holder) => holder.textContent)).toContain("Ship behind a flag?");
+    for (const holder of holders) {
+      expect(holder.getAttribute("elementtiming") ?? "").toStartWith(prefix);
+    }
+    for (const body of early.querySelectorAll("[data-inbox-open-body]")) {
+      expect(body.querySelector(`[elementtiming^="${prefix}"]`)).not.toBeNull();
+    }
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** Draws `markdown`'s decision block in the live document's editor, as the real editor draws it
+ *  once its build reaches the block. */
+function drawLiveAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
+  return (inner) => async (root, options) => {
+    const handle: EditorHandle = await inner(root, options);
+    const nodeViews = handle.view.props.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    root.replaceChildren(construct(askNodeOf(markdown)).dom);
+    return handle;
+  };
+}
+
+test("a decision's shared thread still refreshes after its document pane rerenders", async () => {
+  const ask = decisionAsk();
+  const rows = [ask];
+  const asks = mockAskReads(rows);
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const row = askThread(ask);
+  const { client, rerender, view } = renderThread(row, {
+    seed: (seeded) =>
+      seeded.setDefaultOptions({
+        queries: { retry: 1, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
+      }),
+  });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(await within(early).findByRole("article", { name: "Urgency: Medium" })).toBeVisible();
+    rerender({ ...row });
+    rows[0] = { ...ask, urgency: "high" };
+    asks.mockRejectedValueOnce(new ApiError(500, { error: "Thread temporarily unavailable" }));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+    });
+    expect(await within(early).findByRole("article", { name: "Urgency: High" })).toBeVisible();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("placement moves the early footer under its block: one card, the same answer box, its draft and caret", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const early = await earlyDecision(view.container);
+    const box = await within(early).findByRole<HTMLTextAreaElement>("textbox", ANSWER_BOX);
+    const user = userEvent.setup();
+    await user.click(box);
+    await user.paste("Ship it after the fix");
+    act(() => box.setSelectionRange(5, 7));
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
+    );
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.getByRole("textbox", ANSWER_BOX)).toBe(box);
+    expect(box.value).toBe("Ship it after the fix");
+    expect(globalThis.document.activeElement).toBe(box);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([5, 7]);
+    expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// happy-dom lays nothing out, so the column is laid out here: its box 300 px tall at the top of
+// the window; the early form's question at the top of its content and its footer 60 px down, with
+// the answer box 140 px into the footer; and, once placed, the block's question 500 px down the
+// content with its footer 120 px under it, each moved by the column's scroll. A reader who has
+// scrolled the early question out of view reads the footer, whose answer box they type in, and
+// placement keeps that box where it stood, not the question they left.
+test("a reader who scrolled the early question out of view and typed in the answer box keeps the box where it stood through placement", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    const footerTop = (inFooter: Element) =>
+      (inFooter.closest("[data-dispatch-ask-block]") === null ? 60 : 620) - scrolled;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches("[data-inbox-pane-early] [data-ask-question]")) {
+      return new DOMRect(0, -scrolled, 400, 40);
+    }
+    if (this.matches("[data-dispatch-ask-block] > [data-proof-block-content] > :first-child")) {
+      return new DOMRect(0, 500 - scrolled, 400, 40);
+    }
+    if (this.matches("[data-inbox-decision-footer]"))
+      return new DOMRect(0, footerTop(this), 400, 300);
+    if (this.matches("[data-inbox-decision-footer] textarea")) {
+      return new DOMRect(0, footerTop(this) + 140, 400, 60);
+    }
+    return real.call(this);
+  });
+  // The fake editor fills no content hole, so the block's question is drawn into it here, as the
+  // editor draws it.
+  const drawWithQuestion: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const question = globalThis.document.createElement("p");
+      question.textContent = "Ship behind a flag?";
+      root
+        .querySelector("[data-dispatch-ask-block] > [data-proof-block-content]")
+        ?.append(question);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawWithQuestion,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const early = await earlyDecision(view.container);
+    const box = await within(early).findByRole<HTMLTextAreaElement>("textbox", ANSWER_BOX);
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    const user = userEvent.setup();
+    await user.click(box);
+    act(() => {
+      scroller.scrollTop = 100;
+    });
+    await user.paste("Ship it after the fix");
+    const before = box.getBoundingClientRect().top;
+    expect(before).toBe(100);
+    await placeDecision({ runtime, view }, ask.id);
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.getByRole("textbox", ANSWER_BOX)).toBe(box);
+    expect(Math.abs(box.getBoundingClientRect().top - before)).toBeLessThanOrEqual(1);
+    expect(box.value).toBe("Ship it after the fix");
+    expect(globalThis.document.activeElement).toBe(box);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** The Inbox's read of `ask`'s thread, which holds no reply. */
+function threadReadOf(ask: InboxRow) {
+  return {
+    ask,
+    answers: [],
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+}
+
+/** Builds the decision's document and waits until its footer stands under its block. */
+async function placeDecision(
+  { runtime, view }: { runtime: FakeDocumentRuntime; view: { container: HTMLElement } },
+  askId: string
+): Promise<void> {
+  await waitFor(() => expect(runtime.connections).toHaveLength(1));
+  act(() => runtime.sync());
+  await waitFor(() =>
+    expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${askId}"]`)).not.toBeNull()
+  );
+  await act(async () => {});
+}
+
+test("a placed decision's footer says whose turn it is from its block's own ask row, as the base's card does, while its early form says it from the Inbox's read", async () => {
+  const ask = decisionAsk();
+  // A reply has moved the turn: the Inbox's own read of the thread holds it, and the issue's ask
+  // list, read again only at its next refresh, does not yet.
+  const replied: InboxRow = { ...ask, waiting_on: "agent" };
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([replied]);
+  const pane = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (seeded) => {
+      seedDocument(seeded, document());
+      seeded.setQueryData(["asks", "CORE-1"], [ask]);
+      seeded.setQueryData(["ask-thread", ask.id], threadReadOf(replied));
+    },
+  });
+  const card = (): HTMLElement => {
+    const cards = pane.view.container.querySelectorAll<HTMLElement>("[data-ask-card]");
+    if (cards.length !== 1) throw new Error(`the column drew ${cards.length} cards, not one`);
+    return cards[0] as HTMLElement;
+  };
+  try {
+    const early = await earlyDecision(pane.view.container);
+    await waitFor(() => expect(early).toHaveTextContent("Waiting on"));
+    await placeDecision(pane, ask.id);
+    expect(card()).not.toHaveTextContent("Waiting on");
+    act(() => pane.client.setQueryData(["asks", "CORE-1"], [replied]));
+    await waitFor(() => expect(card()).toHaveTextContent("Waiting on"));
+  } finally {
+    pane.view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** A decision with two options, and the same decision after an edit that adds a third. */
+function editedDecision(): { ask: InboxRow; edited: InboxRow } {
+  const options = [{ description: "Release it", label: "Ship" }, { label: "Hold" }];
+  const ask = decisionAsk({ options, revision: 1 });
+  return {
+    ask,
+    edited: {
+      ...ask,
+      edited_at: "2026-12-15T00:00:00Z",
+      options: [...options, { label: "Canary" }],
+      revision: 2,
+    },
+  };
+}
+
+test("a decision edited during its early form keeps, once placed, the Inbox's read and the reader's pick of the option the edit added, over its block's older ask row", async () => {
+  const { ask, edited } = editedDecision();
+  const rows = [ask];
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads(rows);
+  // The issue's ask list was read before the edit, and nothing reads it again while the early
+  // form stands.
+  const pane = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (seeded) => {
+      seedDocument(seeded, document());
+      seeded.setQueryData(["asks", "CORE-1"], [ask]);
+      seeded.setQueryData(["ask-thread", ask.id], threadReadOf(ask));
+    },
+  });
+  try {
+    const early = await earlyDecision(pane.view.container);
+    expect(await within(early).findByRole("radio", { name: "Hold" })).toBeVisible();
+    rows[0] = edited;
+    act(() => pane.client.setQueryData(["ask-thread", ask.id], threadReadOf(edited)));
+    const canary = await within(early).findByRole<HTMLInputElement>("radio", { name: "Canary" });
+    await userEvent.setup().click(canary);
+    expect(canary.checked).toBe(true);
+    await placeDecision(pane, ask.id);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Canary" }).checked).toBe(true);
+  } finally {
+    pane.view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a placed decision draws its block's ask row where the list read an edit the Inbox's read has not", async () => {
+  const { ask, edited } = editedDecision();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const pane = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (seeded) => {
+      seedDocument(seeded, document());
+      seeded.setQueryData(["asks", "CORE-1"], [edited]);
+      seeded.setQueryData(["ask-thread", ask.id], threadReadOf(ask));
+    },
+  });
+  try {
+    const early = await earlyDecision(pane.view.container);
+    expect(await within(early).findByRole("radio", { name: "Hold" })).toBeVisible();
+    expect(within(early).queryByRole("radio", { name: "Canary" })).toBeNull();
+    await placeDecision(pane, ask.id);
+    expect(await screen.findByRole("radio", { name: "Canary" })).toBeVisible();
+  } finally {
+    pane.view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// happy-dom lays nothing out, so the column is laid out here: its box 300 px tall at the top of
+// the window, the section's heading 1000 px and the decision's card 2000 px down its content,
+// each moved by the column's scroll.
+test("a decision far below its section's heading is placed with its heading at the top and its card brought up to the column's foot", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 100);
+    }
+    return real.call(this);
+  });
+  const drawUnderHeading: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const heading = globalThis.document.createElement("h2");
+      heading.dataset.blockId = "rollout";
+      heading.textContent = "Rollout";
+      root.prepend(heading);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawUnderHeading,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
+    );
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(1800));
+    const card = view.container.querySelector(
+      `[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`
+    );
+    if (card === null) throw new Error("the placed block draws no card");
+    const box = card.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(300);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// On a phone the column keeps the strip's band clear at its top as scroll padding: a card taller
+// than the column's visible box comes in by its top, which stands at the band's foot rather than
+// behind the strip. Laid out as above, with the card 400 px tall and a band of 44 px.
+test("in a column that keeps a band clear at its top, a decision card taller than the visible box is brought in with its top at the band's foot", async () => {
+  const band = 44;
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 400);
+    }
+    return real.call(this);
+  });
+  const drawUnderHeading: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const heading = globalThis.document.createElement("h2");
+      heading.dataset.blockId = "rollout";
+      heading.textContent = "Rollout";
+      root.prepend(heading);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawUnderHeading,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    screen.getByTestId("inbox-pane-scroller").style.scrollPaddingTop = `${band}px`;
+    await earlyDecision(view.container);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
+    );
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(2000 - band));
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** A retired document's admission: its room refused, with the disposition apart from
+ *  retirement, which an answer can leave out. */
+function retired(otherwise?: "writable" | "read_only"): BlockReadiness["admission"] {
+  return (
+    otherwise === undefined
+      ? { code: "DOCUMENT_RETIRED", state: "refused" }
+      : { code: "DOCUMENT_RETIRED", otherwise, state: "refused" }
+  ) as BlockReadiness["admission"];
+}
+
+/** The decision's early form in the column, once it has drawn on the fake clock: waited for on
+ *  real turns, which move no clock. */
+async function earlyDecisionOnRealTurns(container: HTMLElement): Promise<HTMLElement> {
+  const early = () =>
+    container.querySelector<HTMLElement>('[data-inbox-pane-early] section[aria-label="Decision"]');
+  await onRealTurns(() => early() !== null, "the column's early decision");
+  const drawn = early();
+  if (drawn === null) throw new Error("the column drew no early decision");
+  return drawn;
+}
+
+/** Runs the fake clock past the build's wait (`FIRST_DRAW_WAIT_MS`), by which the column has built
+ *  its document whatever its early stage did, and finds no room built: none for a retired
+ *  document. */
+async function settleWithNoRoom(runtime: { connections: unknown[]; editors: unknown[] }) {
+  await tick(FIRST_DRAW_WAIT_MS + DOCUMENT_SETTLE_MS);
+  expect(runtime.connections).toHaveLength(0);
+  expect(runtime.editors).toHaveLength(0);
+}
+
+/** The retired document's current text as the text read answers it, holding `markdown`. */
+function retiredText(markdown: string) {
+  return {
+    markdown,
+    markdown_tree: renderedDocument(markdown).toJSON(),
+    token: "token-1",
+    unsettled: true,
+    version: 3,
+  } as unknown as Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>;
+}
+
+test("a decision in a retired document draws the notice, its question and the card its other disposition allows, with no Rewrite and no room", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecisionOnRealTurns(view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    await onRealTurns(
+      () => early.querySelector('input[type="radio"]') !== null,
+      "the card's options to pick"
+    );
+    expect(within(early).getByRole("radio", { name: "Ship" })).toBeVisible();
+    await userOnFakeClock().click(within(early).getByRole("button", { name: "More actions" }));
+    await onRealTurns(
+      () => globalThis.document.querySelector('[role="menuitem"]') !== null,
+      "the card's More actions menu"
+    );
+    const items = within(globalThis.document.body).getAllByRole("menuitem");
+    const names = items.map((item) => item.firstElementChild?.textContent ?? "");
+    expect(names).not.toContain("Rewrite");
+    expect(names).toContain("Decline to answer");
+    await settleWithNoRoom(runtime);
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision in a retired document that is otherwise read-only draws its record and nothing to answer", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("read_only"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecisionOnRealTurns(view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(within(early).getByRole("list", { name: "Options" })).toBeVisible();
+    expect(within(early).queryByRole("textbox", ANSWER_BOX)).toBeNull();
+    expect(within(early).queryByRole("radio")).toBeNull();
+    await settleWithNoRoom(runtime);
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** What the column shows for a decision whose retired document's facts could not be read: the
+ *  base's fall-back content with nothing that needs those facts, and no room or result. */
+async function expectUnreadable(
+  view: { container: HTMLElement },
+  runtime: { connections: unknown[]; editors: unknown[] },
+  ask: InboxRow
+) {
+  await onRealTurns(
+    () => view.container.textContent?.includes("This question's facts could not be read.") === true,
+    "the column saying the question's facts could not be read"
+  );
+  expect(screen.getByText("This question's facts could not be read.")).toBeVisible();
+  const fallback = view.container.querySelector<HTMLElement>("[data-inbox-pane-fallback]");
+  if (fallback === null) throw new Error("the column draws no fall-back");
+  expect(fallback).toHaveTextContent("This document is retired.");
+  expect(fallback).toHaveTextContent("Ship behind a flag?");
+  for (const role of ["textbox", "radio", "checkbox"] as const) {
+    expect(within(fallback).queryByRole(role)).toBeNull();
+  }
+  for (const name of [
+    /Answer/,
+    /Change answer/,
+    /Ask back/,
+    /Decline/,
+    /Hand/,
+    /Rewrite/,
+    /More actions/,
+    /Reply/,
+    /Retry/,
+  ]) {
+    expect(within(fallback).queryByRole("button", { name })).toBeNull();
+  }
+  expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+  // The press's own fall-back: the question's card, never the early form or the placed block.
+  expect(fallback.querySelector(`[data-ask-card="${ask.id}"]`)).not.toBeNull();
+  expect(view.container.querySelector(`[data-inbox-decision="${ask.id}"]`)).toBeNull();
+  await settleWithNoRoom(runtime);
+}
+
+test("a decision in a retired document whose other disposition is unknown shows its fall-back with nothing that needs that fact, and no room", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(readinessOf(retired()));
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    await expectUnreadable(view, runtime, ask);
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision's Reply row whose readiness read fails, in a retired document, shows its own fall-back with nothing that needs its facts, and no room", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "readiness failed" })
+  );
+  const retirement = spyOn(api, "artifactRetired").mockResolvedValue(true);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await expectUnreadable(view, runtime, ask);
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    retirement.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision whose readiness read fails, in a document the artifact read says is retired, shows its fall-back with nothing that needs its facts, and no room", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "readiness failed" })
+  );
+  const retirement = spyOn(api, "artifactRetired").mockResolvedValue(true);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    await expectUnreadable(view, runtime, ask);
+    expect(retirement.mock.calls[0]?.[0]).toBe("artifact-1");
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    retirement.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision whose retired document's readiness answers without its block shows its fall-back with nothing that needs its facts, and no room", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const paragraph = renderedDocument("Not a decision.\n").firstChild?.toJSON();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue({
+    ...readinessOf(retired("writable")),
+    node: paragraph,
+  } as BlockReadiness);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    await expectUnreadable(view, runtime, ask);
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision whose readiness read fails, with no retirement the artifact read can say, keeps the base's path and its room", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "readiness failed" })
+  );
+  const retirement = spyOn(api, "artifactRetired").mockResolvedValue(false);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.queryByText("This question's facts could not be read.")).toBeNull();
+    expect(view.container).not.toHaveTextContent("This document is retired.");
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    retirement.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a newer readiness answer that holds the retired decision's facts replaces the failure with the completed retired result", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "readiness failed" })
+  );
+  const retirement = spyOn(api, "artifactRetired").mockResolvedValue(true);
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const asks = mockAskReads([ask]);
+  const { client, view } = renderPane({ ask, seed: (seeded) => seedDocument(seeded, document()) });
+  try {
+    expect(await screen.findByText("This question's facts could not be read.")).toBeVisible();
+    readiness.mockResolvedValue(readinessOf(retired("writable")));
+    await act(async () => client.invalidateQueries({ queryKey: ["block-readiness"] }));
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(await within(early).findByRole("radio", { name: "Ship" })).toBeVisible();
+    expect(screen.queryByText("This question's facts could not be read.")).toBeNull();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    retirement.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision in a retired document is placed at its block in the document's current text, with no editor, keeping its answer box", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const held = Promise.withResolvers<ReturnType<typeof retiredText>>();
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(() => held.promise);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecision(view.container);
+    const box = await within(early).findByRole<HTMLTextAreaElement>("textbox", ANSWER_BOX);
+    const user = userEvent.setup();
+    await user.click(box);
+    await user.paste("Ship it after the fix");
+    const question = early.querySelector<HTMLElement>("[data-ask-question]");
+    if (question === null) throw new Error("the early form draws no question");
+    await act(async () => held.resolve(retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)));
+    const placed = await waitFor(() => {
+      const host = view.container.querySelector<HTMLElement>(
+        `[data-inbox-retired-context] [data-block-id="ship_it"] [${PLACED_TEST_HOOK}="${ask.id}"]`
+      );
+      if (host === null) throw new Error("the decision is not placed in the current text");
+      return host;
+    });
+    expect(within(placed).getByRole("textbox", ANSWER_BOX)).toBe(box);
+    // The question's painted element is moved into the block, never drawn again.
+    expect(question.isConnected).toBe(true);
+    expect(
+      question.closest('[data-inbox-retired-context] [data-block-id="ship_it"]')
+    ).not.toBeNull();
+    expect(
+      view.container.querySelectorAll("[data-inbox-retired-context] [data-ask-question]")
+    ).toHaveLength(1);
+    expect(box.value).toBe("Ship it after the fix");
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.getByTestId("inbox-pane")).toHaveTextContent("This document is retired.");
+    expect(
+      view.container
+        .querySelector('[data-inbox-retired-context] [data-block-id="ship_it"]')
+        ?.matches(inboxOpenResultSelector(ask.id, "ask"))
+    ).toBe(true);
+    expect(runtime.connections).toHaveLength(0);
+    expect(runtime.editors).toHaveLength(0);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** What `look` reads of a retired document's drawn text, drawn with every block a screen tall,
+ *  given the decision's own block once it is placed there. */
+async function withRetiredText<T>(markdown: string, look: (placed: HTMLElement) => T): Promise<T> {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(retiredText(markdown));
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const parent = this.parentElement;
+    if (parent?.parentElement?.hasAttribute("data-inbox-retired-context") !== true) {
+      return new DOMRect(0, 0, 0, 0);
+    }
+    const screen = window.innerHeight;
+    return new DOMRect(0, [...parent.children].indexOf(this) * screen, 0, screen);
+  });
+  const asks = mockAskReads([ask]);
+  const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const block = await waitFor(() => {
+      const placed = view.container.querySelector<HTMLElement>(
+        `[data-inbox-retired-context] [data-block-id="ship_it"]:has([${PLACED_TEST_HOOK}="${ask.id}"])`
+      );
+      if (placed === null) throw new Error("the decision is not placed in the current text");
+      return placed;
+    });
+    return look(block);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+}
+
+/** Each top-level block of a retired document's drawn text, in order, with whether it waits for
+ *  the column's view before it is laid out: the decision's own block by that name, and any other
+ *  by its words. */
+function retiredBlocksWaiting(markdown: string): Promise<(string | boolean)[][]> {
+  return withRetiredText(markdown, (placed) =>
+    [...(placed.parentElement?.children ?? [])].map((each) => [
+      each === placed ? "the decision's block" : (each.textContent ?? "").trim(),
+      getComputedStyle(each).contentVisibility === "auto",
+    ])
+  );
+}
+
+// A waiting block keeps the containment of `content-visibility` while it is drawn, which would
+// clip a long unbroken word at its edge where the text without it overflows. So the first time
+// the browser draws it, it stops waiting, and draws as it would have.
+test("a block of a retired document's current text that waits for the column's view stops waiting the first time the browser draws it", async () => {
+  const waitingStyle = (block: HTMLElement) =>
+    ["content-visibility", "contain-intrinsic-block-size", "overflow-clip-margin"].map(
+      (property) => block.style.getPropertyValue(property) !== ""
+    );
+  const states = await withRetiredText(
+    `# Plan\n\n${SHIP_IT_BLOCK}\nNext one.\n\nNext two.\n\nNext three.\n\nNext four.\n\nLater one.\n`,
+    (placed) => {
+      const later = [...(placed.parentElement?.children ?? [])].find(
+        (each): each is HTMLElement =>
+          each instanceof HTMLElement && each.textContent?.trim() === "Later one."
+      );
+      if (later === undefined) throw new Error("the text draws no later block");
+      const drawn = (skipped: boolean) =>
+        later.dispatchEvent(
+          Object.assign(new Event("contentvisibilityautostatechange"), { skipped })
+        );
+      const waiting = waitingStyle(later);
+      drawn(true);
+      const stillSkipped = waitingStyle(later);
+      drawn(false);
+      return { drawnOnce: waitingStyle(later), stillSkipped, waiting };
+    }
+  );
+  expect(states).toEqual({
+    drawnOnce: [false, false, false],
+    stillSkipped: [true, true, true],
+    waiting: [true, true, true],
+  });
+});
+
+// The text more than four screens past the decision's block waits for the column's view before
+// the browser lays it out, so a long document's open lays out little more than the block's
+// section. The four screens after the block are laid out as they are drawn: the browser lays a
+// waiting block out once it nears the view, and the frame that opens the column would hold that
+// work. A block holding preformatted text never waits: its lines do not wrap, and the containment
+// that waiting brings would cut what stands past the column's edge out of the column's horizontal
+// scroll.
+test("a retired document's current text more than four screens past the decision's block waits for the column's view, and the four screens after it do not", async () => {
+  const code = '```\nconst wide = "a line that does not wrap";\n```\n\n';
+  expect(
+    await retiredBlocksWaiting(
+      `# Plan\n\nBefore the question.\n\n${SHIP_IT_BLOCK}\nNext one.\n\nNext two.\n\nNext three.\n\nNext four.\n\nLater one.\n\n${code}Later two.\n`
+    )
+  ).toEqual([
+    ["Plan", false],
+    ["Before the question.", false],
+    ["the decision's block", false],
+    ["Next one.", false],
+    ["Next two.", false],
+    ["Next three.", false],
+    ["Next four.", false],
+    ["Later one.", true],
+    ['const wide = "a line that does not wrap";', false],
+    ["Later two.", true],
+  ]);
+});
+
+// So does the text more than four screens above the decision's section. Nothing of the section
+// waits, nor the four screens above it: a block above the heading that came into layout as it
+// neared the view would move the heading under the section bar while the bar or the open's first
+// frame shows it. A block with no heading before it opens the column at the text's start, so
+// nothing above it waits.
+test("a retired document's current text more than four screens above the decision's section waits for the column's view, and its section, the four screens above it, or all of it above a block with no section, do not", async () => {
+  const above = "Far one.\n\nFar two.\n\nNear one.\n\nNear two.\n\nNear three.\n\nNear four.\n\n";
+  const near = [
+    ["Near one.", false],
+    ["Near two.", false],
+    ["Near three.", false],
+    ["Near four.", false],
+  ];
+  expect(
+    await retiredBlocksWaiting(
+      `# Plan\n\n${above}## The question\n\nIts context.\n\n${SHIP_IT_BLOCK}\nAfter the question.\n`
+    )
+  ).toEqual([
+    ["Plan", true],
+    ["Far one.", true],
+    ["Far two.", true],
+    ...near,
+    ["The question", false],
+    ["Its context.", false],
+    ["the decision's block", false],
+    ["After the question.", false],
+  ]);
+  expect(await retiredBlocksWaiting(`${above}${SHIP_IT_BLOCK}\nAfter the question.\n`)).toEqual([
+    ["Far one.", false],
+    ["Far two.", false],
+    ...near,
+    ["the decision's block", false],
+    ["After the question.", false],
+  ]);
+});
+
+test("a retired document's current text that cannot be read, or holds no such block, says so and keeps the question", async () => {
+  for (const answer of ["failed", "missing"] as const) {
+    const ask = decisionAsk();
+    const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+      readinessOf(retired("writable"))
+    );
+    const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(async () => {
+      if (answer === "failed") throw new ApiError(500, { code: "INTERNAL", error: "down" });
+      return retiredText("# Plan\n\nNo decision here.\n");
+    });
+    const asks = mockAskReads([ask]);
+    const { runtime, view } = renderPane({
+      ask,
+      seed: (client) => seedDocument(client, document()),
+    });
+    try {
+      const early = await earlyDecision(view.container);
+      expect(
+        await screen.findByText(
+          answer === "failed"
+            ? "The document's current text could not be read."
+            : "The document's current text holds no such question."
+        )
+      ).toBeVisible();
+      expect(early).toHaveTextContent("Ship behind a flag?");
+      expect(within(early).getByRole("textbox", ANSWER_BOX)).toBeVisible();
+      expect(runtime.connections).toHaveLength(0);
+    } finally {
+      view.unmount();
+      readiness.mockRestore();
+      text.mockRestore();
+      asks.mockRestore();
+    }
+  }
+});
+
+// A display tree this build cannot draw - a node its schema does not hold - is the current text
+// failing as surely as a refused read, and the question the reader has stays theirs.
+test("a retired document's current text that cannot be drawn says so and keeps the completed question", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    ...retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`),
+    markdown_tree: { content: [{ type: "a_block_this_build_lacks" }], type: "doc" },
+  } as unknown as Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecision(view.container);
+    await waitFor(() => expect(text).toHaveBeenCalled());
+    expect(await screen.findByText("The document's current text could not be read.")).toBeVisible();
+    expect(early.isConnected).toBe(true);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    expect(within(early).getByRole("textbox", ANSWER_BOX)).toBeVisible();
+    expect(runtime.connections).toHaveLength(0);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision on the column's path to its document scopes its own placed card for the open, and no other block's", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const other = decisionAsk({
+    block_id: "hold_it",
+    id: "ask-other",
+    question: "Hold the rollout?",
+  });
+  const asks = mockAskReads([ask, other]);
+  const drawBoth: (inner: CreateEditor) => CreateEditor = (inner) => async (root, options) => {
+    const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+    const nodeViews = handle.view.props.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    root.append(construct(askNodeOf(":::ask{#hold_it}\nHold the rollout?\n:::\n")).dom);
+    return handle;
+  };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawBoth,
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask, other]);
+    },
+  });
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    const cardOf = (id: string) => {
+      const card = view.container.querySelector<HTMLElement>(
+        `[data-dispatch-ask-block="${id}"] [data-ask-card]`
+      );
+      if (card === null) throw new Error(`block ${id} draws no card`);
+      return card;
+    };
+    await waitFor(() =>
+      expect(cardOf("ship_it").querySelectorAll("[data-inbox-open-body]").length).toBeGreaterThan(0)
+    );
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    const other = await waitFor(() => cardOf("hold_it"));
+    expect(other.querySelector('[elementtiming^="inbox-open:"]')).toBeNull();
+    expect(other.querySelector("[data-inbox-open-body]")).toBeNull();
+    const selector = inboxOpenResultSelector(ask.id, "ask");
+    expect(
+      view.container.querySelector('[data-dispatch-ask-block="ship_it"]')?.matches(selector)
+    ).toBe(true);
+    expect(
+      view.container.querySelector('[data-dispatch-ask-block="hold_it"]')?.matches(selector)
+    ).toBe(false);
+  } finally {
+    view.unmount();
+    asks.mockRestore();
+  }
+});
+
+/** A decision block's header, its footer's ask card (an `<article>`) and that card's option rows,
+ *  as elements. */
+interface DrawnDecision {
+  readonly article: Element | null;
+  readonly header: Element | null;
+  readonly rows: readonly (Element | null)[];
+}
+
+/** The pane on the first of `decisions`, the decision blocks of one document, each read ready at
+ *  once; `place` waits for the first one's early form and places it under its block. The asks of
+ *  `elsewhere` are read too, and drawn in no block of it. */
+function renderDecisions(
+  decisions: readonly { readonly ask: InboxRow; readonly markdown: string }[],
+  elsewhere: readonly InboxRow[] = []
+) {
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(async (_artifact, blockId) =>
+    readinessOf(
+      { state: "writable" },
+      {},
+      decisions.find(({ ask }) => ask.block_id === blockId)?.markdown
+    )
+  );
+  const asks = mockAskReads([...decisions.map(({ ask }) => ask), ...elsewhere]);
+  // Each block's node view, by block id, as the editor drew it.
+  const views = new Map<string, { dom: HTMLElement; destroy(): void }>();
+  const drawAll: (inner: CreateEditor) => CreateEditor = (inner) => async (root, options) => {
+    const handle: EditorHandle = await inner(root, options);
+    const nodeViews = handle.view.props.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    for (const { ask, markdown } of decisions) {
+      views.set(ask.block_id ?? "", construct(askNodeOf(markdown)));
+    }
+    root.replaceChildren(...[...views.values()].map(({ dom }) => dom));
+    return handle;
+  };
+  const first = decisions[0];
+  if (first === undefined) throw new Error("no decision to open");
+  const pane = renderPane({
+    ask: first.ask,
+    createEditor: drawAll,
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(
+        ["asks", "CORE-1"],
+        decisions.map(({ ask }) => ask)
+      );
+    },
+  });
+  const container = pane.view.container;
+  const blockOf = (blockId: string) => {
+    const block = container.querySelector<HTMLElement>(`[data-dispatch-ask-block="${blockId}"]`);
+    if (block === null) throw new Error(`no block ${blockId}`);
+    return block;
+  };
+  const drawnIn = (blockId: string): DrawnDecision => {
+    const block = blockOf(blockId);
+    return {
+      article: block.querySelector("[data-dispatch-ask-footer] article[data-ask-card]"),
+      header: block.querySelector("[data-dispatch-ask-header]")?.firstElementChild ?? null,
+      rows: [...block.querySelectorAll('input[type="radio"]')].map((radio) =>
+        radio.closest("label")
+      ),
+    };
+  };
+  return {
+    ...pane,
+    blockOf,
+    drawnIn,
+    /** How many readers of the ask's thread are mounted: its card's, while it stands. */
+    threadReaders: (askId: string) =>
+      pane.client
+        .getQueryCache()
+        .findAll({ queryKey: ["ask-thread", askId] })
+        .reduce((count, query) => count + query.getObserversCount(), 0),
+    views,
+    /** Whether the block draws the very header, footer article and option rows it drew in
+     *  `drawn`. */
+    keeps: (blockId: string, drawn: DrawnDecision) => {
+      const now = drawnIn(blockId);
+      return (
+        now.header === drawn.header &&
+        now.article === drawn.article &&
+        now.rows.length === drawn.rows.length &&
+        now.rows.every((row, index) => row === drawn.rows[index])
+      );
+    },
+    place: async () => {
+      await earlyDecision(container);
+      await waitFor(() => expect(pane.runtime.connections).toHaveLength(1));
+      act(() => pane.runtime.sync());
+      await waitFor(() =>
+        expect(container.querySelector(`[${PLACED_TEST_HOOK}="${first.ask.id}"]`)).not.toBeNull()
+      );
+      await waitFor(() =>
+        expect(decisions.every(({ ask }) => drawnIn(ask.block_id ?? "").rows.length > 1)).toBe(true)
+      );
+    },
+    restore: () => {
+      pane.view.unmount();
+      readiness.mockRestore();
+      asks.mockRestore();
+    },
+    /** Selects `ask`, and waits for its block to carry the selection. */
+    select: async (ask: InboxRow) => {
+      pane.rerender(ask);
+      await waitFor(() =>
+        expect(blockOf(ask.block_id ?? "").getAttribute("data-inbox-decision")).toBe(ask.id)
+      );
+    },
+  };
+}
+
+const SHIP_IT_DECISION = {
+  ask: decisionAsk({ options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }] }),
+  markdown: SHIP_IT_BLOCK,
+};
+const HOLD_IT_DECISION = {
+  ask: decisionAsk({
+    block_id: "hold_it",
+    id: "ask-hold",
+    options: [{ label: "Wait" }, { label: "Go" }],
+    question: "Hold the rollout?",
+  }),
+  markdown: ":::ask{#hold_it}\nHold the rollout?\n\n- Wait\n- Go\n:::\n",
+};
+const REVIEW_IT_DECISION = {
+  ask: decisionAsk({
+    block_id: "review_it",
+    id: "ask-review",
+    options: [{ label: "Review" }, { label: "Skip" }],
+    question: "Review it first?",
+  }),
+  markdown: ":::ask{#review_it}\nReview it first?\n\n- Review\n- Skip\n:::\n",
+};
+
+// The footer the early form moved into a decision's block stays that block's while the reader
+// selects another decision of the document: as the base keeps each block's own footer, neither
+// block mounts its card or an option row again, and a pick made before Answer stays.
+test("a placed decision's footer stays in its block while another decision of the document is selected, and neither block mounts its card or an option row again", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const hold = HOLD_IT_DECISION.ask;
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  const { blockOf, drawnIn, keeps } = pane;
+  try {
+    await pane.place();
+    await userEvent.setup().click(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" }));
+    const shipIt = drawnIn("ship_it");
+    const holdIt = drawnIn("hold_it");
+    expect(
+      [shipIt, holdIt].every(({ article, header }) => article !== null && header !== null)
+    ).toBe(true);
+
+    await pane.select(hold);
+    expect(keeps("ship_it", shipIt)).toBe(true);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+    // Left behind, the footer is no longer the open's: its tags keep the value they were built
+    // with, since nothing draws it again.
+    expect(blockOf("ship_it").hasAttribute("data-inbox-decision")).toBe(false);
+    expect(
+      blockOf("ship_it").querySelector(`[data-inbox-decision-footer], [${PLACED_TEST_HOOK}]`)
+    ).toBeNull();
+
+    await pane.select(ship);
+    await waitFor(() =>
+      expect(blockOf("ship_it").querySelector(`[${PLACED_TEST_HOOK}="${ship.id}"]`)).not.toBeNull()
+    );
+    expect(keeps("ship_it", shipIt)).toBe(true);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+    expect(blockOf("hold_it").hasAttribute("data-inbox-decision")).toBe(false);
+    // Selected again, the footer is the open's once more.
+    expect(
+      blockOf("ship_it").querySelector(
+        `[data-inbox-decision-footer="${ship.id}"] [data-inbox-open-body]`
+      ) !== null
+    ).toBe(true);
+    expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+  } finally {
+    pane.restore();
+  }
+});
+
+// A decision whose block the built document already draws keeps that block's own card when it is
+// selected, even with its readiness already read on an earlier visit: no early footer moves into a
+// block that draws one.
+test("a decision selected again in its built document keeps its block's own card, though its readiness is already read", async () => {
+  const hold = HOLD_IT_DECISION.ask;
+  const review = REVIEW_IT_DECISION.ask;
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION, REVIEW_IT_DECISION]);
+  const { blockOf, client, drawnIn, keeps } = pane;
+  try {
+    await pane.place();
+    await pane.select(hold);
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryCache()
+          .findAll({ queryKey: ["block-readiness", "artifact-1", "hold_it"] })
+          .some((query) => query.state.data !== undefined)
+      ).toBe(true)
+    );
+    await pane.select(review);
+    const holdIt = drawnIn("hold_it");
+    expect(holdIt.article !== null).toBe(true);
+
+    await pane.select(hold);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(blockOf("hold_it").querySelector("[data-inbox-decision-footer]")).toBeNull();
+    expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+  } finally {
+    pane.restore();
+  }
+});
+
+// A footer a block keeps goes with that block: once the editor draws the block away, nothing of
+// the footer stays mounted.
+test("a kept decision footer is released once the editor draws its block away", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await pane.place();
+    await pane.select(HOLD_IT_DECISION.ask);
+    expect(pane.threadReaders(ship.id)).toBeGreaterThan(0);
+
+    const block = pane.views.get("ship_it");
+    if (block === undefined) throw new Error("no node view for ship_it");
+    act(() => {
+      block.dom.remove();
+      block.destroy();
+    });
+    await waitFor(() => expect(pane.threadReaders(ship.id)).toBe(0));
+  } finally {
+    pane.restore();
+  }
+});
+
+// Every footer the blocks of a document keep goes with that document, the selected decision's
+// among them.
+test("the kept decision footers are released once the column leaves their document", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const elsewhere = decisionAsk({
+    block_artifact: { id: "artifact-2", primary: false, slug: "talk-md" },
+    block_id: "elsewhere",
+    id: "ask-elsewhere",
+  });
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await pane.place();
+    await pane.select(HOLD_IT_DECISION.ask);
+    await pane.select(ship);
+    expect(pane.threadReaders(ship.id)).toBeGreaterThan(0);
+
+    pane.rerender(elsewhere);
+    await waitFor(() => expect(pane.threadReaders(ship.id)).toBe(0));
+  } finally {
+    pane.restore();
+  }
+});
+
+// An answer still out on a kept footer is the block's, as on the base's own card: the reader
+// selecting another decision leaves it out there, and its refusal shows on that block's card.
+test("an answer still out on a kept footer stays out while another decision is selected, and its refusal shows on that block's card", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const held = Promise.withResolvers<Ask>();
+  const answer = answerAskAnswers().mockImplementation(() => held.promise);
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await pane.place();
+    const user = userEvent.setup();
+    const shipBlock = within(pane.blockOf("ship_it"));
+    await user.click(shipBlock.getByRole("radio", { name: "Hold" }));
+    await user.click(shipBlock.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    const shipIt = pane.drawnIn("ship_it");
+
+    await pane.select(HOLD_IT_DECISION.ask);
+    expect(pane.keeps("ship_it", shipIt)).toBe(true);
+    await act(async () => {
+      held.reject(new ApiError(400, { error: "Dispatch refused this answer." }));
+      await held.promise.catch(() => {});
+    });
+    const card = pane.drawnIn("ship_it").article;
+    if (!(card instanceof HTMLElement)) throw new Error("the kept footer draws no card");
+    expect((await within(card).findByRole("alert")).textContent).toContain(
+      "Could not save your answer."
+    );
+    expect(within(pane.blockOf("hold_it")).queryByRole("alert")).toBeNull();
+    expect(answer.mock.calls.map(([id]) => id)).toEqual([ship.id]);
+  } finally {
+    pane.restore();
+  }
+});
+
+/** The controls a decision block's card offers, and the items of its More actions menu. */
+async function controlsOf(block: HTMLElement): Promise<readonly string[]> {
+  const controls = ["button", "radio", "checkbox", "textbox", "combobox"].flatMap((role) =>
+    within(block)
+      .queryAllByRole(role)
+      .map((element) => `${role}: ${element.getAttribute("aria-label") ?? element.textContent}`)
+  );
+  await userEvent.setup().click(within(block).getByRole("button", { name: "More actions" }));
+  const menu = await within(globalThis.document.body).findByRole("menu", { name: "More actions" });
+  const items = within(menu)
+    .queryAllByRole("menuitem")
+    .map((item) => `menuitem: ${item.textContent}`);
+  await userEvent.setup().keyboard("{Escape}");
+  return [...controls, ...items];
+}
+
+// A kept footer is the block's own card in all but its instance: it offers the controls and the
+// menu the block draws for the same ask where the Inbox never moved a footer in.
+test("a kept footer offers the controls and the menu its block's own card offers", async () => {
+  const own = renderDecisions([HOLD_IT_DECISION, SHIP_IT_DECISION]);
+  let base: readonly string[];
+  try {
+    await own.place();
+    base = await controlsOf(own.blockOf("ship_it"));
+  } finally {
+    own.restore();
+  }
+  const kept = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await kept.place();
+    await kept.select(HOLD_IT_DECISION.ask);
+    expect(base.some((control) => control.startsWith("menuitem: "))).toBe(true);
+    expect(await controlsOf(kept.blockOf("ship_it"))).toEqual(base);
+  } finally {
+    kept.restore();
+  }
+});
+
+/** The column on a comment thread of the spec, whose document it builds and whose editor waits on
+ *  its room, so that nothing of the document is drawn; `select` moves it to `ask`'s decision of
+ *  the same document. */
+function threadThenDecision(ask: InboxRow) {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => ({
+    comment: rootComment(id, "CORE-1"),
+    replies: [],
+  }));
+  const asks = mockAskReads([ask]);
+  const thread = threadRow({
+    anchor: anchor({ block_id: "b-1" }),
+    issue: { key: "CORE-1", title: "Fix the thing" },
+  });
+  const column = renderColumn({ kind: "thread", thread }, SHIP_IT_UNDER_ROLLOUT, (client) =>
+    seedDocument(client, document())
+  );
+  return {
+    ...column,
+    restore: () => {
+      column.view.unmount();
+      asks.mockRestore();
+      getComment.mockRestore();
+      listAgents.mockRestore();
+    },
+    select: async () => {
+      await waitFor(() => expect(column.runtime.connections).toHaveLength(1));
+      expect(column.runtime.editors).toHaveLength(0);
+      column.rerender({ ask, kind: "ask" });
+    },
+  };
+}
+
+// A built document whose editor has drawn nothing draws no card of its own, so a decision of it
+// draws its early form at once, as it does before its document is built.
+test("a decision selected after a thread built its document draws its early form at once while the editor has drawn nothing", async () => {
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const column = threadThenDecision(decisionAsk());
+  try {
+    await column.select();
+    const early = await earlyDecision(column.view.container);
+    expect(within(early).getByRole("article", { name: "Urgency: Medium" })).toBeTruthy();
+  } finally {
+    column.restore();
+    readiness.mockRestore();
+  }
+});
+
+// A document the pane built and that its decision's readiness now reads as retired opens no room:
+// the decision draws its early form and its retired context, as one opened first does.
+test("a decision in a document retired after the pane built it draws its early form and its retired context", async () => {
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const column = threadThenDecision(
+    decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] })
+  );
+  try {
+    await column.select();
+    const early = await earlyDecision(column.view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    await waitFor(() =>
+      expect(column.view.container.querySelector("[data-inbox-retired-context]")).not.toBeNull()
+    );
+  } finally {
+    column.restore();
+    readiness.mockRestore();
+  }
+});
+
+// A decision's footer element leaves the early form once the next decision's takes its place:
+// back on a decision whose readiness is read, the form stays drawn and holds that decision's
+// footer alone, never the emptied element of the one before.
+test("the early form holds the selected decision's footer element alone after the reader moves between decisions", async () => {
+  const first = decisionAsk({
+    block_id: "hold_it",
+    id: "ask-first",
+    question: "Hold the rollout?",
+  });
+  const next = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(async (_artifact, blockId) =>
+    blockId === "hold_it"
+      ? readinessOf({ state: "writable" }, {}, ":::ask{#hold_it}\nHold the rollout?\n:::\n")
+      : readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([first, next]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  try {
+    const { rerender, view } = renderPane({ ask: first });
+    const footerOf = (ask: InboxRow) =>
+      view.container.querySelector(`[data-inbox-decision-footer="${ask.id}"]`);
+    try {
+      await earlyDecision(view.container);
+      rerender(next);
+      await waitFor(() => expect(footerOf(next)).not.toBeNull());
+      const section = await earlyDecision(view.container);
+      rerender(first);
+      await waitFor(() => expect(footerOf(first)).not.toBeNull());
+      expect(await earlyDecision(view.container)).toBe(section);
+      // The footer's own element, and the holder the early form moved it into.
+      const holder = footerOf(first)?.parentElement?.parentElement;
+      expect(holder?.children.length).toBe(1);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A document retired after its live editor drew the decision's block takes that editor, and the
+// block's own card with it, away: the decision draws its early form with the retired notice, and
+// its retired context, in their place, never a skeleton.
+test("a decision whose document is retired after its live editor drew the block draws its early form and its retired notice", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  try {
+    // The build's wait passes with the readiness read still out, so the document is built and
+    // its editor draws the block's own card.
+    await tick(FIRST_DRAW_WAIT_MS + DOCUMENT_SETTLE_MS);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await tick(100);
+    await waitFor(() => expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1));
+    await act(async () => held.resolve(readinessOf(retired("writable"))));
+    await tick(100);
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    expect(early?.textContent?.includes("This document is retired.")).toBe(true);
+    expect(view.container.querySelector("[data-inbox-retired-context]") !== null).toBe(true);
+    expect(view.container.querySelector('[role="status"][aria-label^="Opening"]')).toBeNull();
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** The page feed's event `type` on CORE-1, with `payload`. */
+function coreEvent(type: DispatchEvent["type"], payload: Record<string, unknown>): DispatchEvent {
+  return {
+    actor: { id: "planner", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: true,
+    payload,
+    project: "CORE",
+    seq: 4,
+    type,
+  } as DispatchEvent;
+}
+
+/** Marks stale in `client` what the page's feed marks for its event `type` on CORE-1. */
+async function feedEvent(
+  client: QueryClient,
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown>
+): Promise<void> {
+  await act(async () =>
+    refreshQueries(client, eventRefreshTargets(coreEvent(type, payload), "alice"))
+  );
+}
+
+// A readiness answer says what the document admitted when it was read. The document's retirement
+// after it, which the feed reports, takes the column off that answer: a decision drawn live is
+// drawn as the retired question it now is.
+test("a decision drawn live from its readiness is drawn retired once the feed reports its document retired", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(await within(early).findByRole("radio", { name: "Ship" })).toBeVisible();
+    expect(early).not.toHaveTextContent("This document is retired.");
+    readiness.mockResolvedValue(readinessOf(retired("read_only")));
+    await feedEvent(client, "document.retired", {
+      artifact_id: "artifact-1",
+      name: "spec.md",
+      reason: "Converted to decision blocks.",
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-pane")).toHaveTextContent("This document is retired.")
+    );
+    expect(within(screen.getByTestId("inbox-pane")).queryAllByRole("radio")).toEqual([]);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The same holds for the block's own facts: a version of the document that edits the block,
+// which the feed reports, takes the early form off the readiness answer read before it.
+test("a decision drawn from its readiness draws its block's edited question once the feed reports the version", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    readiness.mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await waitFor(() => expect(early).toHaveTextContent("Ship behind a canary?"));
+    expect(early).not.toHaveTextContent("Ship behind a flag?");
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// An answer already out when the feed reports such a version was composed before it: the column
+// draws nothing of it, and draws the answer read after the version.
+test("a decision's readiness answer still out when the feed reports its block's version draws nothing, and the answer read after it draws the edited question", async () => {
+  const ask = decisionAsk();
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => held.promise)
+    .mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await act(async () => held.resolve(readinessOf({ state: "writable" })));
+    const early = await earlyDecision(view.container);
+    await waitFor(() => expect(early).toHaveTextContent("Ship behind a canary?"));
+    expect(readiness).toHaveBeenCalledTimes(2);
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// So is an answer the column read on an earlier visit, which the feed has reported changed since:
+// back on its decision, the column draws nothing of it, and draws the answer read again.
+test("a decision selected again after the feed reports its block's version draws nothing of the answer read before it, and draws the answer read again", async () => {
+  const ask = decisionAsk();
+  const other = decisionAsk({
+    block_id: "hold_it",
+    id: "ask-other",
+    question: "Hold the rollout?",
+  });
+  const again = Promise.withResolvers<BlockReadiness>();
+  let shipReads = 0;
+  const readiness = spyOn(api, "blockReadiness").mockImplementation((_artifact, blockId) => {
+    if (blockId === "hold_it") {
+      return Promise.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#hold_it}\nHold the rollout?\n\n- Hold\n- Go\n:::\n"
+        )
+      );
+    }
+    shipReads += 1;
+    return shipReads === 1 ? Promise.resolve(readinessOf({ state: "writable" })) : again.promise;
+  });
+  const asks = mockAskReads([ask, other]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, rerender, view } = renderPane({ ask });
+  let selectedAgain = false;
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (selectedAgain && early?.textContent?.includes("Ship behind a flag?")) {
+      drawnStale.push(early.textContent);
+    }
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a flag?");
+    rerender(other);
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-pane")).toHaveTextContent("Hold the rollout?")
+    );
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    selectedAgain = true;
+    rerender(ask);
+    await waitFor(() => expect(shipReads).toBe(2));
+    await act(async () =>
+      again.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// An answer stays marked stale while the read its version asked for is out, so a second version
+// reported then marks nothing more, and that read's answer clears the mark: the read the second
+// version is owed (`owesRefresh`) still has to come. The column, its owner's read held so no
+// early form has drawn, draws nothing of the first read's answer, and draws the read after both.
+test("a decision's readiness read out when the feed reports a second version draws nothing of its answer, and the read after both versions draws", async () => {
+  const ask = decisionAsk();
+  const second = Promise.withResolvers<BlockReadiness>();
+  const owner = Promise.withResolvers<IssueDetails>();
+  getIssue.mockImplementation(() => owner.promise);
+  const readiness = spyOn(api, "blockReadiness")
+    .mockResolvedValueOnce(readinessOf({ state: "writable" }))
+    .mockImplementationOnce(() => second.promise)
+    .mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a rollback?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    const text = early?.textContent ?? "";
+    if (text !== "" && !text.includes("Ship behind a rollback?")) drawnStale.push(text);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() =>
+      expect(
+        client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
+      ).toBe("success")
+    );
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(2));
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await act(async () =>
+      second.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a rollback?");
+    expect(readiness).toHaveBeenCalledTimes(3);
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The early form drawn on an earlier selection of a decision went with that selection, so back on
+// the decision after the feed reports a change, the column draws nothing of the answer read
+// before, though no other decision's early form drew in between.
+test("a decision selected again, after a decision whose readiness never answered and a version the feed reports, draws nothing of the answer read before it, and draws the answer read again", async () => {
+  const ask = decisionAsk();
+  const other = decisionAsk({
+    block_id: "hold_it",
+    id: "ask-other",
+    question: "Hold the rollout?",
+  });
+  const again = Promise.withResolvers<BlockReadiness>();
+  let shipReads = 0;
+  const readiness = spyOn(api, "blockReadiness").mockImplementation((_artifact, blockId) => {
+    if (blockId === "hold_it") return new Promise(() => {});
+    shipReads += 1;
+    return shipReads === 1 ? Promise.resolve(readinessOf({ state: "writable" })) : again.promise;
+  });
+  const asks = mockAskReads([ask, other]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, rerender, view } = renderPane({ ask });
+  let selectedAgain = false;
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (selectedAgain && early?.textContent?.includes("Ship behind a flag?")) {
+      drawnStale.push(early.textContent);
+    }
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a flag?");
+    rerender(other);
+    await waitFor(() =>
+      expect(readiness.mock.calls.some(([, blockId]) => blockId === "hold_it")).toBe(true)
+    );
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    selectedAgain = true;
+    rerender(ask);
+    await waitFor(() => expect(shipReads).toBe(2));
+    await act(async () =>
+      again.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The feed hands an event's refresh over at the end of its batch window, and an answer already
+// read when the event arrived is no newer than one that lands inside the window: the column, its
+// owner's read answering inside the window, draws nothing of it, and draws the read after.
+test("a decision whose readiness answer is already read when the feed hears its block's version draws nothing of it inside the batch window, and draws the answer read after the version", async () => {
+  const ask = decisionAsk();
+  const owner = Promise.withResolvers<IssueDetails>();
+  getIssue.mockImplementation(() => owner.promise);
+  const readiness = spyOn(api, "blockReadiness")
+    .mockResolvedValueOnce(readinessOf({ state: "writable" }))
+    .mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() =>
+      expect(
+        client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
+      ).toBe("success")
+    );
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent(String(version.id), version));
+    await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+      ).toHaveTextContent("Ship behind a canary?")
+    );
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The read a version is owed, sent once an answer read before the version lands, can fail. That
+// answer is no more current for it: the early stage ends as a failed read ends it, drawing
+// nothing of the answer.
+test("a decision whose readiness read owed after a version fails draws nothing of the answer read before the version, and ends its early stage as a failed read does", async () => {
+  const ask = decisionAsk();
+  const owner = Promise.withResolvers<IssueDetails>();
+  getIssue.mockImplementation(() => owner.promise);
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "readiness failed" }));
+  const retirement = spyOn(api, "artifactRetired").mockResolvedValue(false);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await waitFor(() =>
+      expect(
+        client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
+      ).toBe("error")
+    );
+    expect(readiness).toHaveBeenCalledTimes(2);
+    await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
+    await waitFor(() => expect(retirement).toHaveBeenCalled());
+    await act(async () => {});
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    retirement.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// Isolates the stale mark: a refresh of a readiness nothing renders marks it and owes no read.
+test("a decision whose readiness answer the feed's refresh marked stale before the column mounted draws nothing of it, and completes its open on the answer its mount reads", async () => {
+  const ask = decisionAsk();
+  const mounted = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => mounted.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  // On the page from before the column mounts, so its first commit is watched too.
+  const watch = new MutationObserver(() => {
+    const early = globalThis.document.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = early?.textContent ?? null;
+  });
+  watch.observe(globalThis.document.body, { characterData: true, childList: true, subtree: true });
+  const { view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    // The press's read landed, then the event's batch refreshed it, both before the column mounts.
+    seed: (seeded) => {
+      seeded.setQueryData(
+        decisionReadinessQuery("artifact-1", "ship_it").queryKey,
+        readinessOf({ state: "writable" })
+      );
+      refreshQueries(
+        seeded,
+        eventRefreshTargets(
+          coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" }),
+          "alice"
+        )
+      );
+    },
+  });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getIssue).toHaveBeenCalled());
+    await act(async () => {});
+    expect(drawnStale).toEqual([]);
+    await act(async () =>
+      mounted.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await waitFor(() => expect(timed.open.ready).toBeGreaterThan(0));
+    expect(completedOn).toContain("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    expect(readiness).toHaveBeenCalledTimes(1);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// Isolates the debt: the read out at the event lands after the batch's mark, clearing it.
+test("a decision whose readiness read out at its block's version lands after the batch's refresh draws nothing of it while its own read sent after the version is out, and completes its open on that read", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk();
+  const first = Promise.withResolvers<BlockReadiness>();
+  const second = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => second.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = early?.textContent ?? null;
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const advance = () => act(() => jest.advanceTimersByTime(1));
+  try {
+    await tick(0);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent(String(version.id), version));
+    // Past the batch's refresh, with the read out at the version still out.
+    await tick(150, 50);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await onRealTurns(() => readiness.mock.calls.length === 2, "the column's own read sent", {
+      each: advance,
+    });
+    // Held past the early stage's grace, which draws the column again with that read still out.
+    await tick(2 * EARLY_READ_GRACE_MS, 50);
+    expect(drawnStale).toEqual([]);
+    expect(timed.open.ready).toBe(0);
+    await act(async () =>
+      second.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", { each: advance });
+    expect(completedOn).toContain("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A pressed decision's readiness read can still be out when the feed hears a change of its block,
+// and lands composed before it. The column sends the read again itself, at once: it reads what was
+// committed after the change, so its answer completes the open, with no wait for the second the
+// scheduler holds its own read to, and the batch's refresh then sends nothing more.
+test("a decision whose readiness read is out when the feed hears its block's version completes its open on its own read sent after the version, before the scheduler's interval", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk();
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  // The page's feed records when each read begins from before the column reads anything.
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  const sentAt = Date.now();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await tick(0);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent(String(version.id), version));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", {
+      each: () => act(() => jest.advanceTimersByTime(1)),
+    });
+    expect(Date.now() - sentAt).toBeLessThan(MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    expect(
+      view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+    ).toHaveTextContent("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The record a pressed decision's early form draws is its ask's own read, which an answer written
+// elsewhere leaves owing a read, as it leaves the block's readiness. With the readiness read still
+// out when the feed hears that answer, the column waits for the newer answer too, and reads it
+// itself at once: the open completes on the answer as it now stands, inside the second the
+// scheduler holds its own read to, and neither read is sent again.
+test("a decision whose ask the feed hears answered while its readiness read is out completes its open on the newer answer, read at once, before the scheduler's interval", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({
+    answer: {
+      at: "2026-10-25T00:00:00Z",
+      selected: ["Ship"],
+      text: "Ship on Friday.",
+      user: "alice",
+    },
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const newer: InboxRow = {
+    ...ask,
+    answer: {
+      at: "2026-10-26T00:00:00Z",
+      selected: ["Hold"],
+      text: "Changed in another tab.",
+      user: "alice",
+    },
+  };
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockResolvedValue(readinessOf({ state: "writable" }));
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  const sentAt = Date.now();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  // The early form as the open's completion drew it: the commit that completes it draws it.
+  let completedOn: string | null | undefined;
+  const watch = new MutationObserver(() => {
+    if (completedOn !== undefined || timed.open.ready === 0) return;
+    completedOn =
+      view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+        ?.textContent ?? null;
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const newerRead = Promise.withResolvers<void>();
+  try {
+    await tick(0);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    const askReadsBefore = asks.mock.calls.length;
+    asks.mockImplementation(async () => {
+      await newerRead.promise;
+      return { ask: newer, ...newer.thread };
+    });
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const answered = coreEvent("ask.answered", { ...newer });
+    act(() => onEvent(String(answered.id), answered));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    // Past the batch's refresh, with the ask's read still out.
+    await tick(150, 50);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    await act(async () => newerRead.resolve());
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", {
+      each: () => act(() => jest.advanceTimersByTime(1)),
+    });
+    expect(Date.now() - sentAt).toBeLessThan(MIN_REFETCH_INTERVAL_MS);
+    expect(completedOn).toContain("Changed in another tab.");
+    expect(completedOn).not.toContain("Ship on Friday.");
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    expect(asks).toHaveBeenCalledTimes(askReadsBefore + 1);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A read of the ask that fails lets its early form draw the record it holds, since no newer answer
+// is coming then. That holds for the visit whose read failed only: the next visit to the decision,
+// after an event, reads the ask again, as the stale mark the failure and the event left says, and
+// draws nothing of the record from before that event.
+test("a decision whose ask read failed on an earlier visit reads its ask again on the next visit after an event, and draws nothing of the record from before it", async () => {
+  const ask = decisionAsk({
+    answer: {
+      at: "2026-10-25T00:00:00Z",
+      selected: ["Ship"],
+      text: "Ship on Friday.",
+      user: "alice",
+    },
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const newer: InboxRow = {
+    ...ask,
+    answer: {
+      at: "2026-10-26T00:00:00Z",
+      selected: ["Hold"],
+      text: "Changed in another tab.",
+      user: "alice",
+    },
+  };
+  const other = issueAsk({ id: "ask-b", question: "Ship the other thing?" });
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockResolvedValue(readinessOf({ state: "writable" }));
+  let askAnswers = false;
+  const newerRead = Promise.withResolvers<void>();
+  const asks = spyOn(api, "getAsk").mockImplementation(async (id) => {
+    if (id === other.id) return { ask: other, ...other.thread };
+    if (!askAnswers) throw new ApiError(500, { code: "INTERNAL", error: "ask read failed" });
+    await newerRead.promise;
+    return { ask: newer, ...newer.thread };
+  });
+  const askReads = () => asks.mock.calls.filter(([id]) => id === ask.id).length;
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, rerender, view } = renderPane({ ask });
+  let watching = false;
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (watching && early?.textContent?.includes("Ship on Friday.")) {
+      drawnStale.push(early.textContent);
+    }
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await feedEvent(client, "ask.answered", { ...newer });
+    await waitFor(() => expect(askReads()).toBe(1));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship on Friday.");
+    rerender(other);
+    await waitFor(() => expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull());
+    await feedEvent(client, "ask.answered", { ...newer });
+    askAnswers = true;
+    watching = true;
+    const readsBefore = askReads();
+    rerender(ask);
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(drawnStale).toEqual([]);
+    await waitFor(() => expect(askReads()).toBe(readsBefore + 1));
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    await act(async () => newerRead.resolve());
+    expect(await earlyDecision(view.container)).toHaveTextContent("Changed in another tab.");
+    expect(drawnStale).toEqual([]);
+    expect(askReads()).toBe(readsBefore + 1);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// An ask event that comes while the Inbox's list read is out, for a thread the cache does not hold
+// yet, marks nothing in the cache: the feed records it for the ask's readers instead
+// (`markAskThreadsSeededByAnInFlightInbox`). The early form, seeded from the row that list read,
+// takes that record as its ask superseded: it reads the ask again at once, and its open completes
+// on that read, never on the seeded record.
+test("a decision whose ask an event reached while the Inbox's list read was out, before its thread was cached, reads its ask again before its early form draws, and completes its open on that read", async () => {
+  const ask = decisionAsk({
+    answer: {
+      at: "2026-10-25T00:00:00Z",
+      selected: ["Ship"],
+      text: "Ship on Friday.",
+      user: "alice",
+    },
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const newer: InboxRow = {
+    ...ask,
+    answer: {
+      at: "2026-10-26T00:00:00Z",
+      selected: ["Hold"],
+      text: "Changed in another tab.",
+      user: "alice",
+    },
+  };
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const newerRead = Promise.withResolvers<void>();
+  const asks = spyOn(api, "getAsk").mockImplementation(async () => {
+    await newerRead.promise;
+    return { ask: newer, ...newer.thread };
+  });
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  // On the page from before the column mounts, so its first commit is watched too.
+  const watch = new MutationObserver(() => {
+    const early = globalThis.document.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship on Friday.")) drawnStale.push(early.textContent);
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = early?.textContent ?? null;
+  });
+  watch.observe(globalThis.document.body, { characterData: true, childList: true, subtree: true });
+  const { view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    // The event comes while the list read the row is from is out, as the feed hears it.
+    seed: (seeded) => {
+      void seeded.prefetchQuery({
+        queryFn: () => new Promise<never>(() => {}),
+        queryKey: inboxQuery().queryKey,
+      });
+      const answered = coreEvent("ask.answered", { ...newer });
+      markAskThreadsSeededByAnInFlightInbox(
+        seeded,
+        eventRefreshTargets(answered, "alice"),
+        askThreadsIssue(answered)
+      );
+    },
+  });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getIssue).toHaveBeenCalled());
+    await act(async () => {});
+    expect(drawnStale).toEqual([]);
+    await waitFor(() => expect(asks).toHaveBeenCalledTimes(1));
+    expect(timed.open.ready).toBe(0);
+    await act(async () => newerRead.resolve());
+    await waitFor(() => expect(timed.open.ready).toBeGreaterThan(0));
+    expect(completedOn).toContain("Changed in another tab.");
+    expect(drawnStale).toEqual([]);
+    expect(asks).toHaveBeenCalledTimes(1);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// Events can keep coming while the early form waits. Each read the column sends lands older than
+// the event heard after it began, so the column sends the next, one at a time, and the scheduler
+// sends none beside it. The answer that lands with no newer event completes the open, inside the
+// scheduler's second, and nothing is read after it.
+test("a decision whose block the feed reports changed again and again while its early form waits keeps one read out at a time, and completes its open on the read no event follows", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk();
+  const answers: ((answer: BlockReadiness) => void)[] = [];
+  let out = 0;
+  let mostOut = 0;
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => {
+    out += 1;
+    mostOut = Math.max(mostOut, out);
+    const { promise, resolve } = Promise.withResolvers<BlockReadiness>();
+    answers.push((answer) => {
+      out -= 1;
+      resolve(answer);
+    });
+    return promise;
+  });
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  const sentAt = Date.now();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const advance = () => act(() => jest.advanceTimersByTime(1));
+  const events = 4;
+  try {
+    await tick(0);
+    expect(answers).toHaveLength(1);
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    for (let event = 1; event <= events; event += 1) {
+      act(() => onEvent(String(100 + event), version));
+      await act(async () => answers[event - 1]?.(readinessOf({ state: "writable" })));
+      await onRealTurns(() => answers.length === event + 1, `read ${event + 1} sent`, {
+        each: advance,
+      });
+      expect(out).toBe(1);
+      expect(timed.open.ready).toBe(0);
+      // Past the batch's refresh of this event, with the column's read still out.
+      await tick(150, 50);
+      expect(answers).toHaveLength(event + 1);
+    }
+    await act(async () =>
+      answers[events]?.(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", { each: advance });
+    expect(Date.now() - sentAt).toBeLessThan(MIN_REFETCH_INTERVAL_MS);
+    expect(mostOut).toBe(1);
+    expect(
+      view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+    ).toHaveTextContent("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(answers).toHaveLength(events + 1);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The scheduler's own read pays a version's debt only once it lands. The column's read after a
+// first version can still be out when a second comes, and land a second or more after it began,
+// composed before the second: the scheduler then reads at once, and until that read lands the
+// column draws nothing of the answer before it. Observers hear a change a task later, as on the
+// page (`main.tsx`), so that read starts before the column draws again.
+test("a decision whose readiness read is out across a second version for over a second draws nothing of its answer while the scheduler's read after that version is out, and completes its open on that read", async () => {
+  jest.useFakeTimers();
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  const ask = decisionAsk();
+  const first = Promise.withResolvers<BlockReadiness>();
+  const afterFirst = Promise.withResolvers<BlockReadiness>();
+  const afterSecond = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => afterFirst.promise)
+    .mockImplementationOnce(() => afterSecond.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  const watch = new MutationObserver(() => {
+    const drawn = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    )?.textContent;
+    if (drawn?.includes("Ship behind a flag?") || drawn?.includes("Ship behind a canary?")) {
+      drawnStale.push(drawn);
+    }
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = drawn ?? null;
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const advance = () => act(() => jest.advanceTimersByTime(1));
+  try {
+    await onRealTurns(() => readiness.mock.calls.length === 1, "the first read sent", {
+      each: advance,
+    });
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent("101", version));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await onRealTurns(() => readiness.mock.calls.length === 2, "the read after the first version", {
+      each: advance,
+    });
+    // Past the first version's batch, then the second's, with that read still out.
+    await tick(150, 50);
+    act(() => onEvent("102", version));
+    await tick(150, 50);
+    // Out for over a second, so the scheduler's interval holds nothing back once it lands.
+    await tick(MIN_REFETCH_INTERVAL_MS, 50);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      afterFirst.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(
+      () => readiness.mock.calls.length === 3,
+      "the scheduler's read after the second version",
+      { each: advance }
+    );
+    await tick(2 * EARLY_READ_GRACE_MS, 50);
+    expect(drawnStale).toEqual([]);
+    expect(timed.open.ready).toBe(0);
+    await act(async () =>
+      afterSecond.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a dark launch?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", { each: advance });
+    expect(completedOn).toContain("Ship behind a dark launch?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(3);
+  } finally {
+    notifyManager.setScheduler((callback) => callback());
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The base opens a decision in its document whatever its readiness does, and so does the column
+// once the early form's reads have stayed out past the open's target, which they have missed.
+test("a decision whose readiness stays out past the open's target is shown in its built document", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {}));
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  try {
+    await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
+    act(() => runtime.sync());
+    await tick(100);
+    await onRealTurns(
+      () =>
+        view.container.querySelector(
+          '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer] [data-ask-card]'
+        ) !== null,
+      "the decision drawn in its block"
+    );
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The decision's open waits for the registry to settle its asker's name, but nothing it reads or
+// draws does: with that read still out, the document is built on the same clock as above, and the
+// card in its block names the asker by its registry title once the read answers.
+test("a decision whose readiness stays out past the open's target is built on the same clock while the registry's read of its asker is out", async () => {
+  jest.useFakeTimers();
+  const states = Promise.withResolvers<void>();
+  const statesRead = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+    await states.promise;
+    return statesOf([ASKER])(sessions, roles);
+  });
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {}));
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+      // The press sends the registry's read of the asker (`startInboxRowRead`).
+      startInboxRowRead(client, { ask, kind: "ask" }, undefined);
+    },
+  });
+  const inBlock = () =>
+    view.container.querySelector(
+      '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer] [data-ask-card]'
+    );
+  try {
+    // The registry's read is out the whole time the clock runs: the room still opens after the
+    // settle and the grace alone, as it does with no read out.
+    await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
+    expect(statesRead).toHaveBeenCalled();
+    act(() => runtime.sync());
+    await tick(100);
+    await onRealTurns(() => inBlock() !== null, "the decision drawn in its block");
+    await act(async () => states.resolve());
+    await onRealTurns(
+      () => inBlock()?.textContent?.includes("Release bot") === true,
+      "the decision's card naming its asker by its registry title"
+    );
+  } finally {
+    view.unmount();
+    realClock();
+    statesRead.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A readiness read that says retired only after the open's target finds the live document built in
+// the meantime: the retired correction takes that room away, places the decision in the
+// document's current text, and keeps what the reader typed meanwhile.
+test("a decision whose readiness says retired only past the open's target leaves no live room and is placed in the current text, keeping the reader's answer", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+    retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)
+  );
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  try {
+    await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
+    act(() => runtime.sync());
+    await tick(100);
+    const liveBoxSelector =
+      '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer] textarea';
+    await onRealTurns(
+      () => view.container.querySelector(liveBoxSelector) !== null,
+      "the live block's answer box"
+    );
+    const liveBox = view.container.querySelector<HTMLTextAreaElement>(liveBoxSelector);
+    if (liveBox === null) throw new Error("the live block draws no answer box");
+    await userOnFakeClock().type(liveBox, "Ship it after the fix");
+    await tick(100);
+
+    await act(async () => held.resolve(readinessOf(retired("writable"))));
+    await tick(100);
+    const placedSelector = `[data-inbox-retired-context] [data-block-id="ship_it"] [${PLACED_TEST_HOOK}="${ask.id}"]`;
+    await onRealTurns(
+      () => view.container.querySelector(placedSelector) !== null,
+      "the decision placed in the current text"
+    );
+    const placed = view.container.querySelector<HTMLElement>(placedSelector);
+    if (placed === null) throw new Error("the decision is not placed in the current text");
+    expect(screen.getByTestId("inbox-pane")).toHaveTextContent("This document is retired.");
+    expect(within(placed).getByRole<HTMLTextAreaElement>("textbox", ANSWER_BOX).value).toBe(
+      "Ship it after the fix"
+    );
+    expect(runtime.connections.every((connection) => connection.destroyed)).toBe(true);
+    expect(runtime.editors.every((editor) => editor.destroyed)).toBe(true);
+    expect(view.container.querySelector("[data-dispatch-ask-block]")).toBeNull();
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A decision's document is built once its readiness has stayed out past the open's target, and
+// its room can be refused before that read answers. Until the readiness says which path the
+// question takes, the column draws neither the base's card nor a result: a retired answer then
+// completes the retired question and opens no room again, and a live one takes the base's
+// fall-back.
+for (const answer of ["retired", "live"] as const) {
+  test(`a room refused while a decision's readiness is out draws no fall-back and completes nothing until its ${answer} readiness answers`, async () => {
+    jest.useFakeTimers();
+    const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+    const held = Promise.withResolvers<BlockReadiness>();
+    const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+    const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+      retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)
+    );
+    // The room's admission reads the live text afresh, and the server refuses it.
+    getArtifactText.mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_RETIRED", error: "The document was retired." })
+    );
+    const asks = mockAskReads([ask]);
+    const timed = timedOpen();
+    const { view } = renderPane({
+      ask,
+      openTiming: timed.open,
+      seed: (client) => {
+        seedDocument(client, document());
+        client.setQueryData(["asks", "CORE-1"], [ask]);
+      },
+    });
+    const pane = () => screen.getByTestId("inbox-pane");
+    try {
+      await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+      await onRealTurns(
+        () => getArtifactText.mock.calls.length > 0,
+        "the room's admission read the live text"
+      );
+      await tick(100);
+      expect(within(pane()).queryAllByRole("radio")).toEqual([]);
+      expect(within(pane()).queryAllByRole("textbox")).toEqual([]);
+      expect(pane().querySelector("[data-ask-card]")).toBeNull();
+      expect(timed.open.ready).toBe(0);
+      const admissions = getArtifactText.mock.calls.length;
+
+      await act(async () =>
+        held.resolve(
+          readinessOf(answer === "retired" ? retired("writable") : { state: "writable" })
+        )
+      );
+      await tick(100);
+      await onRealTurns(
+        () => within(pane()).queryByRole("radio", { name: "Ship" }) !== null,
+        "the question's options drawn"
+      );
+      if (answer === "retired") {
+        expect(pane()).toHaveTextContent("This document is retired.");
+      } else {
+        expect(pane()).not.toHaveTextContent("This document is retired.");
+        expect(pane().querySelector("[data-inbox-pane-early]")).toBeNull();
+      }
+      expect(timed.open.ready).toBe(1);
+      await tick(DOCUMENT_SETTLE_MS * 3);
+      expect(getArtifactText.mock.calls.length).toBe(admissions);
+    } finally {
+      view.unmount();
+      realClock();
+      timed.restore();
+      readiness.mockRestore();
+      text.mockRestore();
+      asks.mockRestore();
+    }
+  });
+}
+
+// Early-form reads answered within the open's target are the open's normal case: the early form
+// draws before the editor's build, even where the document is ready first.
+test("a decision whose readiness answers within the open's target draws its early form before its ready document is built", async () => {
+  jest.useFakeTimers();
+  const hold = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation((_artifact, blockId) =>
+    blockId === HOLD_IT_DECISION.ask.block_id ? hold.promise : new Promise(() => {})
+  );
+  const decisions = [SHIP_IT_DECISION.ask, HOLD_IT_DECISION.ask];
+  const asks = mockAskReads(decisions);
+  const documentRead = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(() => documentRead.promise);
+  const { rerender, runtime, view } = renderPane({
+    ask: SHIP_IT_DECISION.ask,
+    seed: (client) => {
+      seedDocument(client, document());
+      client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
+      client.setQueryData(["asks", "CORE-1"], decisions);
+    },
+  });
+  try {
+    // The column has settled on the document, whose read is still out, when the reader moves to
+    // its next decision: that document is ready the moment its read lands.
+    await tick(DOCUMENT_SETTLE_MS * 2);
+    act(() => rerender(HOLD_IT_DECISION.ask));
+    await act(async () => documentRead.resolve(document()));
+    await tick(EARLY_READ_GRACE_MS / 2);
+    expect(runtime.connections).toHaveLength(0);
+    await act(async () =>
+      hold.resolve(readinessOf({ state: "writable" }, {}, HOLD_IT_DECISION.markdown))
+    );
+    await onRealTurns(
+      () =>
+        view.container
+          .querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+          ?.textContent?.includes("Hold the rollout?") === true,
+      "the decision's early form drawn"
+    );
+    expect(runtime.connections).toHaveLength(0);
+    // The early form's first content is drawn two frames on, and the document is built then.
+    await tick(100);
+    await onRealTurns(
+      () => runtime.connections.length === 1,
+      "the document built once the early form drew"
+    );
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// Only the selected document's own drawn editor holds a decision's early form back: from a
+// document whose editor has drawn it, a decision of another document whose readiness the column
+// holds draws its early form in the commit that selects it, with no skeleton before it.
+test("a decision of another document draws its early form at once after a document whose editor has drawn", async () => {
+  const elsewhere = decisionAsk({
+    block_artifact: { id: "artifact-2", primary: false, slug: "talk-md" },
+    block_id: "elsewhere",
+    id: "ask-elsewhere",
+    question: "Ship elsewhere?",
+  });
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION], [elsewhere]);
+  const skeleton = '[role="status"][aria-label^="Opening"]';
+  const skeletons: Element[] = [];
+  const seen = (records: readonly MutationRecord[]) => {
+    for (const { addedNodes } of records) {
+      for (const node of addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches(skeleton)) skeletons.push(node);
+        skeletons.push(...node.querySelectorAll(skeleton));
+      }
+    }
+  };
+  const watch = new MutationObserver(seen);
+  try {
+    await pane.place();
+    await waitFor(() =>
+      expect(pane.view.container.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)).not.toBeNull()
+    );
+    pane.client.setQueryData(
+      decisionReadinessQuery("artifact-2", "elsewhere").queryKey,
+      readinessOf({ state: "writable" }, {}, ":::ask{#elsewhere}\nShip elsewhere?\n:::\n")
+    );
+    watch.observe(pane.view.container, { childList: true, subtree: true });
+    pane.rerender(elsewhere);
+    await earlyDecision(pane.view.container);
+    seen(watch.takeRecords());
+    expect(skeletons.length).toBe(0);
+  } finally {
+    watch.disconnect();
+    pane.restore();
+  }
+});
+
+// Two asks of one block - the one it held, and one asked of it again - can each move a footer into
+// it while its editor is still building. The block then holds the selected one's footer, and the
+// one it took the place of is released, not kept off the page.
+test("a decision footer whose place in its block another ask's footer takes is released", async () => {
+  const older = SHIP_IT_DECISION.ask;
+  const newer = decisionAsk({
+    id: "ask-newer",
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+  });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([older, newer]);
+  const { client, rerender, runtime, view } = renderPane({
+    ask: older,
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [older, newer]);
+    },
+  });
+  // The editor's build is held, so it draws the block before it has drawn the whole document.
+  const releaseBuild = runtime.holdBuilds();
+  const readers = (askId: string) =>
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ["ask-thread", askId] })
+      .reduce((count, query) => count + query.getObserversCount(), 0);
+  try {
+    await earlyDecision(view.container);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    const editor = runtime.editors[0];
+    if (editor === undefined) throw new Error("no editor was built");
+    const construct = (
+      editor.viewProps.nodeViews as Record<string, (node: ProseMirrorNode) => { dom: HTMLElement }>
+    ).ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    act(() => {
+      editor.root.append(construct(askNodeOf(SHIP_IT_BLOCK)).dom);
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${older.id}"]`)).not.toBeNull()
+    );
+    expect(readers(older.id)).toBeGreaterThan(0);
+
+    rerender(newer);
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${newer.id}"]`)).not.toBeNull()
+    );
+    const slot = view.container.querySelector(
+      '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer]'
+    );
+    expect(slot?.firstElementChild?.children.length).toBe(1);
+    await waitFor(() => expect(readers(older.id)).toBe(0));
+  } finally {
+    releaseBuild();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision's early question is its own open's result, with its painted text, and a previous decision's question is not", async () => {
+  const first = decisionAsk({
+    block_id: "hold_it",
+    id: "ask-first",
+    question: "Hold the rollout?",
+  });
+  const next = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(async (_artifact, blockId) =>
+    blockId === "hold_it"
+      ? readinessOf({ state: "writable" }, {}, ":::ask{#hold_it}\nHold the rollout?\n:::\n")
+      : readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([first, next]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  // Each decision draws as the Inbox result it is, its text built tagged.
+  let rendered: ReturnType<typeof renderPane> | undefined;
+  try {
+    rendered = renderPane({ ask: first });
+    const { rerender, view } = rendered;
+    const witnessOf = async (question: string) =>
+      waitFor(() => {
+        const early = view.container.querySelector("[data-inbox-pane-early]");
+        const painted = [
+          ...(early?.querySelectorAll<HTMLElement>("[elementtiming^='inbox-open:']") ?? []),
+        ].find((element) => element.textContent?.includes(question) === true);
+        if (painted === undefined) throw new Error(`no painted text "${question}"`);
+        return painted;
+      });
+    const firstQuestion = await witnessOf("Hold the rollout?");
+    expect(firstQuestion.closest(inboxOpenResultSelector(first.id, "ask"))).not.toBeNull();
+    expect(firstQuestion.closest("[data-inbox-open-body]")).not.toBeNull();
+
+    rerender(next);
+    const nextQuestion = await witnessOf("Ship behind a flag?");
+    expect(nextQuestion.closest(inboxOpenResultSelector(next.id, "ask"))).not.toBeNull();
+    expect(firstQuestion.closest(inboxOpenResultSelector(next.id, "ask"))).toBeNull();
+    expect(nextQuestion.closest(inboxOpenResultSelector(first.id, "ask"))).toBeNull();
+  } finally {
+    rendered?.view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision left before its readiness answers draws nothing of its own, and the next one draws its own", async () => {
+  const left = decisionAsk({ block_id: "hold_it", id: "ask-left", question: "Hold the rollout?" });
+  const next = decisionAsk();
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation((_artifact, blockId) =>
+    blockId === "hold_it" ? held.promise : Promise.resolve(readinessOf({ state: "writable" }))
+  );
+  const asks = mockAskReads([left, next]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { rerender, view } = renderPane({ ask: left });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    rerender(next);
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    await act(async () =>
+      held.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#hold_it}\nHold the rollout?\n\n- Hold\n- Go\n:::\n"
+        )
+      )
+    );
+    expect(view.container).not.toHaveTextContent("Hold the rollout?");
+    expect(view.container.querySelectorAll("[data-inbox-decision-footer]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision whose readiness answers after its document drew the block keeps the placed card's own footer", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk();
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  try {
+    // The build's wait passes with the readiness read still out, so the document is built.
+    await tick(FIRST_DRAW_WAIT_MS + DOCUMENT_SETTLE_MS);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await tick(100);
+    await waitFor(() => expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1));
+    const card = view.container.querySelector("[data-ask-card]");
+    await act(async () => held.resolve(readinessOf({ state: "writable" })));
+    await tick(100);
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(view.container.querySelector("[data-inbox-decision-footer]")).toBeNull();
+    expect(view.container.querySelector("[data-ask-card]")).toBe(card);
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A decision whose drawn document lacks its block shows that document alone, with no card, at the
+// end of every commit in which the document stands drawn, whether the readiness answered before
+// the editor drew or after it. The page's animation frames are held from just before the editor
+// draws until the readiness has answered, so one that answers second answers before any frame the
+// column asked for once the document drew.
+for (const first of ["readiness", "document"] as const) {
+  test(`a decision whose drawn document lacks its block shows the document with no card, its ${first} answering first`, async () => {
+    const ask = decisionAsk();
+    const held = Promise.withResolvers<BlockReadiness>();
+    const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+    const asks = mockAskReads([ask]);
+    const drawn = () => globalThis.document.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
+    const early = () => globalThis.document.querySelector("[data-inbox-pane-early]") !== null;
+    let earlyOverDrawn = false;
+    const { runtime, view } = renderPane({
+      ask,
+      atCommitEnd: () => {
+        if (drawn() && early()) earlyOverDrawn = true;
+      },
+      createEditor: drawBlocks(
+        '<h2 data-block-id="rollout">Rollout</h2><p data-block-id="context">How it goes out.</p>'
+      ),
+      seed: (client) => seedDocument(client, document()),
+    });
+    const frames = new Map<number, FrameRequestCallback>();
+    let letFramesGo = () => {};
+    try {
+      if (first === "readiness") {
+        await act(async () => held.resolve(readinessOf({ state: "writable" })));
+        await earlyDecision(view.container);
+      }
+      await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      let nextFrame = 0;
+      const requestFrame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+        nextFrame += 1;
+        frames.set(nextFrame, callback);
+        return nextFrame;
+      });
+      const cancelFrame = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+        frames.delete(id);
+      });
+      letFramesGo = () => {
+        requestFrame.mockRestore();
+        cancelFrame.mockRestore();
+      };
+      act(() => runtime.sync());
+      await waitFor(() => expect(drawn()).toBe(true));
+      await waitFor(() =>
+        expect(frames.size, "the frame the column's watch asks for").toBeGreaterThan(0)
+      );
+      if (first === "document") {
+        await act(async () => held.resolve(readinessOf({ state: "writable" })));
+        await act(async () => {});
+      }
+      letFramesGo();
+      act(() => {
+        const due = [...frames.values()];
+        frames.clear();
+        for (const callback of due) callback(performance.now());
+      });
+      await waitFor(() => expect(early()).toBe(false));
+      expect(earlyOverDrawn).toBe(false);
+      expect(view.container.querySelector("[data-ask-card]")).toBeNull();
+      expect(view.container.querySelector("[data-inbox-pane-fallback]")).toBeNull();
+      expect(within(screen.getByTestId("inbox-pane")).queryByRole("radio")).toBeNull();
+      expect(view.container.querySelector('[data-block-id="context"]')).not.toBeNull();
+    } finally {
+      letFramesGo();
+      view.unmount();
+      readiness.mockRestore();
+      asks.mockRestore();
+    }
+  });
+}
+
+test("a Reply row on a decision draws the same readiness-gated early footer and places it", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const early = await earlyDecision(view.container);
+    const box = await within(early).findByRole("textbox", ANSWER_BOX);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
+    );
+    expect(screen.getByRole("textbox", ANSWER_BOX)).toBe(box);
+    expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The Inbox draws the column again on every render of its own, with the same row.
+test("a decision's column drawn again with the same row makes no second commit", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const { commits, rerender, view } = renderPane({
+    ask,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await act(async () => {});
+    const before = commits.count;
+    act(() => rerender(ask));
+    expect(commits.count - before).toBe(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision's Reply row drawn again with the same row makes no second commit", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const thread = askThread(ask);
+  const { commits, rerender, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await act(async () => {});
+    const before = commits.count;
+    act(() => rerender(thread));
+    expect(commits.count - before).toBe(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a comment thread's column drawn again with the same row makes no second commit, and with a changed row draws the change", async () => {
+  const getComment = mockMissingCommentReads();
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const { commits, rerender, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+  try {
+    await paneBody();
+    await act(async () => {});
+    const before = commits.count;
+    act(() => rerender(thread));
+    expect(commits.count - before).toBe(1);
+    act(() => rerender({ ...thread, subject: "The subject as it was edited" }));
+    expect(
+      await within(screen.getByTestId("inbox-pane")).findByText("The subject as it was edited")
+    ).toBeTruthy();
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
+  }
+});
+
+/** The Inbox's column as the Inbox draws it under the page's event feed: the row read from the
+ *  Inbox's own thread read, so a live event's write of that read reaches the column as the
+ *  read's notification. */
+function LiveColumn(): ReactNode {
+  useEventFeed();
+  const row = useQuery(inboxThreadsQuery()).data?.rows?.[0];
+  return row === undefined ? null : (
+    <ReadingPane onAnswered={() => {}} row={{ kind: "thread", thread: row }} viewer="alice" />
+  );
+}
+
+// One delete writes both the Inbox's thread read (the row's latest reply) and the comment's read
+// (the thread's turns). A browser tells each write's observers at a timer of its own
+// (`holdNotifications`), and the document body under the column's owner draws again only for a
+// pane handed anew, which its host hands in a commit after its own. So the thread drawn in that
+// body shows the delete in the first commit after the event only where the feed tells both
+// writes' observers together.
+test("a live delete of a reply in a comment thread anchored in a document is drawn in the first commit after the event", async () => {
+  const getComment = mockMissingCommentReads();
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const threads: MyRepliesResponse = {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [thread],
+    total: 1,
+  };
+  const client = createQueryClient();
+  // The Inbox's thread read is in the cache before the comment's, as the page reads its list
+  // before the reader opens a thread of it.
+  client.setQueryData(inboxThreadsQuery().queryKey, threads);
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  seedDocument(client, document({ issue_key: null, versions: [version(1)] }));
+  client.setQueryData(["comment", "comment-1"], {
+    comment: { ...rootComment("comment-1", "CORE-1"), artifact_id: "artifact-1" },
+    replies: [
+      {
+        ...rootComment("comment-2", "CORE-1"),
+        artifact_id: "artifact-1",
+        body: "Three attempts is right.",
+        created_at: "2026-10-12T01:00:00Z",
+        reply_to: "comment-1",
+      },
+    ],
+  });
+  const reply = () => {
+    const turn = globalThis.document.querySelector('[data-inbox-thread-turn="comment-2"]');
+    if (turn === null) return "not drawn";
+    if (turn.querySelector("[data-post-deleted]") !== null) return "deleted";
+    return turn.textContent?.includes("Three attempts is right.") ? "its words" : "neither";
+  };
+  /** What each commit that drew anything in the column left of the reply. */
+  const commits: string[] = [];
+  const feed = correctionFeed(client);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider
+          value={fakeDocumentRuntime({ text: "The live document" }).runtime}
+        >
+          <MarginProvider>
+            <Profiler id="reading-pane" onRender={() => commits.push(reply())}>
+              <LiveColumn />
+            </Profiler>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  let notifications: HeldNotifications | undefined;
+  try {
+    await paneBody();
+    await waitFor(() => expect(reply()).toBe("its words"));
+    await act(async () => {});
+    feed.start();
+    notifications = holdNotifications();
+    const before = commits.length;
+    feed.receive(
+      correction("comment", "comment-2", false, {
+        anchor: { artifact_id: "artifact-1" },
+        reply_to: "comment-1",
+        thread_logins: ["alice"],
+      })
+    );
+    notifications.tell();
+    expect(commits.slice(before, before + 1)).toEqual(["deleted"]);
+  } finally {
+    notifications?.tell();
+    view.unmount();
+    feed.restore();
+    client.clear();
+    getComment.mockRestore();
+  }
+});
+
+// The decision of `decisionAsk()` lists no options, so the box's words are its answer.
+test("an answer still out in the early footer stays there through placement, and its refusal stays on that footer", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const held = Promise.withResolvers<Ask>();
+  const answer = answerAskAnswers().mockImplementation(() => held.promise);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const early = await earlyDecision(view.container);
+    const user = userEvent.setup();
+    const box = (await within(early).findByRole("textbox", {
+      name: "Your answer",
+    })) as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Hold until the freeze");
+    await user.click(within(early).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
+    );
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(box);
+    await act(async () => {
+      held.reject(new ApiError(400, { error: "Dispatch refused this answer." }));
+      await held.promise.catch(() => {});
+    });
+    const card = view.container.querySelector<HTMLElement>(`[data-ask-card="${ask.id}"]`);
+    if (card === null) throw new Error("the placed block draws no card");
+    expect((await within(card).findByRole("alert")).textContent).toContain(
+      "Could not save your answer."
+    );
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(box);
+    expect(box.value).toBe("Hold until the freeze");
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// happy-dom lays nothing out, so the column is laid out here: its box 300 px tall, the section's
+// heading 1000 px and the decision's card 1250 px down its content, so the base's section
+// placement leaves the card's top in view and its foot cut by the column's.
+test("a decision whose card the section's placement already shows, cut by the column's foot, opens where the base opens it", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 1250 - scrolled, 400, 100);
+    }
+    return real.call(this);
+  });
+  const drawUnderHeading: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const heading = globalThis.document.createElement("h2");
+      heading.dataset.blockId = "rollout";
+      heading.textContent = "Rollout";
+      root.prepend(heading);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawUnderHeading,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
+    );
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(1000));
+    // The placement writes the column only while it holds it, with the browser's own anchoring
+    // off, and lets it go once its drawing has stayed quiet (`pane-placement.ts`).
+    await waitFor(() => expect(scroller.style.getPropertyValue("overflow-anchor")).toBe(""));
+    expect(scroller.scrollTop).toBe(1000);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a retired decision's current text is placed only once its early form's first content has drawn", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+    retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)
+  );
+  const frames: FrameRequestCallback[] = [];
+  const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  const asks = mockAskReads([ask]);
+  const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecision(view.container);
+    await act(async () => {});
+    expect(view.container.querySelector("[data-inbox-retired-context]")).toBeNull();
+    expect(early.isConnected).toBe(true);
+    frame.mockRestore();
+    act(() => {
+      for (const callback of frames.splice(0)) callback(performance.now());
+    });
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(
+          `[data-inbox-retired-context] [${PLACED_TEST_HOOK}="${ask.id}"]`
+        )
+      ).not.toBeNull()
+    );
+  } finally {
+    frame.mockRestore();
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// happy-dom lays nothing out, so the column is laid out here: its box 300 px tall, the section's
+// heading 1000 px and the decision's card 2000 px down the retired document's current text.
+test("a far decision in a retired document is placed with its card in the column as its current text draws, with no settled document read and no live-text read", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    ...retiredText(`## Rollout\n\n${SHIP_IT_BLOCK}`),
+    blocks: [{ id: "rollout" }, { id: "ship_it" }],
+  } as unknown as ReturnType<typeof retiredText>);
+  getArtifact.mockImplementation(() => Promise.withResolvers<never>().promise);
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-inbox-retired-context] [data-block-id="rollout"]')) {
+      return new DOMRect(0, 1000 - scrolled, 400, 24);
+    }
+    if (this.matches(`[data-inbox-retired-context] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 100);
+    }
+    return real.call(this);
+  });
+  const { view } = renderPane({ ask });
+  try {
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(
+          `[data-inbox-retired-context] [${PLACED_TEST_HOOK}="${ask.id}"]`
+        )
+      ).not.toBeNull()
+    );
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(1800));
+    expect(getArtifactText).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** The session `issueAsk` names as every question's asker, as the registry lists it: a write of
+ *  it carries no title of its own, so a name drawn before the registry answers is its short id. */
+const ASKER: Agent = {
+  capabilities: [],
+  dir: "/work",
+  host: "box",
+  last_activity: "2026-10-12T00:00:00Z",
+  last_seen: Date.now(),
+  machine_id: "box",
+  open_asks: 0,
+  roles: [],
+  session_id: "session-1",
+  state: "live",
+  title: "Release bot",
+};
+
+/** A timed Inbox open, as a press on the Inbox page makes one. No first screen is watched, so the
+ *  open's result arms no paint watch. */
+function timedOpen(): { readonly open: InboxOpenTiming; readonly restore: () => void } {
+  const rum = spyOnRum("changed");
+  startBrowserVisit("/", "/", "inbox", undefined);
+  const press = beginNamedPress("dispatch.inbox.open", {
+    isTrusted: true,
+    target: globalThis.document.body,
+    timeStamp: performance.now(),
+    type: "click",
+  });
+  if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+  return {
+    open: { canTimeRead: () => false, isCurrent: () => true, press, ready: 0 },
+    restore() {
+      identifyBrowserUser(undefined);
+      rum.mockRestore();
+    },
+  };
+}
+
+/** Each kind of question whose result names its asker, and where the column draws it. An
+ *  approval's result is its request's own words, which name nobody. */
+const askedResults = [
+  { kind: "question", ask: issueAsk(), thread: false },
+  { kind: "decision block", ask: decisionAsk(), thread: false },
+  { kind: "decision block's Reply row", ask: decisionAsk(), thread: true },
+] as const;
+
+for (const { ask, kind, thread } of askedResults) {
+  test(`a ${kind} draws at once, its open waiting for the registry to settle its asker's name, which it then draws as the registry titles it`, async () => {
+    const states = Promise.withResolvers<void>();
+    const statesRead = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+      await states.promise;
+      return statesOf([ASKER])(sessions, roles);
+    });
+    const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+      readinessOf({ state: "writable" })
+    );
+    const asks = mockAskReads([ask]);
+    getArtifact.mockImplementation(() => new Promise(() => {}));
+    const id = CSS.escape(ask.id);
+    const result = () =>
+      globalThis.document.querySelector(
+        `[data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-decision="${id}"]`
+      );
+    // The mark stands on the result or on what holds it.
+    const waiting = () => {
+      const drawn = result();
+      return (
+        drawn !== null &&
+        [...globalThis.document.querySelectorAll(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)].some(
+          (mark) => mark.contains(drawn) || drawn.contains(mark)
+        )
+      );
+    };
+    const timed = timedOpen();
+    const { view } = thread
+      ? renderThread(askThread(ask), { openTiming: timed.open })
+      : renderPane({ ask, openTiming: timed.open });
+    try {
+      await waitFor(() => expect(result()).not.toBeNull());
+      expect(waiting()).toBe(true);
+      expect(view.container.textContent).not.toContain("Release bot");
+      await act(async () => states.resolve());
+      await waitFor(() => expect(waiting()).toBe(false));
+      await waitFor(() => expect(view.container.textContent).toContain("Release bot"));
+    } finally {
+      view.unmount();
+      timed.restore();
+      statesRead.mockRestore();
+      readiness.mockRestore();
+      asks.mockRestore();
+    }
+  });
+}
+
+// The common case: the Inbox list's own bylines have asked the registry for the asker before any
+// press, so the open waits for nothing - no mark of waiting even in the commit the card mounts in.
+test("a question whose asker the registry has already answered for puts no mark of waiting on its card", () => {
+  const ask = issueAsk();
+  const timed = timedOpen();
+  const { view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (client) => client.setQueryData(agentStatesQuery(["session:session-1"]).queryKey, []),
+  });
+  try {
+    expect(view.container.querySelector(`[data-ask-card="${CSS.escape(ask.id)}"]`)).not.toBeNull();
+    expect(view.container.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)).toBeNull();
+  } finally {
+    view.unmount();
+    timed.restore();
   }
 });

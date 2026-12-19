@@ -17,6 +17,7 @@ import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { whereTheReaderIs } from "../../lib/readers-offset";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -30,7 +31,7 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import { putTheBoxAt, whatScrolls } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { PlanTab } from "../plan/PlanTab";
@@ -306,7 +307,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const page = useRef<HTMLElement>(null);
   /** The box that scrolls this page: the column of a reading pane, or the page itself (`null`)
    *  where the page scrolls it. A tab's place is recorded down that box and put back down the
-   *  same one (`whereTheReaderIs`, `features/doc/readers-place.ts`); recorded from the window
+   *  same one (`whereTheReaderIs`, `lib/readers-offset.ts`); recorded from the window
    *  in a column it would be a number the reader never moves, and every tab would come back at
    *  the same place. */
   const theBoxThatScrollsIt = useCallback(

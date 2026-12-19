@@ -65,8 +65,8 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { thePageLeftItThere } from "../../lib/readers-offset";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";

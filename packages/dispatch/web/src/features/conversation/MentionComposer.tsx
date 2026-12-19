@@ -30,6 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { landWhole } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -38,6 +39,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -1582,7 +1584,7 @@ export function MentionComposer({
       onDiscard={discard}
       onKeep={() => {
         setConfirmingDiscard(false);
-        lastFocusedField.current?.focus();
+        if (lastFocusedField.current !== null) landWhole(lastFocusedField.current);
       }}
     />
   );
@@ -2403,6 +2405,18 @@ function ComposerControls({
     writes,
   } = controls;
   const { upload } = homes;
+  // Inside an Inbox result Send's words are a box of their own, built again for each generation,
+  // so the composer that comes once the open's result is drawn times its own paint; the button,
+  // the field and the draft keep their elements.
+  const identifier = useInboxOpenElementTiming();
+  const send =
+    identifier === undefined ? (
+      title
+    ) : (
+      <InboxOpenTextBox className="block" identifier={identifier} shows={[title]}>
+        {title}
+      </InboxOpenTextBox>
+    );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -2495,7 +2509,7 @@ function ComposerControls({
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}
-        title={title}
+        title={send}
       >
         {controls.sendState}
       </ComposerFoot>

@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../../lib/readers-offset";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useFollowLatest } from "./use-follow-latest";
 
@@ -483,7 +483,7 @@ function installColumnLayoutMocks(): {
 }
 
 // The conversation drawn in the Inbox's reading column: every reading of where the reader is
-// is taken down that column (`whereTheReaderIs`, `features/doc/readers-place.ts`). Read from
+// is taken down that column (`whereTheReaderIs`, `lib/readers-offset.ts`). Read from
 // the window instead, the placement would be written to a page the column does not move, and
 // the window's own offset - a number this reader never moves - would say they were still at
 // the newest turn whatever they had scrolled past.

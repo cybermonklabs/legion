@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { landWhole } from "../../components/focus-place";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -350,8 +351,10 @@ export function MentionField({
     if (owed === undefined || owed.text !== body) return;
     owedCaret.current = undefined;
     if (!claimUnacted(owed.acted)) return;
-    element.current?.focus();
-    element.current?.setSelectionRange(owed.caret, owed.caret);
+    const box = element.current;
+    if (box === null) return;
+    landWhole(box);
+    box.setSelectionRange(owed.caret, owed.caret);
   }, [body]);
   // The box's undo history, which looks at the box after the caret a pick owes is put back.
   const attachHistory = useTextareaHistory({

@@ -1,9 +1,6 @@
-import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
-import { api } from "../../api/client";
-import { askThreadQuery } from "../../api/queries";
 import {
   armInboxOpenBound,
   beginNamedPress,
@@ -12,6 +9,8 @@ import {
   type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
+import { inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { useInboxOpenGeneration } from "../../lib/inbox-open-paint";
 import { TIMING_MARK } from "../../lib/timing-contract";
 
 export interface InboxOpenTiming {
@@ -129,6 +128,7 @@ export function useInboxOpenTiming(
       priorReads,
       timing,
     });
+    return timing;
   };
   return { slot, start };
 }
@@ -159,38 +159,49 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   }, [open, queryHash, route]);
   return {
     open,
-    read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>): Promise<T> => {
-      if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
-        return request();
-      }
-      const query = client.getQueryCache().get(queryHash);
-      if (query === undefined || query.state.data !== undefined) return request();
-      // The open times the first attempt of a cold read it makes, and each retry of that read
-      // while it has no answer: every attempt the read's result waits for is timed for the press.
-      // A read that was out or answered before the press is not the open's to time.
-      if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
-        return request();
-      }
-      open.timed = queryHash;
-      return request(open.press).then((data) => {
-        if (open.press.request !== undefined) {
-          open.result = data;
-        }
-        return data;
-      });
-    },
+    read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>) =>
+      readInboxOpen(client, open, queryHash, cold, request),
   };
 }
 
-/** Both the pane's kind check and its card share the same ask query. */
-export function useInboxAskRead(threadId: string) {
-  const options = askThreadQuery(threadId);
-  const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
-  const thread = useQuery({
-    ...options,
-    queryFn: () => read((press) => api.getAsk(threadId, press)),
+export type InboxOpenReader = <T extends object>(
+  request: (press?: NamedInboxPress) => Promise<T>
+) => Promise<T>;
+
+export function readInboxOpen<T extends object>(
+  client: QueryClient,
+  open: InboxOpenTiming | undefined,
+  queryHash: string | undefined,
+  cold: boolean,
+  request: (press?: NamedInboxPress) => Promise<T>
+): Promise<T> {
+  if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
+    return request();
+  }
+  const query = client.getQueryCache().get(queryHash);
+  if (query === undefined || query.state.data !== undefined) return request();
+  // A read already out or answered at the press is not the open's to time. Once the open
+  // starts its cold read, every retry while it still has no answer belongs to that same press.
+  if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
+    return request();
+  }
+  open.timed = queryHash;
+  return request(open.press).then((data) => {
+    if (open.press.answeredRequestStart !== undefined) {
+      open.result = data;
+    }
+    return data;
   });
-  return { open, thread };
+}
+
+/** Where the open's result for `threadId` stands in the reading column. An ask's result is its
+ *  card, its record, an approval's question with the column's head that holds Approve, or a
+ *  decision: its early form, or its placed block. */
+export function inboxOpenResultSelector(threadId: string, target: "thread" | "ask"): string {
+  const id = CSS.escape(threadId);
+  if (target === "thread") return `#inbox-pane [data-inbox-thread="${id}"]`;
+  const approval = `[data-inbox-approval-question="${id}"]`;
+  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header`;
 }
 
 /** Watches for the draw of the open's result once its data is there. The reading pane also calls
@@ -204,6 +215,7 @@ export function useInboxOpenResult(
 ): void {
   const hasResult = data !== undefined;
   const matchesResponse = hasResult && open?.result === data;
+  const generation = useInboxOpenGeneration();
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;
     open.ready += 1;
@@ -213,11 +225,12 @@ export function useInboxOpenResult(
   }, [hasResult, open]);
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;
-    const id = CSS.escape(threadId);
-    const selector =
-      target === "ask"
-        ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"])`
-        : `#inbox-pane [data-inbox-thread="${id}"]`;
-    return drawInboxOpenResult(open.press, selector, open.isCurrent, matchesResponse);
-  }, [hasResult, matchesResponse, open, target, threadId]);
+    return drawInboxOpenResult(
+      open.press,
+      inboxOpenResultSelector(threadId, target),
+      open.isCurrent,
+      matchesResponse,
+      inboxOpenPrefix(generation, threadId)
+    );
+  }, [generation, hasResult, matchesResponse, open, target, threadId]);
 }

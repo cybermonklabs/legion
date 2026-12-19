@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import {
   focusManager,
   type InfiniteData,
@@ -12,13 +13,17 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, isNoRoute, isNotOfferedYet, notOfferedYetError } from "./client";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
+  hearRefresh,
   MIN_REFETCH_INTERVAL_MS,
+  owesRefresh,
   ownQuery,
   refreshQueries,
+  settleHeardRefreshes,
+  subscribeHeardRefreshes,
   trackQueryFetches,
 } from "./query-refresh";
 
@@ -195,7 +200,10 @@ test("an older-page fetch does not lose a new comment announced during the first
   }
 });
 
-// A refresh that arrives during a fetch is owed unless the fetch settles with a search timeout.
+// A refresh that arrives during a fetch is owed unless the fetch settles with a search timeout. A
+// search still busy at the scheduler's read is read once more, and no more: this one retries
+// nothing of its own (`retry: false`), where the app's search keeps its own retries
+// (`SearchPalette.test.tsx`).
 test("a refresh during a search timeout does not repeat the meaning statement", async () => {
   const starts: Record<string, readonly number[]> = {};
   const refused = (code: string) => () =>
@@ -219,7 +227,7 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
     }
   }
   expect(starts).toEqual({
-    DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
+    DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS],
     SEARCH_TIMEOUT: [0],
     meaning_timeout: [0],
   });
@@ -576,6 +584,698 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
   refreshQueries(queryClient);
   expect(heard).toBe(3);
+});
+
+// A replay hands the feed many events at once, and each arrival records the reads its targets
+// reach: one pass over the cache for the event, however many targets it names. A target with a
+// test of the data is the flush's to judge, so the arrival records nothing for it.
+test("an event's arrival reads the cache once for all its targets, and records as heard each read they reach and no other", () => {
+  const queryClient = newClient();
+  const keys: readonly QueryKey[] = [
+    ["issue", "CORE-1"],
+    ["comments", "CORE-1"],
+    ["asks", "CORE-1"],
+    ["issue", "CORE-2"],
+    ["projects"],
+  ];
+  for (const queryKey of keys) queryClient.setQueryData(queryKey, "answer");
+  const cache = queryClient.getQueryCache();
+  const reads = spyOn(cache, "getAll");
+  try {
+    hearRefresh(queryClient, [
+      { exact: true, queryKey: ["issue", "CORE-1"] },
+      { queryKey: ["comments"] },
+      { queryKey: ["asks", "CORE-1"] },
+      { queryKey: ["issue", "CORE-2"], when: () => true },
+    ]);
+    expect(reads).toHaveBeenCalledTimes(1);
+  } finally {
+    reads.mockRestore();
+  }
+  expect(
+    cache
+      .getAll()
+      .filter((query) => owesRefresh(queryClient, query, true))
+      .map((query) => query.queryKey)
+  ).toEqual([
+    ["issue", "CORE-1"],
+    ["comments", "CORE-1"],
+    ["asks", "CORE-1"],
+  ]);
+  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query))).toEqual([]);
+  settleHeardRefreshes(queryClient);
+  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query, true))).toEqual([]);
+});
+
+// The debts an arrival records mark nothing on the reads, so the cache tells no reader of them:
+// the scheduler tells its own readers as an arrival records more and as the batch hands them over.
+test("a reader of the heard debts is told as an arrival records one and as its batch hands them over, and not for an arrival that records nothing new", () => {
+  const queryClient = newClient();
+  queryClient.setQueryData(["issue", "CORE-1"], "answer");
+  let told = 0;
+  const stop = subscribeHeardRefreshes(queryClient, () => {
+    told += 1;
+  });
+  hearRefresh(queryClient, [{ queryKey: ["issue"] }]);
+  expect(told).toBe(1);
+  hearRefresh(queryClient, [{ queryKey: ["issue", "CORE-1"] }, { queryKey: ["projects"] }]);
+  expect(told).toBe(1);
+  settleHeardRefreshes(queryClient);
+  expect(told).toBe(2);
+  settleHeardRefreshes(queryClient);
+  expect(told).toBe(2);
+  stop();
+  hearRefresh(queryClient, [{ queryKey: ["issue"] }]);
+  expect(told).toBe(2);
+});
+
+/** The one query `queryKey` names exactly. */
+function queryOf(queryClient: QueryClient, queryKey: QueryKey) {
+  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined) throw new Error(`no query ${JSON.stringify(queryKey)}`);
+  return query;
+}
+
+// An answer is as old as the read that brought it: one whose read began before the feed heard an
+// event was composed before that event, whenever it lands, and the batch's refresh still sends the
+// read after it, a second after the read before.
+test("a read begun before an event the feed heard lands owed that event's refresh, and the batch's refresh reads it again a second after it began", async () => {
+  const queryClient = newClient();
+  const key = ["block-readiness", "artifact-1", "ship_it"];
+  const read = servedQuery(queryClient, key, 50);
+  try {
+    await advance(10);
+    hearRefresh(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    await advance(50);
+    expect(queryOf(queryClient, key).state.fetchStatus).toBe("idle");
+    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(true);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }], { heard: true });
+    settleHeardRefreshes(queryClient);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+  } finally {
+    read.stop();
+  }
+});
+
+// A read begun after the feed heard an event reads what was committed after it: its answer settles
+// that event's debt as it lands, so the batch's refresh then marks it stale for nothing and sends
+// no read of it.
+test("a read begun after an event the feed heard settles that event's debt as it lands, and the batch's refresh then marks and reads nothing of it", async () => {
+  const queryClient = newClient();
+  const key = ["block-readiness", "artifact-1", "ship_it"];
+  const read = servedQuery(queryClient, key, 50);
+  try {
+    await advance(60);
+    hearRefresh(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(true);
+    void queryOf(queryClient, key).fetch(undefined, { cancelRefetch: false });
+    await advance(60);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(false);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }], { heard: true });
+    settleHeardRefreshes(queryClient);
+    expect(queryOf(queryClient, key).state.isInvalidated).toBe(false);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, 60]);
+  } finally {
+    read.stop();
+  }
+});
+
+// So does a read begun after the scheduler took the debt over, while the second since the read
+// before holds the scheduler's own: the debt is paid as its answer lands, not when that second ends.
+test("a read begun after an event's refresh was asked settles that refresh as it lands, before the interval's timer", async () => {
+  const queryClient = newClient();
+  const key = ["block-readiness", "artifact-1", "ship_it"];
+  const read = servedQuery(queryClient, key, 50);
+  try {
+    await advance(60);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
+    void queryOf(queryClient, key).fetch(undefined, { cancelRefetch: false });
+    await advance(60);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(false);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, 60]);
+  } finally {
+    read.stop();
+  }
+});
+
+const INBOX: QueryKey = ["inbox"];
+
+/** An event the feed heard at 60 ms and a read of the Inbox begun at 80 ms, which lands at 130 ms
+ *  with what it read; `meanwhile` runs at 100 ms, and `refresh` at 160 ms. */
+async function readBetween(
+  queryClient: QueryClient,
+  meanwhile: () => void,
+  refresh: () => void
+): Promise<ServedQuery> {
+  const read = servedQuery(queryClient, INBOX, 50);
+  await advance(60);
+  hearRefresh(queryClient, [{ queryKey: INBOX }]);
+  await advance(20);
+  void queryOf(queryClient, INBOX).fetch(undefined, { cancelRefetch: false });
+  await advance(20);
+  meanwhile();
+  await advance(60);
+  refresh();
+  settleHeardRefreshes(queryClient);
+  await advance(2_000);
+  return read;
+}
+
+// A read begun between two events can answer only the first. The second can reach the query by a
+// target with a test of its data, or be one the feed takes only at its batch - the whole cache
+// after a gap - or come from a caller of the scheduler apart from the feed: each still owes a read
+// begun after it, which the interval holds to a second after the read before.
+for (const { name, meanwhile, refresh } of [
+  {
+    meanwhile: (queryClient: QueryClient) =>
+      hearRefresh(queryClient, [{ queryKey: INBOX, when: () => true }]),
+    name: "a later event whose target tests the data",
+    refresh: (queryClient: QueryClient) =>
+      refreshQueries(queryClient, [{ queryKey: INBOX }, { queryKey: INBOX, when: () => true }], {
+        heard: true,
+      }),
+  },
+  {
+    meanwhile: () => {},
+    name: "the whole cache's refresh after a gap",
+    refresh: (queryClient: QueryClient) => refreshQueries(queryClient, undefined, { heard: true }),
+  },
+  {
+    meanwhile: () => {},
+    name: "a refresh asked apart from the feed's batch",
+    refresh: (queryClient: QueryClient) => refreshQueries(queryClient, [{ queryKey: INBOX }]),
+  },
+]) {
+  test(`a read begun after an event the feed heard does not pay ${name}`, async () => {
+    const queryClient = newClient();
+    const read = await readBetween(
+      queryClient,
+      () => meanwhile(queryClient),
+      () => refresh(queryClient)
+    );
+    try {
+      expect(read.starts).toEqual([0, 80, 80 + MIN_REFETCH_INTERVAL_MS]);
+    } finally {
+      read.stop();
+    }
+  });
+}
+
+// A read begun after the feed heard an event pays its refresh only with an answer: one that fails,
+// or that a cancel takes back, still out at the batch's refresh, reads nothing that came after
+// the event, which is then read again.
+for (const { name, respond, meanwhile } of [
+  {
+    meanwhile: () => {},
+    name: "fails",
+    respond: (fetch: number) => (fetch === 2 ? Promise.reject(new Error("refused")) : fetch),
+  },
+  {
+    meanwhile: (queryClient: QueryClient) => void queryClient.cancelQueries({ queryKey: INBOX }),
+    name: "a cancel takes back",
+    respond: (fetch: number) => fetch,
+  },
+]) {
+  test(`a read begun after an event the feed heard that ${name} before it lands leaves the event's refresh owed`, async () => {
+    const queryClient = newClient();
+    const read = servedQuery(queryClient, INBOX, 50, respond);
+    try {
+      await advance(60);
+      hearRefresh(queryClient, [{ queryKey: INBOX }]);
+      await advance(20);
+      void queryOf(queryClient, INBOX)
+        .fetch(undefined, { cancelRefetch: false })
+        .catch(() => undefined);
+      await advance(10);
+      meanwhile(queryClient);
+      await advance(10);
+      refreshQueries(queryClient, [{ queryKey: INBOX }], { heard: true });
+      settleHeardRefreshes(queryClient);
+      await advance(2_000);
+      expect(read.starts).toEqual([0, 80, 80 + MIN_REFETCH_INTERVAL_MS]);
+    } finally {
+      read.stop();
+    }
+  });
+}
+
+// The scheduler's own read pays the refresh it was sent for as its answer lands, as any read does,
+// and not as it is sent. While it is out, the debt alone says the answer held is older than the
+// event: a read begun before a later event clears the stale mark as it lands.
+test("the scheduler's own read leaves the refresh owed while it is out, and settles it as it lands", async () => {
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50);
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    const query = queryOf(queryClient, INBOX);
+    expect(query.state.fetchStatus).toBe("fetching");
+    expect(owesRefresh(queryClient, query)).toBe(true);
+    await advance(20);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(40);
+    expect(query.state.isInvalidated).toBe(false);
+    expect(owesRefresh(queryClient, query)).toBe(true);
+    await advance(MIN_REFETCH_INTERVAL_MS - 60);
+    expect(query.state.fetchStatus).toBe("fetching");
+    expect(owesRefresh(queryClient, query)).toBe(true);
+    await advance(60);
+    expect(owesRefresh(queryClient, query)).toBe(false);
+    await advance(3 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS]);
+  } finally {
+    read.stop();
+  }
+});
+
+// A failed read of the scheduler's pays nothing, so it is read once more a second after it. A
+// second failure for the same debt drops the debt rather than reading on every second, and the
+// failed read leaves the query marked stale, so the next mount, focus or reader still reads it.
+test("a failed read of the scheduler's stays owed and is read once more, and a second failure drops the debt but leaves the query stale", async () => {
+  const origin = Date.now();
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 || fetch === 3 ? Promise.reject(new Error("refused")) : fetch
+  );
+  let unmount = () => {};
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(60);
+    const query = queryOf(queryClient, INBOX);
+    expect(query.state.status).toBe("error");
+    expect(owesRefresh(queryClient, query)).toBe(true);
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS]);
+    expect(query.state.fetchStatus).toBe("idle");
+    expect(owesRefresh(queryClient, query)).toBe(false);
+    expect(query.state.isInvalidated).toBe(true);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS]);
+
+    const mountedAt = Date.now() - origin;
+    unmount = new QueryObserver(queryClient, { queryKey: INBOX, retry: false }).subscribe(() => {});
+    await advance(60);
+    expect(read.starts).toEqual([
+      0,
+      MIN_REFETCH_INTERVAL_MS,
+      2 * MIN_REFETCH_INTERVAL_MS,
+      mountedAt,
+    ]);
+    expect(query.state.data).toBe(4);
+  } finally {
+    unmount();
+    read.stop();
+  }
+});
+
+// Only the scheduler's own reads count toward the two: a reader's read begun after the event that
+// fails pays nothing and takes none of them.
+test("a failed read the scheduler did not send leaves the debt both of the scheduler's reads", async () => {
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 || fetch === 3 ? Promise.reject(new Error("refused")) : fetch
+  );
+  try {
+    await advance(500);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(20);
+    void queryOf(queryClient, INBOX)
+      .fetch(undefined, { cancelRefetch: false })
+      .catch(() => undefined);
+    await advance(4 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([
+      0,
+      520,
+      520 + MIN_REFETCH_INTERVAL_MS,
+      520 + 2 * MIN_REFETCH_INTERVAL_MS,
+    ]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+  } finally {
+    read.stop();
+  }
+});
+
+// The same where the reader's read fails after the scheduler's first: it takes the place of
+// neither, so the scheduler still sends its one more read, a second after the reader's began.
+test("a reader's failed read after the scheduler's first failed read leaves the scheduler its one more read", async () => {
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 || fetch === 3 ? Promise.reject(new Error("refused")) : fetch
+  );
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(100);
+    void queryOf(queryClient, INBOX)
+      .fetch(undefined, { cancelRefetch: false })
+      .catch(() => undefined);
+    await advance(4 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([
+      0,
+      MIN_REFETCH_INTERVAL_MS,
+      MIN_REFETCH_INTERVAL_MS + 100,
+      2 * MIN_REFETCH_INTERVAL_MS + 100,
+    ]);
+  } finally {
+    read.stop();
+  }
+});
+
+// An answer the app treats as final pays the refresh as an answer does: a 404 says the record does
+// not exist, which only the event that creates it changes (`answeredNotFound`), and a 401, as each
+// outcome no read retries (`isRetryableQueryError`), answers the same again at once. The
+// scheduler reads neither again, and the failed fetch leaves the query marked stale.
+for (const { name, refusal } of [
+  { name: "404", refusal: new ApiError(404, { code: "NOT_FOUND", error: "no record" }) },
+  { name: "401", refusal: new ApiError(401, { code: "UNAUTHORIZED", error: "signed out" }) },
+]) {
+  test(`the scheduler's read answered ${name} pays the refresh and is not read again`, async () => {
+    const queryClient = newClient();
+    const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+      fetch === 1 ? fetch : Promise.reject(refusal)
+    );
+    try {
+      await advance(MIN_REFETCH_INTERVAL_MS);
+      refreshQueries(queryClient, [{ queryKey: INBOX }]);
+      await advance(60);
+      expect(queryOf(queryClient, INBOX).state.error).toBe(refusal);
+      expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+      await advance(5 * MIN_REFETCH_INTERVAL_MS);
+      expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+      expect(queryOf(queryClient, INBOX).state.isInvalidated).toBe(true);
+    } finally {
+      read.stop();
+    }
+  });
+}
+
+// A query whose `retry` asks again after a failure has a failure rule of its own, the app's
+// (`queryRetry`) among them: once its retries fail, the scheduler adds no read to them, and the
+// failed fetch leaves the query marked stale.
+test("the scheduler's read of a query that retries on its own adds no read once its retries fail", async () => {
+  const origin = Date.now();
+  const queryClient = newClient();
+  const starts: number[] = [];
+  const retrying = new QueryObserver(queryClient, {
+    queryFn: () => {
+      starts.push(Date.now() - origin);
+      return starts.length === 1 ? Promise.resolve("answer") : Promise.reject(new Error("refused"));
+    },
+    queryKey: INBOX,
+    retry: 1,
+    retryDelay: 100,
+    staleTime: 30_000,
+  });
+  const unsubscribe = retrying.subscribe(() => {});
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(200);
+    expect(queryOf(queryClient, INBOX).state.status).toBe("error");
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+    const failedAt = starts.length;
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    // The first load, the scheduler's read at the second and its one retry, and nothing after.
+    expect(failedAt).toBe(3);
+    expect(starts[1]).toBe(MIN_REFETCH_INTERVAL_MS);
+    expect(starts).toHaveLength(failedAt);
+    expect(queryOf(queryClient, INBOX).state.isInvalidated).toBe(true);
+  } finally {
+    unsubscribe();
+  }
+});
+
+/** The options of a rendered read of the Inbox whose fetches after its first fail `failures`
+ *  times, each the moment it is asked, with 100 ms between a try and its retry, and `starts`, when
+ *  each fetch began. Every observer of the read takes these, whatever `retry` it adds. */
+function failingInbox(failures: number) {
+  const origin = Date.now();
+  const starts: number[] = [];
+  const options = {
+    queryFn: () => {
+      starts.push(Date.now() - origin);
+      return starts.length === 1 || starts.length > failures + 1
+        ? Promise.resolve(starts.length)
+        : Promise.reject(new Error("refused"));
+    },
+    queryKey: INBOX,
+    retryDelay: 100,
+    staleTime: 30_000,
+  };
+  return { options, starts };
+}
+
+// What decides is what the failed read did, not the options its query holds as it fails: each
+// render pushes an observer's options onto its query, and TanStack's retryer keeps the `retry`
+// the read began with. A read whose own retries ran adds no read, though the options say
+// `retry: false` by the time it fails.
+test("a read whose own retries ran gets no more read, though its query's options say no retry as it fails", async () => {
+  const queryClient = newClient();
+  const { options, starts } = failingInbox(2);
+  const observer = new QueryObserver(queryClient, { ...options, retry: 1 });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    observer.setOptions({ ...options, retry: false });
+    await advance(200);
+    const query = queryOf(queryClient, INBOX);
+    expect(query.options.retry).toBe(false);
+    expect(query.state.fetchFailureCount).toBe(2);
+    expect(owesRefresh(queryClient, query)).toBe(false);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    // The first load, the scheduler's read at the second and its one retry, and nothing after.
+    expect(starts).toHaveLength(3);
+    expect(starts[1]).toBe(MIN_REFETCH_INTERVAL_MS);
+  } finally {
+    stop();
+  }
+});
+
+// Two observers of one key can ask for different retries: the query takes the options of
+// whichever rendered last. A read that made one try, begun under the options that retry nothing,
+// gets its one more read though the other observer's `retry` lands on the query before it fails.
+test("a read of a key two observers read with different retries is decided by the tries it made", async () => {
+  const queryClient = newClient();
+  const { options, starts } = failingInbox(1);
+  const retrying = new QueryObserver(queryClient, { ...options, retry: 1 });
+  const once = new QueryObserver(queryClient, { ...options, retry: false });
+  const stops = [retrying.subscribe(() => {}), once.subscribe(() => {})];
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    once.setOptions({ ...options, retry: false });
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    retrying.setOptions({ ...options, retry: 1 });
+    await advance(60);
+    const query = queryOf(queryClient, INBOX);
+    expect(query.options.retry).toBe(1);
+    expect(query.state.fetchFailureCount).toBe(1);
+    expect(owesRefresh(queryClient, query)).toBe(true);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(starts).toEqual([0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS]);
+    expect(owesRefresh(queryClient, query)).toBe(false);
+  } finally {
+    for (const stop of stops) stop();
+  }
+});
+
+// A 404 is the record's answer only where a route that reads it gave it. A build that serves no
+// such route, as an older one does while a release rolls out (`isNoRoute`), said nothing of the
+// record, and the one more read may reach a build that does.
+test("the scheduler's read refused with a 404 of no route is read once more", async () => {
+  const refusal = new ApiError(404, {
+    code: "NOT_FOUND",
+    error: `${NO_ROUTE_MESSAGE_PREFIX} GET /api/v1/inbox`,
+  });
+  expect(isNoRoute(refusal)).toBe(true);
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 ? Promise.reject(refusal) : fetch
+  );
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(60);
+    expect(queryOf(queryClient, INBOX).state.error).toBe(refusal);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(true);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+  } finally {
+    read.stop();
+  }
+});
+
+// The client refuses a read no build that answered offers yet once its own tries of it are spent
+// (`isNotOfferedYet`). That says nothing of the record either, but the scheduler reads it no more:
+// while the release rolls out, a read again reaches an older build as likely as not, as the
+// client's own rule and the page reads' (`pageRetry`) say. The debt drops, and the failed fetch
+// leaves the query marked stale for its next reader.
+test("the scheduler's read refused because no build offers the route yet is not read again, and stays stale", async () => {
+  const refusal = notOfferedYetError();
+  expect(isNotOfferedYet(refusal)).toBe(true);
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 ? Promise.reject(refusal) : fetch
+  );
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(60);
+    expect(queryOf(queryClient, INBOX).state.error).toBe(refusal);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+    expect(queryOf(queryClient, INBOX).state.isInvalidated).toBe(true);
+  } finally {
+    read.stop();
+  }
+});
+
+// An owner reads the query it holds, which nothing renders, on its own terms (`ownQuery`): the
+// Steps tab asks again at its catch-up's next read. A read of the owner's that fails is read again
+// by no one else, and leaves the query marked stale, so the owner's next read reads it.
+test("a failed read an owner asked for is not read again until the owner asks", async () => {
+  const origin = Date.now();
+  const queryClient = newClient();
+  const key: QueryKey = ["issue", "CORE-1", "steps"];
+  const starts: number[] = [];
+  const unrendered = new QueryObserver(queryClient, {
+    enabled: false,
+    queryFn: () => {
+      starts.push(Date.now() - origin);
+      const { promise, reject } = Promise.withResolvers<unknown>();
+      setTimeout(() => reject(new Error("refused")), 50);
+      return promise;
+    },
+    queryKey: key,
+    retry: false,
+  });
+  const unsubscribe = unrendered.subscribe(() => {});
+  const owner = ownQuery(queryClient, key, () => {});
+  try {
+    owner.read();
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(starts).toEqual([0]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(false);
+    expect(queryOf(queryClient, key).state.isInvalidated).toBe(true);
+    owner.read();
+    await advance(60);
+    expect(starts).toEqual([0, 5 * MIN_REFETCH_INTERVAL_MS]);
+  } finally {
+    owner.stop();
+    unsubscribe();
+  }
+});
+
+// A newer event raises the debt, which a read begun before it cannot pay: whichever failed read it
+// follows, it is owed two reads of the scheduler's begun after it.
+for (const { name, at, starts } of [
+  {
+    at: 1_500,
+    name: "between the scheduler's two reads",
+    starts: [0, 1_000, 2_000, 3_000],
+  },
+  {
+    at: 2_020,
+    name: "while the scheduler's second read is out",
+    starts: [0, 1_000, 2_000, 3_000, 4_000],
+  },
+]) {
+  test(`an event ${name} of a failing query starts the count of failed reads over`, async () => {
+    const queryClient = newClient();
+    const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+      fetch === 1 ? fetch : Promise.reject(new Error("refused"))
+    );
+    try {
+      await advance(MIN_REFETCH_INTERVAL_MS);
+      refreshQueries(queryClient, [{ queryKey: INBOX }]);
+      await advance(at - MIN_REFETCH_INTERVAL_MS);
+      refreshQueries(queryClient, [{ queryKey: INBOX }]);
+      await advance(6 * MIN_REFETCH_INTERVAL_MS);
+      expect(read.starts).toEqual(starts);
+      expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+    } finally {
+      read.stop();
+    }
+  });
+}
+
+// A next page's read refreshes none of the pages a query holds, even where it cancels a read of
+// them begun after the event: the first page still owes the event's refresh.
+test("a next page's read that cancels a full read begun after an event the feed heard leaves the first page owed", async () => {
+  const queryClient = newClient();
+  const key: QueryKey = ["comments", "CORE-1", "threads", { view: "conversation" }];
+  type Page = { readonly before: string | null };
+  const origin = Date.now();
+  const firstPages: number[] = [];
+  const observer = new InfiniteQueryObserver<
+    Page,
+    Error,
+    InfiniteData<Page, string | null>,
+    QueryKey,
+    string | null
+  >(queryClient, {
+    getNextPageParam: (page) => page.before ?? undefined,
+    initialPageParam: null,
+    queryFn: ({ pageParam }) => {
+      if (pageParam === null) firstPages.push(Date.now() - origin);
+      const { promise, resolve } = Promise.withResolvers<Page>();
+      setTimeout(() => resolve({ before: pageParam === null ? "older" : null }), 50);
+      return promise;
+    },
+    queryKey: key,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(60);
+    hearRefresh(queryClient, [{ queryKey: ["comments", "CORE-1"] }]);
+    await advance(20);
+    void observer.refetch();
+    await advance(10);
+    const nextPage = observer.fetchNextPage();
+    await advance(70);
+    await nextPage;
+    refreshQueries(queryClient, [{ queryKey: ["comments", "CORE-1"] }], { heard: true });
+    settleHeardRefreshes(queryClient);
+    await advance(2_000);
+    expect(firstPages).toEqual([0, 80, 80 + MIN_REFETCH_INTERVAL_MS]);
+  } finally {
+    stop();
+    queryClient.clear();
+  }
+});
+
+// An answer written in place came from no read, so it pays no event's refresh, even over an answer
+// a read begun after the event brought.
+test("an answer written in place over one a read begun after an event brought leaves the event's refresh owed", async () => {
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50);
+  try {
+    await advance(60);
+    hearRefresh(queryClient, [{ queryKey: INBOX }]);
+    await advance(10);
+    void queryOf(queryClient, INBOX).fetch(undefined, { cancelRefetch: false });
+    await advance(60);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX), true)).toBe(false);
+    queryClient.setQueryData(INBOX, "written in place");
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX), true)).toBe(true);
+    await advance(30);
+    refreshQueries(queryClient, [{ queryKey: INBOX }], { heard: true });
+    settleHeardRefreshes(queryClient);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, 70, 70 + MIN_REFETCH_INTERVAL_MS]);
+  } finally {
+    read.stop();
+  }
 });
 
 test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {

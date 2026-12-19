@@ -44,9 +44,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree the script can scan, holding both of the roots it reads, the module it
-# leaves out, and a file with no site in it, since the script refuses a tree that lacks a root or
-# the module or gives it no file to read. Echoes its root.
+# fixture <name>: a tree the script can scan, holding both of the roots it reads, the module's two
+# files it leaves out, and a file with no site in it, since the script refuses a tree that lacks a
+# root or a file of the module or gives it no file to read. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -54,8 +54,9 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/packages/dispatch/web/src/features/doc" \
-    "$root/packages/proof-editor/src"
+    "$root/packages/dispatch/web/src/lib" "$root/packages/proof-editor/src"
   : > "$root/packages/dispatch/web/src/features/doc/readers-place.ts"
+  : > "$root/packages/dispatch/web/src/lib/readers-offset.ts"
   : > "$root/packages/dispatch/web/src/main.tsx"
   ln -s "$check_script" "$root/.github/scripts/check-readers-place.sh"
   echo "$root"
@@ -169,11 +170,17 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "counts no site at all" "$(contains "$out" 'every one of the 0 scroll sites')"
 
-echo "case: the module the rule exists for is outside the reach"
+echo "case: the module the rule exists for is outside the reach, in both its files"
 root=$(fixture the_module)
-cat > "$root/packages/dispatch/web/src/features/doc/readers-place.ts" <<'EOF'
+cat > "$root/packages/dispatch/web/src/lib/readers-offset.ts" <<'EOF'
 export function whereTheReaderIs(scroller: HTMLElement | null): number {
   return scroller === null ? window.scrollY : scroller.scrollTop;
+}
+EOF
+cat > "$root/packages/dispatch/web/src/features/doc/readers-place.ts" <<'EOF'
+export function moveTheBox(scroller: HTMLElement | null, moved: number): void {
+  if (scroller === null) window.scrollBy(0, moved);
+  else scroller.scrollTop += moved;
 }
 EOF
 run_check "$root"
@@ -553,13 +560,15 @@ check "annotates the missing root" "$(contains "$out" '::error::packages/proof-e
 check "says why" "$(contains "$out" 'reads as one with no site in it')"
 check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
 
-echo "case: the module the rule exists for is required too, and refused by name where it is not there"
-root=$(fixture missing_module)
-rm "$root/packages/dispatch/web/src/features/doc/readers-place.ts"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "annotates the missing module" "$(contains "$out" '::error::packages/dispatch/web/src/features/doc/readers-place.ts: no such file')"
-check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
+echo "case: each file of the module the rule exists for is required too, and refused by name where it is not there"
+for file in features/doc/readers-place lib/readers-offset; do
+  root=$(fixture "missing_${file##*/}")
+  rm "$root/packages/dispatch/web/src/$file.ts"
+  run_check "$root"
+  check "fails without $file.ts" "$(is "$status" 1)"
+  check "annotates the missing $file.ts" "$(contains "$out" "::error::packages/dispatch/web/src/$file.ts: no such file")"
+  check "reports no clean scan without $file.ts" "$(is "$(contains "$out" 'carries a reason')" false)"
+done
 
 echo "case: a tree the script reads no file of is refused, rather than read as a clean scan"
 root=$(fixture no_files)

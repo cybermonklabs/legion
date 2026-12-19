@@ -169,9 +169,11 @@ async function openColumn(row: MyReplyRow, stopped: boolean): Promise<Column> {
   const reads = [
     // The box reads one field of the issue: whether it is closed.
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listIssueMessages").mockImplementation(
-      async (issueKey) => conversations[issueKey] ?? []
-    ),
+    spyOn(api, "getMessage").mockImplementation(async (issueKey, id) => {
+      const read = conversations[issueKey]?.find((row) => row.message.id === id);
+      if (read === undefined) throw new Error(`no message ${id} seeded`);
+      return read;
+    }),
     spyOn(api, "listAgents").mockResolvedValue([]),
   ];
   const createComment = spyOn(api, "createComment");

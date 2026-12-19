@@ -84,3 +84,18 @@ test("a message's delete writes its mark into the Agents page's copy of the sess
     pinned: { body: "", deleted_at: DELETION.deleted_at, edited_at: null },
   });
 });
+
+test.each([true, false])(
+  "a message's correction reaches the focused Agent conversation (edited=%s)",
+  (edited) => {
+    const client = new QueryClient();
+    const focused = [...AGENT, "root", MESSAGE];
+    client.setQueryData(focused, [{ message, replies: [] } satisfies MessageRead]);
+    markCorrectedPost(client, correction("message", MESSAGE, edited));
+    expect(messageIn(client, focused)).toEqual(
+      edited
+        ? { body: OLD_WORDS, deleted_at: null, edited_at: EDITED_AT }
+        : { body: "", deleted_at: DELETION.deleted_at, edited_at: null }
+    );
+  }
+);

@@ -7,7 +7,7 @@
  */
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
+import { type MouseEvent, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
@@ -46,10 +46,10 @@ import {
 import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
 import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
-import { PaneFrame } from "./PaneDocument";
+import { DocumentOwner as PaneDocumentOwner, PaneFrame } from "./PaneDocument";
 import { PaneHead } from "./reading-view-slots";
 import { ThreadBody } from "./ThreadBody";
-import { AskThreadPane } from "./ThreadPane";
+import { type AskThreadFrame, AskThreadPane } from "./ThreadPane";
 import { CardOpenLink, ThreadCardControls } from "./ThreadRowCard";
 
 const WORDS = DONE_WORDS.record;
@@ -344,24 +344,36 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
-  const head = <AnsweredPaneHead answered={answered} />;
-  const record = <DoneRecord answered={answered} />;
+  // The thread column's document draws again only for a change of what it is handed
+  // (`DocumentPane`), so the frame is kept while the row it is built from is.
+  const frame = useMemo<AskThreadFrame>(
+    () => ({
+      after: <DoneRecord answered={answered} />,
+      head: <AnsweredPaneHead answered={answered} />,
+      label: PANE_LABEL,
+    }),
+    [answered]
+  );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
   // `contents`: the column's frame lays out as if the element that hears the press were not here.
+  // A document owner of its own, so a decision's document, and the Change answer of the card in
+  // its block, are drawn inside that element rather than by the column's owner beside it.
   if (thread?.kind === "ask" && !changeOn) {
     return (
       <div className="contents" onClickCapture={keepPlace}>
-        <AskThreadPane frame={{ after: record, head, label: PANE_LABEL }} thread={thread} />
+        <PaneDocumentOwner>
+          <AskThreadPane frame={frame} thread={thread} />
+        </PaneDocumentOwner>
       </div>
     );
   }
   return (
     <div className="contents" onClickCapture={keepPlace}>
-      <PaneFrame head={head} label={PANE_LABEL}>
+      <PaneFrame head={frame.head} label={PANE_LABEL}>
         <div data-inbox-pane-body="answered">
           <DoneAskCard answered={answered} />
-          {record}
+          {frame.after}
         </div>
       </PaneFrame>
     </div>

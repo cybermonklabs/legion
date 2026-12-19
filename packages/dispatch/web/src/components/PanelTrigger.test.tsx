@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 import { ControlRow } from "./ControlRow";
@@ -103,6 +104,36 @@ test("the close the panel is handed shuts it and leaves the reader on the trigge
     view.unmount();
   }
 });
+
+// The reader pressed the trigger to open the panel and can scroll it away while the panel is open:
+// the close puts them back on it through the page's own record of its scrolls (`landWhole`), which
+// brings it back into view and scrolls nothing where it stands in view.
+test.each(COLUMN_PLACES)(
+  "the close the panel is handed puts the reader back on the trigger drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const view = render(<Host />);
+    const moves = watchMoves();
+    try {
+      const trigger = screen.getByRole("button", { name: "Columns" });
+      await user.click(trigger);
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(screen.getByRole("button", { name: "Done" }));
+        expect(trigger).toHaveFocus();
+        expect(column.landing(trigger)).toEqual(landingFrom(at));
+      } finally {
+        column.restore();
+      }
+      expect(moves.focused.filter(({ target }) => target === trigger).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
 
 // A held trigger (`ariaDisabled`, a write it leads to out) refuses only an open: a press on it
 // still closes the panel it has open, so a hold that comes while the panel is open never leaves the

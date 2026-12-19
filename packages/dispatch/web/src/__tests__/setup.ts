@@ -15,7 +15,6 @@ import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
-import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
@@ -26,6 +25,7 @@ import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
+import { resetWhereThePageLeftIt } from "../lib/readers-offset";
 import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,

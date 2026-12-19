@@ -39,7 +39,7 @@ import {
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { focusLost } from "./focus-place";
+import { focusLost, landWhole } from "./focus-place";
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
@@ -413,7 +413,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     setActiveValue(value);
     if (props.mode === "single") {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      if (triggerRef.current !== null) landWhole(triggerRef.current);
       props.onPick(value);
       return;
     }
@@ -435,7 +435,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       awaiting.current = { query: "" };
     } else if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      if (triggerRef.current !== null) landWhole(triggerRef.current);
     }
   };
 
@@ -467,7 +467,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // rather than on the trigger. A press outside moves the focus after this runs, so the focus ends
   // where that press put it.
   useEffect(() => {
-    if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
+    if (!open && wasOpen.current && focusLost() && triggerRef.current !== null) {
+      landWhole(triggerRef.current);
+    }
     wasOpen.current = open;
   }, [open]);
 

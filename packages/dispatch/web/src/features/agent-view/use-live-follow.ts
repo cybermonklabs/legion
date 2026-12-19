@@ -22,7 +22,8 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
+import { thePageLeftIt } from "../../lib/readers-offset";
+import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
 
 const END_TOLERANCE_PX = 1;

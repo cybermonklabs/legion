@@ -55,7 +55,7 @@ export {
   registeredAgent,
   registeredTitle,
 } from "./agent-registry-data";
-export { readAgentStates } from "./agent-registry-store";
+export { readAgentStates, startAgentStatesRead } from "./agent-registry-store";
 
 /**
  * The agent registry as every surface reads it: the sessions the Envoy listener lists, as of
@@ -71,7 +71,11 @@ export { readAgentStates } from "./agent-registry-store";
  * changes only the last chunk's request, and a list that mounts and unmounts rows as it scrolls
  * changes none. Each chunk is asked with its values sorted, so one set of names is one request
  * whatever order the page named them in. Its answer holds a live session's state with no
- * `last_seen`, so a heartbeat changes no answer.
+ * `last_seen`, so a heartbeat changes no answer. An Inbox open, whose completion waits for the
+ * registry to settle for the sessions its bylines in view name (`useRegistrySettled`), names the
+ * sessions its result will draw and sends their read before the bylines mount, at the press or at
+ * the answer that says what the result will draw (`startAgentStatesRead`), unless a full-list
+ * reader is open, whose read then answers for them.
  *
  * The full list (`GET /api/v1/agents`, `useAgentRows`) is read only by a reader of every session -
  * the Agents page, the machines' pages, the pickers and the compose dialogs - and only while it is
@@ -243,6 +247,44 @@ export function useAgentRegistry(
         : statesRegistry(states, values),
     [current, data, failure, fromList, isError, refilling, states, values]
   );
+}
+
+/**
+ * The registry for `names` (`useAgentRegistry`), and whether it has settled for them: they name
+ * nothing, every read naming them has answered, or one of those reads has failed - its first
+ * failed attempt is enough, since a retry waits out the server's `Retry-After` and what it would
+ * bring is not waited for. Only the reads of the chunks holding `names` count, so a reader of one
+ * session, as a byline is, is not settled by a failed chunk that does not hold it. With `follow`
+ * false, or once a read has answered, the reader does not follow failed attempts.
+ */
+export function useRegistrySettled(
+  names: RegistryNames,
+  follow = true
+): { readonly registry: AgentRegistry; readonly settled: boolean } {
+  const client = useQueryClient();
+  const { page } = registryOf(client);
+  const registry = useAgentRegistry(names);
+  const values = useNamedValues(names);
+  const answered = values.length === 0 || registry.known || registry.isError;
+  const following = follow && !answered;
+  const attemptFailed = () => {
+    if (!following) return false;
+    if (page.full.any()) {
+      return (client.getQueryState(agentsQuery().queryKey)?.fetchFailureCount ?? 0) > 0;
+    }
+    return page
+      .chunksOf(values)
+      .some(
+        (chunk) =>
+          (client.getQueryState(agentStatesQuery(chunk).queryKey)?.fetchFailureCount ?? 0) > 0
+      );
+  };
+  const failed = useSyncExternalStore(
+    following ? client.getQueryCache().subscribe : followNothing,
+    attemptFailed,
+    attemptFailed
+  );
+  return { registry, settled: answered || failed };
 }
 
 /**

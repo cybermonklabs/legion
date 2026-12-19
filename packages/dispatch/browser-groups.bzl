@@ -367,6 +367,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/margin.e2e.ts",
             "e2e/mermaid.e2e.ts",
             "e2e/message-agent.e2e.ts",
+            "e2e/model-aid-latency.e2e.ts",
             "e2e/parent-status-choice.e2e.ts",
             "e2e/paste-recovery.e2e.ts",
             "e2e/polish.e2e.ts",
@@ -424,6 +425,18 @@ BROWSER_REAL_GROUPS = [
             "e2e/issue-page-g.e2e.ts",
             "e2e/reading-inbox-threads.e2e.ts",
             "e2e/textarea-undo.e2e.ts",
+        ],
+    },
+    {
+        # The four specs' test time over the lane's chromium and iphone projects, the only ones
+        # that select them, divided by four workers: 750 s in run
+        # 20261219T061159Z-efea24f8e290-3d5e, a build Job of this group at four workers.
+        "seconds": 188,
+        "specs": [
+            "e2e/inbox-document-place.e2e.ts",
+            "e2e/inbox-open-completion.e2e.ts",
+            "e2e/inbox-open-facts.e2e.ts",
+            "e2e/inbox-thread-parity.e2e.ts",
         ],
     },
 ]

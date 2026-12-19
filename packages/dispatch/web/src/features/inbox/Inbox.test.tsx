@@ -22,7 +22,14 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import {
+  COLUMN_PLACES,
+  type FocusMove,
+  landingFrom,
+  layOutColumn,
+  layRowsOut,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import {
   rows as listRows,
   optionNames,
@@ -85,6 +92,7 @@ import type {
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
+import { takesText } from "../../lib/text-entry";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -93,7 +101,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE, takesText } from "../shell/keymap";
+import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
@@ -119,6 +127,7 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
+  mockMissingCommentReads,
   movableReadingPaneWidth,
   narrowIssueOf,
   RouteProbe,
@@ -3171,7 +3180,7 @@ function heldThreadSend() {
     mockAskReads([next]),
     mockIssueReads(),
     listMyReplies,
-    spyOn(api, "listComments").mockResolvedValue([root]),
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     spyOn(api, "listAgents").mockResolvedValue([]),
     createComment,
   ];
@@ -4252,7 +4261,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
   const getAsk = mockAskReads(asks);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const listMyReplies = spyOn(api, "listMyReplies");
   const listUsers = mockPeople();
   try {
@@ -4327,7 +4336,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
   } finally {
     listUsers.mockRestore();
     listMyReplies.mockRestore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -6050,7 +6059,7 @@ function listThreads(count: number, asks: readonly InboxRow[] = []): () => void 
       total: threads.length,
     }),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();
@@ -6582,7 +6591,7 @@ test("beside the column, a live read that takes the last row away with nothing o
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listMyReplies").mockImplementation(async () => threadsAnswer(threads)),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
   ];
   const { queryClient, unmount } = renderInbox();
   const moves = watchMoves();
@@ -8616,6 +8625,8 @@ test("a short row names its kind: a decision block, an approval request, and any
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  // The approval request is listed first, so the column opens on it and reads its document.
+  const getArtifact = spyOn(api, "getArtifact").mockReturnValue(new Promise<never>(() => {}));
   const { unmount } = renderInbox();
 
   try {
@@ -8626,6 +8637,7 @@ test("a short row names its kind: a decision block, an approval request, and any
   } finally {
     unmount();
     narrow();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8672,7 +8684,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
 
@@ -8690,7 +8702,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
     unmount();
     narrow();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8703,7 +8715,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
 
@@ -8727,7 +8739,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     unmount();
     narrow();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -9092,7 +9104,7 @@ test("a dismiss of the last row beside the column leaves the address naming no r
     rows: threads,
     total: threads.length,
   }));
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const getIssue = mockIssueReads();
   const dismissed = answerInboxDismisses().mockImplementation(async () => {
     threads = [];
@@ -9115,7 +9127,7 @@ test("a dismiss of the last row beside the column leaves the address naming no r
     unmount();
     narrow();
     dismissed.mockRestore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     listMyReplies.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -10322,6 +10334,62 @@ test("from 1280 px, Enter from the focus stop a Snooze in the column handed the 
     snoozeAsk.mockRestore();
   }
 });
+
+// Enter's landing in the column's answer box goes through the page's own record of its scrolls
+// (`landWhole`): it brings the box into view where it stands out of it and scrolls nothing where it
+// stands in view, and the engine's own focus scroll of the column would read as one nobody on the
+// page wrote.
+test.each(COLUMN_PLACES)(
+  "from 1280 px, Enter puts the caret in the column's answer box drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <main>
+              <Inbox />
+            </main>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const moves = watchMoves();
+    try {
+      await screen.findByTestId("inbox-pane");
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      act(() => scroller.focus({ preventScroll: true }));
+      await afterFrameAndTasks();
+      const column = layOutColumn(scroller, at);
+      try {
+        await user.keyboard("{Enter}");
+        const box = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
+        expect(box).toHaveFocus();
+        expect(column.landing(box)).toEqual(landingFrom(at));
+        expect(moves.focused.filter(({ target }) => target === box).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+      narrow();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
 
 /** Where a question the column holds past its row stood in the list, and where each key goes
  *  from there: the step starts from the place that row held, so `k` never skips the row above
@@ -15271,7 +15339,7 @@ describe("the approval mark", () => {
       ),
       mockAskReads([ask]),
       mockIssueReads(),
-      spyOn(api, "listComments").mockResolvedValue([]),
+      mockMissingCommentReads(),
     ];
     return () => {
       for (const read of reads) read.mockRestore();
@@ -15481,7 +15549,7 @@ function openDismissed(
   const reads = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     mockIssueReads(),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
   ];
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },

@@ -1,25 +1,16 @@
 import { memo, type ReactNode, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
-import { textPrimaryOnSurface } from "../../theme/classes";
-import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { AskCompletionCard } from "../ask-body/AskCompletionCard";
-import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
-import { AskOptionList } from "../ask-body/AskOptionList";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { AskCard } from "../inbox/AskCard";
-import { blockFragment } from "../refs/block-reference";
-import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
-import { askTextSource } from "../refs/text-references";
+import type { DocumentOwner } from "../refs/routes";
+import { AskBlockFooter, AskBlockHeaderContent } from "./AskBlockFooter";
 import {
-  type AskBlockFacts,
-  type AskBlockHost,
-  askBlockFacts,
-  type ServedAsk,
-} from "./typed-block-drawing";
+  type AskBlockFooterHost,
+  askBlockFooterChoice,
+  askBlockHeaderChoice,
+} from "./ask-block-footer";
+import { type AskBlockHost, askBlockFacts, type ServedAsk } from "./typed-block-drawing";
 
 export interface AskBlockCardProps {
   /** The indexed ask row for this block, once the server has created it. */
@@ -27,12 +18,19 @@ export interface AskBlockCardProps {
   /** The block stands in text no server reads - a comment, ask or message body - so nothing
    *  ever activates it: a malformed one is not told to fix its text to re-activate. */
   detached?: boolean;
+  /** A footer drawn elsewhere and moved into this block (the Inbox's footer of a decision it
+   *  selected), which this card draws in place of its own, telling it what the block reads now
+   *  and handing it the footer the card would draw itself. */
+  footer?: AskBlockFooterHost;
   host: AskBlockHost;
   /** Whether the block stands in a body a reader reads - a comment, an ask or a message - where
    *  no answer can be given at all, so the card says so. Every caller says which it is: a
    *  document surface draws the same block without that line, a preview of a document among
    *  them. */
   inBody: boolean;
+  /** The selected Inbox decision's result, whose boundary encloses the header, question and
+   *  whichever footer this block draws. */
+  inboxResult?: string;
   /** Called once the server has recorded the reader's answer from this block. */
   onAnswered?: AskAnswered;
   /** The project document holding the block, for an ask that has no issue to be referenced
@@ -70,8 +68,10 @@ export interface AskBlockCardProps {
 export const AskBlockCard = memo(function AskBlockCard({
   ask,
   detached = false,
+  footer: moved,
   host,
   inBody,
+  inboxResult,
   onAnswered,
   owner,
   readOnly,
@@ -88,102 +88,36 @@ export const AskBlockCard = memo(function AskBlockCard({
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
-  const malformed = facts.malformedReason !== undefined;
-  const answered = facts.state === "answered";
-  const hosted = !malformed && !readOnly && ask !== undefined;
-  const resolvedRow =
-    !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
-      ? ask
-      : undefined;
-  // Whether the footer shows a card naming who asked and how it ended, so the header does not:
-  // that card draws its own header, which carries the provenance and the reference.
-  const carded = hosted || resolvedRow !== undefined;
+  useLayoutEffect(() => {
+    const block = host.header.parentElement;
+    if (inboxResult === undefined || block === null) return;
+    block.setAttribute("data-inbox-decision", inboxResult);
+    return () => block.removeAttribute("data-inbox-decision");
+  }, [host, inboxResult]);
+  const onPlaced = moved?.onPlaced;
+  const footer = askBlockFooterChoice({ ask, facts, readOnly, rowResolution });
+  const header = askBlockHeaderChoice(footer, facts, ask);
+  const own = (
+    <AskBlockFooter
+      ask={ask}
+      choice={footer}
+      detached={detached}
+      facts={facts}
+      inBody={inBody}
+      onAnswered={onAnswered}
+      owner={owner}
+    />
+  );
+  useLayoutEffect(() => {
+    onPlaced?.({ ask, facts, readOnly, rowResolution }, own);
+  });
   return (
     <>
       {createPortal(
-        <>
-          <AskHeader
-            ask={ask}
-            block={{ malformed, state: facts.state, urgency: facts.urgency }}
-            carded={carded}
-            leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
-            owner={owner}
-            place="block"
-            trailing={
-              <>
-                {!carded && answered ? (
-                  // From 36rem of header it follows the header's first line where it fits and
-                  // takes the next row where it does not; below 36rem it is a row of its own,
-                  // under who asked and when (`BlockAskHeader`). Its words wrap as text does, the
-                  // dot held to the words beside it (`RECORD_DOT`), so no line of it starts or
-                  // ends on a bare dot.
-                  <span
-                    className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
-                    data-dispatch-ask-answered=""
-                  >
-                    Answered by {facts.answeredBy}
-                    {facts.answeredAt === undefined ? null : (
-                      <>
-                        <span aria-hidden="true">{RECORD_DOT}</span>
-                        <Timestamp at={facts.answeredAt} />
-                      </>
-                    )}
-                  </span>
-                ) : null}
-                {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
-                  <CopiedFromLink
-                    blockId={facts.blockId}
-                    copied={facts.copiedFrom}
-                    state={facts.state}
-                  />
-                ) : null}
-              </>
-            }
-          />
-          {malformed ? (
-            <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
-          ) : null}
-        </>,
+        <AskBlockHeaderContent ask={ask} choice={header} facts={facts} owner={owner} />,
         host.header
       )}
-      {createPortal(
-        <>
-          {malformed ? (
-            detached ? null : (
-              <p className={`mt-3 text-sm ${textMutedOnSurfaceMuted}`}>
-                Fix the block text; the decision re-activates once it parses.
-              </p>
-            )
-          ) : hosted ? (
-            <AskCard
-              ask={ask}
-              frame="block"
-              markRead
-              onAnswered={onAnswered}
-              owner={owner}
-              thread="collapsed"
-              variant="compact"
-            />
-          ) : resolvedRow !== undefined ? (
-            <AskCompletionCard
-              artifactSlug={undefined}
-              ask={resolvedRow}
-              documentLink={false}
-              edits={[]}
-              frame="block"
-              owner={owner}
-            />
-          ) : (
-            <AttributeRecord ask={ask} facts={facts} />
-          )}
-          {inBody ? (
-            <p className={`mt-3 text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-text-only="">
-              This question is text: it must be opened as an ask before anyone can answer it.
-            </p>
-          ) : null}
-        </>,
-        host.footer
-      )}
+      {createPortal(moved === undefined ? own : moved.host, host.footer)}
     </>
   );
 });
@@ -203,86 +137,5 @@ export function TextAskBlockCard({ host }: { host: AskBlockHost }): ReactNode {
       readOnly
       rowResolution={false}
     />
-  );
-}
-
-/** Where a copied block's source stands, by the state the server reads of it. */
-const COPY_STATE_LABELS: Record<string, string> = {
-  answered: "answered there",
-  open: "open there",
-  resolved: "resolved there",
-};
-
-/** Where a copied block is answered: the document its source ask is on, linked at the block,
- * and the source's state there, both read from the server's read of that ask
- * (`servedAskOfBlock`), or from the block's attributes on a version that records them. The
- * document's reference is the server's, read whatever the length of its name. */
-function CopiedFromLink({
-  blockId,
-  copied,
-  state,
-}: {
-  blockId: string;
-  copied: NonNullable<AskBlockFacts["copiedFrom"]>;
-  state: string;
-}): ReactNode {
-  const route = parseNodeReference(copied.document);
-  const href = route === undefined ? undefined : referenceHref(route);
-  // A reference naming no page of this dashboard - a person (R5) among them - is no link: the
-  // words it would have shown stand on their own.
-  const words =
-    route === undefined
-      ? "another document"
-      : route.kind === "spec"
-        ? "the spec"
-        : shortForm(route);
-  const there = COPY_STATE_LABELS[state] ?? "closed there";
-  return (
-    <span className="inline-flex items-center gap-x-2" data-dispatch-ask-copied-from={copied.ask}>
-      <span aria-hidden="true">·</span>
-      <span>
-        Copied from{" "}
-        {href === undefined ? words : <Link to={`${href}${blockFragment(blockId)}`}>{words}</Link>},{" "}
-        {there}
-      </span>
-    </span>
-  );
-}
-
-/** What the block's own attributes record: its options with the chosen ones ticked, and the
- * note. A still-open decision shows its options with nothing chosen. */
-function AttributeRecord({
-  ask,
-  facts,
-}: {
-  ask: Ask | undefined;
-  facts: AskBlockFacts;
-}): ReactNode {
-  const otherText =
-    facts.state === "answered" && facts.options.length > 0 && facts.selected.length === 0
-      ? facts.answerText
-      : "";
-  return (
-    <div className="mt-3 space-y-2" data-dispatch-ask-record="">
-      {/* The block's own attributes, read from the document's text: where the server has indexed
-          the block into an ask, that ask is the record a `#id` in an option resolves against, as
-          on its own card; a block with no ask row behind it has none, and its `#id`s stay text.
-          The ask names the document its block stands on, whose map a `#id` reads with no read
-          of the ask's own (`TextSource.document`). */}
-      <AskOptionList
-        options={facts.options}
-        rowClassName={surfaceBg}
-        selected={facts.selected}
-        source={ask === undefined ? undefined : askTextSource(ask)}
-      />
-      {otherText === "" ? null : (
-        <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>Other</p>
-      )}
-      {facts.answerText === "" ? null : (
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-answer="">
-          {facts.answerText}
-        </p>
-      )}
-    </div>
   );
 }

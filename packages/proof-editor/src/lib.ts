@@ -297,9 +297,9 @@ export { createTypedBlockCommands } from "./typed-block-commands";
 export {
   type AnchoredBlock,
   type AnchoredBlockHost,
-  AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
+  createAnchoredBlockViews,
   editingAskBlockPos,
   portalSlot,
   readingsInOpenAsks,

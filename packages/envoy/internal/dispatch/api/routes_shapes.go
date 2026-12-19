@@ -605,6 +605,13 @@ type sessionAnswersQuery struct {
 	AsOf string `query:"as_of"`
 }
 
+// agentMessagesQuery is GET /api/v1/agents/{session_id}/messages's query.
+type agentMessagesQuery struct {
+	// Root reads one conversation without the activity window. A non-member is an empty list;
+	// a present value that is not a whole message uuid is 400 MESSAGE_ID_INPUT.
+	Root string `query:"root"`
+}
+
 // knownSessionsQuery is GET /api/v1/agents/known's query.
 type knownSessionsQuery struct {
 	// ID is one session id asked about, repeated: 1 to contracts.KnownSessionsMax of them, each a
@@ -769,7 +776,8 @@ type credentialApproverQuery struct {
 // /api/v2/_test/agents/{session_id}/stream/publish's.
 type publishFrameQuery struct {
 	// As says what the posted bytes are: `replay` a transcript frame, `drop` an ended view,
-	// `history` an earlier page, `responder` the {"responding"} body; absent, one ordinary frame.
+	// `history` an earlier page, `responder` the {"responding"} body, `interrupt` the stop answer
+	// the relay gives the session (an empty body removes it); absent, one ordinary frame.
 	As string `query:"as"`
 	// Before selects the cursor under `as=history`. An empty body removes the answer for it.
 	Before string `query:"before"`

@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { codeHighlightsSettled } from "../__tests__/code-highlights";
 import { displayTree } from "../__tests__/display-trees";
+import { mockFirstScreen } from "../__tests__/first-screen-timing";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import type { DisplayTree } from "../api/types";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
@@ -14,6 +15,20 @@ import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
+import {
+  beginNamedPress,
+  drawInboxOpenResult,
+  holdFirstScreenWithoutContent,
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+} from "../lib/browser-timings";
+import { inboxOpenPrefix } from "../lib/inbox-open-end";
+import {
+  InboxOpenGenerationContext,
+  InboxOpenPaintScope,
+  useInboxOpenElementTiming,
+} from "../lib/inbox-open-paint";
 import { PARKED_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
@@ -125,6 +140,127 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
     expect(sizes.live()).toBe(0);
   } finally {
     restore();
+    sizes.restore();
+  }
+});
+
+/** A scroller with a name and role of its own, drawn by React as a part of the selected result:
+ *  its element is keyed by the part's identifier, so a selection under a new generation builds it
+ *  again, and `text` changes in place, as a live edit's does. */
+function LabelledLog({ text }: { readonly text: string }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useNamedScrollers(box);
+  const identifier = useInboxOpenElementTiming();
+  return (
+    <div ref={box}>
+      <pre
+        aria-label="Build log"
+        data-log=""
+        key={identifier}
+        role="log"
+        style={{ overflowX: "auto" }}
+        {...{ elementtiming: identifier }}
+      >
+        {text}
+      </pre>
+    </div>
+  );
+}
+
+const OWN_LOG: ScrollerReading = { kept: false, label: "Build log", role: "log", tabIndex: null };
+const NAMED_CODE: ScrollerReading = {
+  kept: false,
+  label: SCROLLER_LABELS.code,
+  role: "region",
+  tabIndex: null,
+};
+
+test("a scroller with a name and role of its own gets them back once it fits, through an open, a reselection's paint and a live edit", async () => {
+  const sizes = installResizeObserver();
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const screen = mockFirstScreen(main);
+  const release = holdFirstScreenWithoutContent("inbox");
+  const stops: (() => void)[] = [];
+  let restore = overflowing("[data-log]");
+  const ui = (generation: string, text: string) => (
+    <InboxOpenGenerationContext value={generation}>
+      <section id="inbox-pane">
+        <div data-inbox-thread="thread-1">
+          <InboxOpenPaintScope threadId="thread-1">
+            <LabelledLog text={text} />
+          </InboxOpenPaintScope>
+        </div>
+      </section>
+    </InboxOpenGenerationContext>
+  );
+  // The page's clock is held, so every wait runs its timers one step at a time.
+  const flush = () =>
+    act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+  const log = () => main.querySelector("[data-log]");
+  const box = () => log()?.parentElement ?? null;
+  /** Lets the log fit and reads its name and role given back, then runs it past its box again
+   *  and reads it named. */
+  const fitThenOverflow = async (when: string) => {
+    restore();
+    sizes.resize(box() ?? undefined);
+    await flush();
+    expect(readScroller(log()), `${when}, fitting`).toEqual(OWN_LOG);
+    restore = overflowing("[data-log]");
+    sizes.resize(box() ?? undefined);
+    await flush();
+    expect(readScroller(log()), `${when}, overflowing`).toEqual(NAMED_CODE);
+  };
+  screen.observe("/", observeBrowserTimings);
+  startBrowserVisit("/", "/", "inbox", undefined);
+  const view = render(ui("1", "first line"), { container: main });
+  try {
+    await flush();
+    expect(readScroller(log())).toEqual(NAMED_CODE);
+    await fitThenOverflow("first drawn");
+
+    screen.now.mockReturnValue(100);
+    const timed = beginNamedPress("dispatch.inbox.open", {
+      isTrusted: true,
+      target: main,
+      timeStamp: 100,
+      type: "click",
+    });
+    if (timed?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+    act(() => {
+      const stop = drawInboxOpenResult(
+        timed,
+        '#inbox-pane [data-inbox-thread="thread-1"]',
+        () => true,
+        false,
+        inboxOpenPrefix("1", "thread-1")
+      );
+      if (stop !== undefined) stops.push(stop);
+    });
+    await flush();
+    expect(readScroller(log()), "through an open").toEqual(NAMED_CODE);
+    await fitThenOverflow("through an open");
+
+    const before = log();
+    view.rerender(ui("2", "first line"));
+    await flush();
+    expect(log() === before, "a reselection builds the log again").toBe(false);
+    expect(readScroller(log()), "after a reselection's paint").toEqual(NAMED_CODE);
+    await fitThenOverflow("after a reselection's paint");
+
+    view.rerender(ui("2", "first line\nsecond line"));
+    await flush();
+    expect(readScroller(log()), "after a live edit").toEqual(NAMED_CODE);
+    await fitThenOverflow("after a live edit");
+  } finally {
+    for (const stop of stops) stop();
+    view.unmount();
+    restore();
+    release();
+    identifyBrowserUser(undefined);
+    screen.restore();
     sizes.restore();
   }
 });

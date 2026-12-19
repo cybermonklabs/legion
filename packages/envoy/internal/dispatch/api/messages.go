@@ -1362,15 +1362,38 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
 	// threshold - a reply counted, never shown, and then marked read by a watermark that only
 	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
+	query := agentConversationRootsCTE + `,
 		ranked as (
 			select *, row_number() over (order by moved desc, id desc) as rank from roots
 		)
-		select `+messageColumns+`, unread
+		select ` + messageColumns + `, unread
 		from ranked
 		where rank <= 50 or unread
 		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	`
+	args := unreadDirectRepliesArgs(actor.ID, &sessionID)
+	if r.URL.Query().Has("root") {
+		root, err := uuid.Parse(r.URL.Query().Get("root"))
+		if err != nil {
+			writeError(w, r, apicode.MessageIDInput, "root must be a whole message uuid")
+			return
+		}
+		// A selected conversation can leave the activity window when its replies are marked
+		// read. Keep the list's membership and reader shaping without applying its window. Both
+		// subqueries name the root by $4 rather than by the row, so Postgres reads each by the
+		// root's key once instead of hashing every unread reply or delivery of the session.
+		query = `with recursive ` + unreadDirectRepliesOfRootCTE + `
+			select ` + messageColumns + `,
+			       exists (select 1 from unread_direct_replies) as unread
+			from messages
+			where id = $4::uuid and in_reply_to is null
+			  and (target = 'session:' || $3::text
+			       or exists (select 1 from message_deliveries d
+			                  where d.message_id = $4::uuid and d.session_id = $3::text))
+		`
+		args = append(args, root.String())
+	}
+	result, err := s.readAgentConversations(r.Context(), actor, query, args, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1554,13 +1577,19 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil
 	}
+	// OFFSET 0 prevents a hash join that scans unrelated messages at every depth.
 	rows, err := q.Query(ctx, `
 		with recursive replies as (
 			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
 			from messages where in_reply_to = any($1::uuid[])
 			union all
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id
+			from replies r
+			join lateral (
+				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+				from messages m where m.in_reply_to = r.id
+				offset 0
+			) m on true
 		)
 		select `+messageColumns+`, seed_id::text
 		from replies

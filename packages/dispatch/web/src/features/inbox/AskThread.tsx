@@ -46,6 +46,7 @@ import {
   useQuoteIntake,
   useQuotePlacement,
 } from "../threads/quote-reply";
+import { LaterReplies, useStagedReplies } from "../threads/staged-replies";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -100,6 +101,7 @@ const AskReply = memo(function AskReply({
     <li
       aria-current={current ? "true" : undefined}
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      data-inbox-ask-reply={comment.id}
       data-reply=""
       ref={markRef}
     >
@@ -649,28 +651,42 @@ export function AskThread({
   // rather than behind a control the reader must find. Seeding, not overriding: once the reader
   // uses the control, their choice wins.
   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
+  const later = useRef<HTMLDivElement>(null);
+  const { drawn, finish } = useStagedReplies(
+    shown,
+    currentReplyId,
+    ask.id,
+    thread.dataUpdatedAt,
+    later
+  );
 
   const replyList =
     shown.length === 0 ? null : (
-      <ul className="space-y-2">
-        {shown.map((comment) => (
-          <AskReply
-            comment={comment}
-            current={comment.id === currentReplyId}
-            key={comment.id}
-            markRef={comment === newestReply ? markNewest : undefined}
-            owner={owner}
-            threadOn={threadOn}
-          />
-        ))}
-      </ul>
+      <>
+        <ul className="space-y-2">
+          {drawn.map((comment) => (
+            <AskReply
+              comment={comment}
+              current={comment.id === currentReplyId}
+              key={comment.id}
+              markRef={comment === newestReply ? markNewest : undefined}
+              owner={owner}
+              threadOn={threadOn}
+            />
+          ))}
+        </ul>
+        <LaterReplies count={shown.length - drawn.length} place={later} />
+      </>
     );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
   // question in Oldest first, at the foot of the thread in Newest first.
   const fold = (
     <EarlierReplies
       count={folded.length}
-      onToggle={() => setShowAllReplies(!showAll)}
+      onToggle={() => {
+        finish();
+        setShowAllReplies(!showAll);
+      }}
       open={showAll}
       replies={(id) => (
         <ul className="space-y-2" id={id}>

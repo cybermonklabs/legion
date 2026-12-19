@@ -7,6 +7,7 @@ import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -33,6 +34,7 @@ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
+import { startPressRead } from "./inbox-row-reads";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
@@ -69,7 +71,8 @@ interface RequestDocument {
 /**
  * Each requested document's approval state and read failure. Reads use the document page's
  * own key (`artifactQueryOptions`), which the column's lead document shares. `enabled` holds
- * these reads until the column has read the lead document.
+ * these reads until the column has read the lead document. A cached success already supplies
+ * the controls during a background refresh; a failed branch is terminal only after retries end.
  *
  * A request's first document alone does not say whether the request still waits on the reader:
  * a request of a spec and its Verification document, whose spec was approved before the request
@@ -78,7 +81,7 @@ interface RequestDocument {
 export function useRequestDocuments(
   approval: AskApproval | undefined,
   enabled: boolean
-): readonly RequestDocument[] {
+): { readonly documents: readonly RequestDocument[]; readonly terminal: boolean } {
   const documents = approvalDocuments(approval);
   const reads = useQueries({
     queries: documents.map((document) => ({
@@ -86,19 +89,39 @@ export function useRequestDocuments(
       enabled,
     })),
   });
-  return documents.map((document, index): RequestDocument => {
-    const read = reads[index];
-    if (read?.isError) return { document, state: "failed" };
-    if (read?.data === undefined) return { document, state: "pending" };
-    const approval = read.data.approval;
-    return {
-      document,
-      state:
-        approval?.state === "approved" && approval.version === document.version
-          ? "approved"
-          : "awaiting",
-    };
-  });
+  return {
+    documents: documents.map((document, index): RequestDocument => {
+      const read = reads[index];
+      if (read?.isError) return { document, state: "failed" };
+      if (read?.data === undefined) return { document, state: "pending" };
+      const approval = read.data.approval;
+      return {
+        document,
+        state:
+          approval?.state === "approved" && approval.version === document.version
+            ? "approved"
+            : "awaiting",
+      };
+    }),
+    terminal: reads.every(
+      (read) => !read.isPending && (!read.isError || read.fetchStatus === "idle")
+    ),
+  };
+}
+
+/** Sends, at the press that opens the request, the read of its lead document that the column
+ *  draws it from and each read of `useRequestDocuments`, under the same keys, so its controls draw
+ *  once they answer rather than once the column settles. */
+export function startRequestDocumentReads(
+  client: QueryClient,
+  approval: AskApproval | undefined
+): void {
+  if (approval === undefined) return;
+  const ids = new Set([
+    approval.artifact_id,
+    ...approvalDocuments(approval).map(({ artifact_id }) => artifact_id),
+  ]);
+  for (const id of ids) startPressRead(client, artifactQueryOptions(id));
 }
 
 /** Draw Approve for a known waiting document or a failed read. The server decides the answer. */
@@ -328,6 +351,11 @@ export function ApprovalRequestReview({
   // Holds Approve while this column's press or any kept Approve of this request is out
   // (`keptPending`), so a press then never sends a second approval under a new key.
   const pending = approve.isPending || approve.keptPending;
+  const approveWords = pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve;
+  // Inside an Inbox result Approve's words are a box of their own, built again for each
+  // generation and each label, so the control the request's outcome draws times its own paint
+  // while the button keeps its element and its focus.
+  const identifier = useInboxOpenElementTiming();
   return (
     <>
       <ul
@@ -368,7 +396,13 @@ export function ApprovalRequestReview({
           )}
           type="button"
         >
-          {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+          {identifier === undefined ? (
+            approveWords
+          ) : (
+            <InboxOpenTextBox className="block" identifier={identifier} shows={[approveWords]}>
+              {approveWords}
+            </InboxOpenTextBox>
+          )}
         </button>
       ) : null}
       {approve.late === undefined ? null : (

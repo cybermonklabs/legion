@@ -7,6 +7,7 @@ import {
 } from "../../web/src/app-route-paths";
 import {
   type DisplayMissingReason,
+  type InboxOpenMissedPaint,
   isDisplayMissingReason,
   NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
@@ -20,6 +21,48 @@ import {
   type TimingMarkName,
   type WritePressName,
 } from "../../web/src/lib/timing-contract";
+import {
+  type MovedIntoView,
+  projectMissedPaint,
+  projectMovedIntoView,
+} from "./expert-path-paint-records";
+
+function allInboxAssets(scope: { everyInboxAsset?: boolean }, name: unknown): boolean {
+  return scope.everyInboxAsset === true && name === TIMING_MARK.inboxOpen;
+}
+
+function projectInboxContext(
+  context: Record<string, unknown>,
+  event: Record<string, unknown>
+): Pick<
+  Mark,
+  "requestStart" | "estimate" | "elementTiming" | "browser" | "missedPaint" | "movedIntoView"
+> {
+  const browser = record(event.browser);
+  const name = text(browser?.name, /^[A-Za-z0-9 ._()-]{1,80}$/);
+  const version = text(browser?.version, /^[A-Za-z0-9 ._-]{1,40}$/);
+  const missedPaint =
+    context.render_source === RENDER_SOURCE.frameBound && context.element_timing !== "unsupported"
+      ? projectMissedPaint(context.missed_paint)
+      : undefined;
+  const credited =
+    context.render_source === RENDER_SOURCE.element &&
+    (Object.hasOwn(context, "moved_into_view") || Object.hasOwn(context, "moved_into_view_more"));
+  return {
+    requestStart: number(context.request_start_ms),
+    estimate: context.render_source === "element" ? number(context.estimate_ms) : undefined,
+    elementTiming:
+      context.element_timing === "supported" || context.element_timing === "unsupported"
+        ? context.element_timing
+        : ("unknown" as const),
+    browser:
+      name === undefined ? "unknown" : `${name}${version === undefined ? "" : ` ${version}`}`,
+    ...(missedPaint === undefined ? {} : { missedPaint }),
+    ...(credited
+      ? { movedIntoView: projectMovedIntoView(context) ?? ("out of shape" as const) }
+      : {}),
+  };
+}
 
 const REQUEST = "dispatch: request";
 const FLEET = "dispatch: every live server process serves one build; announced it";
@@ -348,8 +391,21 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       case ROUTES.artifactComments:
         if (!text(/^\/api\/v1\/artifacts\/([^/]+)\/comments$/.exec(path)?.[1], uuidPattern)) return;
         break;
-      default:
-        return;
+      default: {
+        if (!isInboxPressRoute(route)) return;
+        const expected = route.split("/");
+        const actual = path.split("/");
+        if (expected.length !== actual.length) return;
+        for (let i = 0; i < expected.length; ++i) {
+          const segment = expected[i];
+          if (segment === "{id}") {
+            if (!text(actual[i], uuidPattern)) return;
+          } else if (segment === "{key}") {
+            issue = text(actual[i]?.toUpperCase(), issuePattern);
+            if (issue === undefined) return;
+          } else if (segment !== actual[i]) return;
+        }
+      }
     }
     // A 304 can join a named press, but is not a whole read for first-screen or historical rows.
     kind = revalidated ? "revalidation" : "read";
@@ -639,11 +695,22 @@ export interface RumScope {
   application: string;
   environment: string;
   builds: readonly string[];
+  everyInboxAsset?: boolean;
   site: string;
 }
 
 export interface Mark {
   id: string;
+  requestStart?: number | undefined;
+  estimate?: number | undefined;
+  elementTiming?: "supported" | "unsupported" | "unknown" | undefined;
+  browser?: string | undefined;
+  // Only an Inbox open's frame estimate whose page did not measure Element Timing as unsupported.
+  missedPaint?: InboxOpenMissedPaint;
+  // Only an Inbox open's element end: the elements it credited, or `out of shape` where its page's
+  // record of them is, which cannot be told from a direct end.
+  movedIntoView?: MovedIntoView | "out of shape";
+  assetIdentityUnknown?: true;
   action: string | undefined;
   at: number;
   name: TimingMarkName;
@@ -698,6 +765,13 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const pressView = namedPress ? context?.press_view : undefined;
   const view =
     name === TIMING_MARK.send ? context?.send_view : pressView === undefined ? sdkView : pressView;
+  const everyInbox = allInboxAssets(scope, name);
+  const build = context?.web_build;
+  const identified =
+    typeof build === "string" &&
+    Array.isArray(outer?.tags) &&
+    outer.tags.includes(`version:${build.toLowerCase()}`) &&
+    (scope.builds.includes(build) || (everyInbox && assetPattern.test(build)));
   if (
     data?.type !== "rum" ||
     event?.type !== "action" ||
@@ -705,9 +779,8 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     record(event.application)?.id !== scope.application ||
     !Array.isArray(outer?.tags) ||
     !outer.tags.includes(`env:${scope.environment}`) ||
-    typeof context?.web_build !== "string" ||
-    !scope.builds.includes(context.web_build) ||
-    !outer.tags.includes(`version:${context.web_build.toLowerCase()}`) ||
+    context === undefined ||
+    (!identified && !everyInbox) ||
     name === undefined ||
     typeof view !== "string" ||
     (name === TIMING_MARK.send
@@ -776,7 +849,8 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     view,
     login,
     name,
-    build: context.web_build,
+    build: identified ? build : "unknown client asset",
+    ...(identified ? {} : { assetIdentityUnknown: true as const }),
     action: text(action?.id, uuidPattern),
     issue: text(context.issue_key, issuePattern),
     requestId: namedRequest && !pendingClaim ? timingId : undefined,
@@ -791,6 +865,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
       render === RENDER_SOURCE.element || render === RENDER_SOURCE.frameBound ? render : undefined,
     renderBound: render === RENDER_SOURCE.frameBound ? number(context.render_bound_ms) : undefined,
     elapsed: boundClaim ? undefined : number(context.duration_ms),
+    ...(name === TIMING_MARK.inboxOpen ? projectInboxContext(context, event) : {}),
     inputDelay: number(context.input_delay_ms),
     processing: number(context.processing_ms),
     presentation: number(context.presentation_ms),

@@ -10,6 +10,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
+import { focusNoScroll, landWhole } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -647,7 +648,9 @@ export function ApprovalChip({
     const owed = sentWatch.take() !== undefined;
     if (requestChangesOpen || !owed) return;
     const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusIsLoose(chipRef.current)) chipButton.current?.focus();
+    if (sentButton.current === null && focusIsLoose(chipRef.current) && chipButton.current) {
+      landWhole(chipButton.current);
+    }
   }, [sentReview, pending, requestChangesOpen, sentWatch]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`heldPress` below),
@@ -657,8 +660,11 @@ export function ApprovalChip({
   // document shows the refusal and takes no focus.
   useEffect(() => {
     if (formRefusal === undefined) return;
-    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) {
-      approveButton.current?.focus();
+    if (
+      takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current) &&
+      approveButton.current
+    ) {
+      landWhole(approveButton.current);
     }
   }, [formRefusal, formRefusalKey, refusalSurface]);
   if (approval === undefined || approval.state === "draft") {
@@ -757,9 +763,9 @@ export function ApprovalChip({
         data-approval-artifact={page === null ? undefined : artifact.id}
         onClick={(event) => {
           // The dialog gives the focus back to what held it as it opened, and Safari focuses no
-          // button a pointer presses: so the chip takes the focus first, as `contents-frame.tsx`'s
-          // Outline does.
-          event.currentTarget.focus();
+          // button a pointer presses: so the chip takes the focus first, where the press found it,
+          // since the press has already put it in view.
+          focusNoScroll(event.currentTarget);
           setReviewsOpen(true);
         }}
         ref={chipButton}
@@ -832,9 +838,10 @@ export function ApprovalChip({
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {
               // The dialog gives the focus back to what held it as it opened. A pointer's press
-              // (`detail` counts its clicks) puts it here first, since Safari's focuses no button;
-              // Shift+R on the chip presses with a click of no count and leaves it on the chip.
-              if (event.detail > 0 && !pending) event.currentTarget.focus();
+              // (`detail` counts its clicks) puts it here first, where the press found it, since
+              // Safari's focuses no button; Shift+R on the chip presses with a click of no count
+              // and leaves it on the chip.
+              if (event.detail > 0 && !pending) focusNoScroll(event.currentTarget);
               requestChangesPress.onClick();
             }}
             ref={requestChangesButton}

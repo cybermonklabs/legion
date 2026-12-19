@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,6 +42,7 @@ import type {
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
   dangerText,
@@ -81,6 +83,7 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
+import type { AskBlockFooterHost } from "./ask-block-footer";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
@@ -258,8 +261,7 @@ export interface ProofDocumentProps {
    *  pane does with the comment thread it selected (`surface="pane"`). The thread reaches the
    *  block through a node view's slot, never injected DOM (`installTypedBlocks`), so it is drawn
    *  only once the editor has drawn that block; a `blockId` the document does not hold draws
-   *  nothing, which is what the pane falls back from. Changing the block reopens the editor, so a
-   *  host that follows a selection settles it first, as the pane does. */
+   *  nothing, which is what the pane falls back from. Moving between blocks keeps the editor. */
   anchoredThread?: {
     readonly blockId: string;
     readonly children: ReactNode;
@@ -301,6 +303,17 @@ export interface ProofDocumentProps {
    *  drawn while a `version` is shown. */
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
+  };
+  /** The footers the Inbox moved into blocks of decisions it selected before, by block id: each
+   *  block draws the one it received in place of its own for as long as it is drawn, so a change
+   *  of the selected decision mounts no block's footer again. */
+  keptDecisionFooters?: ReadonlyMap<string, AskBlockFooterHost>;
+  /** Only the selected decision belongs to the Inbox open; the other blocks do not. Its early
+   *  footer, where one drew, moves into this block instead of mounting another card. */
+  selectedDecision?: {
+    readonly blockId: string;
+    readonly footer: AskBlockFooterHost | undefined;
+    readonly threadId: string;
   };
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
@@ -391,6 +404,7 @@ export function ProofDocument({
   highlightTerm = "",
   insertMenus = false,
   isClosed,
+  keptDecisionFooters,
   owner,
   onAskAnswered,
   onEditorConstructed,
@@ -399,6 +413,7 @@ export function ProofDocument({
   onUnavailable,
   onVersionChange,
   requirementCoverage,
+  selectedDecision,
   showDiff,
   surface = "page",
   undo = "shared",
@@ -435,6 +450,11 @@ export function ProofDocument({
   const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
   const hasRequirementSlots = requirementCoverage !== undefined;
   const anchoredBlockId = anchoredThread?.blockId;
+  const anchoredBlockIdRef = useRef(anchoredBlockId);
+  anchoredBlockIdRef.current = anchoredBlockId;
+  const moveAnchoredBlockRef = useRef<((blockId: string | undefined) => void) | undefined>(
+    undefined
+  );
   const activeMarkId = anchoredThread?.markId ?? undefined;
   const activeMarkIdRef = useRef(activeMarkId);
   activeMarkIdRef.current = activeMarkId;
@@ -1040,6 +1060,7 @@ export function ProofDocument({
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
       }
+      moveAnchoredBlockRef.current = undefined;
       if (refusedConnectionRef.current === document) {
         refusedConnectionRef.current = undefined;
       }
@@ -1397,10 +1418,19 @@ export function ProofDocument({
                 // The block the pane's thread hangs under: the node view it names publishes the
                 // host slot this page portals the thread into. A document's own page anchors no
                 // thread and passes none.
-                anchoredBlock:
-                  anchoredBlockId === undefined
-                    ? undefined
-                    : { blockId: anchoredBlockId, onHostChange: setAnchoredHost },
+                anchoredBlock: page
+                  ? undefined
+                  : {
+                      blockId: anchoredBlockIdRef.current,
+                      onHostChange: setAnchoredHost,
+                      onReady: (move) => {
+                        if (!mounted || document !== connection) {
+                          return;
+                        }
+                        moveAnchoredBlockRef.current = move;
+                        move(anchoredBlockIdRef.current);
+                      },
+                    },
                 // The requirement blocks' slots, which the Spec panel's live spec draws the
                 // coverage marks in. Every other document passes none.
                 requirementSlots: hasRequirementSlots
@@ -1469,7 +1499,6 @@ export function ProofDocument({
       teardown();
     };
   }, [
-    anchoredBlockId,
     artifact.id,
     createEditor,
     define,
@@ -1518,6 +1547,13 @@ export function ProofDocument({
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
   }, [activeMarkId]);
+
+  // The thread's slot moves to the selected thread's block in the commit that selects it, before
+  // the column places that thread: a thread drawn for one frame under another thread's block, then
+  // moved, would be scrolled to and painted where it does not stand.
+  useLayoutEffect(() => {
+    moveAnchoredBlockRef.current?.(anchoredBlockId);
+  }, [anchoredBlockId]);
 
   useEffect(() => {
     if (editorHandle === undefined || !page) return;
@@ -1764,18 +1800,24 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            const selected = selectedDecision?.blockId === blockId ? selectedDecision : undefined;
+            // Every block's card sits under one scope element, so moving the selection from one
+            // block to another re-renders both cards and mounts neither again.
             return (
-              <AskBlockCard
-                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-                host={host}
-                inBody={false}
-                key={host.key}
-                onAnswered={blockAnswered}
-                owner={owner.kind === "document" ? owner : undefined}
-                readOnly={blocksReadOnly}
-                rowResolution={isClosed}
-                served={servedAsks.get(blockId)}
-              />
+              <InboxOpenPaintScope key={host.key} threadId={selected?.threadId}>
+                <AskBlockCard
+                  ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+                  footer={selected?.footer ?? keptDecisionFooters?.get(blockId)}
+                  host={host}
+                  inBody={false}
+                  inboxResult={selected?.threadId}
+                  onAnswered={blockAnswered}
+                  owner={owner.kind === "document" ? owner : undefined}
+                  readOnly={blocksReadOnly}
+                  rowResolution={isClosed}
+                  served={servedAsks.get(blockId)}
+                />
+              </InboxOpenPaintScope>
             );
           })}
         </ReadTogether>

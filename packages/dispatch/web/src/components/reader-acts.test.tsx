@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 
-import { abortOnReaderAct, READER_ACTS, useDelayedFocus, useFocusGrant } from "./reader-acts";
+import { READER_ACTS } from "../lib/reader-acts";
+import { abortOnReaderAct, useDelayedFocus, useFocusGrant } from "./reader-acts";
 
 for (const type of READER_ACTS) {
   test(`a default focus grant still ends at every ${type}`, () => {

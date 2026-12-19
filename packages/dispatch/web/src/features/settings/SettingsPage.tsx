@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
-
+import { whereTheReaderIs } from "../../lib/readers-offset";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
 import { credentialPendingQuery } from "../credentials/pending";
 import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
-import { placeInView, whereTheReaderIs } from "../doc/readers-place";
+import { placeInView } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
@@ -57,8 +57,9 @@ export function SettingsPage(): ReactNode {
   // has scrolled since, by wheel, touch or keys or by the scroll position moving from where the
   // first scroll left it: where the reader has gone is theirs. Each scroll is the page placing
   // what it draws, so it goes through the one call that records it (`placeInView`,
-  // `features/doc/readers-place.ts`), and where it left the reader is read there too: Settings
-  // scrolls as one document, so the box is the page (`whereTheReaderIs(null)`).
+  // `features/doc/readers-place.ts`), and where it left the reader is read through
+  // `lib/readers-offset.ts`: Settings scrolls as one document, so the box is the page
+  // (`whereTheReaderIs(null)`).
   const { hash } = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;
   const correction = useRef<{ id: string; leftAt: number; readerMoved: boolean } | null>(null);

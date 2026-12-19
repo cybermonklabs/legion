@@ -21,6 +21,7 @@ import {
   declOf,
   dependsOn,
   drawnIn,
+  type Found,
   helperId,
   helperName,
   isModuleHelper,
@@ -284,8 +285,29 @@ function walkFrom(
       ts.isCallExpression(current.parent) &&
       current.parent.arguments.includes(current as ts.Expression)
     ) {
-      // Drawn once per item of a list: an item that leaves the list ends its mount.
       const call = current.parent;
+      const memo = memoLocal(walk.program, call, current, comp);
+      if (memo !== undefined) {
+        // The local holds what the walk came up from, as the value written inline would where
+        // the local is drawn: the walk goes on from each such place, still inside the object at
+        // `path`.
+        const name = memo.name.text;
+        push({ at: where(memo), deps: [], expression: name, kind: "helper" });
+        const uses = referencesOf(name, memo, comp).flatMap((use) => {
+          const rest = placed(use, path);
+          return rest === undefined ? [] : [{ rest, use }];
+        });
+        if (uses.length === 0) {
+          unreadAt(
+            walk,
+            memo,
+            `${name}, a local of ${comp.name} bound to ${text(call.expression)}, is drawn nowhere the census can see`
+          );
+        }
+        for (const { rest, use } of uses) walkFrom(walk, use, comp, inside, depth + 1, rest, top);
+        return;
+      }
+      // Drawn once per item of a list: an item that leaves the list ends its mount.
       push({
         at: where(call),
         deps: dependsOn(call.expression, comp),
@@ -380,6 +402,40 @@ function callKey(program: Program, call: ts.CallExpression, comp: Comp): string 
   }
   const hook = exported(init.expression.text);
   return hook === undefined ? undefined : `${hook}()`;
+}
+
+/** React's hooks, by their `callKey`, that bind a local to what the function they are handed
+ *  first draws: `useMemo` to what the function returns, `useCallback` to the function itself. */
+const MEMO_HOOK_KEYS = new Set(["react#useMemo", "react#useCallback"]);
+
+/** A `const` that names its value whole. */
+type ConstDecl = ts.VariableDeclaration & { readonly name: ts.Identifier };
+
+function isConst(decl: ts.VariableDeclaration): decl is ConstDecl {
+  return ts.isIdentifier(decl.name) && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) !== 0;
+}
+
+/** The local of `comp` that `call`, handed `fn` first, is bound to, where `call` is a hook of
+ *  `MEMO_HOOK_KEYS` and the local a `const` of `comp`'s own body bound to the call itself.
+ *  Undefined for any other call or binding, whose function the walk reads as drawn by the call. */
+function memoLocal(
+  program: Program,
+  call: ts.CallExpression,
+  fn: ts.Node,
+  comp: Comp
+): ConstDecl | undefined {
+  const decl = call.parent;
+  if (
+    call.arguments[0] !== fn ||
+    !ts.isVariableDeclaration(decl) ||
+    decl.initializer !== call ||
+    !isConst(decl) ||
+    decl.parent.parent.parent !== comp.fn.body
+  ) {
+    return undefined;
+  }
+  const key = callKey(program, call, comp);
+  return key !== undefined && MEMO_HOOK_KEYS.has(key) ? decl : undefined;
 }
 
 /** What `current` does with `child`, where the walk, coming up from `child`, finds it handed to a
@@ -787,9 +843,9 @@ function followElement(
 
 /** Where `receiver` draws what it was handed as `prop` (at `subpath` inside it, for an object
  *  handed over), and what decides whether it does: a class component's through `this.props`.
- *  A function component that spreads its whole props into a component's element hands the slot
- *  on to it (`handsOn`), and the census follows it there. Answers why the census cannot follow
- *  it, where it cannot. */
+ *  A function component that spreads its whole props, or a value holding them (`holdsProps`),
+ *  into a component's element hands the slot on to it (`handsOn`), and the census follows it
+ *  there. Answers why the census cannot follow it, where it cannot. */
 function followSlot(
   walk: Walk,
   receiverId: string,
@@ -819,8 +875,8 @@ function followSlot(
           start = parent;
         }
         if (
-          found.kind === "props-object" &&
           ts.isJsxSpreadAttribute(parent) &&
+          holdsProps(walk.program, node, receiver, prop) &&
           handsOn(parent, prop)
         ) {
           drawn = true;
@@ -849,9 +905,10 @@ function followSlot(
 }
 
 /** Whether `spread`, a component's whole props spread into an element (`<Inner {...props} />`),
- *  hands `prop` on to that element: the element is a component's, no attribute or spread after
- *  the spread may pass it again, and, for `children`, the element wraps nothing of its own. A
- *  plain element is not followed, so a slot spread onto one alone is unread. */
+ *  or a value holding them (`holdsProps`), hands `prop` on to that element: the element is a
+ *  component's, no attribute or spread after the spread may pass it again, and, for `children`,
+ *  the element wraps nothing of its own. A plain element is not followed, so a slot spread onto
+ *  one alone is unread. */
 function handsOn(spread: ts.JsxSpreadAttribute, prop: string): boolean {
   const element = spread.parent.parent;
   if (isPlainTag(tagOf(element) as ts.JsxTagNameExpression)) return false;
@@ -869,9 +926,164 @@ function handsOn(spread: ts.JsxSpreadAttribute, prop: string): boolean {
   );
 }
 
-/** Follows a slot `receiver` hands on in a spread of its whole props (`handsOn`), as the walk
- *  follows one passed on by name: into the component the element draws, and up from the element
- *  in `receiver`. */
+/** Whether `value`, read in `receiver`'s body, holds the receiver's whole props with `prop` as
+ *  its caller passed it: the props object; a `const` holding such a value; an object literal that
+ *  spreads one, with no member after the spread that may set `prop` again; or the `current` of a
+ *  `const` bound to React's `useRef`, used nowhere but through `current`, whose first value and
+ *  every value assigned to it hold them. Such a ref holds the props of this render or of an
+ *  earlier one, which the component keeps while they draw the same (`DocumentPane`). A `const`
+ *  or a ref's `current` that the receiver writes field by field anywhere (`writtenInPlace`) holds
+ *  nothing the census can vouch for. Only writes through that name count: a write through another
+ *  name bound to the same object, a destructuring assignment into it, or any call other than
+ *  `Object.assign` that changes it goes unseen. `resolving` holds the locals on the way here: a
+ *  value that holds itself holds nothing. */
+function holdsProps(
+  program: Program,
+  value: ts.Expression,
+  receiver: Comp,
+  prop: string,
+  resolving: ReadonlySet<ts.Node> = new Set()
+): boolean {
+  if (ts.isIdentifier(value)) {
+    const found = lookup(value, receiver);
+    if (found.kind === "props-object") return true;
+    const local = constLocal(found);
+    return (
+      local?.initializer !== undefined &&
+      !resolving.has(local) &&
+      !referencesOf(local.name.text, local, receiver).some(writtenInPlace) &&
+      holdsProps(program, local.initializer, receiver, prop, new Set([...resolving, local]))
+    );
+  }
+  if (ts.isObjectLiteralExpression(value)) {
+    const { properties } = value;
+    const spread = properties.findIndex(
+      (member) =>
+        ts.isSpreadAssignment(member) &&
+        holdsProps(program, member.expression, receiver, prop, resolving)
+    );
+    return (
+      spread !== -1 &&
+      properties
+        .slice(spread + 1)
+        .every(
+          (member) =>
+            !ts.isSpreadAssignment(member) &&
+            !ts.isComputedPropertyName(member.name) &&
+            member.name.text !== prop
+        )
+    );
+  }
+  if (
+    !ts.isPropertyAccessExpression(value) ||
+    value.name.text !== "current" ||
+    !ts.isIdentifier(value.expression)
+  ) {
+    return false;
+  }
+  const ref = constLocal(lookup(value.expression, receiver));
+  const init = ref?.initializer;
+  if (
+    ref === undefined ||
+    resolving.has(ref) ||
+    init === undefined ||
+    !ts.isCallExpression(init) ||
+    callKey(program, init, receiver) !== "react#useRef"
+  ) {
+    return false;
+  }
+  const inner = new Set([...resolving, ref]);
+  const holds = (held: ts.Expression | undefined) =>
+    held !== undefined && holdsProps(program, held, receiver, prop, inner);
+  return (
+    holds(init.arguments[0]) &&
+    referencesOf(ref.name.text, ref, receiver).every((use) => {
+      const current = use.parent;
+      if (!ts.isPropertyAccessExpression(current) || current.name.text !== "current") return false;
+      const target = outer(current);
+      const write = target.parent;
+      if (
+        ts.isBinaryExpression(write) &&
+        write.left === target &&
+        write.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+        return holds(write.right);
+      }
+      return !isWritten(target) && !writtenInPlace(current);
+    })
+  );
+}
+
+/** The `const` `found` names whole, where it names one: no name bound out of a value. */
+function constLocal(found: Found): ConstDecl | undefined {
+  return found.kind === "local" && found.element === undefined && isConst(found.decl)
+    ? found.decl
+    : undefined;
+}
+
+/** Whether the object `node` reads is written field by field there: handed to `Object.assign` as
+ *  its target, or a member of it, at any depth, written (`isWritten`). */
+function writtenInPlace(node: ts.Expression): boolean {
+  let object = outer(node);
+  for (;;) {
+    const parent = object.parent;
+    if (
+      ts.isCallExpression(parent) &&
+      parent.arguments[0] === object &&
+      text(parent.expression) === "Object.assign"
+    ) {
+      return true;
+    }
+    if (
+      !(ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) ||
+      parent.expression !== object
+    ) {
+      return false;
+    }
+    object = outer(parent);
+    if (isWritten(object)) return true;
+  }
+}
+
+/** Whether `node` is written itself: assigned, by `=` or a compound operator, updated by `++` or
+ *  `--`, or deleted. */
+function isWritten(node: ts.Node): boolean {
+  const parent = node.parent;
+  if (ts.isBinaryExpression(parent)) {
+    const { kind } = parent.operatorToken;
+    return (
+      parent.left === node &&
+      kind >= ts.SyntaxKind.FirstAssignment &&
+      kind <= ts.SyntaxKind.LastAssignment
+    );
+  }
+  if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+    return (
+      parent.operator === ts.SyntaxKind.PlusPlusToken ||
+      parent.operator === ts.SyntaxKind.MinusMinusToken
+    );
+  }
+  return ts.isDeleteExpression(parent);
+}
+
+/** `node` with the parentheses and type assertions around it, which leave its value as it is. */
+function outer(node: ts.Node): ts.Node {
+  let current = node;
+  while (
+    ts.isParenthesizedExpression(current.parent) ||
+    ts.isNonNullExpression(current.parent) ||
+    ts.isAsExpression(current.parent) ||
+    ts.isSatisfiesExpression(current.parent) ||
+    ts.isTypeAssertionExpression(current.parent)
+  ) {
+    current = current.parent;
+  }
+  return current;
+}
+
+/** Follows a slot `receiver` hands on in a spread of its whole props or of a value holding them
+ *  (`handsOn`), as the walk follows one passed on by name: into the component the element draws,
+ *  and up from the element in `receiver`. */
 function followSpread(
   walk: Walk,
   spread: ts.JsxSpreadAttribute,

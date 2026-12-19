@@ -1,5 +1,6 @@
 import {
   type FetchStatus,
+  type Query,
   type QueryClient,
   type QueryFunctionContext,
   type QueryKey,
@@ -201,6 +202,8 @@ export interface ReferenceTarget {
   /** The bytes route of the picture a reference to an image artifact names - the version it pins,
    *  else the latest - for a thumbnail beside the title; undefined for anything else. */
   readonly picture: string | undefined;
+  /** A version-less picture's caption is intermediate while its existing metadata read is pending. */
+  readonly artifactPending: boolean;
   /** Whether Dispatch answered that the target does not exist (`ReferenceData.missing`): such a
    *  reference reads as the words its writer wrote, with no link (R8). */
   readonly missing: boolean;
@@ -215,11 +218,11 @@ export interface ReferenceTarget {
 }
 
 /** What a target shows of itself, which each kind reads its own way, without what the read
- *  answered of a post, the post's marks, `missing`, `known`, `refused` and `status`, which are
- *  answered once for every kind at the return (`useReferenceTarget`). */
+ *  answered of a post, the post's marks, the artifact metadata's pending state, `missing`, `known`,
+ *  `refused` and `status`, which are answered once for every kind at the return (`useReferenceTarget`). */
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
+  "artifactPending" | "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
 >;
 
 /** How a title reads the references in the text it is cut from: it reads none of them, so a
@@ -235,7 +238,7 @@ const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
  *  it. A build that serves no such route (`isNoRoute`, and `isNotOfferedYet` once the client's
  *  own tries of it are spent) said nothing of the target, and a later try may reach one that
  *  does, so that 404 stays a failure that can pass. */
-function answeredMissing(error: unknown): boolean {
+export function answeredMissing(error: unknown): boolean {
   return answeredNotFound(error) && !isNoRoute(error) && !isNotOfferedYet(error);
 }
 
@@ -342,6 +345,10 @@ function singleRead(
   };
 }
 
+/** Each fetch whose read went to the page's reads (`readTogetherOptions`), by the fetch
+ *  (`Query.promise`, which all its attempts share), with what ends its latest attempt's wait. */
+const gatheredFetches = new WeakMap<Promise<unknown>, AbortController>();
+
 /**
  * `options` with its read sent through `together`, the reads of the page the query is drawn on,
  * where that page gathers them and the query names its single read (`singleRead`): the query keeps
@@ -363,11 +370,12 @@ function singleRead(
  * attempt, never fetched and not marked stale - takes, with no request, the answer another query
  * holds of the same single read where that query says its answer may stand for its siblings'
  * (`referenceReadAnswersSiblings`: every event that refreshes them refreshes it), so two keys of
- * one read make one member. It takes none with a fetch out, since the scheduler forgives an event's
- * refresh as it starts that fetch, and none whose event refresh is still owed (`owesRefresh`), none
- * an event marked stale and none whose last read failed. Every later fetch reads, whatever drives
- * it - a retry, a caller asking again, an event, which can refetch a query before it marks that
- * query's siblings. Elsewhere, `options` as they are.
+ * one read make one member. It takes none with a fetch out, whose answer that fetch is about to
+ * replace, and none whose event refresh is still owed (`owesRefresh`), the feed's batch window
+ * counted, in which an event heard marks nothing yet (`hearRefresh`), none an event marked stale
+ * and none whose last read failed. Every later fetch reads, whatever drives it - a retry, a caller
+ * asking again, an event, which can refetch a query before it marks that query's siblings.
+ * Elsewhere, `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
@@ -384,7 +392,10 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
     ...options,
     ...freshness,
     queryFn: (context: QueryFunctionContext) => {
-      const own = context.client.getQueryState(context.queryKey);
+      const ownQuery = context.client
+        .getQueryCache()
+        .get(context.client.defaultQueryOptions({ queryKey: context.queryKey }).queryHash);
+      const own = ownQuery?.state;
       const refresh = own?.data !== undefined;
       const firstFetch =
         own !== undefined &&
@@ -404,16 +415,33 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
               query.state.status === "success" &&
               query.state.fetchStatus === "idle" &&
               !query.state.isInvalidated &&
-              !owesRefresh(context.client, query) &&
+              !owesRefresh(context.client, query, true) &&
               query.state.data !== undefined
           );
         if (sibling !== undefined) return sibling.state.data;
       }
       // The member is the single read's own body, the data the query's own function answers: the
-      // route answers it by that read's handler (`GET /api/v1/reference-reads`).
-      return together.read(read, enables, refresh);
+      // route answers it by that read's handler (`GET /api/v1/reference-reads`). The wait ends by
+      // a signal of its own (`cancelGatheredFetch`): reading TanStack's would have it cancel the
+      // fetch once the query's last view unmounts.
+      const ended = new AbortController();
+      if (ownQuery?.promise !== undefined) gatheredFetches.set(ownQuery.promise, ended);
+      return together.read(read, enables, refresh, ended.signal);
     },
   } as TOptions;
+}
+
+/** Cancels the fetch `query` waits on for its first data where that fetch's read went to the
+ *  page's reads (`readTogetherOptions`) and has not answered, and puts the query back as it stood
+ *  before it; the read is then not sent where nothing else waits on it there. A reader whose read
+ *  of the record must not wait on the page's - an Inbox open's (`cancelGatheredRowRead`) - then
+ *  sends its own. A fetch of a query that holds data, or one sent alone, is left as it is. */
+export function cancelGatheredFetch(query: Query | undefined): void {
+  const fetch = query?.promise;
+  const gathered = fetch === undefined ? undefined : gatheredFetches.get(fetch);
+  if (query === undefined || gathered === undefined || query.state.data !== undefined) return;
+  gathered.abort();
+  void query.cancel({ revert: true });
 }
 
 /**
@@ -760,6 +788,7 @@ function blockReferenceOf(route: DispatchReferenceRoute | undefined): string | u
 export interface ReferenceData {
   readonly issue: IssueReferenceSummary | undefined;
   readonly artifact: ReferenceArtifact | undefined;
+  readonly artifactPending: boolean;
   readonly markdown: string | undefined;
   /** The reading Go made of `markdown`, which a card draws. */
   readonly markdownTree: DisplayTree | undefined;
@@ -1244,6 +1273,10 @@ export function useReferenceData(
   return {
     issue: issue?.data,
     artifact,
+    artifactPending:
+      (document !== undefined && projectDocument?.isPending === true) ||
+      (agentArtifact !== undefined && sessionArtifact?.isPending === true) ||
+      (route?.kind === "artifact" && issue?.isPending === true),
     markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
     markdownTree:
       textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
@@ -1365,6 +1398,7 @@ export function useReferenceTarget(
 ): ReferenceTarget {
   const {
     artifact,
+    artifactPending,
     ask,
     block,
     blockDeletion,
@@ -1499,6 +1533,7 @@ export function useReferenceTarget(
   // Only the issue itself, by its own address or a tab of its page, has a status of its own.
   return {
     ...shown,
+    artifactPending,
     cited,
     deleted,
     edited,

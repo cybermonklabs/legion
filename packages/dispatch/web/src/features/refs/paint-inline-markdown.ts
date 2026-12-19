@@ -16,22 +16,15 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
 /** Both compact readers keep every block's marks. Code remains literal, never linkifiable.
  * Coalesce plain runs so a long list does not create thousands of nodes for a short preview.
  * The tree `drawnTree` answers hides only the comments its scope names before any fragment is
- * serialized apart from its item. The line is built detached, so `beforeAttach` sees it before it
- * reaches the page. */
-export const paintInlineMarkdown: PaintMarkdown = (
-  element,
-  parsed,
-  serializer,
-  taskComments,
-  beforeAttach
-) => {
-  const line = document.createDocumentFragment();
+ * serialized apart from its item. */
+export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer, taskComments) => {
+  element.replaceChildren();
   const drawn = drawnTree(parsed, taskComments);
   let first = true;
   let plain = "";
   const putThePlainWordsIn = (): void => {
     if (plain !== "") {
-      line.appendChild(document.createTextNode(plain));
+      element.appendChild(document.createTextNode(plain));
       plain = "";
     }
   };
@@ -53,16 +46,14 @@ export const paintInlineMarkdown: PaintMarkdown = (
       const language = node.attrs.language;
       if (typeof language === "string" && language.length > 0) code.dataset.language = language;
       code.appendChild(content);
-      line.appendChild(code);
+      element.appendChild(code);
     } else {
-      line.appendChild(content);
+      element.appendChild(content);
     }
     return false;
   });
   putThePlainWordsIn();
-  for (const br of line.querySelectorAll("br")) {
+  for (const br of element.querySelectorAll("br")) {
     br.replaceWith(document.createTextNode(" "));
   }
-  beforeAttach?.(line);
-  element.replaceChildren(line);
 };

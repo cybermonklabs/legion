@@ -4,13 +4,14 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import type { AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
+import { ARM_ON_PRESS, firstFocusableIn, landWhole } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
-import { TIMING_ACTION } from "../../lib/timing-contract";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE, TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
@@ -62,6 +63,7 @@ import { AskAsker } from "./AskAsker";
 import { AskBlockLink } from "./AskBlockLink";
 import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
 import { AskHeader } from "./AskHeader";
+import { AskOptionList } from "./AskOptionList";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
 import {
@@ -111,6 +113,17 @@ const ON_PAGE = {
  *  misspelling is then a type error rather than a button whose on-screen reason goes missing
  *  (`inbox/AskAnswerArea.tsx`). */
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
+
+/** The Other row's option: the body's own word, which nobody wrote and which holds no Markdown,
+ *  with the reading a parse of it gives - one paragraph of one text run - so its label is drawn
+ *  from that reading and nothing is parsed to draw it. */
+const OTHER_OPTION: AskOptionWithTrees = {
+  label: ASK_FORM_WORDS.other,
+  label_tree: {
+    content: [{ content: [{ text: ASK_FORM_WORDS.other, type: "text" }], type: "paragraph" }],
+    type: "doc",
+  },
+};
 
 /** Whether the form's answer box takes a Quote reply: an open question's, and
  *  an answered one's while the reader changes the answer, while neither its answer nor its
@@ -210,6 +223,13 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
+  /** Whether the question's source takes a write. False for a retired document, which refuses
+   *  one, so Rewrite is not offered. Default `true`. */
+  rewritable?: boolean;
+  /** The question's own facts could not be read (its retired document's readiness), so the body
+   *  draws the question, its options and its answer with nothing that needs those facts: no
+   *  answer box, no Change answer and no menu. Default `false`. */
+  factsUnknown?: boolean;
   /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
   rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
@@ -281,9 +301,12 @@ export function AskBody({
   palette = "main",
   quote,
   renderText,
+  factsUnknown = false,
+  rewritable = true,
   rewrite,
   thread,
 }: AskBodyProps): ReactNode {
+  const identifier = useInboxOpenElementTiming();
   // Every state the body draws is the form's, which lives as long as the form does: the card
   // draws one body for the form and another for its record, and each draws what the one before it
   // left. The body holds nothing of its own but its handles on the elements it draws.
@@ -363,8 +386,9 @@ export function AskBody({
   useEffect(() => {
     if (reasonRequired === reasonFieldShownBefore.current) return;
     reasonFieldShownBefore.current = reasonRequired;
-    if (reasonRequired && focusReasonOnShow.current) {
-      answerFieldRef.current?.textarea()?.focus();
+    const reason = answerFieldRef.current?.textarea();
+    if (reasonRequired && focusReasonOnShow.current && reason) {
+      landWhole(reason);
     }
     focusReasonOnShow.current = false;
   }, [reasonRequired, reasonFieldShownBefore]);
@@ -383,7 +407,8 @@ export function AskBody({
   useLayoutEffect(() => {
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
-      firstFocusableIn(node, () => true)?.focus();
+      const first = firstFocusableIn(node, () => true);
+      if (first !== undefined) landWhole(first);
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
@@ -405,7 +430,7 @@ export function AskBody({
       if (button === null) return undefined;
       if (focusedChoice.current === button || takeChoiceFocus()) {
         focusedChoice.current = button;
-        button.focus();
+        landWhole(button);
       }
       return () => {
         const form = formRef.current;
@@ -453,6 +478,8 @@ export function AskBody({
     marks,
     onDeclined: onAnswered,
     palette,
+    factsUnknown,
+    rewritable,
     rewriting,
     root,
     uploading,
@@ -694,7 +721,7 @@ export function AskBody({
           edits={edits}
           frame={frame}
           markRef={markRecord}
-          onChangeAnswer={canChangeAnswer ? startChanging : undefined}
+          onChangeAnswer={canChangeAnswer && !factsUnknown ? startChanging : undefined}
           owner={askOwner}
           palette={palette}
           quoteRef={quote?.record}
@@ -846,7 +873,7 @@ export function AskBody({
               onChange={() => {
                 if (!refusing) toggleOther();
               }}
-              option={{ label: ASK_FORM_WORDS.other }}
+              option={OTHER_OPTION}
               palette={palette}
               renderText={renderText}
               source={source}
@@ -894,6 +921,18 @@ export function AskBody({
       )}
     </form>
   );
+  // The options as they stand, the chosen ones ticked, in the form's place where the facts an
+  // answer needs could not be read.
+  const knownOptions = (
+    <div className="mt-3" key="answer">
+      <AskOptionList
+        options={displayedAsk.options ?? []}
+        rowClassName=""
+        selected={displayedAsk.answer?.selected ?? []}
+        source={source}
+      />
+    </div>
+  );
   // The caller's thread, in a block of its own beside the form. The block hides while no element
   // in it holds anything (every one `:empty`), as an open ask's thread with no replies holds
   // nothing, so the hidden block leaves no gap where it stands. `data-ask-answer-thread` is how
@@ -935,7 +974,11 @@ export function AskBody({
       >
         {inBlock ? (
           original === undefined ? null : (
-            <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
+            <div
+              className={`min-w-0 basis-full ${questionClass}`}
+              data-ask-question=""
+              {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
+            >
               {renderText({
                 markdown: original.body,
                 source,
@@ -949,6 +992,7 @@ export function AskBody({
             className={`min-w-0 basis-full ${questionClass}`}
             data-ask-card-words=""
             data-ask-question=""
+            {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
           >
             {renderText({
               markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
@@ -1002,7 +1046,9 @@ export function AskBody({
       {/* The options with the answer box and the thread are one keyed list, so a change of order
           moves the thread past the form rather than drawing either again: the thread's fold stays
           as the reader left it. */}
-      {answerFirst ? [answerForm, threadBlock] : [threadBlock, answerForm]}
+      {answerFirst
+        ? [factsUnknown ? knownOptions : answerForm, threadBlock]
+        : [threadBlock, factsUnknown ? knownOptions : answerForm]}
       {menu.overlays}
     </>
   );

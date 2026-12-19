@@ -28,6 +28,7 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
+  mockMissingCommentReads,
   RouteProbe,
   renderInbox,
   rowIds,
@@ -91,7 +92,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([askA, askB]);
   const getAsk = mockAskReads([askA, askB, askC]);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -116,7 +117,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
       view.unmount();
       narrow();
       threads.restore();
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -447,7 +448,7 @@ for (const [order, title] of [
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const getIssue = mockIssueReads();
-    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const getComment = mockMissingCommentReads();
     const threads = holdThreadsRead();
     const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
     const { queryClient, unmount } = renderInbox("/?item=reply:c1");
@@ -506,10 +507,81 @@ for (const [order, title] of [
       unmount();
       cancel.mockRestore();
       threads.restore();
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       getInbox.mockRestore();
       narrow();
     }
   });
 }
+
+/** The selection generation the column's result for `askId` is tagged under, read from the tags
+ *  its owners build (`inbox-open:<generation>:<thread>:<part>`). */
+function shownGeneration(askId: string): Promise<string> {
+  return waitFor(() => {
+    const tag = document
+      .querySelector(`#inbox-pane [elementtiming*=":${askId}:"]`)
+      ?.getAttribute("elementtiming");
+    if (tag === null || tag === undefined) throw new Error(`the column holds no tag of ${askId}`);
+    return tag.split(":")[1] ?? "";
+  });
+}
+
+// A result selected again is a selection of its own: its owners build its words again under the
+// new generation, so an open of it is timed by elements built for that open.
+test("selecting A, then B, then A again draws each under a generation of its own", async () => {
+  const inbox = inboxAt(["/?assignee=everyone"]);
+  try {
+    const user = userEvent.setup();
+    await asksDrawnThreadsOut();
+    await user.click(ageOf("ask-a"));
+    const first = await shownGeneration("ask-a");
+    await user.click(ageOf("ask-b"));
+    const second = await shownGeneration("ask-b");
+    await user.click(ageOf("ask-a"));
+    const third = await shownGeneration("ask-a");
+    expect(new Set([first, second, third]).size).toBe(3);
+  } finally {
+    inbox.end();
+  }
+});
+
+// The generation follows the selection, however it changes: no press of a row is needed.
+test("a selection the address, Back and a key step change, with no press of a row, takes a new generation each time", async () => {
+  const inbox = inboxAt(["/?item=ask-b&assignee=everyone", "/?item=ask-a&assignee=everyone"]);
+  try {
+    const user = userEvent.setup();
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    await inbox.land([]);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    const linked = await shownGeneration("ask-a");
+    await user.click(screen.getByRole("button", { name: "History back" }));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    const back = await shownGeneration("ask-b");
+    await user.keyboard("k");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    const stepped = await shownGeneration("ask-a");
+    expect(new Set([linked, back, stepped]).size).toBe(3);
+  } finally {
+    inbox.end();
+  }
+});
+
+test("the column's own pick of its first row takes a new generation, and the next selection another", async () => {
+  const inbox = inboxAt(["/?assignee=everyone"]);
+  try {
+    const user = userEvent.setup();
+    await asksDrawnThreadsOut();
+    await inbox.land([]);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    expect(pickedBy()).toBe("column");
+    const picked = await shownGeneration("ask-a");
+    // The column under no selection is in the first generation; its own pick is a change.
+    expect(picked).not.toBe("0");
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(await shownGeneration("ask-b")).not.toBe(picked);
+  } finally {
+    inbox.end();
+  }
+});

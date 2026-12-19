@@ -25,6 +25,7 @@ import type {
   IssueAskRow,
   MyReplyRow,
 } from "../../api/types";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -686,6 +687,361 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
   } finally {
     second.unmount();
     writes.clear();
+  }
+});
+
+/** A thread of `count` unread replies to `answeredAsk`, oldest first, as its read answered at
+ *  `at`: unread, so the fold keeps every one in view, as an Inbox row's thread does. */
+function longThread(
+  count: number,
+  at = 1,
+  body = (index: number) => `Reply ${index}.`
+): { thread: AskThreadQuery; unread: Set<string> } {
+  const replies = Array.from({ length: count }, (_, index) => ({
+    ...reply,
+    body: body(index),
+    created_at: `2026-09-09T02:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`,
+    id: `comment-${index}`,
+  }));
+  return {
+    thread: { data: { ...read, replies }, dataUpdatedAt: at } as unknown as AskThreadQuery,
+    unread: new Set(replies.map(({ id }) => id)),
+  };
+}
+
+function drawLong(view: { thread: AskThreadQuery; unread: Set<string> }, current?: string) {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <AskThread
+          ask={answeredAsk}
+          currentReplyId={current}
+          order="oldest"
+          showComposer={false}
+          thread={view.thread}
+          unread={view.unread}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+const drawnReplies = (container: HTMLElement) => container.querySelectorAll("[data-reply]").length;
+const laterPlace = (container: HTMLElement) => container.querySelector("[data-inbox-open-later]");
+
+test("a thread of hundreds of replies draws its first 40, then the rest below them in the frames after", async () => {
+  const view = render(drawLong(longThread(200)));
+  try {
+    expect(drawnReplies(view.container)).toBe(40);
+    expect(laterPlace(view.container)).not.toBeNull();
+    const first = view.container.querySelector("[data-reply]");
+    await waitFor(() => expect(drawnReplies(view.container)).toBe(200));
+    expect(laterPlace(view.container)).toBeNull();
+    expect(view.container.querySelector("[data-reply]")).toBe(first);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const [input, fire] of [
+  ["End", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }))],
+  [
+    "Control+F",
+    () => window.dispatchEvent(new KeyboardEvent("keydown", { ctrlKey: true, key: "f" })),
+  ],
+  ["a wheel", () => window.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 }))],
+  ["a press", () => window.dispatchEvent(new PointerEvent("pointerdown"))],
+] as const) {
+  test(`${input} before the rest of a long thread is drawn draws every reply in its own listener`, () => {
+    const view = render(drawLong(longThread(200)));
+    try {
+      expect(drawnReplies(view.container)).toBe(40);
+      act(fire);
+      expect(drawnReplies(view.container)).toBe(200);
+      expect(laterPlace(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+// A wheel or touch heard passively lets the browser scroll first, onto the place of the replies
+// still to draw, for as long as their draw runs.
+test.each([
+  { place: "in a scroller", ownScroller: true },
+  { place: "with no scroller of its own", ownScroller: false },
+])(
+  "a long thread $place holds a wheel's scroll until every reply is drawn, then stops listening",
+  ({ ownScroller }) => {
+    const staged = ["pointerdown", "touchstart", "wheel"];
+    const heard: { on: string; type: string; passive: boolean | undefined }[] = [];
+    const listening = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const host = document.createElement("div");
+    if (ownScroller) host.setAttribute("data-inbox-pane-scroller", "");
+    document.body.append(host);
+    const record = (target: EventTarget, on: string) => {
+      const own = ["addEventListener", "removeEventListener"].map(
+        (name) => [name, Object.getOwnPropertyDescriptor(target, name)] as const
+      );
+      const add = target.addEventListener.bind(target);
+      const remove = target.removeEventListener.bind(target);
+      target.addEventListener = (type, listener, options) => {
+        const capturing = typeof options === "object" && options.capture === true;
+        if (listener !== null && capturing && staged.includes(type)) {
+          heard.push({ on, passive: options.passive, type });
+          listening.set(type, (listening.get(type) ?? new Set()).add(listener));
+        }
+        add(type, listener, options);
+      };
+      target.removeEventListener = (type, listener, options) => {
+        if (listener !== null) listening.get(type)?.delete(listener);
+        remove(type, listener, options);
+      };
+      return () => {
+        for (const [name, descriptor] of own) {
+          if (descriptor === undefined) Reflect.deleteProperty(target, name);
+          else Object.defineProperty(target, name, descriptor);
+        }
+      };
+    };
+    const restore = [record(window, "window"), record(host, "scroller")];
+    const view = render(drawLong(longThread(200)), { container: host });
+    const scroller = ownScroller ? host : window;
+    try {
+      expect(drawnReplies(host)).toBe(40);
+      expect(heard.filter(({ on }) => on !== (ownScroller ? "scroller" : "window"))).toEqual([]);
+      expect(Object.fromEntries(heard.map(({ type, passive }) => [type, passive]))).toEqual({
+        pointerdown: true,
+        touchstart: false,
+        wheel: false,
+      });
+      const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 });
+      act(() => {
+        scroller.dispatchEvent(wheel);
+      });
+      expect(drawnReplies(host)).toBe(200);
+      expect(wheel.defaultPrevented).toBe(false);
+      const still = [...listening]
+        .filter(([, listeners]) => listeners.size > 0)
+        .map(([type]) => type);
+      expect(still, "the staging still listens with every reply drawn").toEqual([]);
+    } finally {
+      view.unmount();
+      for (const undo of restore) undo();
+      host.remove();
+    }
+  }
+);
+
+test("a key that only moves to another row draws no more of a long thread", () => {
+  const view = render(drawLong(longThread(200)));
+  try {
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "j" })));
+    expect(drawnReplies(view.container)).toBe(40);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a scroll that brings the place of the rest within two screens draws every reply in its own listener", () => {
+  let laterTop = 3 * window.innerHeight;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (!this.matches("[data-inbox-open-later]")) return new DOMRect();
+    return new DOMRect(0, laterTop, 600, 400);
+  });
+  const view = render(drawLong(longThread(200)));
+  try {
+    act(() => window.dispatchEvent(new Event("scroll")));
+    expect(drawnReplies(view.container)).toBe(40);
+    laterTop = 1.5 * window.innerHeight;
+    act(() => window.dispatchEvent(new Event("scroll")));
+    expect(drawnReplies(view.container)).toBe(200);
+    expect(laterPlace(view.container)).toBeNull();
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+  }
+});
+
+test("opening the fold over a long thread's earlier replies draws every reply under it too", () => {
+  const { thread, unread } = longThread(200);
+  const view = render(drawLong({ thread, unread: new Set([...unread].slice(10)) }));
+  try {
+    expect(drawnReplies(view.container)).toBe(40);
+    const fold = screen.getByRole("button", { name: "Show 10 earlier replies" });
+    // A click with no press before it, as a key's activation makes, so only the fold draws.
+    act(() => fold.click());
+    expect(drawnReplies(view.container)).toBe(200);
+    expect(laterPlace(view.container)).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a new answer of a long thread's read draws every reply at once", () => {
+  const view = render(drawLong(longThread(200, 1)));
+  try {
+    expect(drawnReplies(view.container)).toBe(40);
+    view.rerender(drawLong(longThread(201, 2)));
+    expect(drawnReplies(view.container)).toBe(201);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reply a link names past the first 40 is drawn with the 40 after it", () => {
+  const view = render(drawLong(longThread(200), "comment-60"));
+  try {
+    expect(drawnReplies(view.container)).toBe(101);
+    expect(
+      view.container.querySelector('[data-reply][aria-current="true"]')?.textContent
+    ).toContain("Reply 60.");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A reply of about 6,500 characters, the average of the production seed's longest comment
+ *  thread, whose last words say it was drawn whole. */
+const longBody = (index: number) =>
+  `Reply ${index} begins. ${"Words of a long reply. ".repeat(280)}Reply ${index} ends.`;
+
+test("a thread of long replies draws in its first commit only the few that fill two screens, each whole", () => {
+  // No later frame runs, so what is drawn is the first commit's.
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const view = render(drawLong(longThread(60, 1, longBody)));
+  try {
+    // Text 14 px on 20 px lines, about 7 px a character, fills a screen of the widest layout
+    // (1440 × 900) with at most 205 × 45 ≈ 9,200 characters: three replies of 6,500 are the fewest
+    // that fill two.
+    const drawn = [...view.container.querySelectorAll("[data-reply]")];
+    expect(drawn).toHaveLength(3);
+    for (const [index, drawnReply] of drawn.entries()) {
+      expect(drawnReply.textContent).toContain(`Reply ${index} ends.`);
+    }
+    expect(laterPlace(view.container)).not.toBeNull();
+  } finally {
+    view.unmount();
+    frames.mockRestore();
+  }
+});
+
+test("a thread of short replies the first draw leaves short of the view draws more before its first paint", () => {
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  // Each drawn reply stands a hundredth of the window tall from its top, and the place of the
+  // rest under them: the view needs 100 replies.
+  const replyHeight = window.innerHeight / 100;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (!this.matches("[data-inbox-open-later]")) return new DOMRect();
+    return new DOMRect(0, drawnReplies(document.body) * replyHeight, 600, 400);
+  });
+  const view = render(drawLong(longThread(200)));
+  try {
+    expect(drawnReplies(view.container)).toBeGreaterThanOrEqual(100);
+    expect(drawnReplies(view.container)).toBeLessThan(200);
+    const place = laterPlace(view.container);
+    if (place === null) throw new Error("the thread drew every reply");
+    expect(place.getBoundingClientRect().top).toBeGreaterThanOrEqual(window.innerHeight);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    frames.mockRestore();
+  }
+});
+
+test("a reply a link names in a thread of long replies is drawn with the few after it that fill two screens", () => {
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const view = render(drawLong(longThread(60, 1, longBody), "comment-30"));
+  try {
+    // The 31 replies through the one named, and the three after it that fill two screens.
+    expect(drawnReplies(view.container)).toBe(34);
+    expect(
+      view.container.querySelector('[data-reply][aria-current="true"]')?.textContent
+    ).toContain("Reply 30 ends.");
+    expect(laterPlace(view.container)).not.toBeNull();
+  } finally {
+    view.unmount();
+    frames.mockRestore();
+  }
+});
+
+test("each later frame of a thread of long replies draws only the few more that fill two screens", () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let requested = 0;
+  const request = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    requested += 1;
+    frames.set(requested, callback);
+    return requested;
+  });
+  const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  const frame = () =>
+    act(() => {
+      const due = [...frames.values()];
+      frames.clear();
+      for (const callback of due) callback(performance.now());
+    });
+  const view = render(drawLong(longThread(60, 1, longBody)));
+  try {
+    expect(drawnReplies(view.container)).toBe(3);
+    const first = view.container.querySelector("[data-reply]");
+    if (first === null) throw new Error("the first draw holds no reply");
+    frame();
+    expect(drawnReplies(view.container)).toBe(6);
+    frame();
+    const drawn = [...view.container.querySelectorAll("[data-reply]")];
+    expect(drawn).toHaveLength(9);
+    expect(drawn[0]).toBe(first);
+    for (const [index, drawnReply] of drawn.entries()) {
+      expect(drawnReply.textContent).toContain(`Reply ${index} ends.`);
+    }
+  } finally {
+    view.unmount();
+    request.mockRestore();
+    cancel.mockRestore();
+  }
+});
+
+/** A long thread as the Inbox draws it in generation `generation`: its selected result, or a
+ *  thread the pane draws beside the selected one. */
+function drawInInbox(
+  view: { thread: AskThreadQuery; unread: Set<string> },
+  generation: string,
+  selected: boolean
+) {
+  return (
+    <InboxOpenGenerationContext value={generation}>
+      <InboxOpenPaintScope threadId={selected ? answeredAsk.id : undefined}>
+        {drawLong(view)}
+      </InboxOpenPaintScope>
+    </InboxOpenGenerationContext>
+  );
+}
+
+// A long thread drawn whole beside the selected result, as a decision block's card beside the
+// selected decision in one document, builds every body again once it is selected: it draws from
+// its first screens again instead, and the rest frame by frame.
+test("a long thread drawn whole draws from its first screens again when selected anew, and nothing again when left", async () => {
+  const thread = longThread(200);
+  const view = render(drawInInbox(thread, "1", true));
+  try {
+    await waitFor(() => expect(drawnReplies(view.container)).toBe(200));
+    const first = view.container.querySelector("[data-reply]");
+    view.rerender(drawInInbox(thread, "2", false));
+    expect(drawnReplies(view.container)).toBe(200);
+    view.rerender(drawInInbox(thread, "3", true));
+    expect(drawnReplies(view.container)).toBe(40);
+    expect(laterPlace(view.container)).not.toBeNull();
+    expect(view.container.querySelector("[data-reply]")).toBe(first);
+    await waitFor(() => expect(drawnReplies(view.container)).toBe(200));
+    expect(laterPlace(view.container)).toBeNull();
+  } finally {
+    view.unmount();
   }
 });
 

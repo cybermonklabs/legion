@@ -5,6 +5,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import {
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -14,9 +20,10 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
+import { ASK_FORM_WORDS } from "./ask-body-words";
 import type { AskTextRenderer } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
@@ -146,6 +153,36 @@ test("Other keeps its role, and carries no option mark and no description", asyn
     expect(root.querySelectorAll("[data-ask-option]")).toHaveLength(2);
   } finally {
     view.unmount();
+  }
+});
+
+// Other is the body's own word, not a text anyone wrote, so its label is drawn from a reading of
+// its words rather than parsed: the only parse an open decision's card makes on the page's
+// thread, and on a page that has parsed nothing yet the one that builds the parser and runs the
+// Markdown reader's code for the first time.
+test("Other's label is drawn from its words, with nothing parsed", async () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the row needs the shared engine loaded");
+  const parsed: string[] = [];
+  const counted = engine as { parse: typeof engine.parse };
+  const enginesParse = counted.parse;
+  counted.parse = (...args) => {
+    parsed.push(args[0]);
+    return enginesParse.apply(engine, args);
+  };
+  try {
+    const view = draw(<Body ask={openAsk()} />);
+    try {
+      const other = await within(bodyOf(view.container)).findByRole("radio", {
+        name: ASK_FORM_WORDS.other,
+      });
+      expect(other.closest("label")?.textContent).toBe(ASK_FORM_WORDS.other);
+      expect(parsed).not.toContain(ASK_FORM_WORDS.other);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    counted.parse = enginesParse;
   }
 });
 
@@ -450,6 +487,40 @@ test.each(["after the reader acted elsewhere", "with no act of the reader's sinc
         document.body
       );
     } finally {
+      view.unmount();
+    }
+  }
+);
+
+// Ask back instead takes the focus for the reader's own submit through the page's own record of
+// its scrolls (`landWhole`): it brings the control into view where the reader scrolled away from
+// the submit and scrolls nothing where it stands in view, and the engine's own focus scroll would
+// move a reading column nobody wrote.
+test.each(COLUMN_PLACES)(
+  "Ask back instead drawn %s takes the focus for the reader's own submit and stands in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const view = draw(<Body ask={openAsk({ options: [] })} />);
+    const moves = watchMoves();
+    try {
+      const page = within(view.container);
+      await user.click(await page.findByRole("textbox", { name: "Your answer" }));
+      await user.paste("Can we try the smaller batch first?");
+      const answer = page.getByRole("button", { name: "Answer" });
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(answer);
+        const offered = await page.findByRole("button", { name: "Ask back instead" });
+        expect(offered).toHaveFocus();
+        expect(column.landing(offered)).toEqual(landingFrom(at));
+        expect(moves.focused.filter(({ target }) => target === offered).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
       view.unmount();
     }
   }

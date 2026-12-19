@@ -29,6 +29,7 @@ import {
   firstFocusableIn,
   focusLost,
   focusOwnStop,
+  landWhole,
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -49,12 +50,14 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
+import { InboxOpenGenerationContext } from "../../lib/inbox-open-paint";
 import {
   capSearchQuery,
   loadWholePage,
   useAddressNavigate,
   useNavigationState,
 } from "../../lib/page-address";
+import { takesText } from "../../lib/text-entry";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -102,7 +105,6 @@ import {
   type KeyBinding,
   type KeymapScope,
   type ShortcutEffect,
-  takesText,
   useKeymap,
   useKeymapScope,
 } from "../shell/keymap";
@@ -124,6 +126,7 @@ import {
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
+import { startRequestDocumentReads } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -180,6 +183,7 @@ import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { cancelGatheredRowRead, dropStaleRowRead, startInboxRowRead } from "./inbox-row-reads";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
@@ -2163,8 +2167,21 @@ function InboxBody({
     paneSelection.id,
     paneRef
   );
+  const startOpen = (id: string, event: Event | undefined) => {
+    if (id !== paneSelection.id) {
+      dropStaleRowRead(queryClient, byId.get(id));
+      cancelGatheredRowRead(queryClient, byId.get(id));
+    }
+    const timing = startOpenTiming(id, event);
+    if (id === paneSelection.id) return;
+    const row = byId.get(id);
+    startInboxRowRead(queryClient, row, timing);
+    if (row?.kind === "ask" && row.ask.kind === "approval") {
+      startRequestDocumentReads(queryClient, row.ask.approval);
+    }
+  };
   const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
-    startOpenTiming(id, event);
+    startOpen(id, event);
     landOnRow(id, target);
   };
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
@@ -2571,7 +2588,7 @@ function InboxBody({
     } else if (mode === "columns" && from === null && index !== -1) {
       handle?.carryFocus(next, index);
     }
-    startOpenTiming(next, event);
+    startOpen(next, event);
     paneSelection.select(next);
     onFocus?.(next);
   };
@@ -2879,7 +2896,10 @@ function InboxBody({
       label: "Put the cursor in the answer box",
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
-      run: () => inAnswerHand("[data-ask-answer]")?.focus(),
+      run: () => {
+        const box = inAnswerHand("[data-ask-answer]");
+        if (box !== null && box !== undefined) landWhole(box);
+      },
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the
       // focus - the card's own `Ask back instead` or an option inside the column, a row's owner
@@ -3332,7 +3352,7 @@ function InboxBody({
     },
     {
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
-      // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
+      // the box itself a `search` input takes typed text (`text-entry.ts`'s `TEXT_INPUT_TYPES`), so
       // the registry passes the key through and the reader types an `f` rather than re-focusing
       // what they are already in. A reading view below 1280 px hides the box with the list. On a
       // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has
@@ -4406,14 +4426,16 @@ function InboxBody({
     const readingPane =
       subject === undefined ? null : (
         <HeadReviewsContext value={headReviews}>
-          <ReadingPane
-            onAnswered={recordAnswered}
-            openTiming={
-              openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
-            }
-            row={subject}
-            viewer={viewer}
-          />
+          <InboxOpenGenerationContext value={paneSelection.generation}>
+            <ReadingPane
+              onAnswered={recordAnswered}
+              openTiming={
+                openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+              }
+              row={subject}
+              viewer={viewer}
+            />
+          </InboxOpenGenerationContext>
         </HeadReviewsContext>
       );
     const content = (

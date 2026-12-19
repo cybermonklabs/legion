@@ -9,6 +9,7 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import {
+  agentConversationsKey,
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxQuery,
@@ -30,6 +31,7 @@ import type {
   Ask,
   AskRead,
   ChangedReference,
+  CommentRead,
   DispatchEvent,
   DocumentReferenceSummary,
   EventType,
@@ -577,11 +579,32 @@ function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
   }
 }
 
+/** A legacy reply row can select any subtree, so neither its head nor answers alone identifies
+ *  every focused read a comment event changes. */
+function commentThreadRefresh(event: DispatchEvent): RefreshTarget {
+  const ids = new Set(
+    ["id", "comment_id", "reply_to", "answers"]
+      .map((key) => payloadString(event, key))
+      .filter((id): id is string => id !== undefined)
+  );
+  return {
+    queryKey: ["comment"],
+    when: (data) => {
+      const read = data as CommentRead | undefined;
+      return (
+        read?.comment !== undefined &&
+        (ids.has(read.comment.id) || (read.replies ?? []).some((reply) => ids.has(reply.id)))
+      );
+    },
+  };
+}
+
 // A comment event names the comment (a delivery receipt as `comment_id`), the root it replies to,
 // whose read carries its replies, and the ask whose thread holds it. An edit rewrites the
 // comment's blocks, so every read of one of them; a reply that names a block moves that block's
 // read, which lists the reply.
 function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
+  targets.push(commentThreadRefresh(event));
   const id =
     event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
   if (id !== undefined) {
@@ -861,6 +884,7 @@ function appendWithdrawalConversations(
 ): void {
   targets.push(
     { exact: true, queryKey: agentMessagesQuery(sessionId).queryKey },
+    { queryKey: agentConversationsKey(sessionId) },
     {
       queryKey: ["agents"],
       // A reply may be shown under a root aimed at another session. The receipt names
@@ -868,7 +892,7 @@ function appendWithdrawalConversations(
       when: (data, { queryKey }) => {
         const session = queryKey[1];
         if (
-          queryKey.length !== 3 ||
+          (queryKey.length !== 3 && !(queryKey.length === 5 && queryKey[3] === "root")) ||
           queryKey[2] !== "messages" ||
           typeof session !== "string" ||
           session === sessionId ||
@@ -2607,13 +2631,42 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 }
 
 /**
+ * The readiness reads of one document's decision blocks (`decisionReadinessQuery`, which the
+ * Inbox's early form of a decision draws from) that an event can change: a retirement moves the
+ * admission they answer, a version moves a block's node, and an event of an ask on a block moves
+ * that node's attributes and the ask it serves.
+ */
+function blockReadinessTargets(event: DispatchEvent): RefreshTarget[] {
+  let document: string | undefined;
+  switch (event.type) {
+    case "document.retired":
+    case "artifact.version":
+      document = event.payload.artifact_id;
+      break;
+    case "ask.opened":
+    case "ask.edited":
+    case "ask.handed_back":
+    case "ask.answered":
+    case "ask.resolved":
+    case "ask.anchor_refreshed":
+      document = event.payload.block_artifact?.id;
+      break;
+  }
+  return document === undefined ? [] : [{ queryKey: ["block-readiness", document] }];
+}
+
+/**
  * The reads one event of the feed can change, each a query key (a prefix unless `exact`) and, where
  * only some of a family's reads can have moved, a test of the read's data. `signedInLogin` is the
  * viewer's: the per-viewer events and the Replies rule read it.
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
-  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  targets.push(
+    ...referenceNameTargets(event),
+    ...questionMapTargets(event),
+    ...blockReadinessTargets(event)
+  );
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

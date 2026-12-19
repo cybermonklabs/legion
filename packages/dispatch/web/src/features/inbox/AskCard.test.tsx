@@ -12,6 +12,12 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import {
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import { textBoxes } from "../../__tests__/list-picks";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
@@ -369,6 +375,90 @@ test("with no IntersectionObserver, a card counts as on screen and reads its thr
   }
 });
 
+// The Inbox lists a private project's document ask to readers who are no party to it, and the
+// ask's own read answers such a reader as an id no ask holds (404 NOT_FOUND). A reply's event
+// refreshes both reads: the card the Inbox draws from the row then shows the thread as the row
+// holds it, the new reply included, and no failure.
+test("a card drawn from its Inbox row shows the row's thread when a refresh of its own read answers 404", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const first = askReply("reply-1", "2026-10-08T03:00:00Z");
+  const second = askReply("reply-2", "2026-10-08T04:00:00Z");
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "not found" })
+  );
+  const listed = (replies: Comment[]) => (
+    <AskCard
+      ask={open}
+      initialThread={{ ...thread(open), replies }}
+      initialThreadUpdatedAt={Date.now()}
+    />
+  );
+  const { queryClient, rerender, view } = renderCard(
+    listed([first]),
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    })
+  );
+  try {
+    const card = within(view.getByTestId("ask-ask-1"));
+    await card.findByText("Reply reply-1");
+    await act(async () => refreshQueries(queryClient, [{ queryKey: ["ask-thread", open.id] }]));
+    await waitFor(() => expect(getAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    rerender(listed([first, second]));
+
+    expect(await card.findByText("Reply reply-2")).toBeTruthy();
+    expect(card.getByText("Reply reply-1")).toBeTruthy();
+    expect(card.getByText("Which release path?")).toBeTruthy();
+    expect(card.getByRole("radio", { name: "Ship" })).toBeTruthy();
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.container.textContent).not.toMatch(/unavailable|Could not|not found/i);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+// The row stands in for the card's own read only where that read answered that the ask does not
+// exist: any other failure shows as it always has, in a collapsed thread its retry control.
+for (const [status, code, fails] of [
+  [404, "NOT_FOUND", false],
+  [500, "INTERNAL", true],
+] as const) {
+  test(`a collapsed card drawn from its Inbox row ${fails ? "shows" : "shows no"} failure when a refresh of its own read answers ${status}`, async () => {
+    const open = answeredAsk({ answer: null, state: "open" });
+    const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+      new ApiError(status, { code, error: "refused" })
+    );
+    const { queryClient, view } = renderCard(
+      <AskCard
+        ask={open}
+        initialThread={{ ...thread(open), replies: [askReply("reply-1", "2026-10-08T03:00:00Z")] }}
+        initialThreadUpdatedAt={Date.now()}
+        thread="collapsed"
+      />,
+      new DispatchQueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      })
+    );
+    const retry = { name: "Replies unavailable — retry" };
+    try {
+      await act(async () => refreshQueries(queryClient, [{ queryKey: ["ask-thread", open.id] }]));
+      await waitFor(() => expect(getAsk).toHaveBeenCalled());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      if (fails) {
+        expect(await view.findByRole("button", retry)).toBeTruthy();
+      } else {
+        expect(view.queryByRole("button", retry)).toBeNull();
+        expect(view.getByText("Which release path?")).toBeTruthy();
+      }
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+    }
+  });
+}
+
 test("Change answer is offered only to the person who gave a non-approval answer", async () => {
   const bob = renderCard(
     <AskCard
@@ -421,6 +511,38 @@ test("a stale change says the answer changed", async () => {
     getAsk.mockRestore();
   }
 });
+
+// The change form takes the press's focus on its first control through the page's own record of
+// its scrolls (`landWhole`): it brings the control into view where the form opens out of it and
+// scrolls nothing where it opens in view, and the engine's own focus scroll would move a reading
+// column nobody wrote.
+test.each(COLUMN_PLACES)(
+  "Change answer lands the focus on the form's first control drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const before = answeredAsk();
+    const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+    const moves = watchMoves();
+    try {
+      const change = await view.findByRole("button", { name: "Change answer" });
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(change);
+        const ship = await view.findByRole("radio", { name: "Ship" });
+        expect(ship).toHaveFocus();
+        expect(column.landing(ship)).toEqual(landingFrom(at));
+        expect(moves.focused.filter(({ target }) => target === ship).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
 
 for (const [code, message] of [
   ["NOT_ANSWERER", "Only the person who answered can change this answer."],
@@ -1450,6 +1572,62 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
     listUsers.mockRestore();
   }
 });
+
+// The reader pressed More actions to reach the hand-on list and can scroll it away while the list
+// is open: a pick puts them back on it through the page's own record of its scrolls (`landWhole`),
+// which brings it back into view and scrolls nothing where it stands in view.
+test.each(COLUMN_PLACES)(
+  "a hand-on pick puts the reader back on More actions drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const open = answeredAsk({
+      answer: null,
+      asked_of: "alice",
+      state: "open",
+      waiting_on_person: "alice",
+    });
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "carol" },
+    ]);
+    const handAskTo = answerAskHandOns().mockResolvedValue({
+      ...open,
+      asked_of: "carol",
+      waiting_on_person: "carol",
+    });
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
+    const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+    const page = within(document.body);
+    const moves = watchMoves();
+    try {
+      const more = await within(view.container).findByRole("button", { name: "More actions" });
+      await user.click(more);
+      await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+      const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+      const carol = await within(picker).findByRole("button", { name: /^carol/ });
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(carol);
+        await waitFor(() =>
+          expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
+        );
+        expect(more).toHaveFocus();
+        expect(column.landing(more)).toEqual(landingFrom(at));
+      } finally {
+        column.restore();
+      }
+      expect(moves.focused.filter(({ target }) => target === more).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      moves.restore();
+      view.unmount();
+      getAsk.mockRestore();
+      handAskTo.mockRestore();
+      listUsers.mockRestore();
+    }
+  }
+);
 
 // INFRA-3135, round 12: the hand-on list passed no failure, so after a failed read of the people
 // it offered what it held as if that were everyone, with nothing to say the people never came. It

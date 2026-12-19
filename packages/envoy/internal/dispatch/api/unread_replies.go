@@ -17,11 +17,13 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // `direct_marks(session_id, read_through, cleared_before, at)`, which is one of the three
 // sources `GET /api/v1/me/agents/state` joins (the viewer's pin is the third).
 //
-// Both endpoints that read it build on this fragment rather than on a predicate of their own:
-// `GET /api/v1/me/agents/state` counts its rows per session (`unread_replies`), and
-// `GET /api/v1/agents/{session_id}/messages` unions its roots into the conversation window. The
-// two disagreeing is exactly LEGION-301's overflow defect - a reply counted, never shown, then
-// marked read by a watermark that only moves forward - so one edit has to move both.
+// Both endpoints that read it build on this fragment, or on unreadDirectRepliesOfRootCTE below,
+// rather than on a predicate of their own: `GET /api/v1/me/agents/state` counts its rows per
+// session (`unread_replies`), and `GET /api/v1/agents/{session_id}/messages` unions its roots into
+// the conversation window, or with `root` reads the one conversation. If the two disagree, a
+// reply is counted, never shown, then marked read by a watermark that only moves forward, so both
+// forms share the filter, the walk and the relations it ends in, and differ only in which roots
+// direct_roots holds.
 //
 // Parameters, in this order, so a query appending its own starts at $4:
 //
@@ -42,17 +44,46 @@ const unreadDirectRepliesCTE = `
 	direct_roots as (
 		select id as root_id, substr(target, length('session:') + 1) as session_id
 		from messages
-		where issue_key is null and in_reply_to is null and target like 'session:%'
-		  and author->>'kind' = 'user' and lower(author->>'id') = $1
-		  and ($3::text is null or target = 'session:' || $3::text)
-	),
+		where ` + unreadDirectRootFilter + `
+	),` + unreadDirectRepliesWalk
+
+// unreadDirectRepliesOfRootCTE is unreadDirectRepliesCTE for the one root $4 names, so that a read
+// of one conversation reads no other: direct_roots holds that root alone, where it passes the
+// same filter. Its parameters are unreadDirectRepliesCTE's, then the root.
+//
+// The OFFSET 0 holds Postgres to the root's key: with the filter beside `id = $4`, Postgres would
+// read messages_direct_roots, every root this viewer sent the session, to keep the one $4 names.
+const unreadDirectRepliesOfRootCTE = `
+	direct_roots as (
+		select id as root_id, substr(target, length('session:') + 1) as session_id
+		from (select * from messages where id = $4::uuid offset 0) messages
+		where ` + unreadDirectRootFilter + `
+	),` + unreadDirectRepliesWalk
+
+// unreadDirectRepliesWalk is every message under direct_roots, each with its root and session.
+// The OFFSET 0 keeps each depth's lookup keyed by its parent's id: a join at each depth can hash
+// every message instead, as loadMessageReplyChains says.
+const unreadDirectRepliesWalk = `
 	direct_thread as (
 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
 		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
 		union all
 		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
-		from messages m join direct_thread on m.in_reply_to = direct_thread.id
-	),
+		from direct_thread
+		join lateral (
+			select id, author, created_at from messages where in_reply_to = direct_thread.id offset 0
+		) m on true
+	),` + unreadDirectRepliesOfThreads
+
+// unreadDirectRootFilter is a root this viewer targeted at the session: issue-less, targeted at a
+// session, and written by the viewer as a person.
+const unreadDirectRootFilter = `issue_key is null and in_reply_to is null and target like 'session:%'
+		  and author->>'kind' = 'user' and lower(author->>'id') = $1
+		  and ($3::text is null or target = 'session:' || $3::text)`
+
+// unreadDirectRepliesOfThreads is the end of both forms: direct_thread's replies, read against
+// the viewer's marks.
+const unreadDirectRepliesOfThreads = `
 	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
 	-- asymmetry between 0048's convention and 0033's, which nothing here is free to swap. Swapping
 	-- them is caught by TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin alone.

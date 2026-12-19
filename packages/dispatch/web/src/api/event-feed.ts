@@ -1,5 +1,5 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { reaskHeldCredentialList } from "../features/credentials/pending";
@@ -15,7 +15,13 @@ import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./eve
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { hearLiveEvent } from "./query-client";
-import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
+import {
+  hearRefresh,
+  type RefreshTarget,
+  refreshQueries,
+  settleHeardRefreshes,
+  trackQueryFetches,
+} from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
@@ -182,7 +188,8 @@ export function useEventFeed({
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
-        refreshQueries(queryClient, targets);
+        refreshQueries(queryClient, targets, { heard: true });
+        settleHeardRefreshes(queryClient);
       }, BATCH_WINDOW_MS);
     };
 
@@ -212,6 +219,9 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+      // The batch's debt holds from the event's arrival, so an answer composed before the event
+      // and landing inside the window reads as owed its refresh (`owesRefresh` with `heard`).
+      hearRefresh(queryClient, targets);
       // A latched whole-cache refresh subsumes every target, so there is nothing to record.
       if (!pendingAll) {
         pending.push(...targets);
@@ -286,15 +296,23 @@ export function useEventFeed({
           return;
         }
         try {
-          prependEventToLog(queryClient, event);
-          // A write's own event ends its hold on its queries' reads, so the refresh this event asks
-          // for, and every read after it, is asked past the hold (`hearLiveEvent`).
-          hearLiveEvent(queryClient, event, viewer);
-          // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
-          // read of the post whose refetch fails keeps the answer this marks. The viewer tells
-          // their own edit, whose own read after its save this lets land (`readAfterOwnEdit`).
-          markCorrectedPost(queryClient, event, viewer);
-          markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
+          // Every observer of this event's writes is told once, after the last of them: each
+          // write on its own tells its observers at a timer of its own, so React would draw the
+          // event over several commits, the first holding one write without the next. The Inbox
+          // column's document body draws its comment thread again only after the row
+          // (`DocumentPane`), so a reply deleted live would stay drawn through that first commit.
+          // The batch holds this one event's writes, all made here at once, and nothing later.
+          notifyManager.batch(() => {
+            prependEventToLog(queryClient, event);
+            // A write's own event ends its hold on its queries' reads, so the refresh this event
+            // asks for, and every read after it, is asked past the hold (`hearLiveEvent`).
+            hearLiveEvent(queryClient, event, viewer);
+            // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
+            // read of the post whose refetch fails keeps the answer this marks. The viewer tells
+            // their own edit, whose own read after its save this lets land (`readAfterOwnEdit`).
+            markCorrectedPost(queryClient, event, viewer);
+            markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
+          });
         } catch (error) {
           // A fault of this page's own cache writes, not of the event, which it read: the
           // event's reads still refresh, and no newer build is announced for it.
@@ -309,6 +327,7 @@ export function useEventFeed({
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
+      settleHeardRefreshes(queryClient);
     };
   }, [queryClient, wholeCacheRefreshMs]);
 }

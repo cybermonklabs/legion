@@ -15,6 +15,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
+  MERMAID_PENDING_ATTRIBUTE,
   mermaidDrawsSettled,
   requestMermaidDrawing,
   resetMermaidDiagrams,
@@ -1017,6 +1018,99 @@ describe("Mermaid diagrams", () => {
     } finally {
       realClock();
       logged.mockRestore();
+      view.unmount();
+    }
+  });
+
+  // What is drawn after a block whose diagram is still to come can still move, so the block says
+  // so from its request until its drawing, a renderer that cannot run, or a paint that no longer
+  // asks for it.
+  const pendingIn = (container: HTMLElement): string[] =>
+    [...container.querySelectorAll(`[${MERMAID_PENDING_ATTRIBUTE}]`)].map(
+      (block) => block.localName
+    );
+
+  test("a block whose diagram is still to come is marked pending until the diagram draws, and one drawn from the cache is not", async () => {
+    const sent: MermaidRequest[] = [];
+    FakeWorker.answer = (request) => {
+      sent.push(request);
+      return undefined;
+    };
+    const listeners: ((event: unknown) => void)[] = [];
+    class HeldWorker extends FakeWorker {
+      override addEventListener(type: string, listener: (event: unknown) => void): void {
+        super.addEventListener(type, listener);
+        if (type === "message") listeners.push(listener);
+      }
+    }
+    globalThis.Worker = HeldWorker as unknown as typeof Worker;
+    const diagram = fence("sequenceDiagram\n  Alice->>Bob: Held");
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
+    try {
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(pendingIn(view.container)).toEqual(["pre"]);
+      for (const listener of listeners) listener({ data: answerMermaidRequest(sent[0]) });
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      expect(pendingIn(view.container)).toEqual([]);
+    } finally {
+      view.unmount();
+    }
+    const cached = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
+    try {
+      expect(figuresIn(cached.container)).toHaveLength(1);
+      expect(pendingIn(cached.container)).toEqual([]);
+    } finally {
+      cached.unmount();
+    }
+  });
+
+  test("a block whose renderer fails stays code and is no longer marked pending", async () => {
+    FakeWorker.answer = () => undefined;
+    const logged = quietConsoleError();
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: Failed")}
+      />
+    );
+    try {
+      await waitFor(() => expect(FakeWorker.sent).toHaveLength(1));
+      expect(pendingIn(view.container)).toEqual(["pre"]);
+      FakeWorker.created[0]?.fail();
+      expect(pendingIn(view.container)).toEqual([]);
+      expect(figuresIn(view.container)).toEqual([]);
+      expect(view.container.querySelector("pre code")?.textContent).toContain("Failed");
+    } finally {
+      logged.mockRestore();
+      view.unmount();
+    }
+  });
+
+  // The live view keeps a painted block a repaint draws the same, and a diagram whose fence the
+  // stream opens again is being written, so it is asked for no more.
+  test("a block a repaint keeps while its fence opens again is no longer marked pending", async () => {
+    FakeWorker.answer = () => undefined;
+    const source = "sequenceDiagram\n  Alice->>Bob: Streamed";
+    const view = render(
+      <MarkdownBody preservePaintedNodes taskComments={WHOLE_TEXT} markdown={fence(source)} />
+    );
+    try {
+      await waitFor(() => expect(FakeWorker.sent).toHaveLength(1));
+      const block = view.container.querySelector(`pre[${MERMAID_PENDING_ATTRIBUTE}]`);
+      expect(block, "cannot decide: the block was not waiting for its diagram").not.toBeNull();
+      view.rerender(
+        <MarkdownBody
+          preservePaintedNodes
+          taskComments={WHOLE_TEXT}
+          markdown={`\`\`\`mermaid\n${source}\n`}
+        />
+      );
+      await waitFor(() => expect(pendingIn(view.container)).toEqual([]));
+      expect(
+        view.container.querySelector("pre") === block,
+        "cannot decide: the repaint drew the block anew"
+      ).toBe(true);
+    } finally {
       view.unmount();
     }
   });

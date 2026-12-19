@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "admission": {
+      "$ref": "#/components/schemas/BlockAdmission"
+    },
+    "ask": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TextAsk"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "document": {
+      "type": "string"
+    },
+    "node": {
+      "additionalProperties": true,
+      "description": "one block of the live document as ProseMirror's JSON writes a node: its `type`, its `attrs` with every attribute the document holds, server-owned ones such as an ask's `invalid` included, and its `content`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "node",
+    "ask",
+    "document",
+    "admission"
+  ],
+  "type": "object"
+}

@@ -13,7 +13,11 @@ import type {
   IssueDecisions,
 } from "../api/types";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
-import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
+import {
+  type DocumentToolbar,
+  ProofDocument,
+  type ProofDocumentProps,
+} from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { MarginProvider, useMargin } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
@@ -173,6 +177,16 @@ interface ProbedMargin {
   cancelCompose(artifact: string, seq: number): void;
 }
 
+/** The props a redraw of the document takes in place of those it was drawn with. */
+interface RedrawnProofDocument {
+  highlightTerm?: string;
+  isClosed?: boolean;
+  /** The Inbox's selected decision, which a pane passes and a page never does. */
+  selectedDecision?: ProofDocumentProps["selectedDecision"];
+  showDiff?: boolean;
+  version?: number;
+}
+
 /** The page `renderProofDocument` drew, as a suite drives it: the fake runtime it runs on, the
  *  margin, the toolbar the document reports upward, and the render. Written out, since the type
  *  the returned object infers names `@testing-library/dom`, which this package does not depend
@@ -181,12 +195,7 @@ interface ProbedMargin {
 interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
   /** Draws the document again, with `next` in place of the props it was drawn with. */
-  rerender(next: {
-    highlightTerm?: string;
-    isClosed?: boolean;
-    showDiff?: boolean;
-    version?: number;
-  }): void;
+  rerender(next: RedrawnProofDocument): void;
   /** Syncs the server's document into the page's connection, once the lazy transport has
    *  resolved and opened it. */
   sync(): Promise<void>;
@@ -234,9 +243,7 @@ export function renderProofDocument({
     margin.current = useMargin();
     return null;
   };
-  const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
-  ) => (
+  const renderDocument = (next: RedrawnProofDocument = {}) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={fake.runtime}>
@@ -253,6 +260,7 @@ export function renderProofDocument({
               onUnavailable={onUnavailable}
               owner={owner}
               onVersionChange={onVersionChange}
+              selectedDecision={next.selectedDecision}
               showDiff={next.showDiff ?? showDiff}
               surface={surface}
               user={{ event_head: "0", kind: "user", login: "alice" }}
@@ -280,12 +288,7 @@ export function renderProofDocument({
   return {
     ...fake,
     margin,
-    rerender(next: {
-      highlightTerm?: string;
-      isClosed?: boolean;
-      showDiff?: boolean;
-      version?: number;
-    }) {
+    rerender(next: RedrawnProofDocument) {
       view.rerender(renderDocument(next));
     },
     // The server's sync can only follow the connection, which exists once the lazy transport

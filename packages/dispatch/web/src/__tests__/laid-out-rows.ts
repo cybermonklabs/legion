@@ -1,12 +1,16 @@
 /**
- * Rows laid down the window, and the moves a page makes over them: the focus it asks for and the
- * scroll it asks for. A case of the selection bar's hand-off where the row the reader marked last
- * cannot take the focus (`useLastMarkedPlace`) - a press took that row away, or no row is marked -
- * reads what the reader can see and whether anything scrolled. happy-dom lays nothing out and
- * scrolls nothing, so a case says here where each row stands and reads each move here.
+ * Rows laid down the window, a reading column laid out at its top, and the moves a page makes over
+ * them: the focus it asks for and the scroll it asks for. A case of the selection bar's hand-off
+ * where the row the reader marked last cannot take the focus (`useLastMarkedPlace`) - a press took
+ * that row away, or no row is marked - reads what the reader can see and whether anything
+ * scrolled, and so does a focus moved to a control in the Inbox's reading column. happy-dom lays
+ * nothing out and scrolls nothing, so a case says here where each row stands and reads each move
+ * here.
  */
 
 import { spyOn } from "bun:test";
+
+import { thePageLeftItThere } from "../lib/readers-offset";
 
 /** How tall each row `layRowsOut` lays down is drawn. */
 const ROW_PX = 100;
@@ -115,5 +119,127 @@ export function watchMoves(): {
       scroll.mockRestore();
     },
     scrolled,
+  };
+}
+
+/** What the column `layOutColumn` lays out shows, how much it holds, how wide it is, and how tall
+ *  each element inside it is drawn. */
+const COLUMN_SHOWS_PX = 600;
+const COLUMN_HOLDS_PX = 3_000;
+const COLUMN_WIDE_PX = 800;
+const IN_COLUMN_PX = 40;
+
+/** Where `layOutColumn` draws what its column holds: in the column's view, below it, where a
+ *  control the reader scrolled away from stands, or across its foot, cut by the column's edge. */
+export const IN_VIEW_AT = 100;
+export const BELOW_VIEW_AT = 1_200;
+export const CUT_BY_EDGE_AT = 580;
+
+/** The two places a focus move lands from, named for a row's title (`landingFrom`). */
+export const COLUMN_PLACES = [
+  ["below the view", BELOW_VIEW_AT],
+  ["in view", IN_VIEW_AT],
+] as const;
+
+/** What a column `layOutColumn` laid out reads of a focus move's landing. */
+export interface Landing {
+  /** Whether a scroll was written and the page's own record says the page left the column where
+   *  it stands (`thePageLeftItThere`): what an Inbox open's watch reads as no scroll of the
+   *  reader's. A bare write of the column's `scrollTop` leaves no such record. */
+  readonly recorded: boolean;
+  /** Whether any scroll of the column or of the window has been written since the layout. */
+  readonly scrolled: boolean;
+  /** Whether the element lies wholly in what the column shows now. */
+  readonly shown: boolean;
+}
+
+/** The landing a focus move to a control drawn at `at` in the column must leave: from below the
+ *  view, the control wholly in view by a scroll the page wrote and recorded as its own; from in
+ *  view, nothing written. */
+export function landingFrom(at: number): Landing {
+  const below = at === BELOW_VIEW_AT;
+  return { recorded: below, scrolled: below, shown: true };
+}
+
+/** A column `layOutColumn` laid out. */
+export interface LaidOutColumn {
+  readonly landing: (element: Element) => Landing;
+  readonly restore: () => void;
+}
+
+/**
+ * Lays `column` out as the Inbox's reading column, which happy-dom does not: a box at the
+ * window's top that scrolls down, showing 600 px of the 3,000 px it holds, in which every element
+ * is drawn 40 px tall at `at` px down what the column holds, moved up by the column's
+ * `scrollTop`, which stops at both ends of the scroll. Every write of the column's scroll and
+ * every scroll of the window or into view is noted (`landing`), and while it lasts the page's
+ * placing port is the window's height, as `watchScrolls` gives it (`scroll-box.ts`). happy-dom's
+ * own focus scrolls nothing, so a focus move that leaves an element drawn below the view in view
+ * did so by a scroll the page wrote. It also stands in for `watchMoves`' own scroll into view,
+ * which only notes the call.
+ */
+export function layOutColumn(column: HTMLElement, at: number): LaidOutColumn {
+  let top = 0;
+  let written = false;
+  const write = (): void => {
+    written = true;
+  };
+  const overflow = column.style.overflowY;
+  column.style.overflowY = "auto";
+  Object.defineProperties(column, {
+    clientHeight: { configurable: true, get: () => COLUMN_SHOWS_PX },
+    clientWidth: { configurable: true, get: () => COLUMN_WIDE_PX },
+    scrollHeight: { configurable: true, get: () => COLUMN_HOLDS_PX },
+    scrollLeft: { configurable: true, get: () => 0, set: write },
+    scrollTop: {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        write();
+        top = Math.min(Math.max(value, 0), COLUMN_HOLDS_PX - COLUMN_SHOWS_PX);
+      },
+    },
+  });
+  const real = Element.prototype.getBoundingClientRect;
+  const spies = [
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === column) return new DOMRect(0, 0, COLUMN_WIDE_PX, COLUMN_SHOWS_PX);
+      if (column.contains(this)) return new DOMRect(16, at - top, 200, IN_COLUMN_PX);
+      return real.call(this);
+    }),
+    spyOn(Element.prototype, "scrollIntoView").mockImplementation(write),
+    spyOn(window, "scrollBy").mockImplementation(write),
+    spyOn(window, "scrollTo").mockImplementation(write),
+  ];
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  return {
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+      for (const name of [
+        "clientHeight",
+        "clientWidth",
+        "scrollHeight",
+        "scrollLeft",
+        "scrollTop",
+      ]) {
+        Reflect.deleteProperty(column, name);
+      }
+      column.style.overflowY = overflow;
+      if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+      else Object.defineProperty(root, "clientHeight", port);
+    },
+    landing: (element) => {
+      const drawn = element.getBoundingClientRect();
+      return {
+        recorded: written && thePageLeftItThere(column),
+        scrolled: written,
+        shown: drawn.top >= 0 && drawn.bottom <= COLUMN_SHOWS_PX,
+      };
+    },
   };
 }

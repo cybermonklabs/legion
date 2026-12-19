@@ -186,6 +186,16 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
+/** One document's text with its blocks (`GET /api/v1/artifacts/{id}/text?blocks=true`): a
+ *  decision's question with its writer's marks (`useBlockQuestion`) and a retired document's
+ *  current text in the Inbox (`RetiredContext`) read the same key, so a page that draws both
+ *  sends the request once. */
+export const artifactTextWithBlocksQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["artifact", id, "text-with-blocks"],
+    queryFn: () => api.getArtifactTextWithBlocks(id),
+  });
+
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
  *  `REFERENCE_TARGETS_MAX` references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters
  *  of query string, written as the client writes it - `ref=<encoded>` for each reference, joined
@@ -368,6 +378,22 @@ export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],
     queryFn: () => api.listAgentMessages(sessionId),
+  });
+
+/** The prefix of every read of one of `sessionId`'s conversations by its root. It sits under the
+ *  session's list key, so a refresh of that list reaches each of them; a withdrawal refreshes the
+ *  list key exactly and names this prefix itself (`api/event-refresh.ts`). */
+export const agentConversationsKey = (sessionId: string) =>
+  ["agents", sessionId, "messages", "root"] as const;
+
+/** The conversation rooted at `rootId`, read as the session's list reads it for this reader
+ *  (`?root=`), whether or not the list's newest-50-plus-unread window holds it: the Inbox's Agent
+ *  thread refreshes it after its reply read mark lands, and while its answer is newer than the
+ *  list answer holding that root. */
+export const agentConversationQuery = (sessionId: string, rootId: string) =>
+  queryOptions({
+    queryKey: [...agentConversationsKey(sessionId), rootId],
+    queryFn: () => api.listAgentMessages(sessionId, undefined, rootId),
   });
 
 /** A broadcast with each recipient's message, its delivery attempts and the replies, for where each

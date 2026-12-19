@@ -341,15 +341,51 @@ type commentReadQuery struct {
 	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
+// readsOwningDocument holds a comment or an ask a read by id found to the rule its owner's lists
+// are held to: a row of a document to the document's project, through readsDocumentProjectOf as the
+// document's own routes are held, and a row of an issue to none. It takes the document from the
+// row the handler already read, so a row of an issue costs no statement and a row of a document
+// only the reads of its project and the caller's access. Where the caller does not read the
+// project, it hands the request to hidden: a comment answers it as an id no row holds (writeNoRow),
+// the same bytes as a missing row, and an ask answers its parties first (readsAskOwningDocument).
+func (s *server) readsOwningDocument(w http.ResponseWriter, r *http.Request, document *string, hidden http.HandlerFunc) (*http.Request, bool) {
+	if document == nil {
+		return r, true
+	}
+	return s.readsDocumentProjectOf(w, r, func(ctx context.Context, q queryer, _ *http.Request) (string, bool, error) {
+		return artifactProject(ctx, q, *document)
+	}, hidden)
+}
+
+// writeNoRow writes what a read by id answers an id no row holds, so a row of a document the
+// caller does not read answers exactly as a missing one.
+func (s *server) writeNoRow(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, pgx.ErrNoRows)
+}
+
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
+	r = s.withResolvedCaller(r)
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, ok := s.readsOwningDocument(w, r, comment.ArtifactID, s.writeNoRow); !ok {
+		return
+	}
+	comment, replies, err := s.readCommentThreadAround(r.Context(), s.deps.Store.Pool, who, comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read, err := s.shapeCommentThread(r.Context(), comment, replies, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -427,8 +463,7 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 
 // readCommentThread is the comment id names with its mentions, its delivery attempts and its
 // anchor's block position, and every comment replying to it, as who may see them, as GET
-// /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
-// is pgx.ErrNoRows.
+// /api/v2/comments/{id} reads it; a comment that does not exist is pgx.ErrNoRows.
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
 	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
 	if err != nil {
@@ -477,6 +512,12 @@ func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
+	return s.readCommentThreadAround(ctx, q, who, comment)
+}
+
+// readCommentThreadAround is readCommentThreadRows from the comment row it loads first, so a
+// handler can hold that row to its document before anything else of the thread is read.
+func (s *server) readCommentThreadAround(ctx context.Context, q queryer, who model.Actor, comment model.Comment) (model.Comment, []model.Comment, error) {
 	comments, err := s.hydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, nil, err
@@ -529,17 +570,20 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 	return read, nil
 }
 
-// replyChainQuery returns comments matching "<seedColumn> = $1" and all their descendants,
-// oldest first. It carries comment rows through the walk rather than fetching them again.
-// UNION keeps each row once, even when a cycle or multiple paths reach it.
-// query_plan_test.go explains this exact statement.
+// OFFSET 0 keeps each recursive lookup parameterized by its parent instead of letting
+// PostgreSQL hash all comments at each depth. UNION terminates cycles and merges paths.
 const replyChainQuery = `
 		with recursive replies as (
 			select ` + commentThreadColumns + `
 			from comments c where c.%s = $1
 			union
 			select ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + commentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + commentColumns + `
 		from replies
@@ -560,9 +604,8 @@ const focusedReplyChainQuery = `
 		from replies
 		order by created_at, id`
 
-// inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
-// as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
+// Keep the same per-parent fence as replyChainQuery. Carrying thread_id lets UNION
+// terminate cycles within each ask without merging a shared descendant out of another ask.
 const inboxAskReplyChainsQuery = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + commentThreadColumns + `
@@ -570,7 +613,12 @@ const inboxAskReplyChainsQuery = `
 			where c.ask_id = any($1::uuid[])
 			union
 			select r.thread_id, ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + commentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + commentColumns + `, thread_id::text
 		from replies

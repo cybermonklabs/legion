@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
+import { InboxOpenTextBox } from "../../lib/inbox-open-paint";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
@@ -56,10 +57,12 @@ function BlockPicture({
   caption,
   onError,
   src,
+  tag,
 }: {
   caption: string;
   onError: () => void;
   src: string;
+  tag: string | undefined;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
@@ -86,6 +89,7 @@ function BlockPicture({
       onError={onError}
       ref={picture}
       src={src}
+      {...{ elementtiming: tag }}
     />
   );
 }
@@ -101,13 +105,21 @@ function BlockPicture({
  * picture the browser can draw - a document or another file referenced with the picture syntax,
  * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
+ *
+ * In the selected Inbox result's scope the image carries its body's identifier
+ * (`inboxOpenTiming`), and so does the box the reference's words are drawn in where no picture
+ * is: a box of its own inside the placeholder link, so Chromium times those words, which a body
+ * holding only a picture that fails to load holds alone.
  */
 export function DispatchPicture({
   caption,
+  inboxOpenTiming,
   route,
   variant,
 }: {
   caption: string;
+  /** The `elementtiming` value of the body this picture is drawn in, in an Inbox open's scope. */
+  inboxOpenTiming?: string | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
@@ -117,32 +129,53 @@ export function DispatchPicture({
   const latest = useReferenceTarget(
     named !== undefined && pinned === undefined ? route : undefined,
     { text: false }
-  ).picture;
+  );
   const src =
     named === undefined
       ? undefined
       : pinned === undefined
-        ? latest
+        ? latest.picture
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
     // A picture names its artifact and nothing else - its caption is the alt text, not words
     // standing in for the artifact - so what is left when no picture can be drawn reads as the
     // artifact's own name, with the caption standing until that name resolves. A picture names
     // its artifact by its address.
-    return <RefLink address reads="name" route={route} text={caption} />;
+    const words = <RefLink address reads="name" route={route} text={caption} />;
+    if (inboxOpenTiming === undefined) return words;
+    if (pinned === undefined && latest.artifactPending) {
+      return <span data-markdown-pending="true">{words}</span>;
+    }
+    return (
+      <InboxOpenTextBox
+        className="inline-block [text-decoration:inherit]"
+        identifier={inboxOpenTiming}
+        shows={[]}
+      >
+        {words}
+      </InboxOpenTextBox>
+    );
   }
   return variant === "inline" ? (
     <>
       <img
         alt=""
         className={pictureThumbnailClassName}
+        key={src}
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
+        {...{ elementtiming: inboxOpenTiming }}
       />{" "}
       {caption}
     </>
   ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+    <BlockPicture
+      caption={caption}
+      key={src}
+      onError={() => setFailedSrc(src)}
+      src={src}
+      tag={inboxOpenTiming}
+    />
   );
 }

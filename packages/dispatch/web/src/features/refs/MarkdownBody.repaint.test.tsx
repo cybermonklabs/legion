@@ -1,13 +1,38 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { GitHubSnippetRead } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, waitFor } from "@testing-library/react";
+import { type Window as HappyDOMWindow, PropertySymbol } from "happy-dom";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { api } from "../../api/client";
+import { inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
+import { resetCodeHighlighting } from "./code-highlighting";
 import { drawnSources } from "./drawn-sources";
+import { invalidateGitHubSnippets } from "./github-snippets";
 import { MarkdownBody } from "./MarkdownBody";
+import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { resetMermaidDiagrams } from "./mermaid-diagrams";
+import {
+  AddOnWorker,
+  described,
+  type PageTasks,
+  pageTasks,
+  paintedHolders,
+  recordMutations,
+  timedInboxOpens,
+  watchPaint,
+} from "./painted-holders-fixture";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { ATTACH_BATCH } from "./useRenderedMarkdown";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -342,3 +367,628 @@ for (const [name, [initial, final]] of mutatingCases) {
     }
   });
 }
+
+/** A result of the Inbox, selected in `generation` where `selected` says, with the app's decision
+ *  card for an ask a body holds. */
+function SelectedResult({
+  children,
+  generation = "1",
+  selected = true,
+}: {
+  children: ReactNode;
+  generation?: string;
+  selected?: boolean;
+}): ReactNode {
+  return (
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <TextAskCard.Provider value={TextAskBlockCard}>
+        <InboxOpenGenerationContext value={generation}>
+          <section data-inbox-thread="thread-1">
+            <InboxOpenPaintScope threadId={selected ? "thread-1" : undefined}>
+              {children}
+            </InboxOpenPaintScope>
+          </section>
+        </InboxOpenGenerationContext>
+      </TextAskCard.Provider>
+    </MemoryRouter>
+  );
+}
+
+const ASK_BLOCK = ':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- B: second\n:::\n';
+
+test("an Inbox body keeps the decision card's portal hosts and recorded options through a repaint", async () => {
+  const draw = (source: string) => (
+    <SelectedResult>
+      <MarkdownBody markdown={source} preservePaintedNodes taskComments={WHOLE_TEXT} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw(ASK_BLOCK));
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain(
+        "first"
+      )
+    );
+    const header = view.container.querySelector("[data-dispatch-ask-header]");
+    const footer = view.container.querySelector("[data-dispatch-ask-footer]");
+    expect(header?.textContent).toContain("Decision");
+    expect(footer?.textContent).toContain("second");
+    expect(
+      view.container.querySelector(`p[elementtiming^="${inboxOpenPrefix("1", "thread-1")}"]`)
+        ?.textContent
+    ).toBe("Which one?");
+    view.rerender(draw(`${ASK_BLOCK}\nAfter the card.`));
+    await waitFor(() => expect(view.container.textContent).toContain("After the card."));
+    expect(view.container.querySelector("[data-dispatch-ask-header]") === header).toBe(true);
+    expect(view.container.querySelector("[data-dispatch-ask-footer]") === footer).toBe(true);
+    expect(footer?.textContent).toContain("first");
+    expect(footer?.textContent).toContain("second");
+  } finally {
+    view.unmount();
+  }
+});
+
+const pageWorker = globalThis.Worker;
+afterEach(() => {
+  globalThis.Worker = pageWorker;
+  resetCodeHighlighting();
+  resetMermaidDiagrams();
+  invalidateGitHubSnippets();
+});
+
+/** Draws the code and diagrams of the rows below with the fake add-on worker. */
+function withAddOnWorker(): void {
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  resetCodeHighlighting();
+  resetMermaidDiagrams();
+}
+
+const LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
+
+/** The route's answer for the lines `LINK` names. */
+function notes(): GitHubSnippetRead {
+  return {
+    metadata: { deadline: Date.now() + 86_400_000, repositoryId: "3130" },
+    snippet: {
+      commit: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      lines: ["one", "two"],
+      path: "notes.txt",
+    },
+  };
+}
+
+/** The words of a table row wider than the column an Inbox body is drawn in. */
+const WIDE_ROW = "A row of words much wider than the column the body is drawn in";
+
+/** A wide table, which an Inbox body scrolls sideways where it wraps a code block's lines. */
+const WIDE_TABLE = `| Wide |\n|------|\n| ${WIDE_ROW} |`;
+
+/** A code block's line, which an Inbox body wraps rather than scrolls. */
+const CODE_LINE = "const wide = 'a line wider than its block';";
+
+test("after an open in its scope ends at its paint, a same-text preserving paint keeps its code, diagram, snippet and wide table nodes with their attributes, the table's sideways scroll and a selection, tags none of them again and marks no second open", async () => {
+  withAddOnWorker();
+  const route = spyOn(api, "getGitHubSnippet").mockResolvedValue(notes());
+  const markdown = [
+    `\`\`\`js\n${CODE_LINE}\n\`\`\``,
+    "```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n```",
+    `[notes.txt](${LINK})`,
+    WIDE_TABLE,
+    "Words to select.",
+  ].join("\n\n");
+  const main = document.createElement("main");
+  main.id = "main-content";
+  document.body.append(main);
+  const opens = timedInboxOpens(main);
+  const tree = displayTree(markdown);
+  // A live refresh hands the stored text's tree again: equal, not the same object.
+  const draw = () => (
+    <SelectedResult>
+      <MarkdownBody
+        markdown={markdown}
+        preservePaintedNodes
+        taskComments={WHOLE_TEXT}
+        tree={structuredClone(tree)}
+      />
+    </SelectedResult>
+  );
+  let unmount: (() => void) | undefined;
+  const restoreScroll = clampTableScroll();
+  // Every element of the main content is laid out in view, so the open ends at their paint.
+  const layout = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
+  });
+  try {
+    opens.open(inboxOpenPrefix("1", "thread-1"));
+    const view = renderWithQueries(draw(), { container: main });
+    unmount = view.unmount;
+    const body = main.querySelector(".dispatch-markdown") as HTMLElement;
+    const drawn = await waitFor(() => {
+      const code = body.querySelector<HTMLElement>("pre[data-language='js']");
+      const diagram = body.querySelector<HTMLElement>("figure.dispatch-mermaid");
+      const snippet = body.querySelector<HTMLElement>("figure[data-github-snippet]");
+      const table = body.querySelector<HTMLElement>("table");
+      if (
+        code?.querySelector(".proof-code-token") == null ||
+        diagram === null ||
+        snippet === null ||
+        table === null
+      ) {
+        throw new Error("The add-ons have not drawn yet.");
+      }
+      return [code, diagram, snippet, table];
+    });
+    expect(body).not.toHaveAttribute("data-markdown-pending");
+    expect(opens.marks(), "a mark before the body painted").toEqual([]);
+    act(() => opens.paint(performance.now()));
+    await waitFor(() => expect(opens.marks()).toHaveLength(1));
+    expect(opens.marks()[0]).toMatchObject({ render_source: "element" });
+    expect(opens.marks()[0]).not.toHaveProperty("missed_paint");
+    const attributes = drawn.map((element) =>
+      Array.from(element.attributes, ({ name, value }) => `${name}=${value}`)
+    );
+    drawn[3].scrollLeft = 30;
+    const words = [...body.querySelectorAll("p")].find(
+      (paragraph) => paragraph.textContent === "Words to select."
+    )?.firstChild as Text;
+    const selection = document.getSelection() as Selection;
+    selection.setBaseAndExtent(words, 2, words, 8);
+    const retagged = recordMutations(body, {
+      attributeFilter: ["elementtiming"],
+      attributes: true,
+      subtree: true,
+    });
+    view.rerender(draw());
+    await act(async () => {});
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    expect(drawn.map((element) => body.contains(element))).toEqual([true, true, true, true]);
+    expect(
+      drawn.map((element) =>
+        Array.from(element.attributes, ({ name, value }) => `${name}=${value}`)
+      )
+    ).toEqual(attributes);
+    expect(drawn[0].textContent).toBe(CODE_LINE);
+    expect(drawn[3].scrollLeft).toBe(30);
+    expect([selection.anchorNode === words, selection.anchorOffset, selection.focusOffset]).toEqual(
+      [true, 2, 8]
+    );
+    expect(retagged.take().map((record) => described(record.target))).toEqual([]);
+    expect(opens.marks(), "the open's marks after the repaint").toHaveLength(1);
+    retagged.stop();
+  } finally {
+    unmount?.();
+    opens.restore();
+    main.remove();
+    route.mockRestore();
+    layout.mockRestore();
+    restoreScroll();
+  }
+});
+
+/** Pictures are drawn from same-origin bytes routes, so the page has an origin. */
+function onDispatchPage(): () => void {
+  const page = window as unknown as HappyDOMWindow;
+  const originalURL = location.href;
+  page.happyDOM.setURL("https://dispatch.test/");
+  return () => page.happyDOM.setURL(originalURL);
+}
+
+const REF = "dispatch://CORE-1/ask/ask-1";
+
+/** A body of each kind of portal and drawing a reselection carries over, and more nodes than one
+ *  task attaches. */
+const RESELECTED = [
+  `\`\`\`js\n${CODE_LINE}\n\`\`\``,
+  WIDE_TABLE,
+  `See ${REF} here.`,
+  "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)",
+  ASK_BLOCK,
+  "- x\n".repeat(300),
+].join("\n\n");
+
+/** The reference links of `root`: every link but a picture's placeholder. */
+function referenceLinks(root: Element): HTMLAnchorElement[] {
+  return [...root.querySelectorAll("a")].filter(
+    (link) => !link.hasAttribute("data-dispatch-picture")
+  );
+}
+
+test("a result selected again builds its body again off the page and swaps it in from the top a batch a task, keeping each old block's drawing until its batch, a wide table's sideways offset, a live reference and a picture", async () => {
+  withAddOnWorker();
+  const leave = onDispatchPage();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const read = spyOn(api, "getAsk").mockResolvedValue(thread(answeredAsk()));
+  const decoded = new Set<HTMLImageElement>();
+  const decode = spyOn(HTMLImageElement.prototype, "decode").mockImplementation(function (
+    this: HTMLImageElement
+  ) {
+    decoded.add(this);
+    return Promise.resolve();
+  });
+  const tree = displayTree(RESELECTED);
+  const draw = (generation: string, selected: boolean) => (
+    <QueryClientProvider client={client}>
+      <SelectedResult generation={generation} selected={selected}>
+        <MarkdownBody markdown={RESELECTED} taskComments={WHOLE_TEXT} tree={tree} />
+      </SelectedResult>
+    </QueryClientProvider>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => {
+      expect(body).not.toHaveAttribute("data-markdown-pending");
+      expect(body.querySelector(".proof-code-token")).not.toBeNull();
+      expect(referenceLinks(body)[0]?.textContent).toContain("by");
+      expect(body.querySelector("[data-dispatch-picture] img")).not.toBeNull();
+      expect(body.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain("first");
+    });
+    const before = [...body.children];
+    const table = body.querySelector("table") as HTMLElement;
+    table.scrollLeft = 40;
+    const picture = body.querySelector("[data-dispatch-picture] img") as HTMLImageElement;
+    Object.defineProperty(picture, "complete", { configurable: true, value: true });
+    Object.defineProperty(picture, "naturalWidth", { configurable: true, value: 640 });
+
+    // Another result is selected: nothing of this one is drawn again.
+    const changes = recordMutations(body, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    view.rerender(draw("2", false));
+    expect(changes.take().map((record) => record.type)).toEqual([]);
+    changes.stop();
+
+    const faults: string[] = [];
+    let ran = 0;
+    let pendingSeen = false;
+    const check = (): void => {
+      ran += 1;
+      pendingSeen ||= body.hasAttribute("data-markdown-pending");
+      const blocks = [...body.children];
+      if (blocks.length < before.length) faults.push(`task ${ran}: ${blocks.length} blocks`);
+      for (const block of blocks) {
+        const kind = before.includes(block) ? "old" : "new";
+        for (const anchor of block.querySelectorAll("[data-dispatch-picture]")) {
+          const image = anchor.querySelector("img");
+          if (image === null) faults.push(`task ${ran}: ${kind} picture undrawn`);
+          else if (kind === "new" && !decoded.has(image)) {
+            faults.push(`task ${ran}: new picture not decoded`);
+          }
+        }
+        for (const link of referenceLinks(block)) {
+          if (!(link.textContent ?? "").includes("by")) {
+            faults.push(`task ${ran}: ${kind} reference shows "${link.textContent}"`);
+          }
+        }
+        if (
+          block.querySelector("pre") !== null &&
+          block.querySelector(".proof-code-token") === null
+        ) {
+          faults.push(`task ${ran}: ${kind} code uncoloured`);
+        }
+        const header = block.querySelector("[data-dispatch-ask-header]");
+        if (header !== null && !(header.textContent ?? "").includes("Decision")) {
+          faults.push(`task ${ran}: ${kind} ask card undrawn`);
+        }
+      }
+    };
+    const reselect = pageTasks(check);
+    tasks = reselect;
+    view.rerender(draw("3", true));
+    check();
+    for (let turn = 0; turn < 200 && body.hasAttribute("data-markdown-pending"); turn += 1) {
+      if (!reselect.step()) await act(async () => {});
+    }
+    // Testing Library reads a spied timer as a fake clock, which a wait below would try to move.
+    reselect.restore();
+    tasks = undefined;
+    expect(body).not.toHaveAttribute("data-markdown-pending");
+    expect(faults).toEqual([]);
+    expect(pendingSeen).toBe(true);
+    expect(ran).toBeGreaterThan(2);
+    expect(before.filter((block) => block.isConnected).map(described)).toEqual([]);
+    const prefix = inboxOpenPrefix("3", "thread-1");
+    // The decision card draws its own header and footer, which are its own to time.
+    expect(
+      paintedHolders(body)
+        .filter(
+          (holder) =>
+            holder.closest("[data-dispatch-ask-header], [data-dispatch-ask-footer]") === null
+        )
+        .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
+        .map(described)
+    ).toEqual([]);
+    const swapped = body.querySelector("table") as HTMLElement;
+    expect([swapped === table, swapped.scrollLeft]).toEqual([false, 40]);
+    expect(body.querySelector("pre")?.textContent).toBe(CODE_LINE);
+    const image = body.querySelector("[data-dispatch-picture] img") as HTMLImageElement;
+    expect([image === picture, image.getAttribute("src")]).toEqual([
+      false,
+      picture.getAttribute("src"),
+    ]);
+    const [link] = referenceLinks(body);
+    expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
+    // The new link's portal is live: a new answer for its target redraws its name.
+    read.mockResolvedValue(thread(answeredAsk({ author: { id: "carol", kind: "user" } })));
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(referenceLinks(body)[0]?.textContent).toContain("carol"));
+    expect(referenceLinks(body)[0] === link).toBe(true);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    decode.mockRestore();
+    read.mockRestore();
+    leave();
+  }
+});
+
+/** How many nodes `node` holds, itself included. */
+function size(node: Node): number {
+  let count = 1;
+  for (let child = node.firstChild; child !== null; child = child.nextSibling) count += size(child);
+  return count;
+}
+
+test("a reselection's swap puts no more than a batch of new nodes on the page in a task, except one text holder whole in a task of its own", async () => {
+  const markdown = `${"- x\n".repeat(900)}\n\n${"*a* ".repeat(300).trim()}`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    view.rerender(draw("2", false));
+    const added = recordMutations(body, { childList: true, subtree: true });
+    const watch = watchPaint(body);
+    /** For each task of the swap, each subtree it put on the page, by its size. */
+    const batches: number[][] = [];
+    const check = (): void => {
+      watch.taskEnded();
+      const nodes = added
+        .take()
+        .flatMap((record) => [...record.addedNodes])
+        .filter((node) => body.contains(node));
+      // A shell put in and filled in the same task counts once, with what it holds.
+      const sizes = nodes
+        .filter((node) => !nodes.some((other) => other !== node && other.contains(node)))
+        .map(size);
+      if (sizes.length > 0) batches.push(sizes);
+    };
+    tasks = pageTasks(check);
+    view.rerender(draw("3", true));
+    check();
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    added.stop();
+    watch.stop();
+    // The paragraph of more than a batch's nodes showed all its words from its first task.
+    expect(watch.partial()).toEqual([]);
+    const prefix = inboxOpenPrefix("3", "thread-1");
+    expect(
+      paintedHolders(body)
+        .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
+        .map(described)
+    ).toEqual([]);
+    expect(batches.length).toBeGreaterThan(2);
+    // One block a batch has room for may overrun it; a larger holder goes in alone.
+    expect(
+      batches.filter((sizes) => {
+        const total = sizes.reduce((sum, count) => sum + count, 0);
+        return total > 2 * ATTACH_BATCH && sizes.length > 1;
+      })
+    ).toEqual([]);
+    expect(batches.some((sizes) => sizes.length === 1 && sizes[0] > ATTACH_BATCH)).toBe(true);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+  }
+});
+
+/** How far a table scrolls sideways: as far as its widest cell's words run past a column 100 px
+ *  wide, at 8 px a character. */
+function tableReach(table: HTMLTableElement): number {
+  return Math.max(
+    0,
+    ...Array.from(
+      table.querySelectorAll("td, th"),
+      (cell) => (cell.textContent?.length ?? 0) * 8 - 100
+    )
+  );
+}
+
+/**
+ * Gives every table a sideways scroll a browser holds within what the table's rows allow
+ * (`tableReach`): each frame's layout clamps the offset, here each read, and a clamped offset
+ * stays clamped when wider rows come back. A table off the page has no box to scroll, so it
+ * loses its offset as it leaves the page, as Chromium's tables do when they are removed and put
+ * back, even within one task; happy-dom's `disconnectedFromDocument` hook says when one leaves.
+ * happy-dom keeps whatever it is given. Answers the restore.
+ */
+function clampTableScroll(): () => void {
+  const offsets = new WeakMap<Element, number>();
+  const reach = (table: HTMLTableElement): number => (table.isConnected ? tableReach(table) : 0);
+  Object.defineProperty(HTMLTableElement.prototype, "scrollLeft", {
+    configurable: true,
+    get(this: HTMLTableElement): number {
+      const offset = Math.min(offsets.get(this) ?? 0, reach(this));
+      offsets.set(this, offset);
+      return offset;
+    },
+    set(this: HTMLTableElement, offset: number) {
+      offsets.set(this, Math.min(offset, reach(this)));
+    },
+  });
+  const leaving = PropertySymbol.disconnectedFromDocument;
+  const tables = HTMLTableElement.prototype as unknown as Record<
+    symbol,
+    (this: HTMLTableElement) => void
+  >;
+  const leave = tables[leaving];
+  Object.defineProperty(HTMLTableElement.prototype, leaving, {
+    configurable: true,
+    value(this: HTMLTableElement) {
+      offsets.set(this, 0);
+      leave.call(this);
+    },
+  });
+  return () => {
+    Reflect.deleteProperty(HTMLTableElement.prototype, "scrollLeft");
+    Reflect.deleteProperty(HTMLTableElement.prototype, leaving);
+  };
+}
+
+/** A table of more than a batch's nodes whose widest rows come first: it reaches furthest
+ *  sideways once its first rows are in, and less with each row it gives up from the top. */
+const WIDE_FIRST = [
+  "| Number | Words |",
+  "|---|---|",
+  ...Array.from({ length: 150 }, (_, row) => `| ${row} | ${"x".repeat(Math.max(1, 60 - row))} |`),
+].join("\n");
+
+test("a reselection's swap keeps the sideways offset of a table of more than a batch's nodes at every task end", async () => {
+  const restoreScroll = clampTableScroll();
+  const tree = displayTree(WIDE_FIRST);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={WIDE_FIRST} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = body.querySelector("table") as HTMLTableElement;
+    const all = table.querySelectorAll("tr").length;
+    table.scrollLeft = 40;
+    expect(table.scrollLeft).toBe(40);
+    view.rerender(draw("2", false));
+    /** Each task end at which the new table showed its rows at another offset than the reader's. */
+    const moved: string[] = [];
+    let partial = 0;
+    let ended = 0;
+    tasks = pageTasks(() => {
+      ended += 1;
+      const swapped = [...body.querySelectorAll("table")].find((found) => found !== table);
+      if (swapped?.querySelector("td") == null) return;
+      const rows = swapped.querySelectorAll("tr").length;
+      if (rows < all) partial += 1;
+      if (swapped.scrollLeft !== 40)
+        moved.push(`task ${ended}: ${swapped.scrollLeft} px, ${rows} rows`);
+    });
+    view.rerender(draw("3", true));
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    expect(partial).toBeGreaterThan(0);
+    expect(moved).toEqual([]);
+    const swapped = body.querySelector("table") as HTMLTableElement;
+    expect(swapped === table).toBe(false);
+    expect(body.querySelector("td")?.getAttribute("elementtiming")).toStartWith(
+      inboxOpenPrefix("3", "thread-1")
+    );
+    expect(swapped.scrollLeft).toBe(40);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    restoreScroll();
+  }
+});
+
+test("a reselection interrupted in the middle of its swap puts the old table's rows back at its sideways offset", async () => {
+  const restoreScroll = clampTableScroll();
+  const tree = displayTree(WIDE_FIRST);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={WIDE_FIRST} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = body.querySelector("table") as HTMLTableElement;
+    const all = table.querySelectorAll("tr").length;
+    table.scrollLeft = 40;
+    view.rerender(draw("2", false));
+    // Each task end lays out every table on the page, which clamps its offset.
+    tasks = pageTasks(() => {
+      for (const found of body.querySelectorAll("table")) void found.scrollLeft;
+    });
+    view.rerender(draw("3", true));
+    tasks.until(() => body.querySelectorAll("table").length === 2);
+    // The old table has given up its widest rows, so it can no longer stand at the offset.
+    expect(tableReach(table)).toBeLessThan(40);
+    view.rerender(draw("4", true));
+    expect([body.querySelectorAll("table").length, body.querySelector("table") === table]).toEqual([
+      1,
+      true,
+    ]);
+    expect(table.querySelectorAll("tr").length).toBe(all);
+    expect(table.scrollLeft).toBe(40);
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    const swapped = body.querySelector("table") as HTMLTableElement;
+    expect([swapped === table, swapped.scrollLeft]).toEqual([false, 40]);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    restoreScroll();
+  }
+});
+
+test("a reselection interrupted after a small wide table went out whole puts it back at its sideways offset", async () => {
+  const restoreScroll = clampTableScroll();
+  const markdown = `| Wide |\n|---|\n| ${"x".repeat(40)} |\n\n${"- x\n".repeat(300)}`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = body.querySelector("table") as HTMLTableElement;
+    table.scrollLeft = 40;
+    expect(table.scrollLeft).toBe(40);
+    view.rerender(draw("2", false));
+    // Each task end lays the old table out, wherever it is.
+    tasks = pageTasks(() => {
+      void table.scrollLeft;
+    });
+    view.rerender(draw("3", true));
+    tasks.until(() => !table.isConnected);
+    // The table went out whole in a task of a swap that still has the list to put in.
+    expect(body).toHaveAttribute("data-markdown-pending");
+    expect(table.scrollLeft).toBe(0);
+    view.rerender(draw("4", true));
+    expect([table.isConnected, body.querySelector("table") === table]).toEqual([true, true]);
+    expect(table.scrollLeft).toBe(40);
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    const swapped = body.querySelector("table") as HTMLTableElement;
+    expect([swapped === table, swapped.scrollLeft]).toEqual([false, 40]);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    restoreScroll();
+  }
+});

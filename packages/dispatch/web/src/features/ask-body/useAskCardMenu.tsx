@@ -73,10 +73,14 @@ export function useAskCardMenu({
   marks,
   onDeclined,
   palette,
+  factsUnknown,
+  rewritable,
   rewriting,
   root,
   uploading,
 }: {
+  /** The question's own facts could not be read, so no action on it is offered or keyed. */
+  factsUnknown: boolean;
   /** Says under the box why Ask back refuses what it holds, for `b`, which has no button of its
    *  own to describe it (`AskAnswerArea`'s `refusedPress`). */
   askBackRefused?: () => void;
@@ -90,6 +94,9 @@ export function useAskCardMenu({
   onDeclined?: (id: string) => void;
   /** The palette Decline to answer's dialog draws in. */
   palette: AskPalette;
+  /** Whether the question's source takes a write; a retired document's does not, and offers no
+   *  Rewrite. */
+  rewritable: boolean;
   rewriting: AskRewrite;
   /** The body's root while it draws an ask to answer: Define reads the words selected in it. */
   root: HTMLElement | null;
@@ -228,7 +235,7 @@ export function useAskCardMenu({
   };
   // While the reader changes a recorded answer the body takes Define, `w` and the save alone.
   const actions: AskCardActions | null =
-    root === null || (!isOpen && !changing)
+    factsUnknown || root === null || (!isOpen && !changing)
       ? null
       : {
           askBack: isOpen ? askBackNow : undefined,
@@ -238,7 +245,7 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite: isApproval || !isOpen ? undefined : rewriting.start,
+          rewrite: isApproval || !isOpen || !rewritable ? undefined : rewriting.start,
           // An answer sent before a pasted picture lands would go without it, so the card's key
           // waits for the upload, as Answer and the answer box's own modified Enter do.
           send: () => {
@@ -250,64 +257,65 @@ export function useAskCardMenu({
   // of it, and last Define, which acts on words they select. An approval request is not
   // rewritten and cannot be declined. Ask back is offered wherever the action reads Answer, and
   // never where the action already asks back, which would be the same send twice.
-  const menuGroups: SplitButtonItem[][] = !isOpen
-    ? []
-    : [
-        [
-          ...(isApproval
-            ? []
-            : [
+  const menuGroups: SplitButtonItem[][] =
+    factsUnknown || !isOpen
+      ? []
+      : [
+          [
+            ...(isApproval || !rewritable
+              ? []
+              : [
+                  {
+                    hotkey: "r",
+                    id: "rewrite",
+                    label: ASK_MENU_WORDS.rewrite,
+                    refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                    run: rewriting.start,
+                  },
+                ]),
+            ...(asksBack
+              ? []
+              : [
+                  {
+                    hotkey: "b",
+                    id: "ask-back",
+                    label: ASK_MENU_WORDS.ask_back,
+                    refused: refusing
+                      ? ASK_MENU_WORDS.ask_back_held
+                      : uploading
+                        ? ASK_MENU_WORDS.ask_back_uploading
+                        : (clarificationRefusal ?? undefined),
+                    run: askBackNow,
+                  },
+                ]),
+            {
+              hotkey: "a",
+              id: "hand-on",
+              label: ASK_MENU_WORDS.hand_on,
+              refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
+              run: () => setHandOnOpen(true),
+            },
+          ],
+          declinable
+            ? [
                 {
-                  hotkey: "r",
-                  id: "rewrite",
-                  label: ASK_MENU_WORDS.rewrite,
-                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
-                  run: rewriting.start,
+                  hotkey: "n",
+                  id: "decline",
+                  label: ASK_MENU_WORDS.decline,
+                  run: () => setDeclineOpen(true),
                 },
-              ]),
-          ...(asksBack
-            ? []
-            : [
-                {
-                  hotkey: "b",
-                  id: "ask-back",
-                  label: ASK_MENU_WORDS.ask_back,
-                  refused: refusing
-                    ? ASK_MENU_WORDS.ask_back_held
-                    : uploading
-                      ? ASK_MENU_WORDS.ask_back_uploading
-                      : (clarificationRefusal ?? undefined),
-                  run: askBackNow,
-                },
-              ]),
-          {
-            hotkey: "a",
-            id: "hand-on",
-            label: ASK_MENU_WORDS.hand_on,
-            refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
-            run: () => setHandOnOpen(true),
-          },
-        ],
-        declinable
-          ? [
-              {
-                hotkey: "n",
-                id: "decline",
-                label: ASK_MENU_WORDS.decline,
-                run: () => setDeclineOpen(true),
-              },
-            ]
-          : [],
-        [
-          {
-            hotkey: "d",
-            id: "define",
-            label: ASK_MENU_WORDS.define,
-            refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : undefined,
-            run: () => openDefine(menuSelection),
-          },
-        ],
-      ];
+              ]
+            : [],
+          [
+            {
+              hotkey: "d",
+              id: "define",
+              label: ASK_MENU_WORDS.define,
+              refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : undefined,
+              run: () => openDefine(menuSelection),
+            },
+          ],
+        ];
   const actionLabel = asksBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
   // Answer says "Answering…" only while its write is out, as the body's other sends do
   // (`answerOut`, `useAskAnswerForm`): an Inbox's hold of the answer before its write keeps the

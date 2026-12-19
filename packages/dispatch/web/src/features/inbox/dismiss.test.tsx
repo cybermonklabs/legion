@@ -41,6 +41,7 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { mockMissingCommentReads } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -71,7 +72,9 @@ afterEach(() => {
 });
 
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in its thread
- *  read (`seedInbox`), and Done's answers read holding `answers`, none unless given. */
+ *  read (`seedInbox`), and Done's answers read holding `answers`, none unless given. The reading
+ *  column's read of the thread it is on, by its root, finds no comment: no row of this file
+ *  asserts a thread's comments. */
 function seeded(
   rows: readonly MyReplyRow[],
   asks: readonly InboxRow[] = [],
@@ -83,6 +86,7 @@ function seeded(
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
+  restores.push(mockMissingCommentReads());
   return seedInbox(client, rows, asks, restores, answers);
 }
 

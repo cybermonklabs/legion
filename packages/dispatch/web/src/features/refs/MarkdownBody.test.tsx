@@ -309,6 +309,7 @@ describe("Dispatch pictures", () => {
 
     try {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot).not.toHaveAttribute("elementtiming");
       const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
       shot.dispatchEvent(click);
       expect(click.defaultPrevented).toBe(true);
@@ -1916,12 +1917,28 @@ function topParagraphs(container: HTMLElement): HTMLElement[] {
 }
 
 /** The text standing in the element beside its blocks: a body's own literal text, which a paint
- *  replaces rather than stands behind. */
+ *  replaces rather than stands behind, in the element of its own the body writes it into
+ *  (`data-markdown-source`). */
 function looseText(container: HTMLElement): string {
   return Array.from(markdownElement(container).childNodes)
+    .flatMap((node) =>
+      node instanceof Element && node.hasAttribute("data-markdown-source")
+        ? Array.from(node.childNodes)
+        : [node]
+    )
     .filter((node) => node.nodeName === "#text")
     .map((node) => node.textContent ?? "")
     .join("");
+}
+
+/** The first node of a body's literal source, which stands in the element of its own the body
+ *  writes it into (`data-markdown-source`) as the body's first child; null where the body starts
+ *  with anything else. */
+function sourceHead(container: HTMLElement): ChildNode | null {
+  const first = markdownElement(container).firstChild;
+  return first instanceof Element && first.hasAttribute("data-markdown-source")
+    ? first.firstChild
+    : null;
 }
 
 /** The next task, so a row reads what one slice of a paint left in the element: the task that
@@ -2026,7 +2043,7 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.waitForRequests(1));
       await waitFor(() => {
         expect(pendingMark(view.container)).toBe("true");
-        expect(element.firstChild?.textContent).toBe("\ufeff");
+        expect(sourceHead(view.container)?.textContent).toBe("\ufeff");
         expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
           2
         );
@@ -2042,7 +2059,7 @@ describe("A long body parsed in the worker", () => {
       );
       await waitFor(() => {
         expect(pendingMark(view.container)).toBe("true");
-        expect(element.firstChild?.textContent).toBe("\ufeffCORE-1 cites ");
+        expect(sourceHead(view.container)?.textContent).toBe("\ufeffCORE-1 cites ");
         expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
           1
         );
@@ -2757,7 +2774,7 @@ describe("A long body parsed in the worker", () => {
           expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
             1
           );
-          expect(element.firstChild?.textContent).toBe(
+          expect(sourceHead(view.container)?.textContent).toBe(
             wholeText ? "\ufeff" : "\ufeffCORE-1 cites "
           );
           expect(topParagraphs(view.container)).toHaveLength(0);

@@ -123,9 +123,10 @@ bun_test(
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
 # what the checkout's does, with the root's .gitignore; editor-import-rule.test.ts copies biome.json
 # into each tree it lints; manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as
-# tsc does. stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy holds it (API_GENERATED).
+# tsc does. stub-recordings.test.ts reads packages/contracts/schemas/dispatch-openapi.json, and
+# visual-guard.test.ts (through e2e/visual-guard.ts) reads it and dispatch-openapi-v2.json, which
+# the install's postinstall assembles from the committed entries, so the copy holds them
+# (API_GENERATED).
 _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",

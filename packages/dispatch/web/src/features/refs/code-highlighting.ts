@@ -146,7 +146,8 @@ function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | 
  *  Only the `code` element is copied and coloured. A code block's `pre` is the box that scrolls
  *  sideways and keeps the block's Tab stop, so it stays in place: the reader's focus, scroll and
  *  selection stay on it, and so does a key's scroll that is still animating as the colours arrive.
- *  A copied box starts at 0 and would lose that scroll. */
+ *  A copied box starts at 0 and would lose that scroll. The copy is a deep one, so it keeps the
+ *  copied element's attributes, its `elementtiming` among them. */
 export function drawCodeHighlights(root: HTMLElement): () => void {
   const cancels: (() => void)[] = [];
   for (const code of root.querySelectorAll<HTMLElement>(

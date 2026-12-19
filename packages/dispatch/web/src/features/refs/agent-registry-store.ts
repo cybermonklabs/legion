@@ -89,10 +89,11 @@ class RegistryPage extends Subscribed {
   #stale = false;
   #telling = false;
   #awaiting = 0;
-  // Stable chunk arrays prevent external-store readers from seeing a change on every snapshot.
+  // Each view's chunk array, kept while every chunk it holds stays the same array: a cut that
+  // changes a chunk drops the views holding it and keeps the rest, so an external-store reader
+  // sees a change only where one of its own chunks changed, and a new name in another chunk does
+  // not draw every reader on the page again.
   #views = new Map<string, readonly (readonly string[])[]>();
-  // The views the cut before this one answered (`chunksOf`).
-  #earlierViews = new Map<string, readonly (readonly string[])[]>();
   // Readers of the polling mode must not subscribe to every change in page membership.
   readonly full = new ReaderCount();
   #statesReaders = 0;
@@ -184,14 +185,7 @@ class RegistryPage extends Subscribed {
     const view = ordered.join(",");
     let chunks = this.#views.get(view);
     if (chunks === undefined) {
-      const next = ordered.map((index) => this.#chunks[index] ?? []);
-      // A cut that left this reader's chunks as they were answers the array it answered before,
-      // so a name joining another chunk draws no reader of this one again.
-      const earlier = this.#earlierViews.get(view);
-      chunks =
-        earlier?.length === next.length && earlier.every((chunk, index) => chunk === next[index])
-          ? earlier
-          : next;
+      chunks = ordered.map((index) => this.#chunks[index] ?? []);
       this.#views.set(view, chunks);
     }
     return chunks;
@@ -247,9 +241,11 @@ class RegistryPage extends Subscribed {
     if (kept && chunks.every((chunk, index) => chunk === this.#chunks[index])) return;
     this.#chunks = chunks;
     this.#chunkOf = new Map(chunks.flatMap((chunk, index) => chunk.map((value) => [value, index])));
-    this.#earlierViews = this.#views;
-    this.#views = new Map();
     this.#poll = { ...this.#poll, chunks };
+    for (const [view, held] of this.#views) {
+      const indices = view === "" ? [] : view.split(",").map(Number);
+      if (!held.every((chunk, at) => chunk === chunks[indices[at]])) this.#views.delete(view);
+    }
   }
 }
 
@@ -645,6 +641,33 @@ export async function readAgentStates(
   } finally {
     release();
   }
+}
+
+/** Sends the states read of `names` now, as a reader of them sends it once it has mounted: for a
+ *  view whose draw waits on these names, from the press or the answer that says it will draw
+ *  them, so that read goes out beside the view's own rather than after it. The names go in the
+ *  page's set as a reader outside a draft keeps them, until the route changes, and each chunk
+ *  holding them that has no answer and no read out is fetched with the client's defaults. It sends
+ *  nothing where the registry has answered or failed for them, the poller asking again after a
+ *  failure, or while a full-list reader is open, whose list answers every states reader. */
+export function startAgentStatesRead(client: QueryClient, names: RegistryNames): void {
+  const { ledger, page } = registryOf(client);
+  const values = namesValues(names);
+  if (values.length === 0 || page.full.any()) return;
+  const registry = statesRegistry(ledger.snapshot(), values);
+  if (registry.known || registry.isError) return;
+  const release = page.name(values, true);
+  for (const chunk of page.chunksOf(values)) {
+    const options = client.defaultQueryOptions(agentStatesQuery(chunk));
+    const state = client.getQueryState(options.queryKey);
+    if (state !== undefined && (state.data !== undefined || state.fetchStatus !== "idle")) continue;
+    void client
+      .getQueryCache()
+      .build(client, options)
+      .fetch(options)
+      .catch(() => {});
+  }
+  release();
 }
 
 // Restart generations only for changed sources or routes, so memoized text recollects names once.

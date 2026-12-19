@@ -1,0 +1,92 @@
+{
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "writable"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "read_only"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "DOCUMENT_RETIRED"
+          ],
+          "type": "string"
+        },
+        "otherwise": {
+          "enum": [
+            "writable",
+            "read_only"
+          ],
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "refused"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "code",
+        "otherwise"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "code": {
+      "enum": [
+        "DOCUMENT_RETIRED"
+      ],
+      "type": "string"
+    },
+    "otherwise": {
+      "enum": [
+        "writable",
+        "read_only"
+      ],
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "writable",
+        "read_only",
+        "refused"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

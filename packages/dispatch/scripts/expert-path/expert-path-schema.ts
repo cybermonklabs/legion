@@ -1,4 +1,5 @@
-import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { type InboxOpenMissedPaint, PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
   type JournalEvent,
   type ListenerRow,
@@ -9,6 +10,7 @@ import {
   type Turn,
   type Window,
 } from "./expert-path-inputs";
+import type { MovedIntoView } from "./expert-path-paint-records";
 
 export const STEPS = {
   "inbox-first": { title: "Inbox first screen", target: 2500 },
@@ -35,19 +37,23 @@ const ISSUE_COMMENT_PARTS = {
   [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}`,
 } as const;
 export const PRESS_SERVER_PARTS = {
-  "inbox-open": {
-    [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
-    [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
-    [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
-    [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
-    [ROUTES.live]: `Server GET ${ROUTES.live}`,
-  },
+  "inbox-open": Object.fromEntries(
+    Object.values(DISPATCH_TIMING_GET_ROUTES).map((route) => [route, `Server GET ${route}`])
+  ),
   "issue-a-answer": ASK_ANSWER_PARTS,
   "issue-a-comment": ISSUE_COMMENT_PARTS,
   "issue-b-answer": ASK_ANSWER_PARTS,
   "issue-b-comment": ISSUE_COMMENT_PARTS,
   "live-send": { [ROUTES.live]: `Server POST ${ROUTES.live}` },
 } as const satisfies Partial<Record<Step, Readonly<Record<string, string>>>>;
+
+export const LEGACY_INBOX_SERVER_PARTS = [
+  ROUTES.ask,
+  ROUTES.issueComments,
+  ROUTES.issueMessages,
+  ROUTES.artifactComments,
+  ROUTES.live,
+].map((route) => `Server GET ${route}`);
 export type PressStep = keyof typeof PRESS_SERVER_PARTS;
 export const PRESS_STEPS = Object.keys(PRESS_SERVER_PARTS) as PressStep[];
 export const PRESS_TIMING_FIELDS = {
@@ -209,6 +215,7 @@ export function rowServer(
 
 export interface Inputs {
   window: Window;
+  inboxRepair?: InboxRepair | undefined;
   requestWindow?: Window;
   login: string;
   issues: readonly [string, string];
@@ -302,6 +309,7 @@ export type HasPart = (step: Step, part: string) => boolean;
 
 export interface ReportRow {
   step: Step;
+  inboxR1?: true;
   part: string;
   cohort: Cohort;
   build: string;
@@ -421,5 +429,123 @@ export interface Coverage {
 
 export interface Summary {
   rows: ReportRow[];
+  inboxOpen?: InboxReport | undefined;
   coverage: Coverage;
+}
+
+export type InboxVerdict = "pass" | "miss" | "unknown" | "pending";
+export type InboxObservation =
+  | "native"
+  | "bound"
+  | "missing"
+  | "unsupported"
+  | "unusable"
+  | "visible-before-bound";
+export interface ClientAsset {
+  browser: string;
+  commit?: string | undefined;
+  containsRepair?: boolean | undefined;
+  buildEvidence?: string | undefined;
+  buildRecordSha256?: string | undefined;
+}
+export interface EarlierWindow {
+  repair: string;
+  from: number;
+  to: number;
+  verdict: string;
+  record: string;
+}
+export interface BoundEvidence {
+  event: string;
+  classification: string;
+  visibleBeforeBound?: boolean | undefined;
+  visibleAtMs?: number | undefined;
+  evidence: string;
+}
+export interface ExternalCause {
+  cohort: string;
+  kind: string;
+  cause: string;
+  owner: string;
+  evidence: string;
+  whyUnchangeable: string;
+  unchangeableEvidence: string;
+}
+export interface InboxRepair {
+  commit: string;
+  since: number;
+  proof: string;
+  cause: { record: string; cause: string; evidence: string };
+  assets: readonly ClientAsset[];
+  previous: readonly EarlierWindow[];
+  bounds: readonly BoundEvidence[];
+  external: readonly ExternalCause[];
+}
+export interface ClientFigures {
+  count: number;
+  median: Figure | undefined;
+  p90: number | "over the bound" | undefined;
+  max: number | "over the bound" | undefined;
+}
+export interface InboxEvent {
+  id: string;
+  at: number;
+  configured: boolean;
+  asset: string;
+  provenance: "repaired" | "pre-repair" | "unknown";
+  observation: InboxObservation;
+  ms?: number | undefined;
+  support: "supported" | "unsupported" | "unknown";
+  browser: string;
+  hasServer: boolean;
+  serverPart?: string | undefined;
+  /** A missing observation's page record of why its mark ended at an estimate. Only its lower
+   *  bound decides anything (`aboveByLowerBound`). */
+  missedPaint?: InboxOpenMissedPaint;
+  /** A native end's page record of the elements its end credited: a native time all the same,
+   *  counted apart (`InboxCohort.credited`). */
+  movedIntoView?: MovedIntoView;
+}
+export interface InboxCohort {
+  total: number;
+  judged: number;
+  native: number;
+  /** Judged native ends whose page credited an element its own layout moved into view. */
+  credited: number;
+  bound: number;
+  /** Missing observations counted above the target by their lower bound, never as a time. */
+  byLowerBound: number;
+  /** Eligible opens whose reader scrolled before completion and after Chromium painted an element
+   *  in view out of view, which keep unknown time; a scroll marked `before_paint` is no cause. */
+  readerScroll: number;
+  /** Eligible opens whose reader resized the window before completion and after Chromium painted
+   *  an element in view out of view, which keep unknown time; a resize marked `before_paint` is no
+   *  cause. */
+  readerResize: number;
+  /** Eligible opens with a scroll before completion and after Chromium painted an element in view
+   *  out of view that the page could not tell from its own or the reader's, which keep unknown
+   *  time; such a scroll marked `before_paint` is no cause. */
+  ambiguousScroll: number;
+  preRepair: number;
+  uncertain: number;
+  unknownTime: number;
+  missing: number;
+  unsupported: number;
+  unusable: number;
+  withoutServer: number;
+  unexplainedBounds: number;
+  ownerListReads: number;
+  measuredP90?: number | "over the bound" | undefined;
+  favourableP90: number | "unbounded" | undefined;
+  unfavourableP90: number | "unbounded" | undefined;
+  verdict: InboxVerdict;
+  speed: InboxVerdict | "external";
+}
+export interface InboxReport {
+  repair: InboxRepair;
+  window: Window;
+  events: readonly InboxEvent[];
+  cohorts: Record<Cohort, InboxCohort>;
+  assets: ({ browser: string; cohorts: Record<Cohort, ClientFigures> } & ClientFigures)[];
+  browsers: { browser: string; support: string; count: number }[];
 }

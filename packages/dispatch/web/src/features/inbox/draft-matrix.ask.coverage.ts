@@ -23,8 +23,9 @@ const REASONS = {
   6: "6. The thread is its host's own read of its ask's thread (`useAskThreadRead`: the card's `threadQuery`, the approval request's `thread` in `ApprovalExchange`), of the same ask as the host. It decides which replies the thread shows and folds (`threadLayout`), and, in the collapsed thread, whether the disclosure draws a retry control in place of the replies and the composer while the read fails (`thread.isError`): that takes the composer off the screen as closing Write a reply does, and the composer drawn when the read lands again holds the ask's draft, as the composer Write a reply opens again does.",
   7: "7. A card draws its thread under its record while the ask is settled, and hands it to its body while the ask is open or the reader is changing their recorded answer (`completed === null`, `AskBodyProps.thread`), which draws it beside its form (1) for as long as it draws the form, and draws the record in place of both once the ask settles (`if (completed !== null) return`). An open ask's thread holds no composer (5), so a thread holding one moves between the two only at the reader's own Change answer and its end, which draws the thread afresh, its composer with it, for the same ask: the composer holds the ask's draft, as the composer of a card ended and drawn again does.",
   8: "8. Which replies the reader has not read (`unread`) decides only which replies the thread folds away (`threadLayout`): it never draws, ends, moves or keys a composer, whose place is the order's alone (`composerFirst(order)`, (1)).",
-  9: "9. `AskThread` draws no composer where it is passed `showComposer={false}`, which only the collapsed thread passes, drawing `AskThread` for its replies alone: the collapsed thread's composer is the disclosure's own, the `Ask reply, collapsed` rows', and every other `AskThread` takes the default, `true`. So nothing that draws, ends or moves the collapsed thread's `AskThread` (its replies being there, its read, its order, its ask) draws, ends or moves a composer.",
+  9: "9. `AskThread` draws no composer where it is passed `showComposer={false}`, which the collapsed thread passes, drawing `AskThread` for its replies alone, and which a card passes only under a host that cannot read its question's facts (11): the collapsed thread's composer is the disclosure's own, the `Ask reply, collapsed` rows', and every other `AskThread` takes the default, `true`. So nothing that draws, ends or moves the collapsed thread's `AskThread` (its replies being there, its read, its order, its ask) draws, ends or moves a composer.",
   10: "10. The Inbox reading pane's approval request draws its ask's inline thread alone (`AskThread`), with no card (`ApprovalExchange` in `ReadingPane.tsx`): its reply composer standing under the open ask too (`repliesWhileOpen`, a literal of its own, which no card passes), from its own read of the ask's thread (6), in the reader's order (1). Its column keys it by its request's ask (`<ApprovalExchange key={ask.id}>` in `ApprovalBody`), so it is never drawn for another ask, and the ask the thread stands under (`current`) is that ask, as the read reads it once settled: its composer holds the ask's one draft (`useReplyDraft(ask.id)`), as every other composer of the ask does, and the census follows it no further up (`APPROVAL_EXCHANGE` in `__tests__/composer-census/trees.ts`), as it follows a card no further.",
+  11: "11. A card under a host that cannot read its question's own facts (`AskFactsUnknown`, which only the Inbox reading pane sets, around the fall-back it draws for a retired document's decision whose facts could not be read: `DocumentPaneBody`'s `if (unreadable)`) offers nothing that needs those facts: its body draws the options it knows in place of the form that holds the answer field (`!(factsUnknown)`), and its inline thread draws no reply composer (`showComposer={!factsUnknown}`). The context is that one literal at that one place, so no card changes it while mounted: the pane moving into or out of that fall-back draws the card afresh, as the card drawn for another ask and back does, and the answer field and the reply composer drawn for the ask there hold its one draft (`useAnswerDraft(ask.id)`, `useReplyDraft(ask.id)`).",
 } as const;
 
 /** The answer field's mount, which the ask body draws, with the ask body's own items about it;
@@ -49,6 +50,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(`${ANSWER_FIELD} | conditional | (answerFirst) ? …`, { reason: REASONS[1] }),
   ...answers(`${ANSWER_FIELD} | conditional | !(answerFirst) ? …`, { reason: REASONS[1] }),
   ...answers(`${ANSWER_FIELD} | key | <form key="answer">`, { reason: REASONS[1] }),
+  ...answers(`${ANSWER_FIELD} | conditional | !(factsUnknown) ? …`, { reason: REASONS[11] }),
   ...answers(`${ANSWER_FIELD} | early return | if (completed !== null) return …`, {
     reason: REASONS[4],
   }),
@@ -131,6 +133,9 @@ export const coverage: readonly CoverageEntry[] = [
     "AskCard | AskThread | address prop | ask={currentAsk}",
     cells(`${REPLY} · the card drawn for another ask, then back`, TYPED)
   ),
+  ...answers("AskCard | AskThread | address prop | showComposer={!factsUnknown}", {
+    reason: REASONS[11],
+  }),
   ...answers("AskCard | AskThread | address prop | order={threadOrder}", { reason: REASONS[1] }),
   ...answers("AskCard | AskThread | address prop | thread={threadQuery}", {
     reason: REASONS[6],

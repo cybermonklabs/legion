@@ -105,6 +105,71 @@ test("a mutation's invalidation during a fetch ends on the answer after the writ
   }
 });
 
+// A read that fails once the conversation it reads became unavailable, deleted or refused: the
+// refresh asked while an older read of the query is out waits for that read's answer, so the older
+// answer lands first and the failure the follow-up reads is the query's newest outcome. No answer
+// of a read started earlier is applied after one started later.
+test("a refresh asked while a read is out sends nothing until that read's answer lands, then one read whose failure is the newest outcome", async () => {
+  for (const refusal of [
+    new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Envoy is unavailable" }),
+    new ApiError(404, { code: "NOT_FOUND", error: "no such message" }),
+    new ApiError(403, { code: "FORBIDDEN", error: "not yours to read" }),
+  ]) {
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["agents", "planner", "messages", "root", "message-1"];
+    const out: ((outcome: string | ApiError) => void)[] = [];
+    const observer = new QueryObserver(queryClient, {
+      queryFn: () => {
+        const read = Promise.withResolvers<string>();
+        out.push((outcome) =>
+          typeof outcome === "string" ? read.resolve(outcome) : read.reject(outcome)
+        );
+        return read.promise;
+      },
+      queryKey,
+    });
+    const applied: string[] = [];
+    const stopWatching = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated") return;
+      if (event.action.type === "success") applied.push(String(event.action.data));
+      if (event.action.type === "error") applied.push(String(event.action.error));
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await settle();
+      out[0]?.("read 1");
+      await settle();
+
+      // The refresh the test holds unanswered, then the refresh a change made meanwhile asks for.
+      void queryClient.invalidateQueries({ queryKey: ["agents"] });
+      await settle();
+      expect(out).toHaveLength(2);
+      void queryClient.invalidateQueries({ queryKey: ["agents", "planner"] });
+      await settle();
+      expect(out).toHaveLength(2);
+
+      out[1]?.("read 2");
+      await settle();
+      expect(queryClient.getQueryData<string>(queryKey)).toBe("read 2");
+      expect(out).toHaveLength(3);
+
+      out[2]?.(refusal);
+      await settle();
+      expect(out).toHaveLength(3);
+      expect(applied).toEqual(["read 1", "read 2", String(refusal)]);
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        error: refusal,
+        fetchStatus: "idle",
+        status: "error",
+      });
+    } finally {
+      unsubscribe();
+      stopWatching();
+      queryClient.clear();
+    }
+  }
+});
+
 // A write's answer put into a query over its reads: the read already out was asked before the
 // write, and its answer must not put back what the write replaced, nor may the refetch an
 // invalidation left waiting behind it. The write is there in the step it was made, for a reader

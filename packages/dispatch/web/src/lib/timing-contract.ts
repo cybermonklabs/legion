@@ -1,5 +1,7 @@
 import { DISPATCH_TIMING_POST_ROUTES } from "@legion/contracts/dispatch-api-limits";
 
+import { isInboxOpenIdentifier } from "./inbox-open-end";
+
 export const TIMING_MARK = {
   firstScreen: "dispatch.first-screen",
   inboxOpen: "dispatch.inbox.open",
@@ -44,6 +46,166 @@ export const PRESS_LIMIT_MS = 15_000;
 
 export const RENDER_SOURCE = { element: "element", frameBound: "frame_bound" } as const;
 export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
+export type ElementTimingSupport = "supported" | "unsupported" | "unknown";
+export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
+/** Stands on a session's byline in an Inbox result while the agent registry has not settled for
+ *  that session (`SessionName`), so an open is not complete while a byline in view can still
+ *  change what it draws: its name, or its state mark. */
+export const INBOX_OPEN_NAMING_ATTRIBUTE = "data-inbox-open-naming";
+
+/** What a missed-paint record names an identifier by: the part after the open's own prefix,
+ *  `other-open` for another open's target, whose thread the record does not name, or a page
+ *  target's own name. */
+export function inboxOpenRecordId(prefix: string, identifier: string): string {
+  if (identifier.startsWith(prefix)) return identifier.slice(prefix.length);
+  return isInboxOpenIdentifier(identifier) ? "other-open" : identifier;
+}
+
+/** The checks an Inbox open's result watch makes of each element entry it is offered, in the
+ *  order it makes them; `before_commit` names a paint at or before the press, `other_identifier`
+ *  an entry that does not carry the open's prefix, which the end rule never counts,
+ *  `before_insertion` a paint from before its element's latest insertion into the page, which
+ *  cannot show that element, `not_visible` a paint made out of view, `clipped_earlier` one made
+ *  out of view that came before the watch armed, `accepted` a paint the end rule can take, and
+ *  `unjudged` an entry received before the watch armed that the watch never judged. */
+export const INBOX_ENTRY_CHECK = {
+  notCurrent: "not_current",
+  noRenderTime: "no_render_time",
+  beforeCommit: "before_commit",
+  noElement: "no_element",
+  disconnected: "disconnected",
+  outsideRoot: "outside_root",
+  outsideResult: "outside_result",
+  otherIdentifier: "other_identifier",
+  identifierChanged: "identifier_changed",
+  beforeInsertion: "before_insertion",
+  afterNow: "after_now",
+  pastBound: "past_bound",
+  notVisible: "not_visible",
+  clippedEarlier: "clipped_earlier",
+  accepted: "accepted",
+  unjudged: "unjudged",
+} as const;
+export type InboxEntryCheck = (typeof INBOX_ENTRY_CHECK)[keyof typeof INBOX_ENTRY_CHECK];
+/** The completion checks of an Inbox open's result watch, each one a pass can stop at. A pass
+ *  that gets past every hold stops at `target_unpainted` while a demanded element in view has no
+ *  valid entry, and at `nothing_in_view` while no demanded element is in view at all. */
+export const INBOX_OPEN_INCOMPLETE = {
+  pendingMarkdown: "pending_markdown",
+  pictureLoading: "picture_loading",
+  bodyWithoutTarget: "body_without_target",
+  noBody: "no_body",
+  laterShown: "later_shown",
+  namesPending: "names_pending",
+  targetUnpainted: "target_unpainted",
+  nothingInView: "nothing_in_view",
+} as const;
+export type InboxOpenIncomplete =
+  (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
+export const INBOX_TARGET_CHANGES = ["added", "removed", "tagged", "untagged"] as const;
+export type InboxTargetChange = (typeof INBOX_TARGET_CHANGES)[number];
+/** Why the watch could not tell a scroll of the reading column, which the page did not write,
+ *  from the browser's scroll anchoring: what the column showed moved down its content in the same
+ *  frame by another distance than the column scrolled (`mixed_frame`); the box it showed changed
+ *  height with its top still, so the browser may have anchored to text inside it
+ *  (`text_anchor`); or the watch held nothing the column showed before the scroll, with no
+ *  reader's input behind it (`first_scroll`). */
+export const INBOX_AMBIGUOUS_SCROLL = {
+  mixedFrame: "mixed_frame",
+  textAnchor: "text_anchor",
+  firstScroll: "first_scroll",
+} as const;
+export type InboxAmbiguousScrollLimit =
+  (typeof INBOX_AMBIGUOUS_SCROLL)[keyof typeof INBOX_AMBIGUOUS_SCROLL];
+/** The most items each list of an Inbox open's record keeps: a missed-paint record's, and the
+ *  elements an element end credited (`moved_into_view`). */
+export const INBOX_OPEN_RECORD_LIMIT = 20;
+
+/** Why an Inbox open's mark ended at a frame estimate where Element Timing is supported, or where
+ *  its support is unknown. Times are ms from the press. Each list keeps at most
+ *  `INBOX_OPEN_RECORD_LIMIT` items (`unpainted` and `moved_unpainted` in page order, the others in
+ *  time order), and its `_more` counts the rest; where a list keeps fewer than it has, it keeps
+ *  the first and the latest of the items it ranks first. An `id` is `inboxOpenRecordId`'s. */
+export type InboxOpenMissedPaint = {
+  /** The commit that armed the watch. */
+  commit_ms: number;
+  /** The completion check the watch's last pass stopped at, and that pass. */
+  incomplete: InboxOpenIncomplete;
+  checked_ms: number;
+  /** The demanded elements in view that pass found, and those of them with no valid entry. */
+  targets: number;
+  unpainted: readonly string[];
+  unpainted_more?: number;
+  /** Those of `unpainted` that Chromium painted out of view and the page's own layout then moved
+   *  into view, in a frame that painted no entry of the open (`moved_unpainted`). */
+  moved_unpainted?: readonly string[];
+  moved_unpainted_more?: number;
+  /** Each element entry the page received from the press, ranking the open's own rejected
+   *  entries first, then its accepted ones; `before_watch` marks one received before the watch
+   *  armed. `checks` counts every entry by its check. */
+  entries: readonly {
+    id: string;
+    /** Absent where the entry had no render time (`no_render_time`). */
+    render_ms?: number;
+    check: InboxEntryCheck;
+    before_watch?: true;
+  }[];
+  entries_more?: number;
+  checks: Partial<Record<InboxEntryCheck, number>>;
+  /** The open's timed targets the watch saw put in or taken out of the page, or gain or lose
+   *  their identifier. */
+  changes: readonly { at_ms: number; change: InboxTargetChange; id: string }[];
+  changes_more?: number;
+  /** The reader's latest scroll before completion of a scroller around an element in view that
+   *  Chromium had painted out of view: their wheel, touch, scroll key or scrollbar, or any scroll
+   *  of the reading column the page did not write (find-in-page, a link to a block, an assistive
+   *  tool, another script). Chromium makes no later entry for such an element, so a scroll after
+   *  that paint is why the open has no time. Where no scroll came after it, the latest one before
+   *  it, which brought nothing into view, carries `before_paint`. */
+  reader_scroll?: InboxOpenReaderAct;
+  /** The reader's latest resize of the window before completion, where an element in view had
+   *  been painted out of view: the page cannot resize the window, and Chromium makes no later
+   *  entry for such an element. Where no resize came after that paint, the latest one before it
+   *  carries `before_paint`. */
+  reader_resize?: InboxOpenReaderAct;
+  /** The latest scroll before completion of the reading column around an element in view that
+   *  Chromium had painted out of view, which the page did not write and the watch could not tell
+   *  from the browser's scroll anchoring, and the limit it hit (`INBOX_AMBIGUOUS_SCROLL`). It is
+   *  named in place of `reader_scroll` for that scroll. Where no such scroll came after that
+   *  paint, the latest one before it carries `before_paint`. */
+  ambiguous_scroll?: InboxOpenReaderAct & { limit: InboxAmbiguousScrollLimit };
+  /** The press to the release of the last hold that kept the result from being complete, that
+   *  hold, and whether it kept that part of the view from being shown (`kept_view`) rather than
+   *  only delaying the mark. */
+  lower_bound: { ms: number; hold: InboxOpenIncomplete; kept_view: boolean };
+  /** The page changes the watch counted after it armed. */
+  layout_changes: number;
+};
+
+/** When a missed-paint record's act came, ms from the press. `before_paint` marks one made at or
+ *  before Chromium painted out of view every element in view it could have brought into view: it
+ *  explains no missing paint. An act without it came after such a paint, and is why the open has
+ *  no time. */
+export type InboxOpenReaderAct = { at_ms: number; before_paint?: true };
+
+/** An element whose end an Inbox open took from the frame that moved it into view, by the end
+ *  rule's credit (`inboxOpenEnd`): when it entered the view (`entered_ms`), and the entry painted
+ *  in that frame whose presentation the open took, by its id (`paint_id`) and its render time
+ *  (`render_ms`). Times are ms from the press; an `id` is `inboxOpenRecordId`'s. */
+export type InboxOpenMovedIntoView = {
+  id: string;
+  entered_ms: number;
+  paint_id: string;
+  render_ms: number;
+};
+
+/** What an Inbox open's result watch adds to its mark: why no native paint ended a frame
+ *  estimate, or the elements an element end credited, at most `INBOX_OPEN_RECORD_LIMIT` of them
+ *  in page order, with `moved_into_view_more` counting the rest. */
+export type InboxOpenWatchRecord =
+  | { missed_paint: InboxOpenMissedPaint }
+  | { moved_into_view: readonly InboxOpenMovedIntoView[]; moved_into_view_more?: number };
+
 export type RenderTiming =
   | { render_source: typeof RENDER_SOURCE.element }
   | { render_source: typeof RENDER_SOURCE.frameBound; render_bound_ms: number };
@@ -183,7 +345,17 @@ export type TimingMarkContexts = Record<
   [TIMING_MARK.inboxOpen]: NamedPressTiming<
     MeasuredRequest | NoPressRequest,
     OverBoundRequest | NoPressRequest
-  >;
+  > & {
+    element_timing?: ElementTimingSupport;
+    estimate_ms?: number;
+    /** On a frame estimate where `element_timing` is `supported` or `unknown`, why the mark ended
+     *  at the estimate (`InboxOpenMissedPaint`); never on one where it is `unsupported`. */
+    missed_paint?: InboxOpenMissedPaint;
+    /** On an element end that took an element's move into view (`InboxOpenWatchRecord`). */
+    moved_into_view?: readonly InboxOpenMovedIntoView[];
+    moved_into_view_more?: number;
+    request_start_ms?: number;
+  };
   [TIMING_MARK.firstScreen]: FirstScreenTiming;
   [TIMING_MARK.send]: SendTiming;
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
