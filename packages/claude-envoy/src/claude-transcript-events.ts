@@ -790,12 +790,12 @@ export interface ClaudeTranscriptFollowing {
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
   /** Takes the path the follower found the transcript at, before it reads the first line. */
   readonly found?: (path: string) => void
-  /** Takes each row of the transcript, in file order, with where it is in the file, before the
-   *  follower places it: what a row's records say is known when a row waiting for its place goes
-   *  out. */
+  /** Takes each row of the transcript, in file order, with where its line is in the file and the
+   *  line's bytes, which hold only for this call, before the follower places it: what a row's
+   *  records say is known when a row waiting for its place goes out. */
   readonly observe?: (
     row: Record<string, unknown>,
-    at: { readonly start: number; readonly length: number },
+    at: { readonly start: number; readonly body: Uint8Array },
   ) => void
   /** Called after the follower places a row of the timeline that ends a turn (`claudeTurnEnds`). */
   readonly turnEnded?: () => void
@@ -868,7 +868,7 @@ export function followClaudeTranscriptEvents({
             return
           }
           const row = fields(raw)
-          if (row !== undefined) observe?.(row, { length: at.body.length, start: at.start })
+          if (row !== undefined) observe?.(row, at)
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline

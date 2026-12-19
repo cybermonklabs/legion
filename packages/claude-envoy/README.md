@@ -1038,13 +1038,14 @@ A subagent the session stops with `TaskStop` reads incomplete from that call's r
 Once a subagent has ended, a call of its own with no result reads incomplete on its card and on its page.
 Work with no end reads running while the session runs, and incomplete once the session's events end or the Claude Code process that wrote its records is gone; a restart of the plugin inside one Claude Code process ends nothing.
 A subagent's entry carries a cursor that **Load earlier turns** of its transcript sends back, and the plugin answers with pages of the subagent's rows, finding the subagent among the ones the session's records hold.
-An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the row that holds it, the transcript's or a subagent's own file's, one piece of a page's budget at a time.
+An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read again from the line of the row that holds it, the transcript's or a subagent's own file's, while that file still holds that line's bytes, one piece of a page's budget at a time.
 
 The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's view from the record Codex completes for it (`item_completed`); its result's status and end come from that record where the call started no work, and from the work where it started some.
 A code-mode script's nested call is a call and a result of its own at its record's place.
 An output Codex writes with no call, such as the thread goal's objective, shows under the name its record gives.
 Each subagent is followed in its own rollout (`src/codex/codex-subagents.ts`), with a cursor for its rows; its state and outcome come from its own rollout and from later wait or close records, never from the spawn call's record, which only links it to its call.
-The plugin maps those records, and each `exec_command` whose output says its process runs on, in a rollout that keeps every command's record, to pi-shared's `AgentWork`, which derives each subagent's state and the status of each call that started work; a `send_message_to_thread` or `wait_threads` result lists only a task this session started.
+A subagent's own subagents are followed the same way, each listed under the subagent's call that started it.
+The plugin maps those records, and each `exec_command` whose output says its process runs on, in a rollout that keeps every command's record, to pi-shared's `AgentWork`, which derives each subagent's state and the status of each call that started work; a `send_message_to_thread` or `wait_threads` result lists only a task the session or one of its subagents started.
 A call with no result reads incomplete once its turn ended: the rollout's `task_complete` or `turn_aborted`, or the end of the earlier Codex process that wrote it, read also in a session taken up later; a row that comes while a call runs ends no turn.
 Once a subagent has ended, a call of its own with no result reads incomplete on its card and on its page.
 A picture carries a cursor for its bytes.

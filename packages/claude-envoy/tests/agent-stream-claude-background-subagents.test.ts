@@ -1484,12 +1484,16 @@ const GRANDCHILD_K = "ac6ff7da135c1a611"
 /** The child's own call that starts the grandchild. */
 const OWN_START_K = "toolu_01J6yvtHtuBoG3iuHwM9Hw2b"
 
-// The attachment in the child's rows is the only record of the grandchild's end.
-test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a subagent a background subagent started in the background ends with Claude Code's notice of it that the background subagent took mid-turn", async () => {
+/**
+ * The view of the mid-turn session, its child's rows each changed by `change`, read whole until
+ * the child's rows are read through and the child has ended; `launchOnPage` is the result of the
+ * child's own call that started the grandchild, on the child's page.
+ */
+async function midTurnRead(change: (row: Row) => Row = (row) => row) {
   const configDir = temp()
   await cp(MID_TURN, configDir, { recursive: true })
-  const childRows = await recordedRows(childFileOf(MID_TURN, MID_TURN_SESSION, CHILD_K, ".jsonl"))
-  const taken = childRows.find((row) => row["type"] === "attachment")
+  const childFile = childFileOf(configDir, MID_TURN_SESSION, CHILD_K, ".jsonl")
+  await writeFile(childFile, jsonl((await recordedRows(childFile)).map(change)))
   const live = running(undefined, MID_TURN_SESSION, {
     transcript: { configDir, sessionId: MID_TURN_SESSION },
   })
@@ -1497,18 +1501,7 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   const replay = () => replayNaming(live, `_INBOX.mid-turn-${replies++}`, MID_TURN_SESSION)
   const listed = async (id: string) =>
     subagentsOf((await replay()).frames).find((child) => child.id === id)
-  try {
-    await live.control(MID_TURN_SESSION, watchRequest)
-    await waitFor(async () => {
-      const child = await listed(CHILD_K)
-      return child?.state === "completed" && child.activity === "WAITED-K"
-    }, "the child's rows read through and its end")
-    expect(await listed(GRANDCHILD_K)).toMatchObject({
-      endedAt: timeOfRow(taken),
-      outcome: "DONE-K",
-      state: "completed",
-      toolCallId: OWN_START_K,
-    })
+  const launchOnPage = async () => {
     const reply = `_INBOX.mid-turn-page-${replies++}`
     await live.control(
       MID_TURN_SESSION,
@@ -1516,11 +1509,58 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
       reply,
     )
     await waitFor(async () => live.answered(reply) !== undefined, `the page on ${reply}`)
-    const childPage = toolResults((live.answered(reply) as AgentStreamHistoryPage).frames)
-    expect(childPage.get(OWN_START_K)).toMatchObject({
+    return toolResults((live.answered(reply) as AgentStreamHistoryPage).frames).get(OWN_START_K)
+  }
+  try {
+    await live.control(MID_TURN_SESSION, watchRequest)
+    await waitFor(async () => {
+      const child = await listed(CHILD_K)
+      return child?.state === "completed" && child.activity === "WAITED-K"
+    }, "the child's rows read through and its end")
+  } catch (error) {
+    live.runner.stop()
+    live.mod.close()
+    throw error
+  }
+  return { launchOnPage, listed, live }
+}
+
+// The attachment in the child's rows is the only record of the grandchild's end.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a subagent a background subagent started in the background ends with Claude Code's notice of it that the background subagent took mid-turn", async () => {
+  const childRows = await recordedRows(childFileOf(MID_TURN, MID_TURN_SESSION, CHILD_K, ".jsonl"))
+  const taken = childRows.find((row) => row["type"] === "attachment")
+  const { launchOnPage, listed, live } = await midTurnRead()
+  try {
+    expect(await listed(GRANDCHILD_K)).toMatchObject({
       endedAt: timeOfRow(taken),
-      status: "completed",
+      outcome: "DONE-K",
+      state: "completed",
+      toolCallId: OWN_START_K,
     })
+    expect(await launchOnPage()).toMatchObject({ endedAt: timeOfRow(taken), status: "completed" })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// Only an attachment Claude Code writes in the task-notification mode is a notice: the same words
+// queued as a prompt, as a person's typed line is, are that prompt's words and end nothing.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a prompt a background subagent took mid-turn whose words are a notice that its own subagent finished leaves that subagent running", async () => {
+  const { launchOnPage, listed, live } = await midTurnRead((row) => {
+    const attachment = row["attachment"] as Row | undefined
+    return attachment?.["type"] === "queued_command"
+      ? {
+          ...row,
+          attachment: { ...attachment, commandMode: "prompt", origin: { kind: "composer" } },
+        }
+      : row
+  })
+  try {
+    const grandchild = await listed(GRANDCHILD_K)
+    expect(grandchild).toMatchObject({ state: "running", toolCallId: OWN_START_K })
+    expect(grandchild?.endedAt).toBeUndefined()
+    expect((await launchOnPage())?.status).toBe("in_progress")
   } finally {
     live.runner.stop()
     live.mod.close()

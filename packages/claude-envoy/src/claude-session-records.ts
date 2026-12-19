@@ -2,7 +2,6 @@
 // task tools keep, the subagents it starts (`claude-subagents.ts`), the background work its calls
 // start and end, and the bytes of the images its rows hold. Read from the session's transcript as
 // the follower reads it, Claude Code's task store, and each subagent's files beside the transcript.
-import { open } from "node:fs/promises"
 import {
   type AgentStreamHistoryPage,
   type AgentStreamToolResultView,
@@ -36,12 +35,14 @@ import {
   stringOf,
   todoWriteEntries,
 } from "./claude-tool-kinds"
+import { type FileLine, fileLineAt, readFileLine } from "./file-lines"
 import { timeOf, when } from "./record-times"
 
-/** Where a row of the session's transcript is, in bytes. */
+/** Where a row of the session's transcript is: the byte its line starts at, and the line's bytes,
+ *  which hold only for the call they are handed to. */
 export interface ClaudeRowAt {
   readonly start: number
-  readonly length: number
+  readonly body: Uint8Array
 }
 
 /**
@@ -86,18 +87,13 @@ function notifiedEnd(status: string): AgentWorkEnd {
   return status === "killed" || status === "stopped" ? "incomplete" : "failed"
 }
 
-/** The row at `at` of the file `path`, or undefined where it no longer reads as one. */
-async function rowAt(path: string, at: ClaudeRowAt): Promise<Record<string, unknown> | undefined> {
-  const file = await open(path, "r").catch(() => undefined)
-  if (file === undefined) return undefined
+/** The row the line `bytes` holds, or undefined where they hold none. */
+function rowOf(bytes: Uint8Array | undefined): Record<string, unknown> | undefined {
+  if (bytes === undefined) return undefined
   try {
-    const buffer = Buffer.alloc(at.length)
-    const { bytesRead } = await file.read(buffer, 0, at.length, at.start)
-    return bytesRead === at.length ? fieldsOf(JSON.parse(buffer.toString("utf8"))) : undefined
+    return fieldsOf(JSON.parse(new TextDecoder().decode(bytes)))
   } catch {
     return undefined
-  } finally {
-    await file.close()
   }
 }
 
@@ -109,21 +105,21 @@ async function rowAt(path: string, at: ClaudeRowAt): Promise<Record<string, unkn
  *
  * The to-do list folds the task tools' updates of the session and of each subagent, each at its
  * result's time, so in the order Claude Code applied them. A create's id is its result row's
- * `toolUseResult.task.id`; a subagent's rows carry no `toolUseResult`, so its create's id is the
- * one Claude Code's task store gives the task it created. A taken-up session's list is the store's,
- * where Claude Code keeps one for it, and the fold's elsewhere (`TodoWrite`).
+ * `toolUseResult.task.id`; a subagent's successful results carry no `toolUseResult`, so its
+ * create's id is the one Claude Code's task store gives the task it created. A taken-up session's
+ * list is the store's, where Claude Code keeps one for it, and the fold's elsewhere (`TodoWrite`).
  *
  * The session's work, its subagents (`ClaudeSubagents`) and its background jobs, is an
  * `AgentWork`, which alone derives each child's state and the status of each call that started
  * work. These records only map Claude Code's records onto its events. A job starts with the result
  * of its call: in the session's rows the result's record names its task (`backgroundTaskId` for a
- * `Bash`, `taskId` for a `Monitor`), and in a subagent's rows, which carry no record, the words of
- * the result do (`ClaudeSubagents`' `jobStarted`). It ends with its task notification, with a
- * `TaskStop` call that names its task and has a result that is no error, with the end of the child
- * that started it, or with the end of the session's process. A task notification is read only from
- * the rows Claude Code hands it to the session or a subagent in, never from the queue's `enqueue`
- * row, which a prompt a person types while a turn runs is written in too. A call whose work moved
- * is drawn again (`callsMoved`).
+ * `Bash`, `taskId` for a `Monitor`), and in a subagent's rows, whose successful results carry no
+ * record, the words of the result do (`ClaudeSubagents`' `jobStarted`). It ends with its task
+ * notification, with a `TaskStop` call that names its task and has a result that is no error,
+ * with the end of the child that started it, or with the end of the session's process. A task
+ * notification is read only from the rows Claude Code hands it to the session or a subagent in,
+ * never from the queue's `enqueue` row, which a prompt a person types while a turn runs is
+ * written in too. A call whose work moved is drawn again (`callsMoved`).
  */
 export class ClaudeSessionRecords {
   readonly #options: ClaudeSessionRecordsOptions
@@ -141,7 +137,9 @@ export class ClaudeSessionRecords {
   readonly #work: AgentWork<ClaudeChild>
   readonly #subagents: ClaudeSubagents
   readonly #resultViews = new Map<string, AgentStreamToolResultView>()
-  readonly #imageRows = new Map<string, ClaudeRowAt>()
+  /** Where each row of the session's transcript that holds a picture is, by the row's uuid, its
+   *  newest `RECORDS_MAX`, so a picture is read again from its row alone (`readFileLine`). */
+  readonly #imageRows = new Map<string, FileLine>()
   readonly #tasks = new ClaudeTaskList()
   /** The store reads a subagent's creates wait on, one after another, so two creates of one
    *  subject never take one task. */
@@ -236,7 +234,7 @@ export class ClaudeSessionRecords {
     if (row["type"] !== "user" || !Array.isArray(content)) return
     const uuid = stringOf(row["uuid"])
     if (uuid !== undefined && holdsImage(content)) {
-      rememberBoundedEntry(this.#imageRows, uuid, at, RECORDS_MAX)
+      rememberBoundedEntry(this.#imageRows, uuid, fileLineAt(at.body, at.start), RECORDS_MAX)
     }
     const results = content.flatMap((value) => {
       const block = fieldsOf(value)
@@ -323,33 +321,35 @@ export class ClaudeSessionRecords {
     return body.startsWith("s:") ? this.#subagents.page(sessionID, body.slice(2)) : undefined
   }
 
-  /** The base64 bytes of the image `claudeImages` listed as `locator`, read again from the row
-   *  that holds it: among the session's transcript rows the records hold, or, for a locator under
-   *  `s:<agentId>:`, among the rows of that subagent's file its page read (`ClaudeSubagents`'
-   *  `imageRow`); undefined for any other. */
+  /** The base64 bytes of the image `claudeImages` listed as `locator`, read again from the line of
+   *  the row that holds it while its file still holds that line's bytes there (`readFileLine`):
+   *  among the session's transcript rows the records hold, or, for a locator under `s:<agentId>:`,
+   *  in that subagent's file (`ClaudeSubagents`' `imageRow`); undefined for any other. */
   async imageData(locator: string): Promise<string | undefined> {
     const parts = locator.split(":")
     const child = parts[0] === "s" ? parts[1] : undefined
     const [uuid, toolCallId, indexText, ...extra] = child === undefined ? parts : parts.slice(2)
-    const found =
-      uuid === undefined
-        ? undefined
-        : child === undefined
-          ? { at: this.#imageRows.get(uuid), path: this.#transcript }
-          : this.#subagents.imageRow(child, uuid)
     const index = Number(indexText)
     if (
       uuid === undefined ||
       toolCallId === undefined ||
-      found?.at === undefined ||
-      found.path === undefined ||
       extra.length > 0 ||
       !Number.isSafeInteger(index) ||
       index < 0
     ) {
       return undefined
     }
-    const row = await rowAt(found.path, found.at)
+    let bytes: Uint8Array | undefined
+    if (child === undefined) {
+      const line = this.#imageRows.get(uuid)
+      if (line !== undefined && this.#transcript !== undefined) {
+        bytes = await readFileLine(this.#transcript, line)
+      }
+    } else {
+      const found = await this.#subagents.imageRow(child, uuid)
+      if (found !== undefined) bytes = await readFileLine(found.path, found.line)
+    }
+    const row = rowOf(bytes)
     if (row?.["uuid"] !== uuid) return undefined
     const content = fieldsOf(row["message"])?.["content"]
     const holder =

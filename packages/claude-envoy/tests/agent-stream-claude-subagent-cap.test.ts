@@ -56,7 +56,7 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
     sessionId: SESSION,
     warn: () => {},
   })
-  const fed = (row: Row) => records.row(row, { length: 0, start: 0 })
+  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
   records.transcript(join(project, `${SESSION}.jsonl`))
   records.caughtUp()
   try {
@@ -153,7 +153,7 @@ async function pastTheCap(background: boolean) {
     sessionId: SESSION,
     warn: () => {},
   })
-  const fed = (row: Row) => records.row(row, { length: 0, start: 0 })
+  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
   records.transcript(join(project, `${SESSION}.jsonl`))
   records.caughtUp()
   for (let index = 0; index <= AGENT_STREAM_TOOL_LIMITS.subagents; index += 1) {

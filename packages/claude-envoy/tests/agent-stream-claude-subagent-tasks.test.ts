@@ -101,7 +101,7 @@ async function recordsWithChild(
     sessionId: SESSION,
     warn: (text) => void warnings.push(text),
   })
-  const fed = (row: Row) => records.row(row, { length: 0, start: 0 })
+  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
   records.transcript(transcript)
   records.caughtUp()
   for (const row of sessionRows) fed(row)

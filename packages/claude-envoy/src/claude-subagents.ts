@@ -6,6 +6,7 @@ import { statSync } from "node:fs"
 import { readdir, readFile, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamHistoryPage,
   type AgentStreamSubagent,
@@ -44,6 +45,7 @@ import {
 } from "./claude-tool-kinds"
 import { claudeResponseRow, claudeTurnEnds } from "./claude-transcript-events"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
+import { type FileLine, fileLineAt, fileLines, PictureRows } from "./file-lines"
 import { timeOf, when } from "./record-times"
 
 /** How many calls, result views, image rows and subagent calls the records keep, the newest. */
@@ -57,21 +59,21 @@ const SUBAGENTS_POLL_MS = 500
 const AGENT_ID = /^[\w-]{1,128}$/
 const META_FILE = /^agent-([\w-]{1,128})\.meta\.json$/
 
-/** The words a background call's result names its task by in a subagent's own rows, which carry
- *  no `toolUseResult` (2.1.310): a watch's `Monitor started (task <id>, …`, read only to join a
- *  notice or a `TaskStop` that names the task alone to the call, and a subagent's
- *  `agentId: <id>`, which links the subagent the call started as a child of the session's work
- *  (`#link`). */
+/** The words a background call's result names its task by in a subagent's own rows, whose results
+ *  carry no `toolUseResult` where the call succeeded (2.1.310; a refused call's carries its error's
+ *  words): a watch's `Monitor started (task <id>, …`, read only to join a notice or a `TaskStop`
+ *  that names the task alone to the call, and a subagent's `agentId: <id>`, which links the
+ *  subagent the call started as a child of the session's work (`#link`). */
 const WATCH_TASK = /^Monitor started \(task ([\w-]{1,128}),/m
 const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
 
 /** The words of a `Bash` result Claude Code 2.1.310 writes where the command runs on in the
  *  background (`pIr` in its binary): started with `run_in_background`, or moved there at a turn's
  *  abort or at the subagent's final response, all in one sentence; and moved at its timeout, by
- *  the person, or to hand the subagent a message. A subagent's rows carry no `toolUseResult`, so
- *  each opening marks a foreground command as background work, and the rest names its task. Each
- *  counts only at the start of the result's text: a foreground command's own output can hold the
- *  same words on any line. */
+ *  the person, or to hand the subagent a message. A subagent's successful results carry no
+ *  `toolUseResult`, so each opening marks a foreground command as background work, and the rest
+ *  names its task. Each counts only at the start of the result's text: a foreground command's own
+ *  output can hold the same words on any line. */
 const COMMAND_STARTS: readonly { readonly opening: RegExp; readonly task: RegExp }[] = [
   {
     opening: /^Command running in background\b/,
@@ -132,10 +134,12 @@ function startRecord(input: unknown, at: number | undefined, restored: boolean):
 
 interface ChildCall extends AgentStreamSubagentCall {
   readonly id: string
-  /** In progress until the call's result, then as that result says, so one that is no longer in
-   *  progress was answered; the session's work decides instead for a call that started work, and
-   *  one with no result once the child ended reads incomplete (`list`). */
+  /** In progress until the call's result, then as that result says; the session's work decides
+   *  instead for a call that started work, and one with no result once the child ended reads
+   *  incomplete (`list`). */
   readonly status: AgentStreamToolStatus
+  /** Its result's row was read. */
+  readonly answered?: true
 }
 
 /** What the records keep of a child the session's work holds, beside the state the work derives. */
@@ -163,9 +167,10 @@ export interface ClaudeChild {
   /** Where the next line of the child's file to read starts, at or after: every line before it
    *  was read, so a follower made again reads none of them twice. */
   next: number
-  /** Where each row of the child's file that holds a picture is, in bytes, by the row's uuid, as
-   *  its page read them, so a picture the page lists is read again from its row alone. */
-  readonly imageRows: Map<string, { readonly start: number; readonly length: number }>
+  /** Where each row of the child's file that holds a picture is, by the row's uuid: as the page
+   *  that returned the row read it, or as a read of its picture found it again in the file, so a
+   *  picture is read again from its row alone. */
+  readonly imageRows: PictureRows
 }
 
 /** The meta file Claude Code writes beside the subagent `agentId`'s rows in `directory`, or
@@ -557,21 +562,17 @@ export class ClaudeSubagents {
         ...(child.recent.length === 0
           ? {}
           : {
-              recentCalls: child.recent.map(({ id: callId, title, toolName, ...call }) => {
-                const status = cardCallStatus(
-                  work,
-                  callId,
-                  call.status,
-                  call.status !== "in_progress",
-                  ended,
-                )
-                return {
-                  ...call,
-                  ...(status === undefined ? {} : { status }),
-                  toolName: capAgentStreamLine(toolName),
-                  ...(title === undefined ? {} : { title: capAgentStreamLine(title) }),
-                }
-              }),
+              recentCalls: child.recent.map(
+                ({ answered, id: callId, title, toolName, ...call }) => {
+                  const status = cardCallStatus(work, callId, call.status, answered === true, ended)
+                  return {
+                    ...call,
+                    ...(status === undefined ? {} : { status }),
+                    toolName: capAgentStreamLine(toolName),
+                    ...(title === undefined ? {} : { title: capAgentStreamLine(title) }),
+                  }
+                },
+              ),
             }),
         ...(transcript === undefined ? {} : { transcript }),
       }
@@ -580,8 +581,8 @@ export class ClaudeSubagents {
 
   /** The page of a subagent's own rows a cursor's body after `s:` names: `<agentId>` or
    *  `<agentId>:<end>`; once the subagent has ended, a call of its own with no result has ended
-   *  with it. Where each row that holds a picture is in the child's file is kept as the page reads
-   *  it (`imageRows`), so each picture the page lists answers its bytes (`imageRow`). */
+   *  with it. Where each row of the page that holds a picture is in the child's file is kept
+   *  (`imageRows`), so each picture the page lists answers its bytes (`imageRow`). */
   async page(sessionID: string, rest: string): Promise<AgentStreamHistoryPage | undefined> {
     const [agentId, endText, ...extra] = rest.split(":")
     const { publisher, work } = this.#options
@@ -589,62 +590,90 @@ export class ClaudeSubagents {
     const end = endText === undefined ? undefined : Number(endText)
     if (
       child === undefined ||
-      this.#directory === undefined ||
       extra.length > 0 ||
       (end !== undefined && !(Number.isSafeInteger(end) && end >= 0))
     ) {
       return undefined
     }
-    const body = await readFile(join(this.#directory, `agent-${child.id}.jsonl`)).catch(
-      () => undefined,
-    )
-    if (body === undefined) return undefined
-    const rows: Record<string, unknown>[] = []
-    for (let start = 0; start < body.length; ) {
-      const newline = body.indexOf(0x0a, start)
-      const stop = newline === -1 ? body.length : newline
-      let row: Record<string, unknown> | undefined
-      try {
-        row = fieldsOf(JSON.parse(body.toString("utf8", start, stop)))
-      } catch {
-        row = undefined
-      }
-      if (row !== undefined) {
-        rows.push(row)
-        const uuid = stringOf(row["uuid"])
-        const content = fieldsOf(row["message"])?.["content"]
-        if (uuid !== undefined && Array.isArray(content) && holdsImage(content)) {
-          const at = { length: stop - start, start }
-          rememberBoundedEntry(child.imageRows, uuid, at, RECORDS_MAX)
-        }
-      }
-      start = stop + 1
-    }
-    const messages = childMessages(rows, child.id, (toolCallId) => {
+    const read = await this.#childFile(child)
+    if (read === undefined) return undefined
+    const messages = childMessages(read.rows, child.id, (toolCallId) => {
       const id = this.#callChildren.get(toolCallId)
       return id !== undefined && work.linked(id) ? id : undefined
     })
+    const handed = messages.slice(0, end ?? messages.length)
+    // A page holds at most the newest `historyMessages` of the messages it is handed, and each
+    // picture names its row: `s:<agentId>:<uuid>:` opens its locator (`claudeImages`).
+    const kept = new Set<string>()
+    for (const { images } of handed.slice(-AGENT_STREAM_LIMITS.historyMessages)) {
+      for (const { locator } of images ?? []) {
+        const uuid = locator.split(":")[2]
+        const at = uuid === undefined ? undefined : read.pictures.get(uuid)
+        if (uuid === undefined || at === undefined || kept.has(uuid)) continue
+        kept.add(uuid)
+        child.imageRows.keep(uuid, fileLineAt(at.body, at.start))
+      }
+    }
     const state = work.state(child.id)?.state
     return publisher.adapterPage(
       sessionID,
-      messages.slice(0, end ?? messages.length),
+      handed,
       (start) => publisher.mintCursor(`s:${child.id}:${start}`),
       state !== undefined && agentStreamSubagentEnded(state),
     )
   }
 
-  /** The file of the subagent `agentId` and where in it the row `uuid` that holds a picture is, as
-   *  its page read it; undefined for a row no page of a child the work keeps read. */
-  imageRow(
+  /** The file of the subagent `agentId` and where in it the row `uuid` that holds a picture is: as
+   *  a page of the subagent kept it, else as the file holds it now, which is then kept. Undefined
+   *  for a child the work does not keep and for a row of its file that holds no picture. */
+  async imageRow(
     agentId: string,
     uuid: string,
-  ):
-    | { readonly path: string; readonly at: { readonly start: number; readonly length: number } }
-    | undefined {
+  ): Promise<{ readonly path: string; readonly line: FileLine } | undefined> {
     const child = this.#options.work.facts(agentId)
-    const at = child?.imageRows.get(uuid)
-    if (child === undefined || at === undefined || this.#directory === undefined) return undefined
-    return { at, path: join(this.#directory, `agent-${child.id}.jsonl`) }
+    if (child === undefined || this.#directory === undefined) return undefined
+    const path = join(this.#directory, `agent-${child.id}.jsonl`)
+    const kept = child.imageRows.line(uuid)
+    if (kept !== undefined) return { line: kept, path }
+    const at = (await this.#childFile(child))?.pictures.get(uuid)
+    if (at === undefined) return undefined
+    const line = fileLineAt(at.body, at.start)
+    child.imageRows.keep(uuid, line)
+    return { line, path }
+  }
+
+  /** The rows of the child's file as it is now, and where each row that holds a picture is in it,
+   *  by the row's uuid; undefined where the file cannot be read. */
+  async #childFile(child: ClaudeChild): Promise<
+    | {
+        readonly rows: Record<string, unknown>[]
+        readonly pictures: Map<string, { readonly start: number; readonly body: Uint8Array }>
+      }
+    | undefined
+  > {
+    if (this.#directory === undefined) return undefined
+    const body = await readFile(join(this.#directory, `agent-${child.id}.jsonl`)).catch(
+      () => undefined,
+    )
+    if (body === undefined) return undefined
+    const rows: Record<string, unknown>[] = []
+    const pictures = new Map<string, { readonly start: number; readonly body: Uint8Array }>()
+    for (const line of fileLines(body)) {
+      let row: Record<string, unknown> | undefined
+      try {
+        row = fieldsOf(JSON.parse(body.toString("utf8", line.start, line.start + line.body.length)))
+      } catch {
+        row = undefined
+      }
+      if (row === undefined) continue
+      rows.push(row)
+      const uuid = stringOf(row["uuid"])
+      const content = fieldsOf(row["message"])?.["content"]
+      if (uuid !== undefined && Array.isArray(content) && holdsImage(content)) {
+        pictures.set(uuid, line)
+      }
+    }
+    return { pictures, rows }
   }
 
   /** The child `agentId`, which the call `toolCallId` started, as the session's work keeps it: a
@@ -680,7 +709,7 @@ export class ClaudeSubagents {
         closedAt: undefined,
         follower: undefined,
         id: agentId,
-        imageRows: new Map(),
+        imageRows: new PictureRows(),
         lastText: undefined,
         live,
         next: 0,
@@ -862,7 +891,7 @@ export class ClaudeSubagents {
         }
         const status = failed ? "failed" : "completed"
         child.recent = child.recent.map((recent) =>
-          recent.id === toolCallId ? { ...recent, status } : recent,
+          recent.id === toolCallId ? { ...recent, answered: true, status } : recent,
         )
         if (call !== undefined) {
           this.#options.callResult(call, toolCallId, failed, time, child.live && this.#caughtUp)

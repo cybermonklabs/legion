@@ -120,7 +120,7 @@ async function watched(session: string) {
   records.transcript(join(project, `${session}.jsonl`))
   records.caughtUp()
   const fed = (...rows: Row[]) => {
-    for (const row of rows) records.row(row, { length: 0, start: 0 })
+    for (const row of rows) records.row(row, { body: new Uint8Array(), start: 0 })
   }
   return { fed, lists, records, redrawn, subagents }
 }
