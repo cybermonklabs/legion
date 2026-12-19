@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
@@ -102,13 +103,15 @@ func pluginsLine(cfg config.Config) string {
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
 // the steps an issue runs when its owner gives no plan, and, for a project whose
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
-// (watchedWorkflowsLine); a project that names none prints no such line. After them, where the
-// file sets `plan_guidance`, one line naming the path boot reads the owners' guidance from and who
-// carries it (planGuidanceLine); a file that sets none prints no such line. Then one line per role
-// the deployment defines in `roles`, in the file's order (roleLine): its type, its model, the
-// GitHub App it names and its prompt file, which the check reads as boot does
-// (config.ReadRolePrompt, through daemon.CheckStart). After them, one line per configured
-// repository rename
+// (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
+// naming the models a role an owner's plan defines may name (modelsLine of
+// config.Config.ListedModels): the file's `models`, then each model a role of `roles` names, the
+// list the owner is told and register_plan judges a plan by. Then, where the file sets
+// `plan_guidance`, one line naming the path boot reads the owners' guidance from and who carries
+// it (planGuidanceLine); a file that sets none prints no such line. Then one line per role the
+// deployment defines in `roles`, in the file's order (roleLine): its type, its model, the GitHub
+// App it names and its prompt file, which the check reads as boot does (config.ReadRolePrompt,
+// through daemon.CheckStart). After them, one line per configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -150,7 +153,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	var checked daemon.CheckedNATS
 	var warnings []string
 	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, warnings, err = daemon.CheckStart(cfg, os.Environ())
 	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion config check", err)
@@ -177,6 +180,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, line)
 		}
 	}
+	fmt.Fprintln(stdout, modelsLine(cfg))
 	if line, ok := planGuidanceLine(cfg); ok {
 		fmt.Fprintln(stdout, line)
 	}
@@ -250,6 +254,18 @@ func productionCheckLine(key string, project config.Project) string {
 		key, project.ProductionCheckWord(), effect)
 }
 
+// modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
+// name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
+// is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
+// model goes is named by its key here too, as on the role's own line (roleLine).
+func modelsLine(cfg config.Config) string {
+	models := cfg.ModelsShown()
+	if len(models) == 0 {
+		return "models: none"
+	}
+	return "models: " + strings.Join(models, ", ")
+}
+
 // roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
 // overlay's default where the file names none, and its key where it holds a token's run,
 // config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
@@ -284,18 +300,20 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 }
 
 // defaultStepsLine is `legion config check`'s line for one project's `default_steps`: the steps
-// the project runs by default (config.Project.RunsByDefault, today's line up to the owner's
-// acceptance for a project that names none), as the file would write the list (plan.Words), and
-// what they decide.
+// the project runs by default (config.Project.RunsByDefault, today's serial line up to the owner's
+// acceptance for a project that names none), as the file would write the list (plan.Written), and
+// what they decide. Public default_steps entries that join steps are refused by the loader.
 func defaultStepsLine(key string, project config.Project) string {
 	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
-		key, strings.Join(plan.Words(project.RunsByDefault()), ", "))
+		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
 }
 
 // watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
 // each entry with the events it resolved to (`schedule` for an entry that named none), quoted so
-// its commas stay inside it, and what they decide. A project that names none gets no line, so
-// every configuration without the key prints what it printed before.
+// its commas stay inside it, and who hears the runs: the daemon alerts on each failed one through
+// its alert route, which reaches a person only where the daemon's LEGION_ALERT_TOPIC names a
+// topic, which the check does not read. A project that names none gets no line, so every
+// configuration without the key prints what it printed before.
 func watchedWorkflowsLine(key string, project config.Project) string {
 	if len(project.WatchedWorkflows) == 0 {
 		return ""
@@ -304,8 +322,9 @@ func watchedWorkflowsLine(key string, project config.Project) string {
 	for i, workflow := range project.WatchedWorkflows {
 		entries[i] = fmt.Sprintf("%q", workflow.String())
 	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — the project's controller hears each workflow's completed runs on its repository's default branch, of the events after its @, and no run a pull request names",
-		key, strings.Join(entries, ", "))
+	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
+		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
+		key, strings.Join(entries, ", "), alertline.TopicVariable)
 }
 
 // reservedUnder is a cpu or memory reservation as `legion config check` names it: the one quantity when

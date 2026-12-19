@@ -264,8 +264,9 @@ run_mode "$root" link linux/amd64
 check "piEnvoyVersion declared any, which compiles: exits non-zero with the linker's refusal (got $status)" \
   "$(is "$([ "$status" -ne 0 ] && echo failed)|$(contains "$err" 'cannot set with -X: not a var of type string')" 'failed|true')"
 
-echo "case: smoke checks both binaries' versions and contract ordering"
+echo "case: release-smoke-legion.sh checks both binaries' versions and contract ordering"
 root=$(fixture smoke)
+ln -s "$script_dir/release-smoke-legion.sh" "$root/.github/scripts/release-smoke-legion.sh"
 mkdir -p "$root/out/legion-linux-amd64" "$root/packages/contracts/fixtures/daemon-api"
 printf '[1]\n' > "$root/packages/contracts/fixtures/daemon-api/released-contracts.json"
 cat > "$root/out/legion-linux-amd64/legion" <<'SH'
@@ -285,13 +286,13 @@ chmod +x "$root/out/legion-linux-amd64/legion"
 cp "$root/out/legion-linux-amd64/legion" "$root/out/legion-linux-amd64/legiond"
 set +e
 out=$(cd "$root" && env VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
-  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 .github/scripts/release-build-legion.sh smoke 2>&1)
+  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 .github/scripts/release-smoke-legion.sh 2>&1)
 status=$?
 set -e
 check "matching versions and contracts pass" "$(is "$status" 0)"
 set +e
 out=$(cd "$root" && env VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
-  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 BROKEN_DAEMON_CONTRACT=1 .github/scripts/release-build-legion.sh smoke 2>&1)
+  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 BROKEN_DAEMON_CONTRACT=1 .github/scripts/release-smoke-legion.sh 2>&1)
 status=$?
 set -e
 check "a mismatched daemon contract fails" "$([ "$status" -ne 0 ] && echo true || echo false)"

@@ -27,7 +27,9 @@ import {
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
 import { issueReferenceName } from "./reference-surfaces";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
+import { type HeldReads, holdReads } from "./single-reads";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -96,6 +98,9 @@ async function seedLongDocument(quote = "Unique faraway quotation.") {
   if (comment.anchor === null) {
     throw new Error("Expected anchored comment");
   }
+  // The rows that reach the comment through the search bar find it by these words, so it is
+  // searchable before a row types them.
+  await searchable("must show its quote", "comment", comment.id);
   return { comment, issue, markId: comment.anchor.mark_id };
 }
 
@@ -791,14 +796,14 @@ test("a resolving reference above a linked card does not end the hold", async ({
     asks.push(ask.id);
   }
   const context = await asUser(browser, "alice");
-  const referenceHeld = Promise.withResolvers<void>();
+  let reference: HeldReads | undefined;
 
   try {
     const page = await context.newPage();
-    await page.route(new RegExp(`/api/v1/issues/${target.key}/summary$`), async (route) => {
-      await referenceHeld.promise;
-      await route.continue();
-    });
+    reference = await holdReads(
+      page,
+      (read) => read.pathname === `/api/v1/issues/${target.key}/summary`
+    );
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");
@@ -811,13 +816,16 @@ test("a resolving reference above a linked card does not end the hold", async ({
     const resolved = sheet.getByRole("link", { exact: true, name: issueReferenceName(target) });
     await expect(sheet.getByRole("link", { exact: true, name: address }).first()).toBeVisible();
     await expect(resolved).toHaveCount(0);
+    // The written height is measured once the request that carries the summary is out and held,
+    // so no answer it holds has drawn yet.
+    await reference.requested;
     await landingSettled(sheet);
     const firstAsk = sheet.locator(`[data-margin-item="${asks[0]}"]`);
     const heightOf = async () => (await firstAsk.boundingBox())?.height ?? 0;
     const written = await heightOf();
     expect(written).toBeGreaterThan(0);
 
-    referenceHeld.resolve();
+    reference.release();
     await expect(resolved).toHaveCount(6);
     await expect
       .poll(heightOf, { message: "the resolution moves the asks above the card" })
@@ -839,7 +847,7 @@ test("a resolving reference above a linked card does not end the hold", async ({
     await expect(card).toBeInViewport();
     await expectSettledInside(card, sheet);
   } finally {
-    referenceHeld.resolve();
+    reference?.release();
     await context.close();
   }
 });
@@ -1184,6 +1192,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
   await resolveComment(resolvedRoot.id);
   const found = await createComment(issue.key, { body: "Search me: quadrant note." });
   const elsewhere = await createComment(otherIssue.key, { body: "Belongs to another issue." });
+  // The search below finds the comment by its word, so it is searchable before then.
+  await searchable("quadrant", "comment", found.id);
 
   const marked = (page: Page) =>
     page

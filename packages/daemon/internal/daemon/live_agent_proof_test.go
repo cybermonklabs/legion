@@ -48,6 +48,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -216,21 +218,35 @@ func indentOutput(text string) string {
 
 // ---- what the run builds before the daemon boots -------------------------------------------------
 
+// proofCheckoutEnv and proofLegionEnv are a driver built in one box and run in another (an issue
+// pod, whose memory rules send every build of this package to a build Job): the checkout the run
+// packs the panes' plugins from, since the path compiled into the driver is the build Job's, and
+// the `legion` that Job built from the same commit, with its `legiond` beside it. Unset, the
+// driver's own checkout and the pair built here.
+const (
+	proofCheckoutEnv = "LEGION_E2E_CHECKOUT_ROOT"
+	proofLegionEnv   = "LEGION_E2E_LEGION_BINARY"
+)
+
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working
-// directory names the checkout. Under Bazel the compiled path is relative to the workspace
+// directory names the checkout. A driver run on another machine is told its checkout through
+// proofCheckoutEnv. Under Bazel the compiled path is relative to the workspace
 // (rules_go trims it), so it names no directory, and the root is four directories above the
 // checkout's directory of this package (testcheckout), which the test's runfiles link to.
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
-	_, source, _, ok := goruntime.Caller(0)
-	if !ok {
-		t.Fatal("locate this driver's source")
-	}
-	up := filepath.Join("..", "..", "..", "..")
-	root := filepath.Join(filepath.Dir(source), up)
-	if !filepath.IsAbs(root) {
-		root = testcheckout.In(t, up)
+	root := os.Getenv(proofCheckoutEnv)
+	if root == "" {
+		_, source, _, ok := goruntime.Caller(0)
+		if !ok {
+			t.Fatal("locate this driver's source")
+		}
+		up := filepath.Join("..", "..", "..", "..")
+		root = filepath.Join(filepath.Dir(source), up)
+		if !filepath.IsAbs(root) {
+			root = testcheckout.In(t, up)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
 		t.Fatalf("%s is not the checkout root: %v", root, err)
@@ -238,9 +254,24 @@ func proofCheckoutRoot(t *testing.T) string {
 	return root
 }
 
-// buildProofLegion builds both commands from this checkout for the live proof.
+// buildProofLegion builds both commands from this checkout for the live proof, or takes the pair a
+// build Job built from it (proofLegionEnv names its legion; its legiond is beside it), since
+// `legion start` and the commands it forwards exec the legiond beside the legion that runs.
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
+	binary := filepath.Join(work, "legion")
+	if prebuilt := os.Getenv(proofLegionEnv); prebuilt != "" {
+		for name, from := range map[string]string{"legion": prebuilt, "legiond": filepath.Join(filepath.Dir(prebuilt), "legiond")} {
+			body, err := os.ReadFile(from)
+			if err != nil {
+				t.Fatalf("%s names %s, whose %s cannot be read: %v", proofLegionEnv, prebuilt, from, err)
+			}
+			if err := testexec.WriteFile(filepath.Join(work, name), body, 0o755); err != nil {
+				t.Fatalf("copy %s to %s: %v", from, filepath.Join(work, name), err)
+			}
+		}
+		return binary
+	}
 	for _, name := range []string{"legion", "legiond"} {
 		build := exec.Command("go", "build", "-o", filepath.Join(work, name), "./cmd/"+name)
 		build.Dir = filepath.Join(root, "packages", "daemon")
@@ -249,7 +280,6 @@ func buildProofLegion(t *testing.T, root, work string) string {
 			t.Fatalf("build %s from %s: %v\n%s", name, build.Dir, err, out)
 		}
 	}
-	binary := filepath.Join(work, "legion")
 	return binary
 }
 
@@ -393,6 +423,19 @@ const standinModelID = "-model"
 
 // standinModel is the one model a stand-in serves, as a selector.
 func standinModel(provider string) string { return provider + "/" + provider + standinModelID }
+
+// standinProviderEntry is the models.yml entry of the stand-in provider name at baseURL: its one
+// model, standinModel(name), with a context window a composed role prompt fits in, and declared to
+// take text input alone where inputText says so.
+func standinProviderEntry(name, baseURL string, inputText bool) string {
+	input := ""
+	if inputText {
+		input = "        input: [text]\n"
+	}
+	return fmt.Sprintf("  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
+		"    models:\n      - id: %s\n        name: %s\n%s        contextWindow: 200000\n        maxTokens: 8192\n",
+		name, baseURL, name+standinModelID, name, input)
+}
 
 // modelStandin is what both proofs' provider endpoints hold: the provider name the run's
 // models.yml gives this one, the URL a pane reaches it at, and the body of every model request
@@ -540,6 +583,16 @@ func standinResponseID() string {
 // are joined by it. A caller with no such list, streamAnthropicText and streamAnthropicToolUse
 // among them, calls this as a statement and drops the id.
 func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ...anthropicBlock) string {
+	event, id := anthropicHead(w, served)
+	anthropicTail(event, stop, blocks...)
+	return id
+}
+
+// anthropicHead opens a streamed answer of the model served through its message_start, under an
+// id of its own (standinResponseID), and answers the writer of its later events and that id. A
+// stand-in that holds an answer open between its start and its blocks writes the two halves
+// itself (anthropicTail).
+func anthropicHead(w http.ResponseWriter, served string) (func(name, data string), string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
@@ -553,6 +606,12 @@ func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ..
 	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
 		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
 		id, served))
+	return event, id
+}
+
+// anthropicTail writes the rest of an answer anthropicHead opened: each block opened and written
+// whole at its own index, then the stop.
+func anthropicTail(event func(name, data string), stop string, blocks ...anthropicBlock) {
 	for index, block := range blocks {
 		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
 		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
@@ -560,7 +619,6 @@ func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ..
 	}
 	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
 	event("message_stop", `{"type":"message_stop"}`)
-	return id
 }
 
 // streamAnthropicToolUse answers one Anthropic Messages request with a single call of the tool

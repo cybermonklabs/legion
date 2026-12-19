@@ -3,6 +3,7 @@ import { type RefObject, useLayoutEffect, useRef } from "react";
 import { type KeymapScope, useKeymap } from "../features/shell/keymap";
 import { closestMatching, watchFocusLeaving } from "../features/shell/roving";
 import { CONTROL } from "./control-names";
+import { abortOnReaderAct } from "./reader-acts";
 
 /** The attribute a page puts on the element that holds one table's control row, its box and its
  *  pager (the issue table's section), so another table's page-wide keys read a focus anywhere in
@@ -93,13 +94,15 @@ export function useRowKeymap<TData>({
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollToIndex: (index: number) => void;
 }): FocusRow {
-  /** The row and control that take the focus once drawn, with the origin of a nearest-edge hand-off. */
+  /** The row and control that take the focus once drawn, with the origin of a nearest-edge
+   *  hand-off, and the watch of the reader's acts a key's move rides on (`moveFocus`). */
   const pendingFocus = useRef<{
     key: string;
     cancel: () => void;
     selector?: string;
     from?: number;
     onLand?: (element: HTMLElement) => void;
+    acted?: AbortController;
   } | null>(null);
   useLayoutEffect(() => () => pendingFocus.current?.cancel(), []);
   // The row in hand: the row of this table that holds the focus, or one of its controls does. A
@@ -127,9 +130,10 @@ export function useRowKeymap<TData>({
     const from = placement === "nearest" ? scrollRef.current?.scrollTop : undefined;
     // The row's pending landing watches its starting focus; see the module doc of `components/focus-place.ts`.
     const origin = document.activeElement;
-    const pending = {
+    const pending: NonNullable<typeof pendingFocus.current> = {
       cancel: (): void => {
         stopWatching();
+        pending.acted?.abort();
         if (pendingFocus.current === pending) pendingFocus.current = null;
       },
       from,
@@ -155,7 +159,14 @@ export function useRowKeymap<TData>({
             : leaves.length - 1
           : Math.max(0, Math.min(leaves.length - 1, current + direction))
       ];
-    if (target) focusRow(target.row.id);
+    if (target === undefined) return;
+    focusRow(target.row.id);
+    // A row the virtualizer has not drawn yet takes the focus once it lands, a render or more on.
+    // Any later key, press, wheel or touch ends this key's pending landing (`READER_ACTS`).
+    // The watch rides on this key's pending focus alone: the selection bar's landing, which waits
+    // on the same pending focus (`FocusRow`), keeps its own rule (`SelectionBar.tsx`).
+    const pending = pendingFocus.current;
+    if (pending !== null) pending.acted = abortOnReaderAct(pending.cancel);
   };
   useLayoutEffect(() => {
     const pending = pendingFocus.current;

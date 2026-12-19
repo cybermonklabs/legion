@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,9 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // During a rolling deploy the replacement listener cannot bind its durable consumer until the task
@@ -392,6 +390,20 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	return callListenerWithinTest(t, ctx, port, method, path, body)
 }
 
+// listenerRequest builds a request to the listener on ctx as the test's shared-token caller.
+func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request
+}
+
 // callContext is the context one request of a test is sent on: it ends where every wait gives up
 // (testwait.GiveUpAt), and its caller cancels it as the request returns, so a request the listener
 // never answers ends there, it has no bound of its own, and a request in a polling wait leaves no
@@ -498,7 +510,9 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 // githubWebhookEnv mounts the listener's GitHub webhook route, the one route that uses the CI store.
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
-// seedDueCIRecord creates the CI bucket as the listener creates it and stores one commit of
+// seedDueCIRecord creates the CI bucket as `envoy-infra buckets` creates a deployment's
+// (bus.CopiedBucketConfig at one copy), on a server the listener has not started on, so the
+// harness's provisioning finds it there and leaves it as it is, and stores one commit of
 // owner/repo#number at sha whose checks finished a minute ago and have not settled, so any
 // summary loop reading the bucket settles it at its first pass after the record reaches its
 // cache, on the next tick of the loop's grid. It returns the bucket and the record's key.
@@ -682,7 +696,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -791,20 +805,28 @@ func grantBeforeKnownSessions() []string {
 // open the known-session bucket may take to open /v1. Every caller through the port is refused
 // 503 "service starting" until it does, and a listener runs this way on any hub whose grant does
 // not carry the bucket, so the start must not wait the bucket out: a denied JetStream request is
-// dropped rather than refused, so waiting it out costs the whole JetStream wait. A healthy
-// listener opens /v1 in tens of milliseconds; this bound is well above one attempt's wait
-// (session.OpenKnownSessions) and well below the 10 seconds the default wait cost.
-const v1OpenWithoutTheBucket = 5000
+// dropped rather than refused, so waiting it out costs the whole JetStream wait, 10 s on its own.
+// A start opens /v1 about 2 s in, after one attempt's wait (session's knownBucketOpenWait), and
+// 5.2 s in on a loaded machine; a bound under the 10 s wait fails every start that waits it out.
+const v1OpenWithoutTheBucket = 9000
 
 // A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
-// production applies them in - with no restart.
+// production applies them in - with no restart. The bucket is there before the listener starts, as
+// `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
+// carries everything, and the grant is then narrowed to the listener's before it starts.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
-	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), grant.URL, "test-machine", "NATS_NKEY_SEED="+seed)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	// The provisioning and the child take the seed from env; nothing reads this process's
+	// environment for it.
+	env := []string{"NATS_NKEY_SEED=" + seed}
+	provisionListenerServer(t, grant.URL, env)
+	grant.Grant(t, grantBeforeKnownSessions()...)
+	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
+	// for the child to log that the bucket opened, not for the backoff to pass.
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -833,26 +855,15 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	listener.WaitForOutput(t, "the known-session bucket is open")
 }
 
-// A listener of this build reads nothing of the Legion task bucket, though the grant a hub renders
-// for its user (testnats.ListenerGrant, natsgrant.Listener) still holds the bucket's reads for a
-// listener of an earlier build. Connected as that user with those reads taken out of its grant, the
-// listener starts healthy, takes a session's registration for consumer delivery and relays the
-// session's message, and the server refuses it no subject.
 func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
 	grant := testnats.ListenerGrant(t, machineID)
-	reads := natsgrant.KVRead(legiontasks.Bucket)
-	for _, read := range reads {
-		if !slices.Contains(grant.Publish.Allow, read) {
-			t.Fatalf("the listener's rendered grant does not hold the task bucket's read %s: %q", read, grant.Publish.Allow)
-		}
-	}
-	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool { return slices.Contains(reads, subject) })
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/statelock"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -77,6 +78,9 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 	plantBrokenSidecars(t, legions)
 	_, natsURL := testnats.StartInProcess(t)
 	dir := testtmp.Dir(t, control.SocketName)
+	// A tmux boot refuses a PATH its launcher directory does not lead (tmux.CheckLauncherFirst), and
+	// every legion and legiond this test starts inherits this process's PATH.
+	t.Setenv("PATH", workerbin.LauncherDir(dir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	home := t.TempDir()
 	profile := filepath.Dir(testbin.WriteOMPProfile(t, home, "", ""))
 	plugins := filepath.Join(profile, "plugins", "node_modules", "@sjawhar")
@@ -95,7 +99,11 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		}
 	}
 	omp := filepath.Join(home, "omp")
-	script := "#!/bin/sh\nif [ \"$1\" = models ]; then\n" +
+	// The boot gate reads --help for the session flags every pane's resume carries.
+	script := "#!/bin/sh\nif [ \"$1\" = --help ]; then\n" +
+		"echo '      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file'\n" +
+		"echo '      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it'\n" +
+		"exit 0\nfi\nif [ \"$1\" = models ]; then\n" +
 		"echo LEGION_PLUGIN_LOADED=yes >&2\n" +
 		fmt.Sprintf("echo \"LEGION_PLUGIN_LOADED_FROM=file://$HOME/%s/pi-legion/dist/legion.js\" >&2\n", pluginRel) +
 		"echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2\n" +

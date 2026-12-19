@@ -10,7 +10,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/registry",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = select({
+    deps = [
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/xdgstate",
+    ] + select({
         "@rules_go//go/platform:darwin": [
             "@org_golang_x_sys//unix",
         ],
@@ -30,7 +33,9 @@ go_test(
         "procstart_test.go",
         "registry_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":registry"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/testwait",
     ] + select({

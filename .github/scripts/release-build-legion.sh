@@ -8,7 +8,6 @@
 # beside this script, which the build runs and a reader runs itself:
 #
 #   .github/scripts/release-build-legion.sh
-#   .github/scripts/release-build-legion.sh smoke
 #   .github/scripts/release-build-legion.sh list <os>/<arch> <go list flag>...
 #   .github/scripts/release-build-legion.sh listd <os>/<arch> <go list flag>...
 #   .github/scripts/release-build-legion.sh env <os>/<arch> <go env argument>...
@@ -39,19 +38,20 @@
 # link and linkd: build and link ./cmd/legion and ./cmd/legiond respectively for the target with
 # their release flags and placeholder -X values, into /dev/null. An -X the linker refuses fails
 # here as it would in the release.
-# The query modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and
-# write nothing. smoke checks the built linux/amd64 binaries using those variables.
+# The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
+# nothing.
 # A mode the script does not know, a mode without a target, and `modules`, `link` or
 # `linkd` with more than its target exit 2 with the usage.
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion";
-# .github/scripts/check-legion-release-paths.sh runs list, listd, env and modules in lint, and
-# .github/scripts/go-release-notices.sh runs link and linkd there and in
-# ci-caches.yaml's notices job.
+# .github/scripts/check-legion-release-paths.sh runs list, listd, env and modules
+# (//.github/scripts:check_legion_release_paths), and .github/scripts/go-release-notices.sh runs
+# link and linkd with a recording go that builds nothing (//.github/scripts:go_release_notices), to
+# hold Bazel's legion and legiond builds to this script's commands.
 set -euo pipefail
 
-usage='usage: release-build-legion.sh [smoke | list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'
+usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'
 
 # for_target <os>/<arch> <command>...: run <command> with the environment the build gives that
 # target: no cgo, so the binary is static, and the target's GOOS and GOARCH.
@@ -77,7 +77,8 @@ go_build() {
 build() {
   local list target dir flags daemon_flags
   local -a each
-  # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
+  # The stamp, here and not at the top: the modes, which the Bazel checks the header names run,
+  # have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
   if ! jq -e '.legiond == .legion and (.legiond | type == "array")' .github/go-release-targets.json >/dev/null; then
@@ -99,26 +100,6 @@ build() {
   done
 }
 
-smoke() {
-  local build_output daemon_output contracts daemon_contracts last want
-  build_output=$(out/legion-linux-amd64/legion version)
-  echo "$build_output"
-  test "$(printf '%s\n' "$build_output" | wc -l)" -eq 2
-  test "$(printf '%s\n' "$build_output" | sed -n '1p')" = "legion v$VERSION commit $GITHUB_SHA"
-  test "$(printf '%s\n' "$build_output" | sed -n '2p')" = "plugins @sjawhar/pi-legion $PI_LEGION_VERSION @sjawhar/pi-envoy $PI_ENVOY_VERSION"
-  daemon_output=$(out/legion-linux-amd64/legiond version)
-  echo "$daemon_output"
-  test "$daemon_output" = "legiond${build_output#legion}"
-  contracts=$(out/legion-linux-amd64/legion version --contracts)
-  echo "$contracts"
-  last=$(jq -e max packages/contracts/fixtures/daemon-api/released-contracts.json)
-  want=$(printf '%s\n' "$LEGION_CONTRACT_ORDER" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')
-  test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$want"
-  daemon_contracts=$(out/legion-linux-amd64/legiond version --contracts)
-  echo "$daemon_contracts"
-  test "$(printf '%s\n' "$daemon_contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$want"
-}
-
 refuse() {
   echo "::error::release-build-legion.sh: $1; $usage" >&2
   exit 2
@@ -126,10 +107,6 @@ refuse() {
 
 if [ $# -eq 0 ]; then
   build
-  exit 0
-fi
-if [ "$#" -eq 1 ] && [ "$1" = smoke ]; then
-  smoke
   exit 0
 fi
 case $1 in
