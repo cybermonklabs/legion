@@ -233,7 +233,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

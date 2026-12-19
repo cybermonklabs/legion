@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,13 +76,13 @@ func onFake(hub *Hub) *clocktest.Fake {
 // hubDialer records every connection a hub under test dials, so a test can kill the backend it
 // listens on.
 type hubDialer struct {
-	database *store.Store
+	database *testDatabase
 	mu       sync.Mutex
 	conns    []*pgx.Conn
 }
 
 func (d *hubDialer) dial(ctx context.Context) (*pgx.Conn, error) {
-	conn, err := d.database.Pool.Listener(ctx)
+	conn, err := d.database.Listener(ctx)
 	if err == nil {
 		d.mu.Lock()
 		d.conns = append(d.conns, conn)
@@ -156,9 +155,9 @@ func wantNoSignal[T any](t *testing.T, ch <-chan T, what string) {
 // another channel's handler or wake holds then is all that notification gave it.
 func TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newHubProbe()
-	hub := probe.hub(database.Pool.Listener)
+	hub := probe.hub(database.Listener)
 	first, second, other := make(chan string, 4), make(chan string, 4), make(chan string, 4)
 	hub.Handle("hub_test_a", func(payload string) { first <- payload })
 	hub.Handle("hub_test_a", func(payload string) { second <- payload })
@@ -208,7 +207,7 @@ func TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt(t *testing
 // connect.
 func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	dialer := &hubDialer{database: database}
 	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
 	first, second := hub.Wake("hub_test_a"), hub.Wake("hub_test_a")
@@ -258,7 +257,7 @@ func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
 // row moves to that backoff's end once it has seen it armed.
 func TestAHubSignalsEveryWakeAgainAfterAReconnect(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	dialer := &hubDialer{database: database}
 	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
 	fake := onFake(hub)
@@ -300,9 +299,9 @@ func TestAHubSignalsEveryWakeAgainAfterAReconnect(t *testing.T) {
 // (run 42256279550, job 128026760370: "the wake once read: got {}, want nothing").
 func TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newHubProbe()
-	hub := probe.hub(database.Pool.Listener)
+	hub := probe.hub(database.Listener)
 	wake := hub.Wake("hub_test_a")
 	heard := make(chan string, 8)
 	hub.Handle("hub_test_a", func(payload string) { heard <- payload })
@@ -337,9 +336,9 @@ func TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing(t *testing.T) {
 // heard, or after Run has returned.
 func TestTheHubReportsALostConnectionAndItsReturn(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newHubProbe()
-	hub := probe.hub(database.Pool.Listener)
+	hub := probe.hub(database.Listener)
 	fake := onFake(hub)
 	wake := hub.Wake("hub_test_a")
 	stop := runHub(t, hub)
@@ -369,7 +368,7 @@ func TestTheHubReportsALostConnectionAndItsReturn(t *testing.T) {
 	wantNoSignal(t, probe.disconnected, "OnDisconnected when Run ends with no connection")
 
 	probe = newHubProbe()
-	hub = probe.hub(database.Pool.Listener)
+	hub = probe.hub(database.Listener)
 	fake = onFake(hub)
 	wake = hub.Wake("hub_test_a")
 	stop = runHub(t, hub)

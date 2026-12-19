@@ -91,6 +91,7 @@ filegroup(
         "//packages/envoy/cipherappops:all_files",
         "//packages/envoy/cipherclient:all_files",
         "//packages/envoy/ciphertest:all_files",
+        "//packages/envoy/cipherwire:all_files",
         "//packages/envoy/clitest:all_files",
         "//packages/envoy/cmd:all_files",
         "//packages/envoy/cmd/architecture-check:all_files",
@@ -582,6 +583,7 @@ filegroup(
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/envoy/topology:all_files",
+        "//packages/envoy/webhooktest:all_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -606,6 +608,7 @@ filegroup(
         "//packages/envoy/cipherappops:context_files",
         "//packages/envoy/cipherclient:context_files",
         "//packages/envoy/ciphertest:context_files",
+        "//packages/envoy/cipherwire:context_files",
         "//packages/envoy/clitest:context_files",
         "//packages/envoy/cmd:context_files",
         "//packages/envoy/cmd/architecture-check:context_files",
@@ -1097,6 +1100,7 @@ filegroup(
         "//packages/envoy/tlstimeout:context_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:context_files",
         "//packages/envoy/topology:context_files",
+        "//packages/envoy/webhooktest:context_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -1831,6 +1835,7 @@ go_srcs(
         "//packages/envoy/cipherappops",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/clitest",
         "//packages/envoy/cmd/architecture-check",
         "//packages/envoy/cmd/ci-report",
@@ -2313,6 +2318,7 @@ go_srcs(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "//packages/envoy/topology",
+        "//packages/envoy/webhooktest",
     ],
 )
 
@@ -2338,6 +2344,7 @@ filegroup(
         "//packages/envoy/cipherappops:go_files",
         "//packages/envoy/cipherclient:go_files",
         "//packages/envoy/ciphertest:go_files",
+        "//packages/envoy/cipherwire:go_files",
         "//packages/envoy/clitest:go_files",
         "//packages/envoy/cmd:go_files",
         "//packages/envoy/cmd/architecture-check:go_files",
@@ -2807,6 +2814,7 @@ filegroup(
         "//packages/envoy/tlstimeout:go_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:go_files",
         "//packages/envoy/topology:go_files",
+        "//packages/envoy/webhooktest:go_files",
     ],
     visibility = ["//visibility:public"],
 )

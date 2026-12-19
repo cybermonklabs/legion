@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Two public packages for tests outside Envoy's and the broker's internal trees: `cipherwire`
+  holds the broker's `RelayedDeadline`, the bound of the two routes Dispatch relays, and
+  `webhooktest` forwards the listener's GitHub webhook handler with the default body budget.
+  Each is an alias or forwarder of the internal package, which stays the one definition.
+time: 2026-12-19T22:09:49Z
+custom:
+  Issue: pr10976

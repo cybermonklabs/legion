@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -26,10 +26,12 @@ type callerTimeout struct {
 // TestEachBoundedRouteEndsBeforeItsCallersGiveUp: each route whose callers give up before
 // wire.RequestDeadline carries a bound (bounded, routeHandler.bound) at least boundMargin below
 // the timeout of every one of its callers, each read from the constant that caller's client is
-// built with. A route with no bound, or with one too close to a caller's timeout, ends a store
-// or an upstream that stalls as that caller's leaving, context.Canceled, which writes no failure
-// line, so a store that stalls on every request would leave none at all. Each row of routes()
-// that carries a bound has its callers listed here, so no bound goes unchecked against them.
+// built with, or for Dispatch's client, which the broker's tests do not import, the least window
+// Dispatch's own tests hold it to. A route with no bound, or with one too close to a caller's
+// timeout, ends a store or an upstream that stalls as that caller's leaving, context.Canceled,
+// which writes no failure line, so a store that stalls on every request would leave none at all.
+// Each row of routes() that carries a bound has its callers listed here, so no bound goes
+// unchecked against them.
 //
 // The named reverts: take bounded off one of the listed rows, or raise wire.ReleaseDeadline to 30
 // seconds, and this fails naming the route; bound a row this table does not list, and this fails
@@ -42,8 +44,11 @@ func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 		{"leasetime.RenewClientTimeout", leasetime.RenewClientTimeout},
 		{"cipherclient.HTTPClient().Timeout", cipherclient.HTTPClient().Timeout},
 	}
-	// Dispatch's broker client, the one caller of the routes Dispatch's server relays.
-	dispatch := []callerTimeout{{"dispatchcipher.CallTimeout", dispatchcipher.CallTimeout}}
+	// Dispatch's broker client, the one caller of the routes Dispatch's server relays, at the
+	// least window it may have: internal/dispatch/cipher's TestCallTimeoutOutlastsTheRelayedBound
+	// holds its CallTimeout to wire.RelayedDeadline + boundMargin or more, so a relayed route is
+	// held here to a bound of wire.RelayedDeadline at most.
+	dispatch := []callerTimeout{{"Dispatch's least window, wire.RelayedDeadline + boundMargin", wire.RelayedDeadline + boundMargin}}
 	// The OAuth provider's callers: Dispatch's sign-in code flow to a broker that is its issuer,
 	// whose calls internal/oidc bounds, and the Go clients.
 	oauthCallers := append([]callerTimeout{{"oidc.TokenTimeout", oidc.TokenTimeout}}, goClients...)

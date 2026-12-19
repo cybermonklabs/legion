@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
 // The entries TestTheBrokerGivesLegionStatusToTheDaemonAlone lists beside the fixture's own
@@ -225,8 +224,10 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 
 // newDispatchVerifier is a broker-token verifier built with the options Dispatch gives its own
 // (cmd/dispatch, brokerTokenVerifier), over a stub of the broker's introspection route. Only the
-// replay store differs: Dispatch's is a table of its database, and this one is the test's own.
-// Verifier.Live checks no proof, so it never writes to that store.
+// replay store and the source address differ: Dispatch's store is a table of its database, and
+// this one is the test's own; Verifier.Live checks no proof, so it never writes to it. The address
+// one introspection bucket is keyed on is the request's own, where Dispatch passes the address it
+// reads behind its load balancer: every request of this test comes from one address either way.
 func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoken.Verifier) {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -239,7 +240,7 @@ func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoke
 		Account:        ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:        []string{dispatchOrigin},
 		Replay:         unusedProofs{},
-		Address:        auth.ForwardedAddress,
+		Address:        func(r *http.Request) string { return r.RemoteAddr },
 		ServesReadOnly: true,
 	})
 	if err != nil {
