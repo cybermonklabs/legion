@@ -329,9 +329,17 @@ export interface HandledSendRecovery {
   /** Whether a release before write receipts recorded the attempt `key` names handled. Such a
    *  release saves no reservation, so the attempt may be a Send it accepted and never handed
    *  over, or one it recorded handled and never accepted. An attempt a release with write
-   *  receipts handled never is: it saved a reservation of it, then retired or settled it, or
-   *  refused the attempt before any accept, and a frame of it asks Dispatch nothing. */
+   *  receipts handled is one only where Dispatch answered it with an acceptance a release before
+   *  write receipts made (`recordBeforeReceipts`); any other it saved a reservation of, then
+   *  retired or settled it, or refused the attempt before any accept, and a frame of it asks
+   *  Dispatch nothing. */
   readonly handledBeforeReceipts: (key: string) => boolean;
+  /** Records the attempt `key` names handled by a release before write receipts, as
+   *  `handledBeforeReceipts` then answers, also after a restart, and resolves once the record is
+   *  saved: Dispatch answered this session's accept or recovery of it with such a release's
+   *  acceptance naming a reply (`answersLegacyReply`), while the host's own record of that
+   *  release's handling is gone, as a new pod's is with the old pod's disk. */
+  readonly recordBeforeReceipts: (key: string) => Promise<void>;
   /** What the host's own record holds of the person's words `body` of the message `messageId`,
    *  which Dispatch stored at `createdAt` (milliseconds since the epoch), as a turn or as a card
    *  (`HandledSendWords`). */
@@ -591,21 +599,12 @@ const unacceptedPathsTaken = new Set<string>();
  *  the step reads the attempt's state when its turn comes. */
 const queuedRecoveries = new Set<string>();
 
-/** The attempts whose frame found Dispatch's acceptance of them made without a write receipt and
- *  naming a reply, and could not read yet whether the Send reached the host (`legacyReplyTurn`).
- *  That frame retired the attempt's reservation, so each later frame of one is decided as a frame
- *  of an attempt a release before write receipts handled (`handledTurn`), until one hands the Send
- *  over. It lives for this process only: after a restart such a frame keeps its card, as a frame
- *  of any attempt this session handled does. */
-const legacyReplyFrames = new Set<string>();
-
 /** Test seam: `bun test` runs every file in one process, and these records are process-wide. */
 export function resetUserTurnAcceptsForTests(): void {
   attemptQueues.clear();
   frameHandoffs.clear();
   unacceptedPathsTaken.clear();
   queuedRecoveries.clear();
-  legacyReplyFrames.clear();
 }
 
 function acceptedDelivery(
@@ -809,7 +808,12 @@ export async function recoverOnAttempt(
  *  answer is not owed yet waits for a later step. Only a final refusal, of the recovery or of the
  *  unaccepted path's accept, retires a reservation, but for that stale refusal of a withdrawn
  *  attempt; configuration, persistence, confirmation and handoff failures leave it recoverable.
- *  Every failure of a step goes to `warn`. */
+ *  Where the host records attempts handled before receipts (`recordBeforeReceipts`), a step that
+ *  Dispatch answers with such a release's acceptance naming a reply (`answersLegacyReply`), of an
+ *  attempt no Stop withdrew and whose native write the host holds no evidence of, also records the
+ *  attempt so and retires its reservation: no step hands a Send to the host as the person's turn,
+ *  so the attempt's frame decides it, which the record sends through Dispatch's thread and the
+ *  host's record of the words (`handledTurn`). Every failure of a step goes to `warn`. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -835,6 +839,10 @@ export async function recoverReservations(options: {
    *  Dispatch nothing. Read only inside its owned recovery step, as `commandRunning` is. A host
    *  that gives none holds no Send this way. */
   readonly hostHolds?: (key: string) => boolean;
+  /** Records an attempt handled by a release before write receipts, where the host decides a frame
+   *  of one (`HandledSendRecovery.recordBeforeReceipts`). A host that gives none settles a
+   *  recovery that names a reply on such a release's acceptance as any other reply. */
+  readonly recordBeforeReceipts?: HandledSendRecovery["recordBeforeReceipts"];
   readonly warn: (messageId: string, error: unknown) => void;
   /** Hears of each step that waits behind another action on its attempt. */
   readonly queued?: (step: QueuedRecovery) => void;
@@ -970,6 +978,16 @@ async function recoveryStep(
       await finishWithdrawal(withdrawals, key, accepted);
       return;
     }
+    if (
+      options.recordBeforeReceipts !== undefined &&
+      answersLegacyReply(answer) &&
+      !withdrawn() &&
+      !state.nativeWritten(key)
+    ) {
+      await options.recordBeforeReceipts(key);
+      await state.retireReservation(key);
+      return;
+    }
     switch (accepted.receipt) {
       case "legacy":
         await state.retireReservation(key);
@@ -1067,15 +1085,13 @@ export function acceptUserTurn(
 /** A frame's accept of the attempt `key` names, holding the attempt (`acceptUserTurn`). A frame
  *  that would recover an attempt whose handoff another frame still owns leaves it to that frame:
  *  it rejects as unresolved, saying nothing. A frame of an attempt already handled and holding no
- *  reservation keeps its card, but where a release before write receipts handled the attempt, or
- *  where an earlier frame here could not decide such a release's acceptance naming a reply
- *  (`legacyReplyFrames`): there Dispatch and the host's read decide (`handledTurn`), and a frame
- *  neither can decide yet stays unresolved. The host's record of its Stops' withdrawals is read
- *  before a fresh accept and again once Dispatch answered: a frame of an attempt a Stop withdrew
- *  makes no fresh accept and keeps no card, and one whose withdrawal's answer was owed when its
- *  request started finishes it (`finishWithdrawal`), or refuses it where Dispatch refused the
- *  unaccepted path's accept as stale (`refuseStaleWithdrawal`), before the host reads the
- *  withdrawal again. */
+ *  reservation keeps its card, but where a release before write receipts handled the attempt:
+ *  there Dispatch and the host's read decide (`handledTurn`), and a frame neither can decide yet
+ *  stays unresolved. The host's record of its Stops' withdrawals is read before a fresh accept and
+ *  again once Dispatch answered: a frame of an attempt a Stop withdrew makes no fresh accept and
+ *  keeps no card, and one whose withdrawal's answer was owed when its request started finishes it
+ *  (`finishWithdrawal`), or refuses it where Dispatch refused the unaccepted path's accept as
+ *  stale (`refuseStaleWithdrawal`), before the host reads the withdrawal again. */
 async function frameAccept(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
@@ -1107,8 +1123,7 @@ async function frameAccept(
   } else if (alreadyHandled) {
     const { handledSends } = options;
     const handled =
-      handledSends !== undefined &&
-      (handledSends.handledBeforeReceipts(key) || legacyReplyFrames.has(key))
+      handledSends?.handledBeforeReceipts(key) === true
         ? await handledTurn(options, handledSends, delivery, key)
         : undefined;
     if (handled === "cannot-tell" || handled === "settled") return handled;
@@ -1117,7 +1132,6 @@ async function frameAccept(
       options.warn({ delivery, reason: "handled" });
       return undefined;
     }
-    legacyReplyFrames.delete(key);
     accepted = handled;
   } else {
     const fresh = await freshUserTurn(options, delivery, key);
@@ -1620,7 +1634,10 @@ async function recoveredUserTurn(
  *  without the stored body leaves the frame unresolved; one from a server without write receipts
  *  retires the reservation, since no receipt of it can be recovered. One that names a reply on such
  *  an acceptance, of an attempt no Stop withdrew, is decided by Dispatch's thread and the host's
- *  record where the host reads that record (`legacyReplyTurn`). */
+ *  record where the host reads that record (`legacyReplyTurn`), and the host records the attempt
+ *  handled before receipts first (`recordBeforeReceipts`): a frame that comes back after the
+ *  reservation is retired, in this process or after a restart, finds that record and is decided
+ *  the same way (`handledTurn`). */
 async function answeredTurn(
   options: UserTurnAcceptOptions,
   client: DispatchClient,
@@ -1636,21 +1653,18 @@ async function answeredTurn(
       new Error("acceptance answered without this message's stored body and mode")
     );
   }
-  if (answer.write_receipt == null) {
-    try {
-      await options.retireReservation(key);
-    } catch (error) {
-      return unresolved(options, delivery, error);
-    }
-  }
   const { handledSends } = options;
-  if (
-    handledSends === undefined ||
-    !answersLegacyReply(answer) ||
-    isWithdrawn(options.withdrawals, key)
-  )
-    return accepted;
-  return legacyReplyTurn(options, handledSends, client, accepted, key);
+  const legacyReply =
+    handledSends !== undefined &&
+    answersLegacyReply(answer) &&
+    !isWithdrawn(options.withdrawals, key);
+  try {
+    if (legacyReply) await handledSends.recordBeforeReceipts(key);
+    if (answer.write_receipt == null) await options.retireReservation(key);
+  } catch (error) {
+    return unresolved(options, delivery, error);
+  }
+  return legacyReply ? legacyReplyTurn(options, handledSends, client, accepted) : accepted;
 }
 
 /**
@@ -1663,15 +1677,14 @@ async function answeredTurn(
  * row of the words make the person's turn; a row of them makes one that cannot be told; a Send the
  * record can match nothing of keeps its card; any other answer settles the attempt, as the accept's
  * answer says (`accepted`). Where the thread or the record cannot be read, the frame stays
- * undecided (`UserTurnUndecidedError`), and each later frame of the attempt reads both again
- * (`legacyReplyFrames`).
+ * undecided (`UserTurnUndecidedError`), and each later frame of the attempt, which the host now
+ * holds handled before receipts, reads both again.
  */
 async function legacyReplyTurn(
   options: UserTurnAcceptOptions,
   recovery: HandledSendRecovery,
   client: DispatchClient,
-  accepted: AcceptedUserTurnDelivery,
-  key: string
+  accepted: AcceptedUserTurnDelivery
 ): Promise<AcceptedUserTurnDelivery | "cannot-tell" | undefined> {
   const { delivery, turn } = accepted;
   let outcome: "turn" | "cannot-tell" | "settled" | undefined;
@@ -1679,7 +1692,6 @@ async function legacyReplyTurn(
     const thread = await client.getMessageThread(delivery.id, options.actorId);
     outcome = await handledSendOutcome(thread, delivery, options.actorId, turn.body, recovery);
   } catch (error) {
-    legacyReplyFrames.add(key);
     throw error instanceof UserTurnUndecidedError
       ? error
       : new UserTurnUndecidedError(delivery, error);

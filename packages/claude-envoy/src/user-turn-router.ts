@@ -1741,6 +1741,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handled: state.handled,
       handledSends: {
         handledBeforeReceipts: state.handledBeforeReceipts,
+        recordBeforeReceipts: state.recordBeforeReceipts,
         words: sendWords,
       },
       lateAccept: state.lateAccept,
@@ -2307,7 +2308,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** A recovery pass, as the session `actorId`, over the reservations `attempts` names, which
-   *  hands nothing over: it confirms each native write Dispatch's answer shows still pending. */
+   *  hands nothing over: it confirms each native write Dispatch's answer shows still pending, and
+   *  leaves to its frame a Send whose recovery names a reply on an acceptance a release before
+   *  write receipts made, recorded handled by such a release (`recordBeforeReceipts`): that frame,
+   *  whose accept never decided the Send, comes back, since the listener delivers it again until
+   *  this session acknowledges it. */
   const recoverNativeOnly = (actorId: string, attempts: () => readonly string[]): Promise<void> =>
     recoverReservations({
       actorId,
@@ -2316,6 +2321,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       recovery: { kind: "native-only" },
       withdrawals,
       recordsHandoff,
+      recordBeforeReceipts: state.recordBeforeReceipts,
       commandRunning: (key) => state.command(key) === "started",
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),

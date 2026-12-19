@@ -15,7 +15,9 @@
 //     release saves no reservation, so a frame of one may be of a Send it accepted and never
 //     handed over, which only Dispatch's acceptance can show (`handledTurn` in
 //     `@legion/pi-shared/accept-user-turn`). An attempt a release with write receipts handled is
-//     never one, and a frame of it asks Dispatch nothing.
+//     one only where Dispatch answered it with such a release's acceptance naming a reply
+//     (`recordBeforeReceipts`), as Dispatch answers a new pod's first accept of a Send the old
+//     pod's release accepted; a frame of any other asks Dispatch nothing.
 //   - receipts for Dispatch-confirmed slash commands, without their text. A returned command
 //     must not become a card or run again, even if the process stopped before handing it off.
 //   - the Dispatch message each delivered row of the conversation is, which is what tags the row
@@ -188,7 +190,8 @@ interface Withdrawal {
  * `row_uuids` names the row id the bridge handed an attempt's line over again under; a reader of an
  * earlier release ignores it and writes none, so after a rollback a restart finds no such row, and
  * only a row recorded in `rows` keeps its tag.
- * `handled_before_receipts` names the attempts a release before write receipts recorded handled.
+ * `handled_before_receipts` names the attempts a release before write receipts recorded handled,
+ * and those this plugin found accepted by such a release (`recordBeforeReceipts`).
  * The plugin writes it wherever it writes a handled attempt, empty or not: a file with handled
  * attempts and no `handled_before_receipts` is such a release's, which saves no reservation, and
  * each attempt it holds handled is that release's. A reader of an earlier release ignores it and
@@ -310,9 +313,17 @@ export interface UserTurnState {
   handled(key: string): boolean
   /** Whether a release before write receipts recorded the attempt `key` names handled
    *  (`HandledSendRecovery.handledBeforeReceipts`, `@legion/pi-shared/accept-user-turn`): one the
-   *  file held handled with no `handled_before_receipts` list beside it. No attempt a release with
-   *  write receipts records handled is one, and one the bounded history drops is one no more. */
+   *  file held handled with no `handled_before_receipts` list beside it, or one recorded so
+   *  (`recordBeforeReceipts`). No other attempt a release with write receipts records handled is
+   *  one, and one the bounded history drops is one no more. */
   handledBeforeReceipts(key: string): boolean
+  /** Records the attempt `key` handled, by a release before write receipts
+   *  (`handledBeforeReceipts`), and resolves once the file holding it is in place: Dispatch
+   *  answered this session's accept or recovery of it with such a release's acceptance naming a
+   *  reply, which a new pod's turn file, made after the old pod's disk died, holds no record of
+   *  (`HandledSendRecovery.recordBeforeReceipts`). A frame of it is then decided by Dispatch's
+   *  thread and Claude Code's transcript, also after a restart, and never kept as a card. */
+  recordBeforeReceipts(key: string): Promise<void>
   /**
    * Records the attempt `key` as handled, and resolves once the file holding it is in place. The
    * router awaits this before it asks Dispatch to accept: an attempt whose record did not reach
@@ -1231,6 +1242,15 @@ export function userTurnState(
   return {
     handled: (key) => handled.has(key),
     handledBeforeReceipts: (key) => beforeReceipts.has(key),
+    recordBeforeReceipts(key) {
+      const recorded = beforeReceipts.has(key)
+      rememberHandled(key)
+      beforeReceipts.add(key)
+      return write().catch((error: unknown) => {
+        if (!recorded) beforeReceipts.delete(key)
+        throw error
+      })
+    },
     handle,
     handleWithoutReservation(key) {
       rememberHandled(key)

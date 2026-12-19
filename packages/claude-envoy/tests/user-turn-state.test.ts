@@ -68,9 +68,9 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
 
 // A release before write receipts records each attempt handled and saves no reservation, so a
 // frame of one may be of a Send it accepted and never handed over (`handledBeforeReceipts`). An
-// attempt the plugin handles is never such a one: not while it holds the reservation, not once
-// it retired it or refused the attempt before any accept, and not after a restart, also where no
-// release before write receipts handled anything.
+// attempt the plugin handles is no such one unless it records it so (`recordBeforeReceipts`): not
+// while it holds the reservation, not once it retired it or refused the attempt before any accept,
+// and not after a restart, also where no release before write receipts handled anything.
 for (const [start, earlier] of [
   ["a file a release before write receipts wrote", ["earlier#1"]],
   ["no file", []],
@@ -108,6 +108,40 @@ test("an attempt the bounded handled history drops is handled before receipts no
     expect(current.handledBeforeReceipts("older-0#1")).toBe(true)
   }
   expect((await readUserTurnState(file)).handled_before_receipts).toEqual(older)
+})
+
+// Dispatch can answer the plugin's own accept or recovery of an attempt with an acceptance a
+// release before write receipts made, as it answers a new pod's first accept of a Send the old
+// pod's release accepted. The plugin records that attempt handled before receipts, and the record
+// holds across a restart, also for an attempt whose handled mark the bounded history had dropped,
+// so a frame of it is decided as one of an attempt that release handled. A record whose write
+// fails is not taken.
+test("an attempt recorded handled before receipts is one across restarts, and one whose record fails to write is not", async () => {
+  const file = userTurnStateFile(commandState(), "recorded-before-receipts")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("moved#1")
+  await state.recordBeforeReceipts("moved#1")
+  await state.retireReservation("moved#1")
+  await state.recordBeforeReceipts("dropped#1")
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  for (const current of [state, restarted]) {
+    for (const key of ["moved#1", "dropped#1"]) {
+      expect(current.handled(key)).toBe(true)
+      expect(current.handledBeforeReceipts(key)).toBe(true)
+      expect(current.canRecover(key)).toBe(false)
+    }
+    expect(current.handledBeforeReceipts("unrecorded#1")).toBe(false)
+  }
+
+  const directory = commandState()
+  await writeFile(join(directory, "turns"), "")
+  const unwritable = userTurnState(userTurnStateFile(directory, "ses_a"), {
+    handled: [],
+    commands: [],
+    rows: [],
+  })
+  await expect(unwritable.recordBeforeReceipts("moved#1")).rejects.toThrow()
+  expect(unwritable.handledBeforeReceipts("moved#1")).toBe(false)
 })
 
 test("both callers see the failure to persist the same delivered row", async () => {

@@ -23,7 +23,11 @@ import { createServer } from "node:net"
 import { dirname, join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS, MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
-import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  DispatchWriteUnsettledError,
+} from "@legion/envoy-client/dispatch-http"
 import {
   resetUserTurnAcceptsForTests,
   UserTurnAcceptanceUnresolvedError,
@@ -114,8 +118,9 @@ interface DispatchFake {
  * over it, and recovery answers with `recovered`'s fields over the acceptance. An accept answers
  * with the acceptance Dispatch holds, as it answers a repeat accept of this session's acceptance,
  * and an accept of an attempt no session accepted answers as a Dispatch with write receipts does,
- * the receipt pending; it fails with `acceptRefusal` where one is given. A read of the thread fails
- * where `threadFails` says so.
+ * the receipt pending; it fails with `acceptRefusal` where one is given, and where `acceptLost`
+ * its answer never comes back, as a connection that closes before the answer leaves it. A read of
+ * the thread fails where `threadFails` says so.
  */
 function dispatchFake(input: {
   readonly acceptance: "legacy" | "receipt" | "none"
@@ -127,6 +132,7 @@ function dispatchFake(input: {
   readonly attempt?: Record<string, unknown>
   readonly recovered?: Record<string, unknown>
   readonly acceptRefusal?: Error
+  readonly acceptLost?: true
 }): DispatchFake {
   const receipt = input.acceptance === "legacy" ? {} : { write_receipt: "pending" }
   const fake: DispatchFake = {
@@ -154,6 +160,13 @@ function dispatchFake(input: {
           fake.requests.push(`accept ${id}#${attempt}`)
           fake.accepts.push(options)
           if (input.acceptRefusal !== undefined) throw input.acceptRefusal
+          if (input.acceptLost) {
+            throw new DispatchWriteUnsettledError(
+              new Error("the connection closed before Dispatch's answer came back"),
+              1,
+              "accept-key",
+            )
+          }
           return { ...stored(id, attempt), ...receipt }
         },
         recoverMessageDelivery: async (id: string, attempt: number) => {
@@ -277,10 +290,12 @@ async function bridgeStandIn(transcript: string, answer: "takes" | "cannot tell"
   return { socketPath, lines, announcements, close: () => server.close() }
 }
 
-/** The restarted pane: the lines its bridge stand-in took and the frames announced to it, its
- *  channel, the router's warnings, and the takes of Dispatch messages it records. `messageOf` is
- *  the Dispatch message the session tells the live view a row is. */
+/** The restarted pane: the directory its turn file and Claude Code's transcript are in, the lines
+ *  its bridge stand-in took and the frames announced to it, its channel, the router's warnings,
+ *  and the takes of Dispatch messages it records. `messageOf` is the Dispatch message the session
+ *  tells the live view a row is. */
 interface RestartedPane {
+  readonly directory: string
   readonly lines: readonly BridgeLine[]
   readonly announcements: readonly Announcement[]
   readonly channel: ChannelDelivery
@@ -297,33 +312,37 @@ interface RestartedPane {
  * handled and no reservation, beside a guarded bridge that kept no journal of it: the earlier
  * release's file, or one a release with write receipts wrote (`wrote`) when it kept the attempt as
  * its card and retired its reservation. Where `wrote` is "nothing", the pane is a new pod's, whose
- * turn file died with the old pod's disk: there is no file. Its router reads `sends` as the
- * person's words Claude Code's transcript holds, or each read of them from `sends` where it is a
- * read, and its bridge stand-in answers each line as `bridge` says, and reads waiting lines where
- * `waiting` says so.
+ * turn file died with the old pod's disk: there is no file. Where `after` names a pane already
+ * closed, the plugin restarts in that pane, over the turn file and the transcript its process left.
+ * Its router reads `sends` as the person's words Claude Code's transcript holds, or each read of
+ * them from `sends` where it is a read, and its bridge stand-in answers each line as `bridge` says,
+ * and reads waiting lines where `waiting` says so.
  */
 async function restartedPane(
   fake: DispatchFake,
   sends: readonly NativeSendText[] | (() => Promise<readonly NativeSendText[]>),
   options: {
     readonly wrote?: "the earlier release" | "this release" | "nothing"
+    readonly after?: RestartedPane
     readonly bridge?: "takes" | "cannot tell"
     readonly waiting?: true
   } = {},
 ): Promise<RestartedPane> {
-  const directory = scratch()
+  const directory = options.after?.directory ?? scratch()
   const file = userTurnStateFile(directory, SESSION)
-  if (options.wrote === "this release") {
-    const before = userTurnState(file, await readUserTurnState(file))
-    await before.handle(`${S2}#1`)
-    await before.retireReservation(`${S2}#1`)
-  } else if (options.wrote !== "nothing") {
-    await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, JSON.stringify({ handled: [`${S2}#1`], commands: [], rows: [] }))
-  }
   const transcript = transcriptOf(directory)
-  await mkdir(dirname(transcript), { recursive: true })
-  await writeFile(transcript, "")
+  if (options.after === undefined) {
+    if (options.wrote === "this release") {
+      const before = userTurnState(file, await readUserTurnState(file))
+      await before.handle(`${S2}#1`)
+      await before.retireReservation(`${S2}#1`)
+    } else if (options.wrote !== "nothing") {
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, JSON.stringify({ handled: [`${S2}#1`], commands: [], rows: [] }))
+    }
+    await mkdir(dirname(transcript), { recursive: true })
+    await writeFile(transcript, "")
+  }
   const bridge = await bridgeStandIn(transcript, options.bridge)
   const notifier = createInboxNotifier(
     bridge.socketPath,
@@ -382,6 +401,7 @@ async function restartedPane(
     stderr: () => undefined,
   })
   return {
+    directory,
     lines: bridge.lines,
     announcements: bridge.announcements,
     channel,
@@ -579,6 +599,61 @@ test("a Send answered with this session's moved-Send reply stays unresolved and 
       "S2's announcement to end",
     )
     expect(pane.announcements).toHaveLength(1)
+  } finally {
+    await pane.close()
+  }
+})
+
+// In the new pod the answer of S2's first accept never comes back, so S2's reservation stays and
+// its frame goes back to the listener, which delivers it again until the session acknowledges it.
+// A recovery pass that comes first reads the earlier release's acceptance, which names this
+// session's moved-Send reply. The pass can hand nothing to Claude Code, so it leaves S2 to that
+// frame, which makes S2 the person's own turn, once.
+test("a Send the earlier release accepted and answered with this session's moved-Send reply reaches Claude Code once, as the person's own turn, in a new pod where its first accept's answer is lost and a recovery pass comes before its frame comes back", async () => {
+  const fake = dispatchFake({ acceptance: "legacy", reply: OWN_MOVED_REPLY, acceptLost: true })
+  const pane = await restartedPane(fake, [], { wrote: "nothing" })
+  try {
+    await expect(pane.channel.enqueue(personSend(S2, 1), openDelivery)).rejects.toBeInstanceOf(
+      UserTurnAcceptanceUnresolvedError,
+    )
+    await pane.router().recover()
+    expect(pane.lines).toEqual([])
+    expect(fake.requests).toEqual([`accept ${S2}#1`, `recover ${S2}#1`])
+    expect(fake.replies).toEqual([])
+    fake.requests.splice(0)
+    await expectPersonTurn(pane, fake)
+  } finally {
+    await pane.close()
+  }
+})
+
+// In the new pod a read of Dispatch's thread fails, so S2's frame stays undecided, and the plugin
+// restarts before the listener brings the frame back. The restarted process decides the frame by
+// Dispatch's thread and the transcript, as for a Send the earlier release handled, from what the
+// turn file holds: S2 becomes the person's own turn, once, and never a card.
+test("a Send answered with this session's moved-Send reply that stayed undecided in a new pod whose turn file is gone reaches Claude Code once, as the person's own turn, after the plugin restarts", async () => {
+  let threads = 0
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: OWN_MOVED_REPLY,
+    threadFails: () => ++threads === 1,
+  })
+  const first = await restartedPane(fake, [], { wrote: "nothing" })
+  try {
+    await expect(first.channel.enqueue(personSend(S2, 1), openDelivery)).rejects.toBeInstanceOf(
+      UserTurnAcceptanceUnresolvedError,
+    )
+    expect(first.lines).toEqual([])
+    expect(fake.requests).toEqual([`accept ${S2}#1`, `thread ${S2}`])
+  } finally {
+    await first.close()
+  }
+  // A restarted process starts the accept step's in-memory records afresh.
+  resetUserTurnAcceptsForTests()
+  fake.requests.splice(0)
+  const pane = await restartedPane(fake, [], { after: first })
+  try {
+    await expectPersonTurn(pane, fake)
   } finally {
     await pane.close()
   }
