@@ -356,14 +356,14 @@ func recallPick(ctx context.Context, srv *server, project, text, title, exclude 
 	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, model.Actor{}, everyProjectViewer, dropUnheldTerms)
 }
 
-// recallNewSearch runs the check's keyword statement (relatedKeywordQuery) over the picked
-// terms, leaving nothing out, since the rank of every item is what is measured; nothing when no
-// term was picked.
+// recallNewSearch runs the check's stage 1 reads over the picked terms (relatedKeywordSearch): the
+// match of the terms and the keyword statement over its rows, leaving nothing out, since the rank
+// of every item is what is measured; nothing when no term was picked.
 func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil)
+	response, err := srv.relatedKeywordSearch(ctx, project, everyProjectViewer, picked, nil, func(relatedMatches, error) {})
 	return response.Results, err
 }
 

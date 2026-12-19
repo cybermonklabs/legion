@@ -552,9 +552,9 @@ func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) strin
 }
 
 func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) string {
-	seen, excluded := 14, ""
+	seen, excluded := relatedMeaningSeen, ""
 	if excluding {
-		seen, excluded = 15, relatedExcludedOwners(14)
+		seen, excluded = relatedMeaningExcludingSeen, relatedExcludedOwners(16)
 	}
 	return relatedOpener(12, seen) + searchMeaningArms(seen, scope, searchSince, 0) +
 		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
@@ -576,15 +576,21 @@ type meaningDocumentArmStatement struct {
 func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentArmStatement {
 	t.Helper()
 	word := meaningDocumentDateWord
-	related := func(project string, excluding bool) []any {
-		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
-			[]any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()},
-			[]any{[]string{word}, []float64{2.5}})
+	// related is a related-item meaning statement's arguments over this fixture: this build's,
+	// bound with the rows the check's match answers for its one term (relatedMatchesOver), and
+	// main's, bound with the lexeme and its idf, which main's text matches itself.
+	related := func(project string, excluding bool) (live, main []any) {
+		terms := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
+		search := slices.Concat(
+			[]any{terms.TSQuery, project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
+			[]any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()})
+		live = slices.Concat(search, relatedMatchesOver(t, f.database, project, everyProjectViewer, terms).arguments())
+		main = slices.Concat(search, []any{[]string{word}, []float64{2.5}})
 		if excluding {
-			arguments = append(arguments, []string{"issue:" + f.issueKey})
+			owners := []string{"issue:" + f.issueKey}
+			live, main = append(live, owners), append(main, owners)
 		}
-		return append(arguments, documentSearchSeen()...)
+		return append(live, documentSearchSeen()...), withoutViewer(searchArgumentsWithoutOrigins(append(main, documentSearchSeen()...)))
 	}
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
@@ -615,22 +621,24 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 			}
 		}
 	}
-	for _, check := range []meaningDocumentArmStatement{
-		{name: "relatedMeaningQuery", live: fullRelatedMeaningArmStatement(meaningEveryProject, false), main: mainAt4975RelatedMeaningQuery,
-			arguments: related("", false)},
-		{name: "relatedMeaningScopedQuery", live: fullRelatedMeaningArmStatement(meaningOneProject, false), main: mainAt4975RelatedMeaningScopedQuery,
-			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningJoinedQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), main: mainAt4975RelatedMeaningJoinedQuery,
-			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningExcludingQuery", live: fullRelatedMeaningArmStatement(meaningEveryProject, true),
-			main: mainAt4975RelatedMeaningExcludingQuery, arguments: related("", true)},
-		{name: "relatedMeaningScopedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProject, true),
-			main: mainAt4975RelatedMeaningScopedExcludingQuery, project: f.project, arguments: related(f.project, true)},
-		{name: "relatedMeaningJoinedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
-			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
+	for _, check := range []struct {
+		name, live, main, project string
+		excluding                 bool
+	}{
+		{"relatedMeaningQuery", fullRelatedMeaningArmStatement(meaningEveryProject, false), mainAt4975RelatedMeaningQuery, "", false},
+		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(meaningOneProject, false), mainAt4975RelatedMeaningScopedQuery, f.project, false},
+		{"relatedMeaningJoinedQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), mainAt4975RelatedMeaningJoinedQuery, f.project, false},
+		{"relatedMeaningExcludingQuery", fullRelatedMeaningArmStatement(meaningEveryProject, true), mainAt4975RelatedMeaningExcludingQuery, "", true},
+		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProject, true),
+			mainAt4975RelatedMeaningScopedExcludingQuery, f.project, true},
+		{"relatedMeaningJoinedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
+			mainAt4975RelatedMeaningJoinedExcludingQuery, f.project, true},
 	} {
-		check.mainArguments = withoutViewer(searchArgumentsWithoutOrigins(check.arguments))
-		statements = append(statements, check)
+		arguments, mainArguments := related(check.project, check.excluding)
+		statements = append(statements, meaningDocumentArmStatement{
+			name: check.name, live: check.live, main: check.main, project: check.project,
+			arguments: arguments, mainArguments: mainArguments,
+		})
 	}
 	return statements
 }
@@ -644,8 +652,8 @@ type meaningDocumentArmRow struct {
 }
 
 // The text a meaning statement holds its candidate CTEs between: the first of them opens after
-// the statement's q (and the related-item check's term weights), and the document arm is
-// followed by the arm over it, meaning_document.
+// the statement's q (and the related-item check's matched rows, or main's term weights), and the
+// document arm is followed by the arm over it, meaning_document.
 const (
 	meaningArmsStart        = "meaning_issue_candidates as ("
 	meaningDocumentArmStart = "meaning_document_candidates as ("

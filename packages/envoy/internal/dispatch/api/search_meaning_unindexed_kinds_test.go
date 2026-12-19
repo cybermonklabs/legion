@@ -835,13 +835,14 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 			return arguments(set, "", []string{fixture.project, "OPS"}, &until)
 		}
 		// The related-item check's six, bound as relatedSearch binds them over this fixture:
-		// search's eight with the check's own depth, the meaning stage's three, the chosen lexemes
-		// and their idf, the owners an excluding statement leaves out, and the acting credential.
+		// search's eight with the check's own depth, the meaning stage's three, the rows the
+		// check's match answered, the owners an excluding statement leaves out, and the acting
+		// credential.
 		project := ""
 		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
 			project = fixture.project
 		}
-		_, bound := fixture.relatedArgumentsFor(project)
+		_, bound := fixture.relatedArgumentsFor(t, project)
 		if binding == presentMeaningRelatedExcluding || binding == presentMeaningRelatedScopedExcluding {
 			bound = append(bound, []string{"issue:" + fixture.issueKey})
 		}

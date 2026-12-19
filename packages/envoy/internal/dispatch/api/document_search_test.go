@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -41,11 +42,14 @@ const (
 // each is run with. sorted says the statement declares no order of its own, so its rows are
 // compared as a set; holds and lacks are what the rows must and must not name, which is what
 // says the comparison decided something rather than comparing two empty answers. A statement the
-// plan assertion alone reads (excludingStatements) carries no oracle and no holds: the equality
-// test runs the statements that have one. present is the search of a statement of the present,
-// which takes its keyword candidates from the bm25 read of that search (readBM25), and nil for the
-// related-item check's and the probe's. searchItems says the statement is the related-item check's,
-// whose keyword legs match search_items (relatedKeywordMatches) and no document_search vector.
+// plan assertion alone reads (excludingStatements, matchStatements) carries no oracle and no
+// holds: the equality test runs the statements that have one. present is the search of a
+// statement of the present, which takes its keyword candidates from the bm25 read of that search
+// (readBM25), and nil for the related-item check's and the probe's. searchItems says the
+// statement is the related-item check's match (relatedKeywordMatchesQuery), which matches
+// search_items (relatedKeywordMatches) and no
+// document_search vector; boundMatches says it is one of the check's eight statements, whose
+// keyword legs read the match's rows from their arguments (relatedOpener) and no table.
 type documentSearchStatement struct {
 	name      string
 	statement string
@@ -58,6 +62,7 @@ type documentSearchStatement struct {
 	oracleArguments []any
 	present         *searchParameters
 	searchItems     bool
+	boundMatches    bool
 	sorted          bool
 	holds           []string
 	lacks           []string
@@ -81,6 +86,18 @@ func (s documentSearchStatement) oracleArgs() []any {
 func documentSearchSeen() []any {
 	return appendSearchOrigins(context.Background(),
 		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
+}
+
+// relatedMatchesOver is what the related-item check's match (relatedMatchKeywords) answers on
+// database for a check of project, read for viewer, that chose picked: the rows each of the
+// check's eight statements is bound with after its own parameters (relatedMatches.arguments).
+func relatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked relatedTerms) relatedMatches {
+	t.Helper()
+	matches, err := relatedMatchKeywords(context.Background(), database.Pool, project, viewer, picked)
+	if err != nil {
+		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
+	}
+	return matches
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -200,7 +217,8 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	present := searchKinds(0).statements()
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
 	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
-	relatedKeyword, relatedMeaning := f.relatedArguments()
+	relatedKeyword, relatedMeaning := f.relatedArguments(t)
+	mainRelatedKeyword, mainRelatedMeaning := f.relatedLexemeArgumentsFor(f.project)
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
@@ -229,12 +247,14 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			holds:           documents,
 		},
 		{
+			// Main's text matches the lexemes itself, where this build's statement reads the rows
+			// its match answered (relatedOpener), so main's binds the lexemes and their idf.
 			name:            "the related-item check's keyword stage",
 			statement:       relatedKeywordQuery,
 			oracle:          mainRelatedKeywordQuery,
 			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
-			oracleArguments: relatedKeyword,
-			searchItems:     true,
+			oracleArguments: mainRelatedKeyword,
+			boundMatches:    true,
 			holds:           documents,
 		},
 		{
@@ -242,8 +262,8 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
-			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
-			searchItems:     true,
+			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, documentSearchSeen()))),
+			boundMatches:    true,
 			holds:           documents,
 		},
 	}
@@ -257,21 +277,46 @@ func (f documentSearchFixture) meaningArguments() []any {
 }
 
 // relatedArguments is relatedArgumentsFor's pair for a check of the fixture's project.
-func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
-	return f.relatedArgumentsFor(f.project)
+func (f documentSearchFixture) relatedArguments(t testing.TB) (keyword, meaning []any) {
+	return f.relatedArgumentsFor(t, f.project)
+}
+
+// relatedFixtureTerms is the one term every related-item check over this fixture chooses. The
+// check's $1 is a tsquery already built (relatedQOpener), never re-stemmed, so it is written here
+// as the picker writes it.
+func relatedFixtureTerms() relatedTerms {
+	return relatedTerms{
+		Terms:   []relatedTerm{{Lexeme: documentSearchWord, IDF: 2.5}},
+		TSQuery: "'" + documentSearchWord + "'",
+	}
+}
+
+// relatedSearchArgumentsFor is search's own eight parameters as relatedSearch binds them for a
+// check of project (every project when empty) that chose relatedFixtureTerms.
+func relatedSearchArgumentsFor(project string) []any {
+	word := documentSearchWord
+	return []any{relatedFixtureTerms().TSQuery, project, suggestionSearchDepth, word, headlineOptions,
+		0, contracts.SearchKindDepth, searchFusionK}
 }
 
 // relatedArgumentsFor is what relatedSearch passes the related-item check's keyword and meaning
 // statements over this fixture for a check of project (every project when empty): search's own
-// eight, the meaning stage's further three, and the chosen lexemes and their idf last. Both
-// shapes of each statement are run with them, so the plain pair and the excluding pair differ in
-// the filter and in nothing else. The check's $1 is a tsquery already built (relatedQOpener),
-// never re-stemmed, so it is written here as the picker writes it.
-func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
-	word := documentSearchWord
-	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
-	lexemes, weights := []string{word}, []float64{2.5}
+// eight, the meaning stage's further three, and last the rows the check's match answers over the
+// fixture for its one term (relatedMatchesOver). Both shapes of each statement are run with them,
+// so the plain pair and the excluding pair differ in the filter and in nothing else.
+func (f documentSearchFixture) relatedArgumentsFor(t testing.TB, project string) (keyword, meaning []any) {
+	t.Helper()
+	search := relatedSearchArgumentsFor(project)
+	matches := relatedMatchesOver(t, f.database, project, everyProjectViewer, relatedFixtureTerms()).arguments()
+	return slices.Concat(search, matches), slices.Concat(search, f.meaningArguments(), matches)
+}
+
+// relatedLexemeArgumentsFor is relatedArgumentsFor as main's texts of the check's statements take
+// it: the chosen lexemes and their idf in place of the matched rows, since each of main's
+// statements matches the lexemes itself.
+func (f documentSearchFixture) relatedLexemeArgumentsFor(project string) (keyword, meaning []any) {
+	search := relatedSearchArgumentsFor(project)
+	lexemes, weights := []string{documentSearchWord}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
 		slices.Concat(search, f.meaningArguments(), []any{lexemes, weights})
 }
@@ -286,25 +331,37 @@ func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, mea
 // The owners are the fixture's own issue, as an issue create leaves its own issue out, and the
 // slice is never nil: over a NULL array the filter is null of every row, and `where not` then
 // drops the lot, which would make a plan of nothing.
-func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
-	keyword, meaning := f.relatedArguments()
+func (f documentSearchFixture) excludingStatements(t testing.TB) []documentSearchStatement {
+	keyword, meaning := f.relatedArguments(t)
 	owners := []any{[]string{"issue:" + f.issueKey}}
 	return []documentSearchStatement{
 		{
-			name:        "the related-item check's keyword stage, excluding its own issue",
-			statement:   relatedKeywordExcludingQuery,
-			arguments:   slices.Concat(keyword, owners, documentSearchSeen()),
-			searchItems: true,
+			name:         "the related-item check's keyword stage, excluding its own issue",
+			statement:    relatedKeywordExcludingQuery,
+			arguments:    slices.Concat(keyword, owners, documentSearchSeen()),
+			boundMatches: true,
 		},
 		{
 			// The scoped shape, as the plain pair above is: these arguments bind the fixture's
 			// project (relatedMeaningStatementFor).
-			name:        "the related-item check's meaning stage, excluding its own issue",
-			statement:   relatedMeaningScopedExcludingQuery,
-			arguments:   slices.Concat(meaning, owners, documentSearchSeen()),
-			searchItems: true,
+			name:         "the related-item check's meaning stage, excluding its own issue",
+			statement:    relatedMeaningScopedExcludingQuery,
+			arguments:    slices.Concat(meaning, owners, documentSearchSeen()),
+			boundMatches: true,
 		},
 	}
+}
+
+// matchStatements is the related-item check's match (relatedKeywordMatchesQuery), the one read of
+// search_items both of its stages take their keyword rows from, bound as relatedMatchKeywords
+// binds it for a check of the fixture's project.
+func (f documentSearchFixture) matchStatements() []documentSearchStatement {
+	return []documentSearchStatement{{
+		name:        "the related-item check's match",
+		statement:   relatedKeywordMatchesQuery,
+		arguments:   relatedMatchArguments(f.project, everyProjectViewer, relatedFixtureTerms()),
+		searchItems: true,
+	}}
 }
 
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
@@ -323,18 +380,19 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // of its bm25 indexes, the capped count through search_items_search alone, and the statement reads
 // no search_items row but by key or word, and tests no tsquery against artifact_versions.
 //
-// The related-item check's two statements match search_items too, through one match of its
-// vector (relatedKeywordMatches), so they are held to search_items' GIN index
-// (searchBM25CountIndex) under the same first-key condition, in place of document_search's. Each
-// is read in both shapes, since both are statements production runs: the plain pair, and the
-// pair whose kinds CTE filters the owners the check leaves out (excludingStatements), which is
-// what every write runs. The filter wraps the arms in a derived table, so it is the shape whose
-// plan could stop reaching the index.
+// The related-item check matches search_items too, through one match of its vector
+// (relatedKeywordMatches) in a statement of its own, relatedKeywordMatchesQuery (matchStatements),
+// so that statement is held to search_items' GIN index (searchBM25CountIndex) under the same
+// first-key condition, in place of document_search's. The check's statements read the match's
+// rows from their arguments, so each is held to reading no row of search_items at all: the match
+// is the check's one read of that table. Each is read in both shapes, since both are statements
+// production runs: the plain pair, and the pair whose kinds CTE filters the owners the check leaves
+// out (excludingStatements), which is what every write runs.
 func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
-	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
+	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements(t), fixture.matchStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
 			switch {
@@ -343,6 +401,8 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 					"set local enable_seqscan = off")
 			case statement.searchItems:
 				firstKeys.RequireIndexKeyed(t, plan, searchBM25CountIndex, statement.name, explaintest.CondRequired)
+			case statement.boundMatches:
+				requireNoSearchItemsRead(t, statement.name, plan)
 			default:
 				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
 			}
@@ -351,6 +411,21 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 					statement.name, strings.Join(matched, ", "), plan)
 			}
 		})
+	}
+}
+
+// requireNoSearchItemsRead holds plan, the plan of one of the related-item check's eight
+// statements, to reading no row of search_items: the check's match (relatedKeywordMatchesQuery)
+// read the rows the statement is bound with, and a second read of the table would be the match
+// run again. A Bitmap Index Scan names no relation, but the Bitmap Heap Scan above it names the
+// table it reads, so every read of the table names it.
+func requireNoSearchItemsRead(t testing.TB, name string, plan json.RawMessage) {
+	t.Helper()
+	for _, scan := range explaintest.Scans(t, plan) {
+		if scan.Relation == "search_items" {
+			t.Fatalf("%s reads search_items (%s), which the check's match has already read for it:\n%s",
+				name, cmp.Or(scan.Index, "no index"), explaintest.Outline(t, plan))
+		}
 	}
 }
 

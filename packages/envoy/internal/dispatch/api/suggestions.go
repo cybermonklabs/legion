@@ -472,12 +472,25 @@ type relatedStage struct {
 	took          time.Duration
 }
 
-// relatedPick is stage 1's term selection as the check and stage 2 both read it: ready is closed
-// once terms and err are set, and neither is written after.
+// relatedPick is stage 1's term selection and match as the check and stage 2 both read them:
+// ready is closed once terms and err are set, and matched once matches and matchErr are set,
+// always after ready; none of them is written after.
 type relatedPick struct {
 	ready chan struct{}
 	terms relatedTerms
 	err   error
+	// matched closes on the rows relatedKeywordMatchesQuery answered for terms, which stage 1 reads
+	// before its keyword statement and stage 2 binds into its meaning statement, or on the error
+	// that read ended with. A pick that failed, found no lexeme or chose no term has neither.
+	matched  chan struct{}
+	matches  relatedMatches
+	matchErr error
+}
+
+// found sets the match and closes matched.
+func (pick *relatedPick) found(matches relatedMatches, err error) {
+	pick.matches, pick.matchErr = matches, err
+	close(pick.matched)
 }
 
 // relatedCheck is the related-item check every issue create, ask and new ask block runs
@@ -485,11 +498,12 @@ type relatedPick struct {
 // not do, it says in the result. It waits at most relatedAllowance.
 //
 // It resolves the project when the input does not name it, then starts two things at once: stage
-// 1, which picks the text's rarest words (pickRelatedTerms) and runs search's keyword query over
-// them, and, when an embedder is configured and keywords alone were not asked for, stage 2, which
-// takes the text's embedding (the write's own, started with its request, where it has one) and
-// runs search's meaning query, which fuses the same keyword arms with the nearest vectors. Stage
-// 2's answer is the result, searched by meaning and keywords, where it comes within
+// 1, which picks the text's rarest words (pickRelatedTerms), reads the rows of the project they
+// match once (relatedMatchKeywords) and runs search's keyword query over those rows, and, when an
+// embedder is configured and keywords alone were not asked for, stage 2, which takes the text's
+// embedding (the write's own, started with its request, where it has one) and runs search's
+// meaning query over the rows stage 1 matched, which fuses the same keyword arms with the nearest
+// vectors. Stage 2's answer is the result, searched by meaning and keywords, where it comes within
 // relatedMeaningAllowance, or, for a write's check, by the write's deadline (input.meaningBy) or
 // before stage 1 answers where that is later; otherwise stage 1's is, searched by keywords only,
 // with the reason, and stage 2 stops. If stage 1 has not answered when the allowance ends, the
@@ -610,7 +624,7 @@ func (s *server) runRelatedCheck(
 	excluded := input.excluded()
 	clk := s.clock()
 	stagesStarted := clk.Now()
-	pick := &relatedPick{ready: make(chan struct{})}
+	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
 		// Where no search items worker runs, the queue is drained first, as the worker would, so
@@ -624,12 +638,14 @@ func (s *server) runRelatedCheck(
 		stage := relatedStage{err: pick.err}
 		switch {
 		case pick.err != nil || pick.terms.NoLexemes:
+			pick.found(relatedMatches{}, nil)
 		case len(pick.terms.Terms) == 0:
 			// Every lexeme was dropped (too common, noise, or held by the source alone): no
 			// keyword matches anything, so there is no query to run.
+			pick.found(relatedMatches{}, nil)
 			stage.response = displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, viewer, pick.terms, excluded)
+			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, viewer, pick.terms, excluded, pick.found)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -807,16 +823,17 @@ func (s *server) runRelatedCheck(
 }
 
 // relatedMeaningStage is stage 2: the text's embedding, started at once (or the write's own
-// embedding, started with its request, where it has one), then, once stage 1 has picked the terms,
-// the meaning query over them, which leaves out the owners excluded names. Its reason is empty
-// when it answered and names why it did not otherwise; ctx ends at the meaning allowance, or
-// earlier where the check stops waiting on the stage.
+// embedding, started with its request, where it has one), then, once stage 1 has picked the terms
+// and read the rows they match (relatedPick.matched), the meaning query over those rows, which
+// leaves out the owners excluded names. Its reason is empty when it answered and names why it did
+// not otherwise; ctx ends at the meaning allowance, or earlier where the check stops waiting on
+// the stage.
 //
 // crossRead is the second connection mark runRelatedCheck took for the cross-project leg, which
 // it takes only where the check's own write is a question (relatedInput.question), and nil
 // where it took none or the pool refused it. With a mark in hand this stage also reads the
 // answered questions of the other projects (relatedOtherProjects). That leg starts as soon as
-// the embedding is in hand, before the wait on pick.ready, because it needs the vector alone
+// the embedding is in hand, before the wait on pick.matched, because it needs the vector alone
 // and starting it there gives it the most time. It reuses this stage's own embedding, so the
 // check calls the embedding service no more often than it does without it.
 //
@@ -834,7 +851,7 @@ func (s *server) runRelatedCheck(
 // broke.
 //
 // The stage holds a relatedMeaningSlot during embedding and the meaning statement,
-// not while it waits for keyword terms. If admission or the statement outlasts the
+// not while it waits for stage 1's terms and rows. If admission or the statement outlasts the
 // allowance, the check returns keyword results. decisionBlockChecks describes the
 // queue when one edit contains several questions. A write's own embedding holds a slot of its
 // own while it runs (startRelatedEmbedding), so the stage takes one only for its statement.
@@ -892,23 +909,23 @@ func (s *server) relatedMeaningStage(
 		})
 	}
 	select {
-	case <-pick.ready:
+	case <-pick.matched:
 	default:
 		slot.release()
 		select {
-		case <-pick.ready:
+		case <-pick.matched:
 		case <-ctx.Done():
 			return failed(relatedReasonMeaningTimeout, nil)
 		}
 	}
-	if pick.err != nil || pick.terms.NoLexemes {
-		// The check answers not made without reading this.
+	if pick.err != nil || pick.terms.NoLexemes || pick.matchErr != nil {
+		// The check answers not made without reading this, and stage 1 logs the error.
 		return failed(relatedReasonMeaningFailed, nil)
 	}
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, viewer, pick.terms, vector, excluded)
+	response, err := s.relatedMeaningSearch(ctx, project, viewer, pick.terms, pick.matches, vector, excluded)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -997,20 +1014,90 @@ func awaitRelatedMeaning(
 	}
 }
 
-// relatedKeywordSearch runs the check's keyword statement in a read-only transaction of its own,
-// which it rolls back. Search's builders compose relatedKeywordStatement's text, so the keyed-write
-// guard (keyed_write_guard_test.go) cannot read it where it is sent; Postgres refuses any write in
-// this transaction instead, and a transaction that is rolled back takes no commit step, so it marks
-// no Idempotency-Key.
+// relatedKeywordSearch is stage 1's reads, in a read-only transaction of its own, which it rolls
+// back: the match of picked (relatedMatchKeywords), whose rows, or the error it ended with, it
+// hands to found before it reads on, so that stage 2 reads the same rows without matching them
+// again, and then the check's keyword statement over those rows. found is called once on every
+// path. Search's builders compose relatedKeywordStatement's text, so the keyed-write guard
+// (keyed_write_guard_test.go) cannot read it where it is sent; Postgres refuses any write in this
+// transaction instead, and a transaction that is rolled back takes no commit step, so it marks no
+// Idempotency-Key.
 func (s *server) relatedKeywordSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, excluded []string,
+	found func(relatedMatches, error),
 ) (displaymodel.SearchResponse, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
+		found(relatedMatches{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded)
+	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
+	found(matches, err)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded)
+}
+
+// relatedMatches is what relatedKeywordMatchesQuery answered for a check, one element of each
+// slice for each matched row: its kind, its id, its written time and its rank. Both stages bind
+// it as it was read (relatedOpener), so the two read the same rows ranked the same way.
+type relatedMatches struct {
+	kinds     []string
+	ids       []string
+	writtenAt []time.Time
+	ranks     []float64
+}
+
+// arguments is m as the check's statements bind it, in relatedOpener's order.
+func (m relatedMatches) arguments() []any {
+	return []any{m.kinds, m.ids, m.writtenAt, m.ranks}
+}
+
+// relatedMatchKeywords runs relatedKeywordMatchesQuery for picked on q: the rows of project the
+// chosen lexemes match that viewer may be given, read as one who proves no author (relatedSearch
+// says why), each with the check's rank of it.
+func relatedMatchKeywords(
+	ctx context.Context, q queryer, project string, viewer model.Viewer, picked relatedTerms,
+) (relatedMatches, error) {
+	if err := requireSearchViewer(viewer); err != nil {
+		return relatedMatches{}, err
+	}
+	rows, err := q.Query(ctx, relatedKeywordMatchesQuery, relatedMatchArguments(project, viewer, picked)...)
+	if err != nil {
+		return relatedMatches{}, err
+	}
+	defer rows.Close()
+	var matches relatedMatches
+	for rows.Next() {
+		var (
+			kind, id string
+			written  time.Time
+			rank     float64
+		)
+		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
+			return relatedMatches{}, err
+		}
+		matches.kinds, matches.ids = append(matches.kinds, kind), append(matches.ids, id)
+		matches.writtenAt, matches.ranks = append(matches.writtenAt, written), append(matches.ranks, rank)
+	}
+	if err := rows.Err(); err != nil {
+		return relatedMatches{}, err
+	}
+	return matches, nil
+}
+
+// relatedMatchArguments is relatedKeywordMatchesQuery's parameters for a check of project, read
+// for viewer, that chose picked: the chosen lexemes as a tsquery, the project, the lexemes and
+// their idf in one order, and the acting credential, as relatedSearch binds it, and the viewer.
+func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTerms) []any {
+	lexemes := make([]string, len(picked.Terms))
+	weights := make([]float64, len(picked.Terms))
+	for index, term := range picked.Terms {
+		lexemes[index], weights[index] = term.Lexeme, term.IDF
+	}
+	return []any{picked.TSQuery, project, lexemes, weights, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 }
 
 // relatedMeaningSearch runs the check's meaning statement in a read transaction of its own
@@ -1021,7 +1108,8 @@ func (s *server) relatedKeywordSearch(
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
+	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, matches relatedMatches,
+	vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
@@ -1031,7 +1119,7 @@ func (s *server) relatedMeaningSearch(
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, matches, excluded,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
@@ -1059,21 +1147,22 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 	}
 }
 
-// relatedSearch runs one of the check's two statements with the parameters search passes its own
+// relatedSearch runs one of the check's eight statements with the parameters search passes its own
 // ($1 the chosen lexemes as a tsquery, $4 the first term for the snippet window), then meaning,
 // the meaning query's further three ($9 the vector, $10 searchMeaningFloor, $11 the embedder's
-// identity), none for the keyword query, then the chosen lexemes and their idf, the keyword
-// arms' weights. An empty tsquery (no term chosen) matches nothing, so the meaning query then
-// ranks by meaning alone. viewer is what the check's caller may read now (relatedInput.viewer),
-// which the statement binds after the acting credential, as q.viewer.
+// identity), none for the keyword query, then matches, the rows the chosen lexemes matched with
+// their ranks (relatedMatches), which the keyword arms read. With no term chosen there are no
+// matches, so the meaning query then ranks by meaning alone. viewer is what the check's caller may
+// read now (relatedInput.viewer), which the statement binds after the acting credential, as
+// q.viewer.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they follow the
-// lexemes' weights, which is why that filter reads $11 of the keyword statement and $14 of the
+// matched rows, which is why that filter reads $13 of the keyword statement and $16 of the
 // meaning one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	excluded []string, meaning ...any,
+	matches relatedMatches, excluded []string, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1082,14 +1171,9 @@ func (s *server) relatedSearch(
 	if len(picked.Terms) > 0 {
 		snippetTerm = cmp.Or(picked.Terms[0].Surface, picked.Terms[0].Lexeme)
 	}
-	lexemes := make([]string, len(picked.Terms))
-	weights := make([]float64, len(picked.Terms))
-	for index, term := range picked.Terms {
-		lexemes[index], weights[index] = term.Lexeme, term.IDF
-	}
 	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
-	args = append(append(args, meaning...), lexemes, weights)
+	args = append(append(args, meaning...), matches.arguments()...)
 	query := statement.plain
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)

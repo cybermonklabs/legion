@@ -120,12 +120,16 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 }
 
 // planCorpusStatement is one statement the plan check reads, with the arguments its caller binds
-// and the settings its caller's transaction adds to searchMeaningScan's (scan).
+// and the settings its caller's transaction adds to searchMeaningScan's (scan). accessTestsOf
+// names the statement of the list that holds the access tests of the rows this one is bound with:
+// the related-item check's statements read their keyword rows from the arguments its match
+// answered, so those rows' access tests are the match's (relatedKeywordMatches).
 type planCorpusStatement struct {
-	name, sql string
-	arguments []any
-	bm25Read  bool
-	scan      []string
+	name, sql     string
+	arguments     []any
+	bm25Read      bool
+	scan          []string
+	accessTestsOf string
 }
 
 // planCorpusStatements is every statement search, the related-item check and the cross-project
@@ -190,17 +194,27 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
+	// The related-item check's match (relatedKeywordMatchesQuery) reads search_items for its
+	// statements, which are bound with the rows it answered for this viewer: the access tests of
+	// the keyword legs are the match's, which the list reads as a statement of its own, one for
+	// each project the check's statements are bound for.
+	terms := relatedTerms{Terms: []relatedTerm{{Lexeme: projectAccessWord, IDF: 2.5}}, TSQuery: "'" + projectAccessWord + "'"}
+	matchName := map[string]string{"OPEN": "relatedKeywordMatches", "": "relatedKeywordMatchesEvery"}
+	match := func(project string) planCorpusStatement {
+		return planCorpusStatement{name: matchName[project], sql: relatedKeywordMatchesQuery, arguments: relatedMatchArguments(project, viewer, terms)}
+	}
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
-		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
+		arguments := []any{terms.TSQuery, project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 		if meaning {
 			arguments = append(arguments, embed.Literal(queryVector()), searchMeaningFloor, identity)
 		}
-		arguments = append(arguments, []string{projectAccessWord}, []float64{2.5})
+		arguments = append(arguments, relatedMatchesOver(t, f.database, project, viewer, terms).arguments()...)
 		if excluding {
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
 		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false)}
+		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false),
+			accessTestsOf: matchName[project]}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))
@@ -235,6 +249,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		search("meaningSeveralJoined", statements.meaningSeveralJoined, several, true, true),
 		search("meaningJoinedUntil", statements.meaningJoinedUntil, until, true, true),
 		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true, true),
+		match("OPEN"),
+		match(""),
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
@@ -442,9 +458,18 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	for _, statement := range planCorpusStatements(t, f, viewer, bobReads) {
 		narrowed[statement.name] = statement
 	}
-	for _, statement := range planCorpusStatements(t, f, viewer, named) {
+	planned := planCorpusStatements(t, f, viewer, named)
+	byName := map[string]planCorpusStatement{}
+	for _, statement := range planned {
+		byName[statement.name] = statement
+	}
+	for _, statement := range planned {
 		t.Run(statement.name, func(t *testing.T) {
-			if !strings.Contains(statement.sql, searchAccessTestMarker) {
+			// A statement bound with the rows another statement of the list read binds that
+			// statement's access tests (accessTestsOf), which the list reads beside themselves.
+			holder, listed := byName[statement.accessTestsOf]
+			if !strings.Contains(statement.sql, searchAccessTestMarker) &&
+				(!listed || !strings.Contains(holder.sql, searchAccessTestMarker)) {
 				t.Fatalf("%s binds no access test, so this check reads it beside itself", statement.name)
 			}
 			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")

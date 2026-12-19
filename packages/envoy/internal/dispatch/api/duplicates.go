@@ -349,6 +349,17 @@ scored as (
    order by s.score desc, i.updated_at desc`) + `
 `
 
+// duplicateScorePlanSetting is what the gate's transaction sets right before duplicateScoreQuery,
+// so that Postgres plans the statement for its values on every run. The pool prepares every
+// statement it sends, and from a connection's sixth run of one Postgres may keep a generic plan,
+// which knows neither how many terms were picked nor how many open issues the project holds: on
+// a seeded project of 2,498 matching rows that plan tested `@@` as a join filter, probed
+// search_items_search not once and read all of search_items, 827 ms against 27 ms and 3 ms of
+// planning for the plan made for the values. It is set after the pick and the key read, which
+// keep the plans their own runs give them, and lasts to the end of the read-only transaction,
+// which runs nothing after the scoring statement.
+const duplicateScorePlanSetting = `set local plan_cache_mode = force_custom_plan`
+
 // duplicateEqualLexemesQuery finds the project's open issues, other than the new issue's
 // ancestors, whose title and spec hold exactly the lexemes the new title and spec hold. It is the
 // whole of the gate below duplicateMinTerms, where there is too little text to score a share of:
@@ -709,6 +720,9 @@ func (s *server) readDuplicateCandidates(
 			return nil, err
 		}
 		return scanDuplicateCandidates(rows)
+	}
+	if _, err := tx.Exec(ctx, duplicateScorePlanSetting); err != nil {
+		return nil, err
 	}
 	rows, err := tx.Query(ctx, duplicateScoreQuery,
 		project, lexemes, weights, ancestors, floor, title, seen, sees)

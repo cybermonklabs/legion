@@ -177,6 +177,9 @@ func TestStatementTimings(t *testing.T) {
 	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	afterSearchArguments := searchQueryArguments(t.Context(), afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
+	// Main's two related texts match the lexemes themselves, so these bind the lexemes and their
+	// idf; this release's statements bind the rows the check's match answered in their place
+	// (relatedMatches), read on the measurement database below.
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
 	relatedMeaningArguments := slices.Concat(relatedArguments, meaning, []any{lexemes, weights})
 	// The check's two statements each have a second shape, the one whose kinds CTE drops the
@@ -187,11 +190,6 @@ func TestStatementTimings(t *testing.T) {
 	// list of their own rather than nil: over a NULL array the filter is null of every row, and
 	// `where not` would then drop the lot and measure a statement that reads nothing.
 	excludedOwners := []any{[]string{"issue:" + subjects.Issue}}
-	// The related check binds a credential that proves no author, then the caller's viewer and
-	// the snippet-origin flag and cut (documentSearchSeen). Main's two related texts in the Before
-	// branch bind none.
-	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchSeen())
-	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen())
 
 	// The four statements of search's document arm are measured as pairs on a database at this
 	// release's schema: this release's text of the arm reads document_search, the release
@@ -306,6 +304,21 @@ func TestStatementTimings(t *testing.T) {
 			SQL:  documentLegStatement(relatedDocumentKeywordLeg, relatedTermWeights),
 			Args: documentLegArguments,
 		})
+	// This release's check reads its keyword rows once, in its match (relatedKeywordMatchesQuery),
+	// and binds them into both statements, so the after side of each report below is the
+	// statement alone and the match is reported beside them: the check's keyword stage is the
+	// match and the keyword statement together. The related check binds a credential that proves
+	// no author, then the caller's viewer and the snippet-origin flag and cut (documentSearchSeen);
+	// main's two related texts bind none.
+	checkTerms := relatedTerms{TSQuery: lexemeQuery}
+	for index, lexeme := range lexemes {
+		checkTerms.Terms = append(checkTerms.Terms, relatedTerm{Lexeme: lexeme, IDF: weights[index]})
+	}
+	runner.After(t, "relatedKeywordMatchesQuery, the check's match",
+		benchtime.Statement{SQL: relatedKeywordMatchesQuery, Args: relatedMatchArguments(subjects.Project, everyProjectViewer, checkTerms)})
+	matched := relatedMatchesOver(t, database, subjects.Project, everyProjectViewer, checkTerms).arguments()
+	relatedKeywordExcludingArguments := slices.Concat(relatedArguments, matched, excludedOwners, documentSearchSeen())
+	relatedMeaningExcludingArguments := slices.Concat(relatedArguments, meaning, matched, excludedOwners, documentSearchSeen())
 	runner.Report(t, "relatedKeywordQuery, the whole statement",
 		benchtime.Statement{SQL: mainRelatedKeywordQuery, Args: relatedKeywordArguments},
 		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments})
