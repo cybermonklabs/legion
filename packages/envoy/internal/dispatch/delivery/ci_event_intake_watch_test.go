@@ -77,11 +77,26 @@ func (r *ciRig) gapCounter() int {
 	return total
 }
 
-// The first bind, with no stored position and the stream's first sequence 1,000, records no gap and
-// no ERROR, and stores the durable's delivered sequence with the stream's epoch. Mutant: no position
-// read as 0 (a gap of 999; fails).
+// The first bind, with no stored position, records no gap and no ERROR (V8-2; W2-E1's code review):
+// (a) the stream's first sequence 1,000 and the durable created after the purge: it stores the
+// durable's delivered sequence with the stream's epoch; (b) the durable created long before, its
+// delivered sequence below messages MaxAge has since removed (oldDurableFirstBind). Mutants: no
+// position read as 0 (a gap of 999; fails on a); the delivered sequence stored alone (a gap of the
+// expired messages; fails on b).
 func TestTheFirstBindRecordsNoGap(t *testing.T) {
 	t.Parallel()
+	t.Run("a: the durable created after the purge", func(t *testing.T) {
+		t.Parallel()
+		newDurableFirstBind(t)
+	})
+	t.Run("b: a durable created before the messages left", func(t *testing.T) {
+		t.Parallel()
+		oldDurableFirstBind(t)
+	})
+}
+
+// newDurableFirstBind is case (a) of TestTheFirstBindRecordsNoGap.
+func newDurableFirstBind(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	r.publishOutsideFilters(999)
 	r.purge(1000)
@@ -440,5 +455,93 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	if finding.recreated || len(finding.gaps) != 0 || gaps != 0 || fetched != 15 || applied != 10 || storedEpoch != epoch {
 		t.Errorf("a fetch recorded during the watch left gaps %+v (re-creation %t), %d gap rows, fetched %d, applied %d, epoch %d; "+
 			"want no gap, fetched 15, applied 10 and epoch %d", finding.gaps, finding.recreated, gaps, fetched, applied, storedEpoch, epoch)
+	}
+}
+
+// recreatedWhileRunning is case (b) of TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer: the
+// stream and its durable deleted and created again while the intake runs (the listener creates them
+// again). The fetches that fail send the intake to its check, which finds the durable gone, so it
+// rebinds, waiting for the new durable; the new stream's messages, stored before the durable is back,
+// are applied under the new stream's epoch; one gap row marks the re-creation and the position takes
+// the new epoch. Without the check after a failed fetch and the epoch read before the first batch
+// after it, the new messages are stamped with the old epoch.
+func recreatedWhileRunning(t *testing.T) {
+	r := newCIRig(t, writingRegistry(&recordingCI{}, nil), ciRigOptions{})
+	r.rowsTable()
+	r.start()
+	var last uint64
+	for i := range 3 {
+		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-old-%d", i), `{}`)
+	}
+	r.awaitApplied(last)
+	oldEpoch := r.streamEpoch()
+	if err := r.js.DeleteStream(topology.CIEventsStream); err != nil {
+		t.Fatal(err)
+	}
+	r.makeStream()
+	newEpoch := r.streamEpoch()
+	if newEpoch == oldEpoch {
+		t.Fatalf("the stream created again has the old epoch %d", oldEpoch)
+	}
+	r.publishDelivery(ciTestKind, "delivery-new-0", `{}`)
+	r.publishDelivery(ciTestKind, "delivery-new-1", `{}`)
+	r.makeDurable()
+	testwait.Until(t, "the new stream's two messages to be applied", func() (int, bool) {
+		n := 0
+		for _, row := range r.rows() {
+			if strings.HasPrefix(row.delivery, "delivery-new-") {
+				n++
+			}
+		}
+		return n, n == 2
+	})
+	for _, row := range r.rows() {
+		if strings.HasPrefix(row.delivery, "delivery-new-") && row.epoch != newEpoch {
+			t.Errorf("%s was applied under epoch %d, want the new stream's %d", row.delivery, row.epoch, newEpoch)
+		}
+	}
+	gaps := r.awaitGaps(1)
+	if gaps[0].epoch != oldEpoch || gaps[0].firstSeq != last+1 || gaps[0].lastSeq != last+1 {
+		t.Errorf("the re-creation wrote %+v, want one row of the old epoch %d at %d", gaps[0], oldEpoch, last+1)
+	}
+	if position, _ := r.position(); position.epoch != newEpoch {
+		t.Errorf("the position is %+v, want the new epoch %d", position, newEpoch)
+	}
+}
+
+// oldDurableFirstBind is case (b) of TestTheFirstBindRecordsNoGap: the first bind of a durable created
+// long before, whose delivered sequence still points below messages MaxAge has since removed, stores
+// max(delivered, first - 1), so with its first batch handed back the checks after it find nothing
+// lost.
+func oldDurableFirstBind(t *testing.T) {
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
+	for i := range 5 {
+		r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-expired-%d", i), `{}`)
+	}
+	r.awaitStreamFirst(6)
+	if delivered := r.consumer().Delivered.Stream; delivered != 0 {
+		t.Fatalf("the durable's delivered sequence is %d, want 0: the control that it trails the stream's first", delivered)
+	}
+	info, err := r.js.StreamInfo(topology.CIEventsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := info.Config
+	config.MaxAge = 0
+	if _, err := r.js.UpdateStream(&config); err != nil {
+		t.Fatalf("stop the expiry, so the message the first batch hands back stays: %v", err)
+	}
+	failingCommits(r)
+	r.publishDelivery(ciTestKind, "delivery-handed-back", `{}`)
+	r.start()
+	r.awaitBound()
+	watched := r.watches.Load()
+	testwait.Until(t, "five checks after the bind", func() (int64, bool) { return r.watches.Load(), r.watches.Load() >= watched+5 })
+	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 || len(r.logged(ciGapsLost)) != 0 {
+		t.Errorf("the first bind of the old durable wrote gaps %+v, counted %d, with %d ERROR lines; want none", gaps,
+			r.gapCounter(), len(r.logged(ciGapsLost)))
+	}
+	if position, _ := r.position(); position.lastApplied != 5 || position.fetched < 5 {
+		t.Errorf("the first bind stored %+v, want the stream's first sequence less one, 5", position)
 	}
 }

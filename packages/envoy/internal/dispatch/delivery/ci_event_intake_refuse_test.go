@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,15 +39,28 @@ func (r *ciRig) answerOnTheLane(api, lane, body string) uint64 {
 }
 
 // The intake refuses a JetStream API answer a NATS user put on the lane by naming a lane subject as
-// its reply (D6, plan v11.4): a direct get's answer whose body is a valid CI envelope of check run
-// 960 (refused for its Nats-Stream header), and a STREAM.MSG.GET wrapper of the same message
-// (refused for its type). Each is acknowledged, leaves no record row and no parked row, moves
-// envoy_dispatch_ci_intake_refused_total{reason}, and is logged at ERROR with its stream epoch and
-// sequence; a genuine envelope of check run 961 beside them is applied. Mutants: the header check
-// removed (the direct get's answer is applied as run 960; fails); the type check removed (the
-// wrapper is parked undecodable; fails).
+// its reply (D6, plans v11.4 and v11.9): (a-c) a direct get's answer whose body is a valid CI
+// envelope of check run 960 (refused for its Nats-Stream header) and a STREAM.MSG.GET wrapper of the
+// same message (refused for its type), each acknowledged, leaving no record row and no parked row,
+// counted and logged at ERROR with its stream epoch and sequence, while a genuine envelope of check
+// run 961 beside them is applied; (d) status-only answers stored on the lane (refusesStoredStatus).
+// Mutants: the header check removed (the direct get's answer is applied as run 960; fails); the type
+// check removed (the wrapper is parked undecodable; fails); the bodiless message not refused (each
+// status answer parked undecodable; fails on d).
 func TestTheIntakeRefusesADirectGetAnswerAndAnAPIWrapper(t *testing.T) {
 	t.Parallel()
+	t.Run("a-c: a direct get's answer and a STREAM.MSG.GET wrapper", func(t *testing.T) {
+		t.Parallel()
+		refusesADirectGetAndAWrapper(t)
+	})
+	t.Run("d: status-only answers stored on the lane", func(t *testing.T) {
+		t.Parallel()
+		refusesStoredStatus(t)
+	})
+}
+
+// refusesADirectGetAndAWrapper is case (a-c) of TestTheIntakeRefusesADirectGetAnswerAndAnAPIWrapper.
+func refusesADirectGetAndAWrapper(t *testing.T) {
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	if _, err := r.js.AddStream(&natsgo.StreamConfig{Name: "ATTACK", Subjects: []string{"attack.>"}, Storage: natsgo.MemoryStorage,
 		AllowDirect: true}); err != nil {
@@ -154,5 +168,82 @@ func TestAnOlderDeliveryCopiedOntoTheLaneIsRefusedAsADuplicate(t *testing.T) {
 	}
 	if parked := r.parkedCount(""); parked != 0 {
 		t.Errorf("%d parked rows, want none", parked)
+	}
+}
+
+// statusCopies reads the lane's messages after sequence after, through its last, and answers how many
+// there are; each must have no body, the control that the server stored what the attack names: a
+// status-only answer whose status line the stream stripped on ingest (nats-server v2.15.4,
+// removeHeaderStatusIfPresent), leaving no body and at most a few Nats-* headers.
+func (r *ciRig) statusCopies(after uint64) int {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(topology.CIEventsStream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	n := 0
+	for seq := after + 1; seq <= info.State.LastSeq; seq++ {
+		stored, err := r.js.GetMsg(topology.CIEventsStream, seq)
+		if err != nil {
+			r.t.Fatalf("read the lane's message %d: %v", seq, err)
+		}
+		if len(stored.Data) != 0 {
+			r.t.Fatalf("the lane's message %d is %+v, want a status-only answer with no body", seq, stored)
+		}
+		r.t.Logf("the lane holds a bodiless answer at %d with headers %v", seq, stored.Header)
+		n++
+	}
+	return n
+}
+
+// refusesStoredStatus is case (d) of TestTheIntakeRefusesADirectGetAnswerAndAnAPIWrapper. A
+// status-only JetStream answer a NATS user puts on the lane by naming a lane subject as a request's
+// reply is stored with no body and its status line stripped: the "404 No Messages" of a no_wait pull
+// of an empty consumer, the "100 Idle Heartbeat" answers and the "408 Request Timeout" of a pull with
+// idle_heartbeat set, and the "404 Message Not Found" of a direct get of a missing key. The intake
+// refuses each as api_response (counted, acknowledged, neither applied nor parked), and the durable
+// keeps delivering: a genuine message before them and one after them are both applied and nothing
+// stays pending. Without the refusal each is parked undecodable.
+func refusesStoredStatus(t *testing.T) {
+	calls := &recordingCI{}
+	r := newCIRig(t, recordingRegistry(calls), ciRigOptions{})
+	if _, err := r.js.AddStream(&natsgo.StreamConfig{Name: "ATTACK", Subjects: []string{"attack.>"}, Storage: natsgo.MemoryStorage,
+		AllowDirect: true}); err != nil {
+		t.Fatalf("make the stream a NATS user holds: %v", err)
+	}
+	if _, err := r.js.AddConsumer("ATTACK", &natsgo.ConsumerConfig{Durable: "idle", AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: "attack.none"}); err != nil {
+		t.Fatalf("make the pull consumer the attack waits on: %v", err)
+	}
+	lane := contracts.GithubCISubject("octo-org", "octo-repo", contracts.GithubCheckRun)
+	before := r.publishDelivery(ciTestKind, "delivery-before", `{}`)
+	for _, request := range []struct{ subject, body string }{
+		{"$JS.API.CONSUMER.MSG.NEXT.ATTACK.idle", `{"batch":1,"no_wait":true}`},
+		{"$JS.API.CONSUMER.MSG.NEXT.ATTACK.idle", `{"batch":1,"expires":1000000000,"idle_heartbeat":200000000}`},
+		{"$JS.API.DIRECT.GET.ATTACK", `{"last_by_subj":"attack.missing"}`},
+	} {
+		if err := r.admin.PublishRequest(request.subject, lane, []byte(request.body)); err != nil {
+			t.Fatalf("request %s: %v", request.subject, err)
+		}
+	}
+	testwait.Span(t, 1500*time.Millisecond, "the heartbeat pull to expire, its heartbeats and its timeout stored")
+	copies := r.statusCopies(before)
+	if copies < 4 {
+		t.Fatalf("the attack stored %d bodiless answers on the lane, want at least the pull's 404, a heartbeat, the 408 and the direct get's 404", copies)
+	}
+	after := r.publishDelivery(ciTestKind, "delivery-after", `{}`)
+	r.start()
+	r.awaitAckFloor(after)
+	if calls.count() != 2 {
+		t.Errorf("the handler applied %d messages, want the genuine one before the status answers and the one after them", calls.count())
+	}
+	refused := 0
+	for _, reason := range []string{cievents.RefusedAPIResponse, cievents.RefusedDirectGet} {
+		n, _ := strconv.Atoi(r.metricValue("envoy_dispatch_ci_intake_refused_total", fmt.Sprintf(`reason=%q`, reason)))
+		refused += n
+	}
+	if refused != copies || r.parkedCount("") != 0 {
+		t.Errorf("%d of the %d status answers were refused, with %d parked rows; want every one refused and none parked",
+			refused, copies, r.parkedCount(""))
 	}
 }

@@ -169,13 +169,28 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	})
 }
 
-// The gap check runs at each bind and after each fetch, never on a timer (INFRA-7179's architect's
-// term 3): with the intake's loop held in a slow commit, so no fetch runs, 20 messages expire, the
-// intake's clock moves on an hour and two seconds pass, and no check records anything; once the
-// commit is let go, the check after the next fetch records the gap. Mutant: a periodic check (the
-// gap recorded while no fetch ran; fails).
+// The gap check runs at each bind and after each fetch, a failed fetch included, after which the
+// intake rebinds, never on a timer (INFRA-7179's architect's term 3; plan v11.9): (a) with the
+// intake's loop held in a slow commit, so no fetch runs, 20 messages expire, the intake's clock moves
+// on an hour and two seconds pass, and no check records anything; once the commit is let go, the
+// check after the next fetch records the gap; (b) the stream and its durable created again while the
+// intake runs (recreatedWhileRunning). Mutants: a periodic check (a gap recorded while no fetch ran;
+// fails on a); no check after a failed fetch, and no epoch read before the first batch after it (the
+// new stream's messages are stamped with the old epoch; fails on b).
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
+	t.Run("a: no check while no fetch runs", func(t *testing.T) {
+		t.Parallel()
+		noCheckWithoutAFetch(t)
+	})
+	t.Run("b: a failed fetch is checked and the intake rebinds", func(t *testing.T) {
+		t.Parallel()
+		recreatedWhileRunning(t)
+	})
+}
+
+// noCheckWithoutAFetch is case (a) of TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer.
+func noCheckWithoutAFetch(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
 	r.start()
 	r.awaitBound()

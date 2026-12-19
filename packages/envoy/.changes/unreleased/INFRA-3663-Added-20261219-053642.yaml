@@ -11,15 +11,18 @@ body: |-
   handler; an undecodable or poison message is parked and acknowledged; `workflow_job` is
   acknowledged unread. A message under a subject outside `dispatch-ci`'s filters, a JetStream API
   answer (a direct get's `Nats-Stream`, `Nats-Sequence`, `Nats-Subject` or `Nats-Time-Stamp`
-  header, or a body whose `type` begins `io.nats.jetstream.api.v1.`), and a message whose dedupe
-  key is applied already, as a stored lane message a pull request copies back onto the lane is,
-  are acknowledged and refused, never applied or parked.
+  header, a status-only answer, which the stream stores with no body, or a body whose `type` begins
+  `io.nats.jetstream.api.v1.`), and a message whose dedupe key is applied already, as a stored
+  lane message a pull request copies back onto the lane is, are acknowledged and refused, never
+  applied or parked.
   Every stored stream sequence is kept with the stream's epoch, its created time in microseconds.
   At each bind and after each fetch, never on a timer, the intake checks the stream for messages
   that left it before Dispatch committed them whole (applied, or parked with their payload), one
   `ci_event_gaps` row per contiguous run, merged with the rows already there (ERROR `dispatch ci
-  intake: messages left the stream before Dispatch read them`). A holder that hands a message back
-  releases its claim, so the redelivery is worked again. It exports
+  intake: messages left the stream before Dispatch read them`), and after a failed fetch it reads
+  the durable and the stream again before it applies anything. A held message's claim stays
+  pending (`ci_event_held`) until its work acknowledges it, so work a stop or a crash cut off runs
+  again; a holder that hands a message back releases its claim. It exports
   `envoy_dispatch_ci_intake_lag_messages`, `…_oldest_pending_seconds`,
   `…_gap_messages_total`, `…_parked_total`, `…_refused_total`, `…_held_messages`,
   `…_replayed_total`, `…_apply_seconds` and `envoy_dispatch_ci_parked_retry_attempts`. One

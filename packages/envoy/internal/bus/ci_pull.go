@@ -14,14 +14,17 @@ import (
 )
 
 // CIMessage is one message a pull of a durable of topology.CIEventsStream delivered (FetchCI): its
-// subject, its data and headers as the stream stores them, its stream sequence and publish time,
-// and how many times the server has delivered it (NumDelivered, 1 on its first delivery). Its
-// acknowledgements go to the reply subject the server gave it, on the connection that pulled it.
+// subject, its data and headers as the stream stores them, its stream sequence and publish time, its
+// delivery's sequence on the durable (ConsumerSeq, which only grows on one durable, so one that goes
+// back means the durable was created again), and how many times the server has delivered it
+// (NumDelivered, 1 on its first delivery). Its acknowledgements go to the reply subject the server
+// gave it, on the connection that pulled it.
 type CIMessage struct {
 	Subject      string
 	Data         []byte
 	Header       nats.Header
 	StreamSeq    uint64
+	ConsumerSeq  uint64
 	Published    time.Time
 	NumDelivered uint64
 	msg          *nats.Msg
@@ -111,7 +114,14 @@ const ciPullMargin = time.Second
 // the server ended the request (no messages, or its expiry, with what came before), or wait and a
 // margin passed, or ctx ended; the messages that came before any of those are returned, each
 // acknowledged through its own methods. A pull the server refused answers ErrCIPullRefused with
-// whatever came before it.
+// whatever came before it, which the caller still has to settle.
+//
+// A status-only message (a Status header and no body) is the pull's own status only when it has no
+// reply subject: the server delivers every stored message with its $JS.ACK reply. A status-only
+// JetStream answer someone sent to a lane subject is stored with no body; nats-server v2.15.4 strips
+// its status line on ingest (stream.go processInboundJetStreamMsg, removeHeaderStatusIfPresent), and
+// the reply check keeps one that a server stored with its status line from passing for the pull's
+// own. Either way it is returned as a message, for the intake to refuse.
 func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
@@ -145,7 +155,7 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 			}
 			return messages, err
 		}
-		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
+		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 && msg.Reply == "" {
 			switch status {
 			case "100":
 				continue
@@ -161,8 +171,9 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 		}
 		messages = append(messages, CIMessage{
 			Subject: msg.Subject, Data: msg.Data, Header: msg.Header,
-			StreamSeq: meta.Sequence.Stream, Published: meta.Timestamp, NumDelivered: meta.NumDelivered,
-			msg: msg,
+			StreamSeq: meta.Sequence.Stream, ConsumerSeq: meta.Sequence.Consumer, Published: meta.Timestamp,
+			NumDelivered: meta.NumDelivered,
+			msg:          msg,
 		})
 	}
 	return messages, nil

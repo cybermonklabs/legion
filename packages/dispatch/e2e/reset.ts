@@ -54,13 +54,15 @@ const tables = [
   // named here.
   "branch_commits",
   "ci_merged_head_runs",
-  // The CI record of check runs, the CI-lane messages the intake parked and the stream ranges it
-  // never read (migration 20261219054623_ci_check_runs): no foreign key reaches them, and a row a
-  // scenario left would serve as the next scenario's run of the same id or head, replay into it, or
-  // read its statuses as incomplete.
+  // The CI record of check runs, the CI-lane messages the intake parked, the stream ranges it never
+  // read and the held claims pending their holder's acknowledgement (migration
+  // 20261219054623_ci_check_runs): no foreign key reaches them, and a row a scenario left would serve
+  // as the next scenario's run of the same id or head, replay into it, read its statuses as
+  // incomplete, or take its delivery's copy as live work.
   "ci_check_runs",
   "ci_event_parked",
   "ci_event_gaps",
+  "ci_event_held",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.

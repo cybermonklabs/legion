@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -129,10 +130,10 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 	}
 }
 
-// With MaxAckPending 20 and MaxHeld 10, ten held messages leave the durable delivering: 30 messages of
-// other kinds apply while they are held; an eleventh hold request finds CanHold false, is handed back
-// with the delay, and is held once one held message finishes. Mutant: no cap (the eleventh is held
-// beside the ten; fails).
+// With MaxAckPending 20 and MaxHeld 10, eleven hold requests in one batch take ten holds: the holds
+// granted in the batch in flight count, so the eleventh finds CanHold false, is handed back with the
+// delay, and is held once one held message finishes; 30 messages of other kinds apply while ten are
+// held. Mutant: only committed holds counted (all eleven held from the one batch; fails).
 func TestHeldMessagesNeverStopTheDurable(t *testing.T) {
 	t.Parallel()
 	releases := map[string]chan struct{}{}
@@ -164,6 +165,10 @@ func TestHeldMessagesNeverStopTheDurable(t *testing.T) {
 	r := newCIRig(t, registry, ciRigOptions{maxAckPending: 20})
 	r.rowsTable()
 	r.tuning.maxHeld, r.tuning.retryLaterDelay = 10, 300*time.Millisecond
+	for i := 1; i <= 11; i++ {
+		r.publishDelivery(ciTestKind, fmt.Sprintf("hold-%d", i), `{}`)
+	}
+	r.start()
 	t.Cleanup(func() {
 		for _, release := range releases {
 			select {
@@ -173,15 +178,10 @@ func TestHeldMessagesNeverStopTheDurable(t *testing.T) {
 			}
 		}
 	})
-	for i := 1; i <= 10; i++ {
-		r.publishDelivery(ciTestKind, fmt.Sprintf("hold-%d", i), `{}`)
-	}
-	r.start()
 	testwait.Until(t, "ten messages held", func() (string, bool) {
 		held := r.metricValue("envoy_dispatch_ci_intake_held_messages")
 		return held, held == "10"
 	})
-	r.publishDelivery(ciTestKind, "hold-11", `{}`)
 	for i := range 30 {
 		r.publishDelivery(ciTestKind, fmt.Sprintf("other-%d", i), `{}`)
 	}
@@ -303,4 +303,79 @@ func TestAHeldMessageHandedBackIsWorkedAgain(t *testing.T) {
 		t.Errorf("the handed-back message was applied %d times, its work ran %d times, it left rows %+v and %d claims; "+
 			"want applied and worked twice, one completed row and one claim", applies.Load(), works.Load(), rows, claims)
 	}
+}
+
+// A held claim stays pending until its Ack (plan v11.9; W2-E1's code review): held work cut off by a
+// stop past the stop budget, as by a crash, is not lost, since the claim is pending (ci_event_held)
+// until the work acknowledges the message, so the copy the server delivers again after the ack wait
+// is live work, not a duplicate; the next intake's handler holds it again and that work runs once to
+// completion. After that Ack the claim is final: a copy of the delivery the stream stores again is
+// refused as a duplicate and no work starts. Mutant: the claim final at the batch's commit (the
+// redelivery is refused as applied and the work never runs to completion; fails).
+func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var starts, completions atomic.Int64
+	var r *ciRig
+	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_cut_off", &recordingCI{},
+		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
+			msg.AfterCommit(func(h cievents.HeldMessage) {
+				if starts.Add(1) == 1 {
+					// The first work outlives its intake's stop and never acknowledges.
+					<-release
+					return
+				}
+				if _, err := r.pool.Exec(context.Background(), `insert into ci_rig_rows (delivery, stream_epoch, stream_seq, published_at)
+					values ('completed', 0, $1, now())`, int64(h.StreamSeq)); err != nil {
+					t.Errorf("complete the work: %v", err)
+				}
+				if err := h.Ack(); err != nil {
+					t.Errorf("acknowledge the completed work: %v", err)
+					return
+				}
+				completions.Add(1)
+			})
+			return cievents.Held
+		}))
+	r = newCIRig(t, registry, ciRigOptions{ackWait: 2 * time.Second})
+	r.rowsTable()
+	r.tuning.stopBudget = 200 * time.Millisecond
+	seq := r.publishDelivery(ciTestKind, "cut-off", `{}`)
+	_, stop := r.start()
+	testwait.Until(t, "the first work to start", func() (int64, bool) { return starts.Load(), starts.Load() == 1 })
+	stop()
+	if len(r.logged(ciHeldWorkOutlived)) != 1 {
+		t.Fatalf("the stop logged %d WARN lines for the work it left running, want 1", len(r.logged(ciHeldWorkOutlived)))
+	}
+	r.start()
+	r.awaitAckFloor(seq)
+	var pending int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from ci_event_held`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if starts.Load() != 2 || completions.Load() != 1 || len(r.rows()) != 1 || pending != 0 || r.refusedDuplicates() != 0 {
+		t.Errorf("the work started %d times and completed %d times, with %d completion rows, %d pending claims and %d duplicates; "+
+			"want started twice, completed once, one row, none pending and no duplicate", starts.Load(), completions.Load(),
+			len(r.rows()), pending, r.refusedDuplicates())
+	}
+	copied := r.publishWithID(ciEnvelope(ciTestKind, "cut-off", `{}`), "cut-off-copy")
+	r.awaitAckFloor(copied)
+	if starts.Load() != 2 || r.refusedDuplicates() != 1 {
+		t.Errorf("after the Ack a copy started the work (%d starts in all) and was refused %d times as a duplicate; want no start and one",
+			starts.Load(), r.refusedDuplicates())
+	}
+}
+
+// refusedDuplicates sums envoy_dispatch_ci_intake_refused_total{reason="duplicate"} over every intake
+// the rig started on its registry, each of which registers a counter of its own.
+func (r *ciRig) refusedDuplicates() int {
+	total := 0
+	for _, line := range strings.Split(r.metric("envoy_dispatch_ci_intake_refused_total"), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && strings.Contains(fields[0], `reason="duplicate"`) {
+			n, _ := strconv.Atoi(fields[1])
+			total += n
+		}
+	}
+	return total
 }
