@@ -649,7 +649,8 @@ func (r *stalledPagesRig) consumersStarted() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "a pull of each of ACME's durable consumers waiting once the boot ended", func() bool {
 		pulls, err := pullsWaiting(r.t.Context(), r.js)
-		return err == nil && pulls["legion-go-ACME-dispatch"] > 0 && pulls["legion-go-ACME-github"] > 0 && pulls["legion-go-ACME-wake"] > 0
+		return err == nil && pulls["legion-go-ACME-dispatch"] > 0 && pulls["legion-go-ACME-github"] > 0 && pulls["legion-go-ACME-wake"] > 0 &&
+			pulls["legion-go-ACME-kept"] > 0
 	})
 }
 
