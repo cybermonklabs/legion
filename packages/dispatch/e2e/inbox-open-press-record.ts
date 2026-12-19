@@ -846,11 +846,15 @@ export interface InsertionProbeRecord {
 }
 
 /** What `watchMoves` saw of a press's elements Chromium painted out of view (page clock): the
- *  time of each animation frame from the first such paint on (`frameSamples`), and each entering
- *  transition of such an element (`entered`). */
+ *  time of each animation frame from the first such paint on (`frameSamples`), each entering
+ *  transition of such an element that showed it as recorded (`entered`), and each one it set
+ *  aside because something that could move the layout came between the record and its reading
+ *  (`unsettled`), which says neither that the element showed nor that it did not. A record made
+ *  before the watch kept `unsettled` lacks it. */
 export interface MovesSeen {
   readonly frameSamples: readonly number[];
   readonly entered: readonly { readonly element: number; readonly at: number }[];
+  readonly unsettled?: readonly { readonly element: number; readonly at: number }[];
 }
 
 /** The read-only record of one press's result (`LAYOUT_MOVE_SCRIPT`): every element entry of an
@@ -884,10 +888,12 @@ export interface MoveWatch {
  * intersects with some area) after one of it that did not, its first record never counting, since
  * it may have come into view before it was observed. A record counts only where the element showed
  * in the frame the record was made in: read as the record arrives, its box stands where the record
- * found it and it is in view by `inView`, the shared rule, and nothing that could move the layout
- * came since the record (a mutation, a scroll of a scroller around it, the page's own included, or
- * a resize of the window); its box can reach into the view while its words lie outside it. While
- * one is observed it takes the time of every animation frame (`performance.now()` in the frame's
+ * found it and it is in view by `inView`, the shared rule; its box can reach into the view while
+ * its words lie outside it. Where something that could move the layout came since the record (a
+ * mutation anywhere in the page, a scroll of a scroller around it, the page's own included, or a
+ * resize of the window), the reading says nothing of that frame, and the record is set aside as
+ * unsettled: the application's watch reads fewer changes, so it may have counted it. While one is
+ * observed it takes the time of every animation frame (`performance.now()` in the frame's
  * callback, which runs before the frame's layout and paint), so the end rule places a move in its
  * frame (`frameSampledAt`). Serialized into a page with the scripts that call it, so it names
  * nothing outside itself and its arguments.
@@ -899,6 +905,7 @@ export function watchMoves(
   const numbers = new Map<Element, number>();
   const shown = new Map<Element, boolean>();
   const entered: { element: number; at: number }[] = [];
+  const unsettled: { element: number; at: number }[] = [];
   const frameSamples: number[] = [];
   const shifts: { readonly at: number; readonly scroller?: EventTarget }[] = [];
   let frame: number | undefined;
@@ -913,33 +920,32 @@ export function watchMoves(
     if (event.target !== null) shifts.push({ at: page.performance.now(), scroller: event.target });
   };
   const changes = new page.MutationObserver(shifted);
-  const shownAsRecorded = (record: IntersectionObserverEntry): boolean => {
-    const { target } = record;
-    const moved = shifts.some(
-      ({ at, scroller }) =>
-        at > record.time && (!(scroller instanceof page.Node) || scroller.contains(target))
-    );
-    if (moved) return false;
-    const box = target.getBoundingClientRect();
-    const was = record.boundingClientRect;
-    return (
-      box.left === was.left &&
-      box.top === was.top &&
-      box.width === was.width &&
-      box.height === was.height &&
-      inView(target)
-    );
-  };
   const take = (records: readonly IntersectionObserverEntry[]) => {
     for (const record of records) {
-      const number = numbers.get(record.target);
+      const { target } = record;
+      const number = numbers.get(target);
       if (number === undefined) continue;
       const { height, width } = record.intersectionRect;
       const shows = record.isIntersecting && width > 0 && height > 0;
-      if (shows && shown.get(record.target) === false && shownAsRecorded(record)) {
-        entered.push({ at: record.time, element: number });
+      if (shows && shown.get(target) === false) {
+        const moved = shifts.some(
+          ({ at, scroller }) =>
+            at > record.time && (!(scroller instanceof page.Node) || scroller.contains(target))
+        );
+        const box = target.getBoundingClientRect();
+        const was = record.boundingClientRect;
+        if (moved) unsettled.push({ at: record.time, element: number });
+        else if (
+          box.left === was.left &&
+          box.top === was.top &&
+          box.width === was.width &&
+          box.height === was.height &&
+          inView(target)
+        ) {
+          entered.push({ at: record.time, element: number });
+        }
       }
-      shown.set(record.target, shows);
+      shown.set(target, shows);
     }
   };
   const crossings = new page.IntersectionObserver(take);
@@ -969,7 +975,7 @@ export function watchMoves(
       page.document.removeEventListener("scroll", scrolled, { capture: true });
       page.removeEventListener("resize", shifted);
       if (frame !== undefined) page.cancelAnimationFrame(frame);
-      return { entered, frameSamples };
+      return { entered, frameSamples, unsettled };
     },
   };
 }

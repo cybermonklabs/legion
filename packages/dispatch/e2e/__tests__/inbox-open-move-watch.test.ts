@@ -80,8 +80,8 @@ function pageOf() {
 }
 
 /** The entering times a watch keeps of one element that a record at 10 ms found out of view and
- *  one at 20 ms found in view, its callback running at 30 ms, after `between` acts on the page;
- *  `inView` is what the shared rule reads at the callback. */
+ *  one at 20 ms found in view, its callback running at 30 ms, after `between` acts on the page,
+ *  and those it sets aside as unsettled; `inView` is what the shared rule reads at the callback. */
 function enteredAfter(between: (page: ReturnType<typeof pageOf>) => void, inView = true) {
   const page = pageOf();
   const watch = watchMoves(page.page, () => inView);
@@ -94,16 +94,21 @@ function enteredAfter(between: (page: ReturnType<typeof pageOf>) => void, inView
   between(page);
   page.at(30);
   page.crossed([shown]);
-  return watch.stop().entered.map(({ at }) => at);
+  const seen = watch.stop();
+  return {
+    entered: seen.entered.map(({ at }) => at),
+    unsettled: (seen.unsettled ?? []).map(({ at }) => at),
+  };
 }
 
 test.each([
-  ["nothing came between the record and its callback", () => {}, true, [20]],
-  ["the shared rule reads the element out of view at the callback", () => {}, false, []],
+  ["nothing came between the record and its callback", () => {}, true, [20], []],
+  ["the shared rule reads the element out of view at the callback", () => {}, false, [], []],
   [
     "its box moved after the record",
     (page: ReturnType<typeof pageOf>) => page.move({ height: 20, left: 0, top: 280, width: 600 }),
     true,
+    [],
     [],
   ],
   [
@@ -111,23 +116,29 @@ test.each([
     (page: ReturnType<typeof pageOf>) => page.mutated(),
     true,
     [],
+    [20],
   ],
   [
     "a scroll of a scroller came after the record",
     (page: ReturnType<typeof pageOf>) => page.scroll({}),
     true,
     [],
+    [20],
   ],
   [
     "the window was resized after the record",
     (page: ReturnType<typeof pageOf>) => page.resize(),
     true,
     [],
+    [20],
   ],
 ] as const)(
-  "an entering record counts only where it shows the element as recorded: %s",
-  (_, between, inView, entered) => {
-    expect(enteredAfter(between, inView)).toEqual([...entered]);
+  "an entering record counts only where it shows the element as recorded, and one a layout change came after is set aside: %s",
+  (_, between, inView, entered, unsettled) => {
+    expect(enteredAfter(between, inView)).toEqual({
+      entered: [...entered],
+      unsettled: [...unsettled],
+    });
   }
 );
 

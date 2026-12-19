@@ -3465,12 +3465,14 @@ function movesOf(
   };
 }
 
-/** A first press of the issue comment whose native mark, 99.5 ms after it, credits `credit`, with
- *  the read-only record `moves` gives for its input's time; none where it gives none. */
+/** A first press of the issue comment whose native mark, `duration` ms after it, credits
+ *  `credit`, with the read-only record `moves` gives for its input's time; none where it gives
+ *  none. */
 function creditedOpen(
   index: number,
   moves: (inputAt: number) => LayoutMoveRecord | undefined,
-  credit: typeof movedCredit = movedCredit
+  credit: typeof movedCredit = movedCredit,
+  duration = 99.5
 ): Open {
   const record = moves(1_000 + index * 2_000);
   return open(
@@ -3478,7 +3480,7 @@ function creditedOpen(
     "issue-comment",
     "first",
     index,
-    { ...native(99.5), moved_into_view: [credit] },
+    { ...native(duration), moved_into_view: [credit] },
     record === undefined ? {} : { layoutMoves: record }
   );
 }
@@ -3517,17 +3519,37 @@ test("a gating run's credited end whose press's record keeps no moves, as one st
   });
 });
 
+test("a gating run's credited end that only an entering record the record set aside for a layout change bears out has unknown time, and fails nothing", () => {
+  const judgement = judge(
+    replace(
+      caseOf("desktop", "issue-comment"),
+      creditedOpen(4, (inputAt) =>
+        movesOf(inputAt, {
+          record: { entered: [], unsettled: [{ at: inputAt + 93.5, element: 1 }] },
+        })
+      )
+    )
+  );
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    credit: { verdict: "unchecked" },
+    ms: null,
+  });
+  expect(failed(judgement)).toEqual([]);
+});
+
 test.each([
   [
     "its frame's entry was painted before the frame's sample",
     (inputAt: number) => movesOf(inputAt, { paintedAt: 90 }),
     movedCredit,
+    99.5,
     "no entry of turn:2 was painted in the frame that moved it",
   ],
   [
     "the mark puts its entering elsewhere",
     (inputAt: number) => movesOf(inputAt),
     { ...movedCredit, entered_ms: 80 },
+    99.5,
     "its entering record stands elsewhere than 80 ms after the press",
   ],
   [
@@ -3542,19 +3564,57 @@ test.each([
         },
       }),
     movedCredit,
-    "the record holds no paint of it out of view after its latest insertion and before it entered view",
+    99.5,
+    "the record holds no paint of it out of view after its latest insertion before the mark and before it entered view",
+  ],
+  [
+    "the element was put in again after its entering record and before the mark",
+    (inputAt: number) =>
+      movesOf(inputAt, {
+        record: {
+          insertions: [
+            { at: inputAt + 10, element: 1 },
+            { at: inputAt + 96, element: 1 },
+          ],
+        },
+      }),
+    movedCredit,
+    99.5,
+    "the record holds no paint of it out of view after its latest insertion before the mark and before it entered view",
   ],
   [
     "the record saw it enter no view",
     (inputAt: number) => movesOf(inputAt, { record: { entered: [] } }),
     movedCredit,
+    99.5,
     "the record holds no entering record of it",
+  ],
+  [
+    "the press its times give stands before the press's input",
+    (inputAt: number) => movesOf(inputAt),
+    { ...movedCredit, entered_ms: 99, render_ms: 105 },
+    106,
+    "the press its times give stands before the press's input",
+  ],
+  [
+    "the open ends before the frame it credits",
+    (inputAt: number) => movesOf(inputAt),
+    { ...movedCredit, render_ms: 120 },
+    99.5,
+    "the open ended 99.5 ms after the press, before the frame it credits at 120 ms",
+  ],
+  [
+    "the mark puts the frame's presentation at the press",
+    (inputAt: number) => movesOf(inputAt),
+    { ...movedCredit, render_ms: 0 },
+    99.5,
+    "the mark puts its entering or its frame's presentation at or before the press",
   ],
 ] as const)(
   "a gating run's credited end fails native where %s, its time unknown",
-  (_, moves, credit, why) => {
+  (_, moves, credit, duration, why) => {
     const judgement = judge(
-      replace(caseOf("desktop", "issue-comment"), creditedOpen(4, moves, credit))
+      replace(caseOf("desktop", "issue-comment"), creditedOpen(4, moves, credit, duration))
     );
     expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
       credit: { verdict: "not borne out" },
