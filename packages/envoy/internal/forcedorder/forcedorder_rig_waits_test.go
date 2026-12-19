@@ -4,50 +4,25 @@ package forcedorder_test
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/forcedorder"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateBy is how long the Hosts and AwaitStoredFloor rows hold their fact once the helper waits for
-// it: past 30 s, so a helper that gives up at a fixed 30 s fails these rows.
+// lateBy is how long each row holds its fact once its clock starts (releaseLate): past 30 s, so a
+// helper that gives up at a fixed 30 s fails the row.
 const lateBy = 31 * time.Second
 
-// releaseWhileWaiting lets holds go after once the test's goroutine has been seen waiting inside the
-// forcedorder helper whose frame is in, and not inside the one whose frame is out, through the
-// shared wait: testwait's Until (poll), or its Holds and HoldsOnChange, through which testnats's
-// own waits still go. With parked, the goroutine must be seen parked in one of those waits between
-// two reads of the helper's fact (parkedInPoll), which it reaches only after a read that did not
-// find it. Without it, one of those waits need only be on the stack, for a row that holds its fact
-// for after once the helper waits, past a fixed give-up. One sighting is enough: it proves what the
-// row needs, and the release then waits out after on the clock alone. The sampler looks every
-// 500 ms until the give-up, and a helper that waits through the shared wait spends all but its
-// reads parked in it, so it is seen. A helper that waits outside the shared wait is never seen, so
-// it is never let go and fails on its own. A cleanup stops the release and waits for it to end, and
-// a release that ends lets every hold go.
-func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.Duration, holds ...*testnats.Hold) {
+// releaseLate lets every hold go lateBy after from closes, on a goroutine of its own. A cleanup
+// stops the release and waits for it to end, and a release that ends, stopped or not, lets every
+// hold go, so a row that fails early leaves none held.
+func releaseLate(t *testing.T, from <-chan struct{}, holds ...*testnats.Hold) {
 	t.Helper()
-	header := fmt.Sprintf("goroutine %d [", goroutinetest.ID())
-	waiting := func() bool {
-		for _, trace := range goroutinetest.Traces() {
-			if strings.HasPrefix(trace, header) {
-				inWait := inSharedWait(trace)
-				if parked {
-					inWait = parkedInPoll(trace)
-				}
-				return inWait && strings.Contains(trace, in) && (out == "" || !strings.Contains(trace, out))
-			}
-		}
-		return false
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	t.Cleanup(func() {
@@ -61,62 +36,38 @@ func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.D
 				hold.Release()
 			}
 		}()
-		var since time.Time
-		for {
-			if since.IsZero() && waiting() {
-				since = time.Now()
-			}
-			if !since.IsZero() && time.Since(since) >= after {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(500 * time.Millisecond):
-			}
+		select {
+		case <-from:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-time.After(lateBy):
+		case <-ctx.Done():
 		}
 	}()
 }
 
-// sharedWaits are the frames of testwait's waits: Until's poll, and the waitUntil that Holds runs
-// and HoldsOnChange.
-var sharedWaits = []string{
-	"github.com/sjawhar/envoy/internal/testwait.poll(",
-	"github.com/sjawhar/envoy/internal/testwait.waitUntil(",
-	"github.com/sjawhar/envoy/internal/testwait.HoldsOnChange(",
+// fromTheCall is a channel already closed, so releaseLate times the release from its own call,
+// which the row makes just before it calls the helper. A row takes it when no hook sees its
+// helper's reads: they read the disk or the events the hook already recorded, not a server.
+func fromTheCall() <-chan struct{} {
+	called := make(chan struct{})
+	close(called)
+	return called
 }
 
-// inSharedWait reports whether trace's goroutine is inside one of testwait's waits.
-func inSharedWait(trace string) bool {
-	for _, wait := range sharedWaits {
-		if strings.Contains(trace, wait) {
-			return true
-		}
-	}
-	return false
-}
-
-// parkedInPoll reports whether trace's goroutine is parked in the shared wait between two reads of
-// its fact, at one of the three points testwait parks only after its read reported the fact
-// missing: asleep in time.Sleep called from Until's asked or from waitUntil, or in HoldsOnChange's
-// select. Frames inside the runtime are skipped.
-func parkedInPoll(trace string) bool {
-	lines := strings.Split(trace, "\n")
-	var frames []string
-	for _, line := range lines[1:] {
-		if line != "" && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "runtime.") {
-			frames = append(frames, line)
-		}
-	}
-	switch {
-	case strings.Contains(lines[0], " [sleep"):
-		return len(frames) >= 2 && strings.HasPrefix(frames[0], "time.Sleep(") &&
-			(strings.HasPrefix(frames[1], "github.com/sjawhar/envoy/internal/testwait.asked(") ||
-				strings.HasPrefix(frames[1], "github.com/sjawhar/envoy/internal/testwait.waitUntil("))
-	case strings.Contains(lines[0], " [select"):
-		return len(frames) >= 1 && strings.HasPrefix(frames[0], "github.com/sjawhar/envoy/internal/testwait.HoldsOnChange(")
-	}
-	return false
+// atFirstRequest answers a channel closed when a hooked server takes the first JetStream API
+// request on subject (testnats.APIWorker) that comes after every event reported so far. A hold
+// armed there and released at once parks nothing: the hook marks it reached at that request and
+// closes the channel then (testnats.SetOnReached). A helper that sends no such request leaves the
+// hold armed and never reached, which fails the row.
+func atFirstRequest(hooks *testnats.Hooks, subject string) <-chan struct{} {
+	sent := make(chan struct{})
+	first := hooks.Hold(testnats.APIWorker, testnats.Subject(subject), testnats.After(hooks.Mark()))
+	testnats.SetOnReached(first, func() { close(sent) })
+	first.Release()
+	return sent
 }
 
 // createConsumer creates consumer on stream through js on a goroutine of its own, and answers its
@@ -139,7 +90,8 @@ func createConsumer(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContext,
 
 // On R3, forcedorder.Hosts answers a consumer's three hosts when its replica group forms more than
 // 30 s after Hosts begins to wait. The row holds every member before it applies the consumer's
-// assignment (testnats.MetaApply).
+// assignment (testnats.MetaApply), and lets them go lateBy after a member takes the first read of
+// the consumer's info that Hosts sends.
 func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (see the Stores row below).
 	const stream, consumer = "HOSTS", "formed"
@@ -161,11 +113,14 @@ func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 	for _, hold := range holds {
 		t.Logf("held %s", hold.Reached(t))
 	}
-	// Hosts's read of the consumer's info is answered "consumer not found" after the server's
-	// half-second delay while every member is held, so its goroutine spends most of each pass in a
-	// read and is rarely asleep between two. The row needs only Hosts's poll on the stack: it holds
-	// every member for lateBy once Hosts waits, so a helper that gives up at a fixed 30 s fails it.
-	releaseWhileWaiting(t, "forcedorder.(*Servers).Hosts(", "", false, lateBy, holds...)
+	// nats.go's AddConsumer reads the consumer's info before it creates it, and every member takes
+	// its own copy of that read. Once each member has, the next read of the info a member takes is
+	// the first one Hosts sends.
+	info := "$JS.API.CONSUMER.INFO." + stream + "." + consumer
+	for _, srv := range servers.Servers {
+		t.Logf("the create's read of the info: %s", servers.Hooks.Await(t, testnats.APIWorker, testnats.OnServer(srv), testnats.Subject(info)))
+	}
+	releaseLate(t, atFirstRequest(servers.Hooks, info), holds...)
 	if hosts := servers.Hosts(t, conn, stream, consumer); len(hosts) != 3 {
 		t.Fatalf("Hosts answered %d hosts of %s, want 3", len(hosts), consumer)
 	}
@@ -176,7 +131,7 @@ func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 
 // On one copy, forcedorder.AwaitStoredFloor returns when the consumer's o.dat comes to hold the
 // ack floor more than 30 s after it begins to wait. The row holds the state write that carries the
-// floor at its I/O (testnats.WritePreIO).
+// floor at its I/O (testnats.WritePreIO), and lets it go lateBy after it calls AwaitStoredFloor.
 func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (see the Stores row below).
 	const stream, consumer = "FLOOR", "floor"
@@ -215,7 +170,9 @@ func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 		}
 	}
 	t.Logf("held %s", hold.Reached(t))
-	releaseWhileWaiting(t, "forcedorder.(*Servers).AwaitStoredFloor(", "forcedorder.(*Servers).Hosts(", true, lateBy, hold)
+	// AwaitStoredFloor reads o.dat from the disk (forcedorder.StoredState), and on one copy its
+	// Hosts sends no request, so no hook sees its reads.
+	releaseLate(t, fromTheCall(), hold)
 	servers.AwaitStoredFloor(t, conn, stream, consumer, 2)
 	if state := forcedorder.StoredState(t, store.Server, stream, consumer); state == nil || state.AckFloor.Stream != 2 {
 		t.Fatalf("AwaitStoredFloor returned, but %s's o.dat holds %+v, not ack floor 2", consumer, state)
@@ -225,7 +182,8 @@ func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 // On R3, forcedorder.Stores answers a store on every host of a consumer when one follower loads its
 // store only after Stores begins to wait for it. The row holds one member that does not lead the
 // meta group before it applies the consumer's assignment (testnats.MetaApply), so that member has
-// loaded no store of the consumer when the other two answer the create.
+// loaded no store of the consumer when the other two answer the create, and lets it go lateBy
+// after it calls Stores.
 func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start), a process-wide CompareAndSwap that refuses a second test hooking the
@@ -260,7 +218,9 @@ func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	if events := servers.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(late), testnats.Consumer(consumer)); len(events) != 0 {
 		t.Fatalf("the held member %q loaded its store of %s before it applied the assignment: %s", late.Name(), consumer, events[0])
 	}
-	releaseWhileWaiting(t, "forcedorder.(*Servers).Stores(", "forcedorder.(*Servers).Hosts(", true, 0, hold)
+	// Stores polls the store.loaded events the hook has already recorded, which reach no server, so
+	// no hook sees its polls: only its call to Hosts, before it polls, sends a request.
+	releaseLate(t, fromTheCall(), hold)
 	stores := servers.Stores(t, conn, stream, consumer)
 	if len(stores) != 3 {
 		t.Fatalf("Stores answered %d stores of %s, want 3: %+v", len(stores), consumer, stores)
