@@ -260,7 +260,7 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 			b:    "select cardinality(array[$1::int,$2::int,$3::int,$4::int,$5::int])",
 		},
 		{
-			name: "repeated case when arms (CanonicalRepoSQL)",
+			name: "repeated case when arms",
 			a:    "select case lower(repo) when 'a/b' then 'c/d' else repo end from pr",
 			b:    "select case lower(repo) when 'a/b' then 'c/d' when 'e/f' then 'g/h' when 'i/j' then 'k/l' else repo end from pr",
 		},
@@ -293,6 +293,11 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 			name: "the freeze of two tables, one whose names hold a space and a quote",
 			a:    freeze + partitionTable("acme"),
 			b:    freeze + pgx.Identifier{"tenant two", `vectors "b"`}.Sanitize(),
+		},
+		{
+			name: "two statements that differ only in a quoted table",
+			a:    `select id from "issues" where key = $1`,
+			b:    `select id from "documents" where key = $1`,
 		},
 	}
 
@@ -503,6 +508,9 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/store.bindBatch",
 		"github.com/sjawhar/envoy/internal/dispatch/store.QueueExec",
 		"github.com/sjawhar/envoy/internal/dispatch/store.QueueExec.func1",
+		"github.com/sjawhar/envoy/internal/dispatch/store.QueueExecOwned",
+		"github.com/sjawhar/envoy/internal/dispatch/store.queueExec",
+		"github.com/sjawhar/envoy/internal/dispatch/store.queueExec.func1",
 		"github.com/sjawhar/envoy/internal/dispatch/store.RunWrite",
 	}
 	for _, fn := range mustSkip {
@@ -528,6 +536,7 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 		{"github.com/sjawhar/envoy/internal/pgmigrate.Locking.Exec", "internal/pgmigrate", "(Locking).Exec"},
 		{"github.com/sjawhar/envoy/internal/pglisten.(*Listener).listen", "internal/pglisten", "(*Listener).listen"},
 		{"github.com/sjawhar/envoy/cmd/dispatch.main", "cmd/dispatch", "main"},
+		{"main.logExtensionVersions", "cmd/dispatch", "logExtensionVersions"},
 	}
 	for _, tc := range mustKeep {
 		if shouldSkipFunction(tc.fn) {
@@ -676,15 +685,18 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 		}
 	}
 
-	// Verify every named free function that only passes on its caller's SQL or batch is skipped.
+	// Verify every named function that only passes on its caller's SQL or batch is skipped: the
+	// cut paths, which are *Pool methods, and the free functions.
 	for _, fn := range []string{
-		storePkgPath + ".queryAtCut",
-		storePkgPath + ".queryRowAtCut",
-		storePkgPath + ".execAtCut",
-		storePkgPath + ".sendBatchAtCut",
+		storePkgPath + ".(*Pool).queryAtCut",
+		storePkgPath + ".(*Pool).queryRowAtCut",
+		storePkgPath + ".(*Pool).execAtCut",
+		storePkgPath + ".(*Pool).sendBatchAtCut",
 		storePkgPath + ".bindBatch",
 		storePkgPath + ".endRead",
 		storePkgPath + ".QueueExec",
+		storePkgPath + ".QueueExecOwned",
+		storePkgPath + ".queueExec",
 		storePkgPath + ".RunWrite",
 		apiPkgPath + ".queueExec",
 		apiPkgPath + ".queueExec.func1",

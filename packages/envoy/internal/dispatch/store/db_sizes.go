@@ -142,7 +142,7 @@ func NewDBSizes(pool *Pool, registry *metrics.Registry, interval time.Duration) 
 			return nil
 		})
 	registry.NewOptionalGaugeFunc(DBSizesReadAtMetric,
-		"The Unix time, on the database's clock, at which the last size read that sized every table and index of the schema began",
+		"The Unix time, on the database's clock, at which the last complete size read began: one after which each table and index of the schema has a size, its own or the one kept",
 		func() (int64, bool) {
 			if read := s.latest.Load(); read != nil && read.readAt != nil {
 				return read.readAt.Unix(), true

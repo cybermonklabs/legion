@@ -712,11 +712,6 @@ func jsonFixtureLine(t *testing.T, name string) string {
 // other line of the container in either form, and a route's clause selects that route's lines in
 // both forms and no other route's.
 func TestRequestFilterTakesBothForms(t *testing.T) {
-	for _, clause := range []string{`textPayload:"msg=\"dispatch: request\""`, `jsonPayload.message="dispatch: request"`} {
-		if !strings.Contains(requestFilter, clause) {
-			t.Errorf("the request filter has no %s: %s", clause, requestFilter)
-		}
-	}
 	closed := loggingEntry{JSONPayload: json.RawMessage(`{"message":"dispatch: request closed by its client","method":"GET","route":"/api/v1/issues/{key}"}`)}
 	warning := loggingEntry{TextPayload: `time=2026-12-18T17:42:11Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami`}
 	for _, c := range []struct {

@@ -3,8 +3,6 @@ package outbox
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -80,50 +78,4 @@ func (d Deps) observeSend(kind string, eventID int64, at time.Time) {
 		return
 	}
 	d.Broker.Delivery().DeliveredOn(d.SendTimes.series(kind), eventID, at)
-}
-
-// The outbox's sends go through these three, which take sender's timed answers (bus.TimedSender),
-// stamped by the bus as each answer came, so a send answered while the outbox was still reading an
-// earlier one of the window carries its own moment. The bus's window is a bus.TimedSender in
-// production; a sender that is not one, a test's stand-in, has its plain answer stamped on the
-// broker's clock as it is taken (stampAnswer).
-
-func publishAt(deps Deps, sender bus.Sender, item contracts.Envelope) <-chan bus.Answer {
-	if timed, ok := sender.(bus.TimedSender); ok {
-		return timed.PublishAsyncAt(item)
-	}
-	return stampAnswer(deps, sender.PublishAsync(item))
-}
-
-func publishStoredAt(deps Deps, sender bus.Sender, subject string, item contracts.Envelope, msgID string) <-chan bus.Answer {
-	if timed, ok := sender.(bus.TimedSender); ok {
-		return timed.PublishStoredAsyncAt(subject, item, msgID)
-	}
-	return stampAnswer(deps, sender.PublishStoredAsync(subject, item, msgID))
-}
-
-func requestAt(deps Deps, sender bus.Sender, subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan bus.Answer {
-	if timed, ok := sender.(bus.TimedSender); ok {
-		return timed.RequestAt(subject, item, opts)
-	}
-	return stampAnswer(deps, sender.Request(subject, item, opts))
-}
-
-// stampAnswer is plain's answer, stamped with the broker's clock as it is taken. An answer already
-// in when the send returns is in at once here too, as the bus's own timed answer of a send that
-// failed before anything waited is (bus.timedOutcomeOf): the batch takes the answers already in
-// first, in the order its chains were planned (firstAnswered), so a late copy would reorder it.
-func stampAnswer(deps Deps, plain <-chan error) <-chan bus.Answer {
-	answer := make(chan bus.Answer, 1)
-	select {
-	case err := <-plain:
-		answer <- bus.Answer{Err: err, At: deps.Broker.Now()}
-		return answer
-	default:
-	}
-	go func() {
-		err := <-plain
-		answer <- bus.Answer{Err: err, At: deps.Broker.Now()}
-	}()
-	return answer
 }

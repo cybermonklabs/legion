@@ -22,8 +22,9 @@ const StatementDurationMetric = "envoy_dispatch_db_statement_seconds"
 
 const (
 	// maxCachedFingerprints bounds how many raw SQL texts have their normalized fingerprint kept
-	// in memory per timer. Past this count a new text is fingerprinted on each execution without
-	// being stored, so unboundedly varying SQL texts (e.g. inline literals) cannot grow memory.
+	// in memory per timer. A text past this count empties the cache and starts it again, so texts
+	// that vary without bound (a read at a past time binds its cut into its text, asof.Bind) cannot
+	// grow memory, and the texts sent since are kept again.
 	maxCachedFingerprints = 4096
 
 	// statementStackDepth is the number of program counters captured when resolving a statement's
@@ -571,9 +572,10 @@ func (t *statementTimer) fingerprintFor(sql string) string {
 		t.fingerprintsMu.Unlock()
 		return existing
 	}
-	if len(t.fingerprints) < maxCachedFingerprints {
-		t.fingerprints[sql] = fp
+	if len(t.fingerprints) >= maxCachedFingerprints {
+		clear(t.fingerprints)
 	}
+	t.fingerprints[sql] = fp
 	t.fingerprintsMu.Unlock()
 	return fp
 }
@@ -605,10 +607,6 @@ func (t *statementTimer) seriesFor(h *metrics.Histogram, owner statementOwner, s
 	return series
 }
 
-// ---------------------------------------------------------------------------
-// Owner frame parsing and skip rules
-// ---------------------------------------------------------------------------
-
 // skippedStoreReceivers are the receiver types of internal/dispatch/store whose methods (and any
 // closures those methods create) forward a caller's SQL or transaction rather than owning SQL of
 // their own. Queued is among them because a read at a cut sends a write batch's statement from
@@ -629,15 +627,14 @@ var skippedStoreReceivers = map[string]bool{
 }
 
 // skippedStoreFreeFuncs are the free functions of internal/dispatch/store whose calls forward a
-// caller's SQL or batch rather than owning SQL of their own.
+// caller's SQL or batch rather than owning SQL of their own. The cut paths (queryAtCut and the
+// rest) are *Pool methods, which the receiver rule skips.
 var skippedStoreFreeFuncs = map[string]bool{
-	"queryAtCut":     true,
-	"queryRowAtCut":  true,
-	"execAtCut":      true,
-	"sendBatchAtCut": true,
 	"bindBatch":      true,
 	"endRead":        true,
 	"QueueExec":      true,
+	"QueueExecOwned": true,
+	"queueExec":      true,
 	"RunWrite":       true,
 }
 
@@ -721,7 +718,6 @@ func parseFunctionName(fn string) (pkg, recv, method, display string) {
 		recv = rawRecv
 		display = "(" + rawRecv + ")." + method
 	}
-	// Strip any generic type arguments from recv for skip-table lookup.
 	if idx := strings.IndexByte(recv, '['); idx >= 0 {
 		recv = recv[:idx]
 	}
@@ -824,6 +820,9 @@ func ownerOfFunction(fn string) statementOwner {
 	}
 }
 
+// moduleOfPackage is the module of the function's package pkg. In a built binary Go names every
+// function of the main package main.<name>, and only the Dispatch server installs this timer, so
+// main is cmd/dispatch.
 func moduleOfPackage(pkg string) string {
 	if mod, ok := strings.CutPrefix(pkg, dispatchPkgPrefix); ok {
 		return mod
@@ -831,15 +830,14 @@ func moduleOfPackage(pkg string) string {
 	if mod, ok := strings.CutPrefix(pkg, envoyModPrefix); ok {
 		return mod
 	}
-	if pkg == "" {
+	switch pkg {
+	case "":
 		return "unknown"
+	case "main":
+		return "cmd/dispatch"
 	}
 	return pkg
 }
-
-// ---------------------------------------------------------------------------
-// SQL normalization and fingerprinting
-// ---------------------------------------------------------------------------
 
 // StatementFingerprint returns the first 8 lowercase hex digits of the SHA-256 of sql after
 // normalizeStatement.
@@ -892,12 +890,10 @@ func lexSQL(s string) []sqlToken {
 	i := 0
 	for i < n {
 		c := s[i]
-		// Skip whitespace.
 		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
 			i++
 			continue
 		}
-		// Line comment: -- ... \n
 		if c == '-' && i+1 < n && s[i+1] == '-' {
 			i += 2
 			for i < n && s[i] != '\n' {
@@ -905,7 +901,6 @@ func lexSQL(s string) []sqlToken {
 			}
 			continue
 		}
-		// Nested block comment: /* ... */
 		if c == '/' && i+1 < n && s[i+1] == '*' {
 			depth := 1
 			i += 2
@@ -922,13 +917,11 @@ func lexSQL(s string) []sqlToken {
 			}
 			continue
 		}
-		// Single-quoted string literal: '...'
 		if c == '\'' {
 			i = scanSingleQuoted(s, i, false)
 			out = append(out, sqlToken{kind: tokPlaceholder, text: "?"})
 			continue
 		}
-		// Prefixed string literals: E'...', B'...', X'...', N'...', U&'...'
 		if (c == 'e' || c == 'E' || c == 'b' || c == 'B' || c == 'x' || c == 'X' || c == 'n' || c == 'N') &&
 			i+1 < n && s[i+1] == '\'' {
 			i = scanSingleQuoted(s, i+1, c == 'e' || c == 'E')
@@ -940,7 +933,6 @@ func lexSQL(s string) []sqlToken {
 			out = append(out, sqlToken{kind: tokPlaceholder, text: "?"})
 			continue
 		}
-		// Double-quoted identifier: "..."
 		if c == '"' {
 			i++
 			for i < n {
@@ -957,7 +949,6 @@ func lexSQL(s string) []sqlToken {
 			out = append(out, sqlToken{kind: tokWord, text: `"?"`})
 			continue
 		}
-		// Positional parameter ($1, $2, ...) or dollar-quoted string ($tag$...$tag$).
 		if c == '$' {
 			if i+1 < n && isASCIIDigit(s[i+1]) {
 				i += 2
@@ -976,13 +967,11 @@ func lexSQL(s string) []sqlToken {
 			i++
 			continue
 		}
-		// Number literal: digits or .digits
 		if isASCIIDigit(c) || (c == '.' && i+1 < n && isASCIIDigit(s[i+1])) {
 			i = scanNumber(s, i)
 			out = append(out, sqlToken{kind: tokPlaceholder, text: "?"})
 			continue
 		}
-		// Unquoted keyword or identifier (lowercased).
 		if isIdentStart(c) {
 			start := i
 			i++
@@ -1003,13 +992,11 @@ func lexSQL(s string) []sqlToken {
 			i++
 			continue
 		}
-		// Multi-character operators.
 		if opLen := matchMultiCharOp(s, i); opLen > 1 {
 			out = append(out, sqlToken{kind: tokPunct, text: s[i : i+opLen]})
 			i += opLen
 			continue
 		}
-		// Single-character punctuation or operator.
 		out = append(out, sqlToken{kind: tokPunct, text: s[i : i+1]})
 		i++
 	}
@@ -1063,7 +1050,6 @@ func scanDollarQuoted(s string, start int) (int, bool) {
 func scanNumber(s string, start int) int {
 	n := len(s)
 	i := start
-	// Hex / binary / octal integer literal: 0x..., 0b..., 0o...
 	if s[i] == '0' && i+2 < n {
 		switch s[i+1] {
 		case 'x', 'X':
@@ -1164,7 +1150,6 @@ func parseSQLGroups(raw []sqlToken, start int, closeDelim string) ([]sqlToken, i
 				wantClose = "]"
 			}
 			inner, next := parseSQLGroups(raw, i+1, wantClose)
-			// Only collapse into a group when the matching closer was found.
 			if next > i+1 && next <= len(raw) && raw[next-1].kind == tokPunct && raw[next-1].text == wantClose {
 				foldedInner := foldSQLTokens(inner)
 				rendered := tok.text + renderSQLTokens(foldedInner) + wantClose
@@ -1274,7 +1259,6 @@ func validLeftBoundary(tokens []sqlToken, start int, op foldOperator) bool {
 	if start == 0 {
 		return true
 	}
-	// Preceded by the same operator (e.g. a + X + X).
 	if start >= len(op.tokens) && matchesOp(tokens, start-len(op.tokens), op.tokens) {
 		return true
 	}
@@ -1382,7 +1366,6 @@ func foldByOperator(tokens []sqlToken, op foldOperator) ([]sqlToken, bool) {
 			if !tokensEqual(term, tokens[secondStart:secondStart+termLen]) {
 				continue
 			}
-			// Extend across all contiguous copies of (op + term).
 			end := secondStart + termLen
 			for end+opLen+termLen <= n &&
 				matchesOp(tokens, end, op.tokens) &&
@@ -1416,8 +1399,7 @@ func foldByOperator(tokens []sqlToken, op foldOperator) ([]sqlToken, bool) {
 }
 
 // foldWhenArms folds contiguous repetitions of CASE `when ... then ...` arms separated only by
-// whitespace (for example refs.CanonicalRepoSQL's `case lower(repo) when ? then ? when ? then ?
-// else repo end`).
+// whitespace.
 func foldWhenArms(tokens []sqlToken) ([]sqlToken, bool) {
 	n := len(tokens)
 	changed := false

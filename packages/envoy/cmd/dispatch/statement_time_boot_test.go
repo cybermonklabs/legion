@@ -13,9 +13,10 @@ import (
 // TestTheServerTimesItsStartupStatements boots a server on a fresh database and reads its /metrics
 // once it answers: the statement timer observes the boot from its first statement, so it holds
 // exactly one observation of Open's reachability ping under module store and Open, an observation
-// of a migration's statement under the migration runner, and the display tree build's record
+// of a migration's statement under the migration runner, the display tree build's record
 // (texttreefill.RecordBuild), which the boot writes after the migrations, under its own module and
-// function.
+// function, and the read of pg_textsearch's versions under cmd/dispatch, the module the built
+// binary's main package is named by.
 func TestTheServerTimesItsStartupStatements(t *testing.T) {
 	t.Parallel()
 	process := startDispatchProcess(t, storetest.Empty(t))
@@ -61,6 +62,12 @@ func TestTheServerTimesItsStartupStatements(t *testing.T) {
 		on conflict (build_commit) do update set version = excluded.version, last_started = now()`)}
 	if counts[recordBuild] < 1 {
 		t.Errorf("no observation of the display tree build's record under texttreefill's RecordBuild (all=%v)", counts)
+	}
+	extensions := [2]string{"cmd/dispatch", "logExtensionVersions/" + store.StatementFingerprint(`select
+		(select default_version from pg_catalog.pg_available_extensions where name = $1),
+		(select extversion from pg_catalog.pg_extension where extname = $1)`)}
+	if counts[extensions] != 1 {
+		t.Errorf("observations of the boot's read of pg_textsearch's versions under cmd/dispatch's logExtensionVersions = %d, want exactly 1 (all=%v)", counts[extensions], counts)
 	}
 	migrated := false
 	for key, count := range counts {

@@ -23,9 +23,10 @@ import (
 // when the pod's budget stops covering it).
 //
 // At serving shutdown, Dispatch sets one exit deadline 25 s after shutdown starts, before the
-// HTTP drain. Waits that a stalled NATS write can hold end by that deadline. Dispatch then
-// waits at most 2 s each for the agent-stream connection and the publisher to close, in that
-// order, leaving 1 s for process exit. Each close that reaches its bound logs the client name.
+// HTTP drain. Waits that a stalled NATS write can hold end by that deadline, and so does the
+// access line's writer's drain (accessDrainBound). Dispatch then waits at most 2 s each for the
+// agent-stream connection and the publisher to close, in that order, leaving 1 s for process exit.
+// Each close that reaches its bound logs the client name.
 const stopGrace = 30 * time.Second
 
 const natsExitCloseBound = 2 * time.Second
@@ -143,7 +144,8 @@ const (
 
 // accessDrainBound is how long the shutdown's last step gives the access line's writer to write
 // the lines still queued (accesslog.Lines.Close) before it counts the rest abandoned and goes on,
-// whatever stderr does. A healthy stderr takes them at once.
+// whatever stderr does. The drain ends by the exit deadline too, so a shutdown that used its whole
+// budget counts what is queued abandoned at once. A healthy stderr takes the lines at once.
 const accessDrainBound = 5 * time.Second
 
 // serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with
@@ -162,12 +164,13 @@ const accessDrainBound = 5 * time.Second
 // It is returned to main to bound the CI verify watch's end.
 //
 // lines is the access line's writer, nil for none. The last step closes it first, within
-// accessDrainBound: it takes no more lines, writes the queued ones, and counts what stderr did not
-// take by the bound abandoned on /metrics, returning at the bound whatever stderr does. That
-// comes before final, so the access lines of the requests answered during the drain are written
-// ahead of the final metrics lines. final, when it is not nil, is the step after that: it runs
-// once shutdown has and lines is closed, told whether the stop was complete (shutdown), and
-// serveUntilStopped returns after it (writeFinalMetrics, under DISPATCH_FINAL_METRICS_LOG=1).
+// accessDrainBound or by the exit deadline, whichever comes first: it takes no more lines, writes
+// the queued ones, and counts what stderr did not take by then abandoned on /metrics, returning
+// then whatever stderr does. That comes before final, so the access lines of the requests answered
+// during the drain are written ahead of the final metrics lines. final, when it is not nil, is the
+// step after that: it runs once shutdown has and lines is closed, told whether the stop was
+// complete (shutdown), and serveUntilStopped returns after it (writeFinalMetrics, under
+// DISPATCH_FINAL_METRICS_LOG=1).
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
 	lines *accesslog.Lines, final func(complete bool)) (time.Time, error) {
@@ -192,7 +195,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	complete := shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
-	lines.Close(accessDrainBound)
+	lines.Close(min(accessDrainBound, time.Until(exitDeadline)))
 	if final != nil {
 		final(complete)
 	}

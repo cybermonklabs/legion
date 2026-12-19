@@ -1082,9 +1082,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
-	// The four timings and github_calls come right after bytes and before every member a line may
-	// leave out, on every line, read_shape first of those. Every reader takes a member by its name,
-	// the production looks of packages/dispatch/e2e/acceptance among them, so none reads this order.
 	attrs := make([]slog.Attr, 0, 24)
 	attrs = append(attrs,
 		slog.String("method", Clip(r.Method)),
