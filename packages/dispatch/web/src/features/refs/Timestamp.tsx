@@ -136,9 +136,9 @@ export function Timestamp({
   const tooltips = useTooltips();
   const page = usePageWords();
   const date = new Date(at);
-  const words = useSyncExternalStore(now === undefined ? subscribe : noTick, () =>
-    wordsAt(date, now ?? Date.now(), shortUnder !== undefined)
-  );
+  const readWords = () => wordsAt(date, now ?? Date.now(), shortUnder !== undefined);
+  // The same words stand for a server render, which reads a snapshot before any tick.
+  const words = useSyncExternalStore(now === undefined ? subscribe : noTick, readWords, readWords);
   // Inside `NoTooltips` an instant is a value the page draws whole, so it keeps `max-w-full` and
   // breaks anywhere, as every value there does; outside it keeps the host's class alone.
   const shownClassName =

@@ -128,9 +128,9 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
  *    returns to it as it was.
  *
  * Memoized: the issue page draws it again at each answer of the issue read, every event of the
- * issue brings one, and the tab draws every card's wrapper again each time it renders. Its props
- * change only with what it shows of the issue: its key, whether it is closed, its documents'
- * places.
+ * issue brings one, and the tab draws every card's wrapper again each time it renders. An answer
+ * of the issue changes its props only where it changes what the tab shows of the issue: its key,
+ * whether it is closed, its documents' places.
  */
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
