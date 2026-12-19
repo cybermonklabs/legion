@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressPassedNoMerge
 import Cores.Workflow.ProgressClose
+import Cores.Workflow.ProgressHeads
 
 /-!
 # A merge whose merger reported stands on a recorded pull request (`PullKept`, INFRA-6532)
@@ -13,7 +14,14 @@ import Cores.Workflow.ProgressClose
   an open run's role as its record names it, the role of its step, `record.StartRun`, `record/step_starts.go:547-555`,
   and its place as its kind's, `openRunOf`, `corerun/workflowcore/settle_inputs.go:57-73`);
 - `merger` (`MergerKept`): a task that runs at its merge whose merger's row is completed stands on a recorded pull
-  request.
+  request;
+- `sorted`: the rows in key order (`Heads.RowsSorted`, `load.go:439-441`).
+
+What a fact reads besides (the loader's and the events' contracts, `FactLoads.pulls` and `closePulls`): at each
+report, the row it reads through its role's entry run, at a role its task's line gives no place, is of its task
+(`ReportOwnRun`); each own pull request event's pull request has a state the record writes (`PullRecorded`); after
+each engine write, the pull request's state is one the record writes, the merge steps are the merger's and the open
+runs at a merge step the merger's (`PullLoaded`).
 
 The corollary (`noMergeAtClosedPull_of_pullKept`): a state that keeps `PullKept` holds no merge at rest on a pull request
 the record does not hold, the configuration the close's exclusion `MergeAtClosedPull` named.
@@ -36,13 +44,14 @@ def PullDomain (s : State) : Prop :=
 
 instance (s : State) : Decidable (PullDomain s) := by unfold PullDomain; infer_instance
 
-/-- Each merge step of a task's line is the merger's and attests nothing, and no line starts with its merge: the plan's
-line is its steps, then the retro, then the merge (`plan.Line`, `plan/plan.go:657-675`; `corerun/workflowcore/line.go:
-30-46`), each step run as its role (`plan.RunsAs`, `plan/plan.go:554-561`), and the merge attests nothing
-(`SelfCovStep.LoaderFrame`). -/
+/-- Each merge step of a task's line is the merger's and attests nothing, no line starts with its merge, and a line is
+shorter than `2 ^ 62` steps: the plan's line is its steps, then the retro, then the merge (`plan.Line`,
+`plan/plan.go:657-675`; `corerun/workflowcore/line.go:30-46`), each step run as its role (`plan.RunsAs`,
+`plan/plan.go:554-561`), the merge attests nothing (`SelfCovStep.LoaderFrame`), and the plan's steps are few (the bound
+`Heads.Shape` reads). -/
 def MergeRoles (s : State) : Prop :=
   ∀ t ∈ s.tasks, (∀ st ∈ t.line, st.phase = Merging → st.role = Merger ∧ st.attests = false) ∧
-    (t.line.getD 0 default).phase ≠ Merging
+    (t.line.getD 0 default).phase ≠ Merging ∧ t.line.length < 2 ^ 62
 
 instance (s : State) : Decidable (MergeRoles s) := by unfold MergeRoles; infer_instance
 
@@ -64,10 +73,47 @@ structure PullKept (s : State) : Prop where
   roles : MergeRoles s
   runs : RunRoles s
   merger : MergerKept s
+  sorted : Heads.RowsSorted s.rows
 
 instance (s : State) : Decidable (PullKept s) :=
-  decidable_of_iff (PullDomain s ∧ MergeRoles s ∧ RunRoles s ∧ MergerKept s)
-    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
+  decidable_of_iff (PullDomain s ∧ MergeRoles s ∧ RunRoles s ∧ MergerKept s ∧ Heads.RowsSorted s.rows)
+    ⟨fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩, fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩⟩
+
+/-- A report's row, read through its role's entry run at a role its task's line gives no place, is of its task: a
+completion's task is its claim's run's task (`api/handoff.go:577`, `Task: position.task`, the position of the claim's
+own run, `api/handoff_position.go:290-336`); the core reads the role's entry run there only for a role its task gives
+no place (`core/workflow/step.go:119-122`, the copy's `report`, `Step.lean:704-707`). Go test:
+`TestACompletionIsScopedToItsClaimsRun`. -/
+def ReportOwnRun (s : State) (r : Report) : Prop :=
+  rolePlace (Case.task s r) r.role = 0 → (roleEntryRun s.runs r.role).2 = true →
+    (roleEntryRun s.runs r.role).1.task = (Case.task s r).id
+
+instance (s : State) (r : Report) : Decidable (ReportOwnRun s r) := by unfold ReportOwnRun; infer_instance
+
+/-- An own pull request event's pull request has a state the record writes: the event carries the record's row
+(`Events.PullRequest`, `corerun/workflowcore/events.go:43-49`; `pullRequestOf`, `load.go:641-642`), whose state is a
+`record.PullRequestState` (`record/record_pull_request.go:420-426`). -/
+def PullRecorded (p : PullRequestEvent) : Prop :=
+  p.own = true → p.pullRequest.state = PullRequestOpen ∨ p.pullRequest.state = PullRequestMerged ∨
+    p.pullRequest.state = PullRequestClosed
+
+instance (p : PullRequestEvent) : Decidable (PullRecorded p) := by unfold PullRecorded; infer_instance
+
+/-- What the loader reads of each state an engine write leaves: its pull request's state, its lines' merges, its open
+runs' roles (each as the record holds it: `record.PullRequestState`; `plan.RunsAs`, `plan/plan.go:554-561`, the
+loader contract `Heads.Shape` reads too; the open run's stored role, `record.StartRun`, `record/step_starts.go:547-555`,
+read by `openRunOf`, `corerun/workflowcore/settle_inputs.go:57-73`). -/
+def PullLoaded (s : State) : Prop := PullDomain s ∧ MergeRoles s ∧ RunRoles s
+
+instance (s : State) : Decidable (PullLoaded s) := by unfold PullLoaded; infer_instance
+
+/-- The loads `PullKept` reads of a list of acts, from the state `s` it is applied to: each report's `ReportOwnRun`,
+each pull request event's `PullRecorded`, each write's `PullLoaded`. -/
+def ActsPullOf (stepFn : State → Event → State × List Effect) : State → List Act → Prop
+  | _, [] => True
+  | s, .event e :: acts => (e.kind = EventReport → ReportOwnRun s e.report) ∧
+      (e.kind = EventPullRequest → PullRecorded e.pullRequest) ∧ ActsPullOf stepFn (stepFn s e).1 acts
+  | _, .write s' :: acts => PullLoaded s' ∧ ActsPullOf stepFn s' acts
 
 /-- **A state that keeps `PullKept` holds no merge at rest on a pull request the record does not hold**: the open run
 whose report was taken at the merge is the merger's (`RunRoles`), so its row is the merger's, which `MergerKept` reads;
