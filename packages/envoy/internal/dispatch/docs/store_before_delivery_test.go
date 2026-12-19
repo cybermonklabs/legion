@@ -192,16 +192,18 @@ func carriedAfter(text string, stored ...string) frameRule {
 // arrived, the messages that must never have arrived, the awareness messages, Pongs and answers to
 // its token it read, the outer types of every other message it read, and how the socket ended.
 type heldFrames struct {
-	mu        sync.Mutex
-	seen      map[string]bool
-	order     []string
-	broken    []string
-	received  []receivedMessage
-	awareness int
-	pongs     int
-	auths     int
-	others    []uint64
-	ended     error
+	// connection is the socket watch reads, which sentThrough writes its Ping to.
+	connection *gws.Conn
+	mu         sync.Mutex
+	seen       map[string]bool
+	order      []string
+	broken     []string
+	received   []receivedMessage
+	awareness  int
+	pongs      int
+	auths      int
+	others     []uint64
+	ended      error
 }
 
 // receivedMessage is one SyncStep2 or Update a socket received, and whether a settlement the row
@@ -285,7 +287,7 @@ func (f *heldFrames) carriedDeletionOf(client crdt.ClientID) (bool, error) {
 // runs on a goroutine of its own, so it fails no test itself: what it found is read through
 // faults.
 func (r *storeHoldRig) watch(who string, connection *gws.Conn, rules ...frameRule) *heldFrames {
-	frames := &heldFrames{seen: map[string]bool{}}
+	frames := &heldFrames{connection: connection, seen: map[string]bool{}}
 	go func() {
 		for {
 			_, message, err := connection.ReadMessage()
@@ -499,6 +501,18 @@ func (r *storeHoldRig) sentThrough(t *testing.T, connection *gws.Conn, frames *h
 		_, pongs := frames.counts()
 		return fmt.Sprintf("%d Pongs", pongs), pongs > before
 	})
+}
+
+// everySentThrough is sentThrough for each of readers. A watcher judges each message against the
+// store when it reads it, so a message the room let a socket have before the store took its edit,
+// read only after the release, would be judged against a store that holds the edit and pass. Once
+// this returns, every message each socket was let have has been read and judged, so a check that
+// follows it while the store is held sees each early one.
+func (r *storeHoldRig) everySentThrough(t *testing.T, readers map[string]*heldFrames) {
+	t.Helper()
+	for who, frames := range readers {
+		r.sentThrough(t, frames.connection, frames, who)
+	}
 }
 
 // awaitFrame waits until the socket frames watches has received text, and fails the test where
@@ -741,6 +755,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			rig.holdTheStore(t)
 			row.write(t, rig, writer)
 			rig.roomHoldsUnstored(t, heldEdit)
+			rig.everySentThrough(t, readers)
 			requireNoEarlyFrame(t, "the room took an edit the store cannot take", readers)
 
 			rig.releaseTheStore(t)
@@ -762,6 +777,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
 		pingAnswered(t, writer, rig.artifactID, "the writer's Ping is answered while its receipt waits for the held store")
 		rig.roomHoldsUnstored(t, heldEdit)
+		rig.everySentThrough(t, readers)
 		requireNoEarlyFrame(t, "the writer's Ping was answered", readers)
 
 		rig.releaseTheStore(t)
@@ -865,6 +881,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		if err := rig.service.srv.BroadcastUpdate(context.Background(), rig.artifactID, typedParagraph(t, broadcastBytes)); err != nil {
 			t.Fatalf("broadcast an update to the room's peers: %v", err)
 		}
+		rig.everySentThrough(t, readers)
 		requireNoEarlyFrame(t, "the server broadcast an update while the room held an edit the store cannot take", readers)
 
 		rig.releaseTheStore(t)
@@ -1475,6 +1492,7 @@ func TestAnAwarenessMessageMayPassAHeldDocumentMessage(t *testing.T) {
 			return fmt.Sprintf("%d awareness messages", awareness), awareness > 0
 		})
 	}
+	rig.everySentThrough(t, readers)
 	requireNoEarlyFrame(t, "the writer's awareness passed its held edits", readers)
 
 	rig.releaseTheStore(t)
