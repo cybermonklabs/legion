@@ -75,6 +75,9 @@ type editorDoc struct {
 
 	mu      sync.Mutex
 	members []*editorConn
+	// markers are the delivery records of the in-window marker updates its editors sent
+	// (markerTrack), in send order.
+	markers []*markerTrack
 }
 
 // editorStats are the workload's counts across every editor. Sent, acknowledged, refused, the
@@ -168,6 +171,10 @@ type editorConn struct {
 	// document, how many of that editor's sent updates this one has received; both under doc.mu.
 	sent    []sentUpdate
 	cursors map[*editorConn]int
+	// uncleanEnd is set by the reader before the connection leaves its document when it ended
+	// without the room's close frame (a read error, no close frame, an unreadable frame): a frame
+	// the room sent it may not have been read, so a receipt it lacks cannot be told.
+	uncleanEnd bool
 }
 
 type ackWait struct {
@@ -183,6 +190,7 @@ type sentUpdate struct {
 	at       time.Time
 	inWindow bool
 	marker   int64
+	track    *markerTrack
 }
 
 // connectError is a failed connection, by a reason that groups it: "http <status>" for a refused
@@ -252,7 +260,9 @@ func (c *editorConn) close() {
 }
 
 // read handles every frame the room sends until the connection ends, then records how it ended
-// and leaves the document.
+// and leaves the document. An end on the room's close frame (any code but 1006, which gorilla
+// gives for no close frame) or on the editor's own close is clean; any other end, or a frame it
+// could not read, is not (uncleanEnd).
 func (c *editorConn) read() {
 	defer close(c.ended)
 	defer c.leave()
@@ -265,6 +275,7 @@ func (c *editorConn) read() {
 				if errors.As(err, &ce) {
 					reason = strconv.Itoa(ce.Code)
 				}
+				c.uncleanEnd = ce == nil || ce.Code == gws.CloseAbnormalClosure
 				c.stats.add(func(s *editorStats) { s.closes[reason]++ })
 			}
 			return
@@ -273,6 +284,7 @@ func (c *editorConn) read() {
 			if !c.closing.Load() {
 				c.stats.add(func(s *editorStats) { s.closes["unreadable frame"]++ })
 			}
+			c.uncleanEnd = true
 			c.closing.Store(true)
 			_ = c.ws.Close()
 			return
@@ -366,13 +378,24 @@ func (c *editorConn) join() {
 	d.members = append(d.members, c)
 }
 
+// leave takes the editor out of its document's relaying editors. The others keep their cursors on
+// its updates, so one of them that receives such an update after it left still counts the receipt.
+// When the connection ended without the room's close frame (uncleanEnd), each marker update it had
+// not received is left with a receiver whose receipt cannot be told (markerTrack.missing).
 func (c *editorConn) leave() {
 	d := c.doc
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.members = slices.DeleteFunc(d.members, func(m *editorConn) bool { return m == c })
-	for _, m := range d.members {
-		delete(m.cursors, c)
+	if !c.uncleanEnd {
+		return
+	}
+	for sender, next := range c.cursors {
+		for _, u := range sender.sent[next:] {
+			if u.track != nil {
+				u.track.missing++
+			}
+		}
 	}
 }
 
@@ -395,6 +418,12 @@ func (c *editorConn) received(at time.Time) {
 				latencies = append(latencies, ms)
 				if u.marker != 0 {
 					markers = append(markers, markerReceipt{u.marker, ms})
+				}
+				if t := u.track; t != nil {
+					if t.got == 0 || ms < t.firstMs {
+						t.firstMs = ms
+					}
+					t.got++
 				}
 			}
 			next++
@@ -426,13 +455,17 @@ func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool
 	}
 	clock := c.ydoc.StateVector().Clock(c.client)
 	at := time.Now()
-	c.doc.mu.Lock()
-	c.sent = append(c.sent, sentUpdate{clock: clock, at: at, inWindow: inWindow, marker: marker})
-	c.doc.mu.Unlock()
+	track := c.recordSent(clock, at, inWindow, marker)
 	if beforeSend != nil {
 		beforeSend(at)
 	}
-	return c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow})
+	err := c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow})
+	if err != nil && track != nil {
+		c.doc.mu.Lock()
+		track.unsent = true
+		c.doc.mu.Unlock()
+	}
+	return err
 }
 
 // editOrigin tags an editor's own transaction. It is not zero sized: two pointers to zero-sized
@@ -691,6 +724,14 @@ type editorsSummary struct {
 	PairedMarkers       int          `json:"paired_markers"`
 	DeliveryOverStoreMs stat         `json:"delivery_over_store_ms"`
 	MarkerPairs         []markerPair `json:"marker_pairs,omitempty"`
+	// MarkerDeliveries is every in-window marker update's delivery record, by marker number (see
+	// markerDelivery). Of the markers the probe never found, MarkersDeliveredNotFound were
+	// delivered to another editor, MarkersDeliveryUnknownNotFound have a delivery that cannot be
+	// told, and MarkersNeitherStoredNorDelivered were neither stored nor delivered.
+	MarkerDeliveries                 []markerDelivery `json:"marker_deliveries,omitempty"`
+	MarkersDeliveredNotFound         int              `json:"markers_delivered_not_found"`
+	MarkersDeliveryUnknownNotFound   int              `json:"markers_delivery_unknown_not_found"`
+	MarkersNeitherStoredNorDelivered int              `json:"markers_neither_stored_nor_delivered"`
 }
 
 // markerPair is one marker edit's store wait and its delivery delay to each editor that received
@@ -699,6 +740,68 @@ type markerPair struct {
 	Marker     int64     `json:"marker"`
 	StoreMs    float64   `json:"store_ms"`
 	DeliveryMs []float64 `json:"delivery_ms"`
+}
+
+// markerDelivery is one in-window marker update's delivery record: whether the durable probe found
+// its row; how many other editors of its document were relaying when it was sent (receivers) and
+// how many of them received it by the step's end; the first receipt's delay from the send, in ms;
+// and its delivery: "delivered" when an editor received it, "not delivered" when it had a receiver
+// and every receiver's connection lasted to the step's end or ended on the room's close frame
+// without receiving it, and "unknown" when it had no receiver, or a receiver's connection ended
+// without the room's close frame before receiving it.
+type markerDelivery struct {
+	Marker          int64    `json:"marker"`
+	Found           bool     `json:"found"`
+	Receivers       int      `json:"receivers"`
+	Received        int      `json:"received"`
+	FirstDeliveryMs *float64 `json:"first_delivery_ms,omitempty"`
+	Delivery        string   `json:"delivery"`
+}
+
+// markerTrack is one in-window marker update's delivery record while the step runs, under its
+// document's mu: its number, the other editors relaying when it was sent (receivers), how many of
+// them received it (got) and the first receipt's delay (firstMs), how many ended without the
+// room's close frame before receiving it (missing), and unsent when its frame could not be written.
+type markerTrack struct {
+	number    int64
+	receivers int
+	got       int
+	firstMs   float64
+	missing   int
+	unsent    bool
+}
+
+// recordSent records, under the document's lock, an update the editor is about to send, and for
+// an in-window marker update its delivery record, whose receivers are the document's other
+// relaying editors now: each holds a cursor on this editor's updates. It returns that record, nil
+// for any other update.
+func (c *editorConn) recordSent(clock uint64, at time.Time, inWindow bool, marker int64) *markerTrack {
+	d := c.doc
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	u := sentUpdate{clock: clock, at: at, inWindow: inWindow, marker: marker}
+	if marker != 0 && inWindow {
+		u.track = &markerTrack{number: marker}
+		for _, m := range d.members {
+			if _, ok := m.cursors[c]; ok && m != c {
+				u.track.receivers++
+			}
+		}
+		d.markers = append(d.markers, u.track)
+	}
+	c.sent = append(c.sent, u)
+	return u.track
+}
+
+// delivery is the record's delivery (markerDelivery.Delivery).
+func (t *markerTrack) delivery() string {
+	switch {
+	case t.got > 0:
+		return "delivered"
+	case t.receivers == 0 || t.missing > 0:
+		return "unknown"
+	}
+	return "not delivered"
 }
 
 // summary reduces the workload once every goroutine has stopped.
@@ -742,6 +845,34 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 	}
 	slices.SortFunc(out.MarkerPairs, func(a, b markerPair) int { return cmp.Compare(a.Marker, b.Marker) })
 	out.DeliveryOverStoreMs = mkStat(over)
+	for _, d := range w.docs {
+		d.mu.Lock()
+		for _, t := range d.markers {
+			if t.unsent {
+				continue
+			}
+			_, found := stored[t.number]
+			md := markerDelivery{Marker: t.number, Found: found, Receivers: t.receivers, Received: t.got, Delivery: t.delivery()}
+			if t.got > 0 {
+				first := t.firstMs
+				md.FirstDeliveryMs = &first
+			}
+			out.MarkerDeliveries = append(out.MarkerDeliveries, md)
+			if found {
+				continue
+			}
+			switch md.Delivery {
+			case "delivered":
+				out.MarkersDeliveredNotFound++
+			case "unknown":
+				out.MarkersDeliveryUnknownNotFound++
+			default:
+				out.MarkersNeitherStoredNorDelivered++
+			}
+		}
+		d.mu.Unlock()
+	}
+	slices.SortFunc(out.MarkerDeliveries, func(a, b markerDelivery) int { return cmp.Compare(a.Marker, b.Marker) })
 	return out
 }
 

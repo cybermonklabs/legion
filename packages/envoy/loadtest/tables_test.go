@@ -888,6 +888,28 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{name: "10x-s1-unfound-fail", sum: summary{
 			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 120, P99: 160}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 1405, 1403 }),
 		}},
+		// Markers the probe never found, by their delivery: delivered (R4 broken), delivery that
+		// cannot be told, and neither stored nor delivered (no measurement, no floor).
+		{name: "10x-delivered-unfound", sum: summary{
+			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}), func(e *editorsSummary) {
+				e.Markers, e.MarkersFound, e.MarkersDeliveredNotFound = 1405, 1403, 2
+			}),
+		}},
+		{name: "10x-unknown-unfound", sum: summary{
+			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}), func(e *editorsSummary) {
+				e.Markers, e.MarkersFound, e.MarkersDeliveryUnknownNotFound = 1405, 1403, 2
+			}),
+		}},
+		{name: "10x-neither", sum: summary{
+			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}), func(e *editorsSummary) {
+				e.Markers, e.MarkersFound, e.MarkersNeitherStoredNorDelivered = 1404, 1403, 1
+			}),
+		}},
+		{name: "5x-neither", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 90, 332, 496, 703, stat{P95: 12, P99: 30}), func(e *editorsSummary) {
+				e.Markers, e.MarkersFound, e.MarkersNeitherStoredNorDelivered = 705, 703, 2
+			}),
+		}},
 		{name: "10x-f0", sum: summary{
 			Editors: editors(400, 398.5, 25, 100, 1845, 1403, stat{P95: -700, P99: -400}),
 		}},
@@ -918,10 +940,15 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{"5x-no-relay-stuck", three, "FAIL (no delivery measured, store max 12,048)"},
 		{"5x-no-store-fail", three, "FAIL (6,000 / 7,000, store not measured)"},
 		{"5x-no-store-pass", three, "UNKNOWN (no store wait measured)"},
-		{"5x-s1-unfound", three, "UNKNOWN (2 of 705 markers not found)"},
+		{"5x-s1-unfound", three, "UNKNOWN (2 of 705 markers not found, delivery not recorded)"},
 		{"5x-s1-unfound-fail", three, "FAIL (600 / 2,500, store max 496)"},
-		{"10x-s1-unfound", two, "UNKNOWN (2 of 1,405 markers not found)"},
+		{"10x-s1-unfound", two, "UNKNOWN (2 of 1,405 markers not found, delivery not recorded)"},
 		{"10x-s1-unfound-fail", two, "FAIL (120 / 160 (1,403))"},
+		{"10x-delivered-unfound", two, "FAIL (32 / 61 (1,403); 2 markers delivered, never stored)"},
+		{"10x-delivered-unfound", three, "FAIL (790 / 1,241, store max 1,430; 2 markers delivered, never stored)"},
+		{"10x-unknown-unfound", two, "UNKNOWN (2 markers not found, delivery not told)"},
+		{"10x-neither", two, "PASS (32 / 61 (1,403)), 1 marker neither stored nor delivered"},
+		{"5x-neither", three, "PASS (90 / 332, store max 496), 2 markers neither stored nor delivered"},
 		{"10x-f0", one, "UNKNOWN (no parts served)"},
 	} {
 		if got := cellOf(t, text, c.row+" |", c.column); got != c.want {

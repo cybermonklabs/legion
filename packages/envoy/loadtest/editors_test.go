@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -277,6 +279,111 @@ func TestTheSummaryPairsEachMarkersDeliveryWithItsOwnStoreWait(t *testing.T) {
 	}
 }
 
+// Each in-window marker update's delivery is told by the step's end, found or not, one document
+// per case: marker 1 received by its document's other editor 30 ms after its send (delivered,
+// found); marker 2 received by nobody while its receiver lasted to the end (not delivered, so
+// neither stored nor delivered); marker 3 not received before its receiver's connection ended
+// without the room's close frame (unknown); marker 4 sent with no other editor relaying (unknown);
+// marker 5 received 50 ms after its send, after its sender had left (delivered, never found: the
+// case that breaks R4); marker 6 whose frame could not be written (no record). Control: let leave
+// drop the other editors' cursors on the editor that left, as it did, and marker 5 reads "not
+// delivered".
+func TestEachMarkersDeliveryIsToldByTheStepsEnd(t *testing.T) {
+	t.Parallel()
+	seeded := crdt.EncodeStateAsUpdateV1(seededDocument(t), nil)
+	stats := newEditorStats()
+	conn := func(d *editorDoc) *editorConn {
+		t.Helper()
+		ydoc := crdt.New()
+		if err := crdt.ApplyUpdateV1(ydoc, seeded, nil); err != nil {
+			t.Fatal(err)
+		}
+		c := &editorConn{doc: d, stats: stats, ydoc: ydoc, client: ydoc.ClientID(), cursors: map[*editorConn]int{}}
+		c.join()
+		return c
+	}
+	sent := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	r := rand.New(rand.NewPCG(9, 9))
+	// send makes sender type marker n and records it as editorConn.send does; it returns the update.
+	send := func(sender *editorConn, n int64) []byte {
+		t.Helper()
+		update := editParagraph(sender.ydoc, r, " "+editorMarker(n), false)
+		if update == nil {
+			t.Fatal("the seeded document took no edit")
+		}
+		sender.recordSent(sender.ydoc.StateVector().Clock(sender.client), sent, true, n)
+		return update
+	}
+	deliver := func(receiver *editorConn, update []byte, after time.Duration) {
+		t.Helper()
+		if err := crdt.ApplyUpdateV1(receiver.ydoc, update, nil); err != nil {
+			t.Fatal(err)
+		}
+		receiver.received(sent.Add(after))
+	}
+	var docs []*editorDoc
+	doc := func() *editorDoc {
+		d := &editorDoc{key: fmt.Sprintf("LGA-%d", len(docs)+1), editors: 2}
+		docs = append(docs, d)
+		return d
+	}
+
+	d1 := doc()
+	s1, a1 := conn(d1), conn(d1)
+	deliver(a1, send(s1, 1), 30*time.Millisecond)
+
+	d2 := doc()
+	s2, a2 := conn(d2), conn(d2)
+	send(s2, 2)
+
+	d3 := doc()
+	s3, a3 := conn(d3), conn(d3)
+	send(s3, 3)
+	a3.uncleanEnd = true
+	a3.leave()
+
+	d4 := doc()
+	s4 := conn(d4)
+	send(s4, 4)
+
+	d5 := doc()
+	s5, a5 := conn(d5), conn(d5)
+	update5 := send(s5, 5)
+	s5.leave()
+	deliver(a5, update5, 50*time.Millisecond)
+
+	d6 := doc()
+	s6 := conn(d6)
+	if track := s6.recordSent(1, sent, true, 6); track != nil {
+		track.unsent = true
+	}
+
+	// The step's end: every connection still in its document leaves on the editor's own close.
+	for _, c := range []*editorConn{s1, a1, s2, a2, s3, s4, a5, s6} {
+		c.leave()
+	}
+	w := &editorWorkload{cfg: editorConfig{editors: 2, docs: len(docs), rate: 1}, stats: stats, docs: docs,
+		probe: &durableProbe{foundByMarker: map[int64]float64{1: 10}}}
+	out := w.summary(1)
+	ms := func(v float64) *float64 { return &v }
+	want := []markerDelivery{
+		{Marker: 1, Found: true, Receivers: 1, Received: 1, FirstDeliveryMs: ms(30), Delivery: "delivered"},
+		{Marker: 2, Receivers: 1, Delivery: "not delivered"},
+		{Marker: 3, Receivers: 1, Delivery: "unknown"},
+		{Marker: 4, Receivers: 0, Delivery: "unknown"},
+		{Marker: 5, Receivers: 1, Received: 1, FirstDeliveryMs: ms(50), Delivery: "delivered"},
+	}
+	if !reflect.DeepEqual(out.MarkerDeliveries, want) {
+		got, _ := json.Marshal(out.MarkerDeliveries)
+		wanted, _ := json.Marshal(want)
+		t.Fatalf("marker deliveries\n got %s\nwant %s", got, wanted)
+	}
+	if out.MarkersDeliveredNotFound != 1 || out.MarkersDeliveryUnknownNotFound != 2 || out.MarkersNeitherStoredNorDelivered != 1 {
+		t.Fatalf("not found: delivered %d, delivery unknown %d, neither stored nor delivered %d; want 1, 2 and 1",
+			out.MarkersDeliveredNotFound, out.MarkersDeliveryUnknownNotFound, out.MarkersNeitherStoredNorDelivered)
+	}
+}
+
 // The probe stamps a marker's store wait at the commit of the row that holds it, not at the answer
 // of the look that found it: here the look answers 320 ms after the send, as when its batch waits
 // behind the database's load, and the store wait is still the 20 ms from the send to the row's
@@ -364,6 +471,8 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 		return
 	}
 	refused("public.loadtest_doc_update_commits")
+	// Twice, as stack.sh installs it on a seed that may hold it already: the file is idempotent.
+	exec(commitTriggerSQL)
 	exec(commitTriggerSQL)
 	p, err := newDurableProbe(ctx, dsn, []string{doc})
 	if err != nil {
