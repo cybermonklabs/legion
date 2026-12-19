@@ -47,8 +47,10 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
       mintCursor: () => undefined,
       redrawResult: () => {},
       setPlan: () => {},
-      setSubagents: (_subject, list, omitted) =>
-        void lists.push({ ids: list.map(({ id }) => id), omitted }),
+      setSubagents: (_subject, list, omitted) => {
+        lists.push({ ids: list.map(({ id }) => id), omitted })
+        return []
+      },
     },
     sessionId: SESSION,
     warn: () => {},
@@ -137,8 +139,10 @@ async function pastTheCap(background: boolean) {
       mintCursor: () => undefined,
       redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
       setPlan: () => {},
-      setSubagents: (_subject, list, omitted, runningOmitted) =>
-        void lists.push({ ids: list.map(({ id }) => id), omitted, runningOmitted }),
+      setSubagents: (_subject, list, omitted, runningOmitted) => {
+        lists.push({ ids: list.map(({ id }) => id), omitted, runningOmitted })
+        return []
+      },
     },
     sessionId: SESSION,
     warn: () => {},

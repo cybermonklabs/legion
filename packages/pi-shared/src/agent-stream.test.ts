@@ -13,6 +13,7 @@ import {
 } from "@legion/contracts";
 import {
   AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamToolStatus,
   readAgentStreamImagePiece,
 } from "@legion/contracts/agent-stream-tools";
 import { renderInbound } from "@legion/envoy-client/delivery";
@@ -1170,6 +1171,184 @@ describe("a call the runtime adapter describes", () => {
   });
 });
 
+// The contract's `incomplete` is a call whose turn ended with no result. The publisher gives a call
+// that status on its part, so a viewer reads it from the frame rather than working it out.
+describe("a call whose turn ended with no result", () => {
+  type Step =
+    | { readonly call: string; readonly at: number; readonly status?: AgentStreamToolStatus }
+    | { readonly result: string; readonly at: number }
+    | { readonly user: number }
+    | { readonly turn: "running" | "idle" };
+
+  /** A publisher whose adapter says each call is in progress, or what `statuses` says of it. */
+  const describing = (statuses: ReadonlyMap<string, AgentStreamToolStatus> = new Map()) => {
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      describeTools: {
+        call: (call) => ({ status: statuses.get(call.id) ?? "in_progress" }),
+        result: () => undefined,
+      },
+      now: () => 1_000,
+      publish: (_subject, payload) => published.push(JSON.parse(payload) as LiveFrame),
+    });
+    return { published, publisher };
+  };
+  const running = { running: true, stoppable: true, turnId: "turn-1" } as const;
+  const idle = { running: false, stoppable: true } as const;
+  const called = (at: number, id: string) =>
+    assistant(at, [{ arguments: {}, id, name: "bash", type: "toolCall" }]);
+  const answered = (at: number, id: string) => ({
+    content: [{ text: "ok", type: "text" }],
+    role: "toolResult",
+    timestamp: at,
+    toolCallId: id,
+    toolName: "bash",
+  });
+  /** The status each frame's part of the call `id` carries, in the frames' order. */
+  const statusesOf = (frames: readonly LiveFrame[], id: string) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" && part.toolCallId === id ? [part.status] : []
+          )
+        : []
+    );
+
+  // Each row follows the call `c1`: the status of each live frame of its message, then the
+  // replay's.
+  const rows: readonly (readonly [
+    string,
+    {
+      readonly steps: readonly Step[];
+      readonly live: readonly (AgentStreamToolStatus | undefined)[];
+      readonly replay: AgentStreamToolStatus | undefined;
+    },
+  ])[] = [
+    [
+      "a call with no result reads incomplete once its turn ends, live and in the replay",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1" }, { turn: "idle" }],
+        live: ["in_progress", "incomplete"],
+        replay: "incomplete",
+      },
+    ],
+    [
+      "a call whose result came before its turn ended keeps its own status, as one that put work in the background does",
+      {
+        steps: [
+          { turn: "running" },
+          { at: 10, call: "c1" },
+          { at: 11, result: "c1" },
+          { turn: "idle" },
+        ],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a message that reaches the session while its turn runs ends no call",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1" }, { user: 20 }],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a call stays incomplete while the next turn runs and when it ends, and is sent again once",
+      {
+        steps: [
+          { turn: "running" },
+          { at: 10, call: "c1" },
+          { turn: "idle" },
+          { turn: "running" },
+          { turn: "idle" },
+        ],
+        live: ["in_progress", "incomplete"],
+        replay: "incomplete",
+      },
+    ],
+    [
+      "a result after its turn ended answers the call",
+      {
+        steps: [
+          { turn: "running" },
+          { at: 10, call: "c1" },
+          { turn: "idle" },
+          { at: 30, result: "c1" },
+        ],
+        live: ["in_progress", "incomplete"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a call the adapter ended keeps the end it gave, also in the frame its turn's end sends again",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1", status: "failed" }, { turn: "idle" }],
+        live: ["failed", "failed"],
+        replay: "failed",
+      },
+    ],
+    [
+      "a call recorded while the session reports no turn running ended no turn",
+      {
+        steps: [{ turn: "idle" }, { at: 10, call: "c1" }],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+  ];
+
+  test.each(rows)("%s", (_name, row) => {
+    const statuses = new Map<string, AgentStreamToolStatus>();
+    const { published, publisher } = describing(statuses);
+    publisher.noteViewer();
+    for (const step of row.steps) {
+      if ("call" in step) {
+        if (step.status !== undefined) statuses.set(step.call, step.status);
+        publisher.record(SUBJECT, called(step.at, step.call), false);
+      } else if ("result" in step) {
+        publisher.record(SUBJECT, answered(step.at, step.result), false);
+      } else if ("user" in step) {
+        publisher.record(SUBJECT, user(step.user, "next"), false);
+      } else {
+        publisher.setTurn(SUBJECT, step.turn === "running" ? running : idle);
+      }
+    }
+    expect<unknown>({
+      live: statusesOf(published, "c1"),
+      replay: statusesOf(publisher.replay("s1").frames, "c1"),
+    }).toEqual({ live: row.live, replay: [row.replay] });
+  });
+
+  test("a page of the transcript keeps a call whose turn ended incomplete, but for one a result outside the page answers", async () => {
+    const { publisher } = describing();
+    const early = [user(1, "first"), called(2, "c1"), called(3, "c2")];
+    const later = [
+      answered(4, "c2"),
+      ...Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 5 }, (_, index) =>
+        assistant(100 + index, [{ text: `row ${index}`, type: "text" }])
+      ),
+    ];
+    const messages = [...early, ...later];
+    publisher.attachHistory("s1", {
+      read: () => ({ messages, withMessageBodies: (use) => use(async (message) => message) }),
+    });
+    publisher.restore(early);
+    publisher.setTurn(SUBJECT, running);
+    publisher.setTurn(SUBJECT, idle);
+    for (const message of later) publisher.record(SUBJECT, message, false);
+    publisher.noteViewer();
+    const replay = publisher.replay("s1");
+    if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+    const earlier = await publisher.history("s1", replay.earlier);
+    expect(statusesOf(replay.frames, "c1")).toEqual([]);
+    expect(["c1", "c2"].map((id) => statusesOf(earlier?.frames ?? [], id))).toEqual([
+      ["incomplete"],
+      ["in_progress"],
+    ]);
+  });
+});
+
 // The to-do list and the subagents are state a viewer pins: a replay carries them only to a viewer
 // that names them, since an older viewer counts a frame of a kind it does not know in a replay as
 // an unreadable record; live, every viewer gets them.
@@ -1191,7 +1370,7 @@ describe("the session's plan and subagents", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
     publisher.setPlan(SUBJECT, plan, "toolu_todo");
-    publisher.setSubagents(SUBJECT, [child]);
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
     expect(published.map((frame) => frame.kind)).toEqual(["plan", "subagents"]);
 
     const kinds = (frames: readonly AgentStreamFrame[]) => frames.map((frame) => frame.kind);
@@ -1206,7 +1385,7 @@ describe("the session's plan and subagents", () => {
   test("the same list again is no news, and an arming viewer gets both live", () => {
     const { published, publisher } = harness();
     publisher.setPlan(SUBJECT, plan);
-    publisher.setSubagents(SUBJECT, [child]);
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
     expect(published).toEqual([]);
     publisher.noteViewer();
     publisher.setPlan(SUBJECT, plan);
@@ -1233,7 +1412,7 @@ describe("the session's plan and subagents", () => {
     expect(frame.plan.entries.length).toBeGreaterThan(0);
   });
 
-  test("a list past the cap or the frame's bound keeps every running child before a finished one, and counts every child left out", () => {
+  test("a list past the cap or the frame's bound keeps every running child before a finished one, counts every child left out, and names those it dropped", () => {
     const { publisher } = harness();
     publisher.noteViewer();
     const running = Array.from({ length: 10 }, (_, index) => ({ ...child, id: `run${index}` }));
@@ -1243,8 +1422,8 @@ describe("the session's plan and subagents", () => {
       outcome: "y".repeat(AGENT_STREAM_TOOL_LIMITS.outcomeChars),
       state: "completed" as const,
     }));
-    // Three more children the adapter itself no longer keeps.
-    publisher.setSubagents(SUBJECT, [...running, ...finished], 3);
+    // Three more children the adapter itself no longer keeps, none of them running.
+    const dropped = publisher.setSubagents(SUBJECT, [...running, ...finished], 3, 0);
     const [frame] = publisher.replay("s1", ["subagents"]).frames;
     if (frame?.kind !== "subagents") throw new Error("the replay carries no subagents");
     expect(new TextEncoder().encode(JSON.stringify(frame)).length).toBeLessThanOrEqual(
@@ -1258,9 +1437,11 @@ describe("the session's plan and subagents", () => {
     expect(frame.subagents.length + (frame.omitted ?? 0)).toBe(
       running.length + finished.length + 3
     );
+    expect(dropped).toEqual(finished.slice(0, finished.length - kept.length).map(({ id }) => id));
+    expect(publisher.setSubagents(SUBJECT, [...running, ...finished], 3, 0)).toEqual(dropped);
   });
 
-  test("a frame counts, of the children it leaves out, those with no recorded end where the adapter counts its own", () => {
+  test("a frame counts, of the children it leaves out, those with no end", () => {
     const { publisher } = harness();
     publisher.noteViewer();
     const subagentsFrame = () => {
@@ -1277,8 +1458,6 @@ describe("the session's plan and subagents", () => {
     expect(subagentsFrame()).toMatchObject({ omitted: 5, runningOmitted: 3 });
     publisher.setSubagents(SUBJECT, [child], 2, 0);
     expect(subagentsFrame()).toMatchObject({ omitted: 2, runningOmitted: 0 });
-    publisher.setSubagents(SUBJECT, [child], 2);
-    expect(subagentsFrame()).not.toHaveProperty("runningOmitted");
     publisher.setSubagents(SUBJECT, [child], 0, 0);
     expect(subagentsFrame()).not.toHaveProperty("omitted");
     expect(subagentsFrame()).not.toHaveProperty("runningOmitted");
@@ -1288,7 +1467,7 @@ describe("the session's plan and subagents", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
     publisher.setPlan(SUBJECT, plan, "toolu_todo");
-    publisher.setSubagents(SUBJECT, [child]);
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
     publisher.resetConversation();
     publisher.replaceConversation(SUBJECT);
     expect(
@@ -1298,7 +1477,7 @@ describe("the session's plan and subagents", () => {
     ).toEqual([]);
     published.length = 0;
     publisher.setPlan(SUBJECT, { entries: [] });
-    publisher.setSubagents(SUBJECT, []);
+    publisher.setSubagents(SUBJECT, [], 0, 0);
     expect(published).toMatchObject([
       { kind: "plan", plan: { entries: [] } },
       { kind: "subagents", subagents: [] },

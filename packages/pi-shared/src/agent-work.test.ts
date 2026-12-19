@@ -1,0 +1,467 @@
+import { describe, expect, test } from "bun:test";
+
+import { AGENT_STREAM_PROTOCOL } from "@legion/contracts";
+import type {
+  AgentStreamSubagent,
+  AgentStreamToolStatus,
+} from "@legion/contracts/agent-stream-tools";
+
+import { AgentWork, type AgentWorkEnd, type AgentWorkState, fitSubagents } from "./agent-work";
+
+interface Facts {
+  readonly title: string;
+}
+
+type Step =
+  | {
+      readonly child: string;
+      readonly call: string;
+      readonly at?: number;
+      readonly state?: "pending" | "running";
+    }
+  | { readonly running: string; readonly at?: number }
+  | { readonly job: string; readonly call: string; readonly owner?: string; readonly at?: number }
+  | {
+      readonly ended: string;
+      readonly state: AgentWorkEnd;
+      readonly message?: string;
+      readonly at?: number;
+    }
+  | { readonly linked: string }
+  /** The kept children as a `subagents` frame lists them, each with an outcome of this many
+   *  characters, fitted to the frame's bound. */
+  | { readonly fit: number }
+  | "processGone"
+  | "clear";
+
+interface Row {
+  readonly limit?: number;
+  readonly steps: readonly Step[];
+  /** Each step's answer: whether `child` kept a child, `fit`'s counts and dropped ids, else the
+   *  event's own answer. */
+  readonly returned?: readonly unknown[];
+  readonly calls: Readonly<Record<string, AgentStreamToolStatus | undefined>>;
+  readonly states?: Readonly<Record<string, AgentWorkState | undefined>>;
+  readonly kept?: readonly string[];
+  readonly omitted?: number;
+  readonly runningOmitted?: number;
+  readonly open?: readonly string[];
+  /** The calls each report of the change hook named, in order. */
+  readonly moved?: readonly (readonly string[])[];
+}
+
+function fit(work: AgentWork<Facts>, outcomeChars: number) {
+  const subagents: AgentStreamSubagent[] = work.children().map((child) => ({
+    id: child.id,
+    outcome: "x".repeat(outcomeChars),
+    state: child.state,
+    title: child.facts.title,
+    toolCallId: child.toolCallId,
+  }));
+  const fitted = fitSubagents(
+    subagents,
+    work.omitted,
+    work.runningOmitted,
+    (listed, omitted, runningOmitted) => ({
+      kind: "subagents",
+      seq: 1,
+      subagents: listed,
+      v: AGENT_STREAM_PROTOCOL,
+      ...(omitted === 0 ? {} : { omitted, runningOmitted }),
+    })
+  );
+  return {
+    dropped: fitted.dropped,
+    omitted: fitted.omitted,
+    runningOmitted: fitted.runningOmitted,
+  };
+}
+
+function apply(work: AgentWork<Facts>, step: Step): unknown {
+  if (step === "processGone") return work.processGone();
+  if (step === "clear") return work.clear();
+  if ("child" in step) {
+    const { at, state } = step;
+    return (
+      work.child(step.child, step.call, () => ({ title: step.child }), { at, state }) !== undefined
+    );
+  }
+  if ("running" in step) return work.running(step.running, step.at);
+  if ("job" in step)
+    return work.jobStarted(step.job, step.call, { at: step.at, owner: step.owner });
+  if ("ended" in step) {
+    const { at, message, state } = step;
+    return work.ended(step.ended, { at, message, state });
+  }
+  if ("linked" in step) return work.linked(step.linked);
+  return fit(work, step.fit);
+}
+
+/** More children than the module remembers by id, each running, started by the call `S`. */
+const PAST_MEMORY: readonly Step[] = Array.from({ length: 4_097 }, (_, index) => ({
+  call: "S",
+  child: `s${index}`,
+}));
+
+const ROWS: readonly (readonly [string, Row])[] = [
+  [
+    "a child that runs, ends, runs again as it waits on work of its own, then ends, moves its call each time",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 10, ended: "c1", state: "completed" },
+        { at: 11, running: "c1" },
+        { at: 20, ended: "c1", state: "completed" },
+      ],
+      returned: [true, true, true, true],
+      calls: { A: "completed" },
+      states: { c1: { endedAt: 20, startedAt: 1, state: "completed" } },
+      kept: ["c1"],
+      moved: [["A"], ["A"], ["A"], ["A"]],
+    },
+  ],
+  [
+    "a child that waits on work of its own after its end runs again, with no end and no message",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 10, ended: "c1", message: "done", state: "completed" },
+        { at: 11, running: "c1" },
+      ],
+      returned: [true, true, true],
+      calls: { A: "in_progress" },
+      states: { c1: { startedAt: 1, state: "running" } },
+      open: ["c1"],
+    },
+  ],
+  [
+    "an event dated before the one that last named a child's state changes nothing, and an end is final",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 20, ended: "c1", state: "completed" },
+        { at: 15, running: "c1" },
+        { at: 30, ended: "c1", state: "failed" },
+        { at: 31, ended: "nobody", state: "completed" },
+      ],
+      returned: [true, true, false, false, false],
+      calls: { A: "completed" },
+      states: { c1: { endedAt: 20, startedAt: 1, state: "completed" }, nobody: undefined },
+    },
+  ],
+  [
+    "a pending child starts at its first run, and only a change of its call's status is named",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1", state: "pending" },
+        { at: 3, running: "c1" },
+        { at: 4, running: "c1" },
+      ],
+      returned: [true, true, false],
+      calls: { A: "in_progress" },
+      states: { c1: { startedAt: 3, state: "running" } },
+      moved: [["A"]],
+    },
+  ],
+  [
+    "a background job holds its call in progress until its end",
+    {
+      steps: [
+        { at: 5, call: "B", job: "j1" },
+        { at: 9, ended: "j1", state: "completed" },
+        { at: 10, call: "B", job: "j1" },
+      ],
+      returned: [true, true, false],
+      calls: { B: "completed" },
+      states: { j1: { endedAt: 9, startedAt: 5, state: "completed" } },
+      kept: [],
+      moved: [["B"], ["B"]],
+    },
+  ],
+  [
+    "a child's end ends each job it owns that has no end, with the same end",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "J", job: "j1", owner: "c1" },
+        { at: 3, call: "K", job: "j2", owner: "c1" },
+        { at: 4, ended: "j2", message: "exit 1", state: "failed" },
+        { at: 10, ended: "c1", state: "completed" },
+      ],
+      returned: [true, true, true, true, true],
+      calls: { A: "completed", J: "completed", K: "failed" },
+      states: {
+        j1: { endedAt: 10, startedAt: 2, state: "completed" },
+        j2: { endedAt: 4, message: "exit 1", startedAt: 3, state: "failed" },
+      },
+      moved: [["A"], ["J"], ["K"], ["K"], ["A", "J"]],
+    },
+  ],
+  [
+    "a failed child fails its call, with its message",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, ended: "c1", message: "boom", state: "failed" },
+      ],
+      calls: { A: "failed" },
+      states: { c1: { endedAt: 5, message: "boom", startedAt: 1, state: "failed" } },
+    },
+  ],
+  [
+    "a failed child's job reads incomplete",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "J", job: "j1", owner: "c1" },
+        { at: 5, ended: "c1", message: "boom", state: "failed" },
+      ],
+      calls: { A: "failed", J: "incomplete" },
+      states: { j1: { endedAt: 5, startedAt: 2, state: "incomplete" } },
+    },
+  ],
+  [
+    "a job whose owner ended at or after its start ends at once as the owner's end ends it, and a later one runs",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 4, call: "J", job: "j1", owner: "c1" },
+        { at: 6, call: "K", job: "j2", owner: "c1" },
+      ],
+      calls: { A: "completed", J: "completed", K: "in_progress" },
+      states: {
+        j1: { endedAt: 5, startedAt: 4, state: "completed" },
+        j2: { startedAt: 6, state: "running" },
+      },
+      open: ["j2"],
+    },
+  ],
+  [
+    "a child forgotten past the limit while it runs counts apart and holds its call until it ends",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "B", child: "c2" },
+        { at: 9, ended: "c1", state: "completed" },
+        { at: 10, call: "A", child: "c1" },
+      ],
+      returned: [true, true, true, false],
+      calls: { A: "completed", B: "in_progress" },
+      states: { c1: { endedAt: 9, startedAt: 1, state: "completed" } },
+      kept: ["c2"],
+      omitted: 1,
+      runningOmitted: 0,
+    },
+  ],
+  [
+    "a child forgotten while it runs and not ended yet holds its call in progress",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "B", child: "c2" },
+        { at: 3, ended: "c2", state: "completed" },
+      ],
+      calls: { A: "in_progress", B: "completed" },
+      kept: ["c2"],
+      omitted: 1,
+      runningOmitted: 1,
+      open: ["c1"],
+    },
+  ],
+  [
+    "a child the frame's bound drops while it runs keeps its call in progress and counts among the running left out",
+    {
+      steps: [
+        { at: 1, call: "A1", child: "c1" },
+        { at: 2, call: "A2", child: "c2" },
+        { at: 3, call: "A3", child: "c3" },
+        { fit: 20_000 },
+      ],
+      returned: [true, true, true, { dropped: ["c1"], omitted: 1, runningOmitted: 1 }],
+      calls: { A1: "in_progress", A2: "in_progress", A3: "in_progress" },
+      states: { c1: { startedAt: 1, state: "running" } },
+      kept: ["c1", "c2", "c3"],
+    },
+  ],
+  [
+    "the end of the process ends every child and job with no end, kept or forgotten, as incomplete",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "B", child: "c2" },
+        { at: 3, call: "J", job: "j1", owner: "c2" },
+        { at: 4, call: "K", job: "j2" },
+        { at: 5, ended: "j2", state: "completed" },
+        "processGone",
+        "processGone",
+      ],
+      returned: [true, true, true, true, true, true, false],
+      calls: { A: "incomplete", B: "incomplete", J: "incomplete", K: "completed" },
+      states: {
+        c1: { startedAt: 1, state: "incomplete" },
+        c2: { startedAt: 2, state: "incomplete" },
+        j1: { startedAt: 3, state: "incomplete" },
+      },
+      kept: ["c2"],
+      omitted: 1,
+      runningOmitted: 0,
+      open: [],
+      moved: [["A"], ["B"], ["J"], ["K"], ["K"], ["B", "A", "J"]],
+    },
+  ],
+  [
+    "a child still waiting on work of its own when the process ends reads incomplete",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 6, running: "c1" },
+        "processGone",
+      ],
+      calls: { A: "incomplete" },
+      states: { c1: { startedAt: 1, state: "incomplete" } },
+    },
+  ],
+  [
+    "a recorded end replaces the end the process gave work with no record of it, and its jobs' too",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "J", job: "j1", owner: "c1" },
+        "processGone",
+        { at: 9, ended: "c1", state: "completed" },
+        { at: 10, ended: "c1", state: "incomplete" },
+      ],
+      returned: [true, true, true, true, false],
+      calls: { A: "completed", J: "completed" },
+      states: {
+        c1: { endedAt: 9, startedAt: 1, state: "completed" },
+        j1: { endedAt: 9, startedAt: 2, state: "completed" },
+      },
+    },
+  ],
+  [
+    "work whose id the module no longer remembers holds its call in progress until the process ends",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "F", child: "first" },
+        ...PAST_MEMORY,
+        { at: 2, ended: "first", state: "completed" },
+      ],
+      calls: { F: "in_progress", S: "in_progress" },
+      states: { first: undefined },
+      kept: ["s4096"],
+      omitted: 4_097,
+      runningOmitted: 4_097,
+    },
+  ],
+  [
+    "work whose id the module no longer remembers ends incomplete with the process",
+    {
+      limit: 1,
+      steps: [{ at: 1, call: "F", child: "first" }, ...PAST_MEMORY, "processGone"],
+      calls: { F: "incomplete", S: "incomplete" },
+      kept: ["s4096"],
+      omitted: 4_097,
+      runningOmitted: 0,
+    },
+  ],
+  [
+    "a link to a thread the session did not start is refused, one to a child it started, kept or forgotten, is made, and a call that only links started no work",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "B", child: "c2" },
+        { at: 3, call: "J", job: "j1" },
+        { linked: "c2" },
+        { linked: "c1" },
+        { linked: "elsewhere" },
+        { linked: "j1" },
+      ],
+      returned: [true, true, true, true, true, false, false],
+      calls: { A: "in_progress", B: "in_progress", L: undefined },
+      kept: ["c2"],
+      omitted: 1,
+      runningOmitted: 1,
+      moved: [["A"], ["B"], ["J"]],
+    },
+  ],
+  [
+    "a clear forgets every child, job and count, names no call, and a child may be made again",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "B", child: "c2" },
+        { at: 3, call: "J", job: "j1", owner: "c2" },
+        "clear",
+        "clear",
+        { at: 7, call: "A", child: "c1" },
+        { at: 8, ended: "c2", state: "completed" },
+      ],
+      returned: [true, true, true, true, false, true, false],
+      calls: { A: "in_progress", B: undefined, J: undefined },
+      states: { c2: undefined, j1: undefined },
+      kept: ["c1"],
+      moved: [["A"], ["B"], ["J"], ["A"]],
+    },
+  ],
+];
+
+describe("the state of a session's work, from its lifecycle events", () => {
+  test.each(ROWS)("%s", (_name, row) => {
+    const moved: string[][] = [];
+    const work = new AgentWork<Facts>({
+      callsMoved: (calls) => void moved.push([...calls]),
+      ...(row.limit === undefined ? {} : { limit: row.limit }),
+    });
+    const returned = row.steps.map((step) => apply(work, step));
+    const actual = {
+      calls: Object.fromEntries(
+        Object.keys(row.calls).map((call) => [call, work.callStatus(call)])
+      ),
+      omitted: work.omitted,
+      runningOmitted: work.runningOmitted,
+      ...(row.states === undefined
+        ? {}
+        : {
+            states: Object.fromEntries(Object.keys(row.states).map((id) => [id, work.state(id)])),
+          }),
+      ...(row.kept === undefined ? {} : { kept: work.children().map((child) => child.id) }),
+      ...(row.open === undefined ? {} : { open: work.open() }),
+      ...(row.returned === undefined ? {} : { returned }),
+      ...(row.moved === undefined ? {} : { moved }),
+    };
+    expect<unknown>(actual).toEqual({
+      calls: row.calls,
+      omitted: row.omitted ?? 0,
+      runningOmitted: row.runningOmitted ?? 0,
+      ...(row.states === undefined ? {} : { states: row.states }),
+      ...(row.kept === undefined ? {} : { kept: row.kept }),
+      ...(row.open === undefined ? {} : { open: row.open }),
+      ...(row.returned === undefined ? {} : { returned: row.returned }),
+      ...(row.moved === undefined ? {} : { moved: row.moved }),
+    });
+  });
+
+  test("the module lets the adapter go of what it holds for each child it forgets, and keeps the facts of the rest", () => {
+    const forgotten: string[] = [];
+    const work = new AgentWork<Facts>({
+      forget: (id, facts) => void forgotten.push(`${id}:${facts.title}`),
+      limit: 1,
+    });
+    work.child("c1", "A", () => ({ title: "first" }));
+    work.child("c2", "B", () => ({ title: "second" }));
+    expect(forgotten).toEqual(["c1:first"]);
+    expect([work.facts("c1"), work.facts("c2")]).toEqual([undefined, { title: "second" }]);
+    expect(work.children()).toEqual([
+      { facts: { title: "second" }, id: "c2", state: "running", toolCallId: "B" },
+    ]);
+  });
+});

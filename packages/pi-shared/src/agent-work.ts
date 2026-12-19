@@ -1,0 +1,514 @@
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamSubagent,
+  type AgentStreamSubagentState,
+  type AgentStreamToolStatus,
+  agentStreamSubagentEnded,
+  agentStreamSubagentToEvict,
+  capAgentStreamSubagents,
+} from "@legion/contracts/agent-stream-tools";
+import { jsonBytes } from "./agent-stream-history";
+
+/** How work ended: `incomplete` where no record says how. */
+export type AgentWorkEnd = "completed" | "failed" | "incomplete";
+
+/** What the events say of one piece of work now. */
+export interface AgentWorkState {
+  readonly state: AgentStreamSubagentState;
+  /** When it first ran, where the event that said so was dated. */
+  readonly startedAt?: number;
+  /** When it ended, where the event that ended it was dated; none while it runs. */
+  readonly endedAt?: number;
+  /** What its end said, such as a failure's message; none while it runs. */
+  readonly message?: string;
+}
+
+/** A child the session's frame lists, with what the adapter keeps of it (`facts`). */
+export interface AgentWorkChild<T> extends AgentWorkState {
+  readonly id: string;
+  readonly toolCallId: string;
+  readonly facts: T;
+}
+
+export interface AgentWorkOptions<T> {
+  /** The most children kept, which a `subagents` frame lists. */
+  readonly limit?: number;
+  /** Lets go of what the adapter holds for a child forgotten past `limit`. */
+  readonly forget?: (id: string, facts: T) => void;
+  /** Names, once for each event, every call whose `callStatus` that event changed, so the adapter
+   *  draws exactly those results again. A conversation's `clear` names none. */
+  readonly callsMoved?: (toolCallIds: readonly string[]) => void;
+}
+
+/** How many forgotten children and jobs the module remembers by id, and how many calls whose work
+ *  it no longer knows by id: enough for every child a long session starts, while a session that
+ *  never ends keeps a bounded set. */
+const REMEMBERED = 4_096;
+
+interface Work {
+  readonly id: string;
+  readonly toolCallId: string;
+  /** Whether it is a child; else it is a job. */
+  readonly child: boolean;
+  /** The child whose end ends this job too. */
+  readonly owner: string | undefined;
+  state: AgentStreamSubagentState;
+  startedAt: number | undefined;
+  endedAt: number | undefined;
+  message: string | undefined;
+  /** When the newest event that named its state was dated. */
+  stateAt: number | undefined;
+}
+
+/** The work one call started. */
+interface CallWork {
+  /** How many of them stand in each state, those whose id the module no longer remembers
+   *  included, since only the end of the process can end such work now. */
+  readonly counts: Record<AgentStreamSubagentState, number>;
+  /** How many of them the module still knows by id. */
+  held: number;
+}
+
+/** 1 for a state with no end, else 0: what a piece of work in `state` adds to a count of those
+ *  that still run. */
+function openCount(state: AgentStreamSubagentState): number {
+  return agentStreamSubagentEnded(state) ? 0 : 1;
+}
+
+/** Whether an event dated `at` is older news than the one that gave `work` its state. */
+function older(work: Work, at: number | undefined): boolean {
+  return at !== undefined && work.stateAt !== undefined && at < work.stateAt;
+}
+
+/** The end a child's end gives a job it owns that has no record of its own end: a child that
+ *  failed says nothing of how its job went. */
+function ownedEnd(end: AgentWorkEnd): AgentWorkEnd {
+  return end === "failed" ? "incomplete" : end;
+}
+
+/** Whether `end` may end `work`: work with no end, or work that ended with no record of how
+ *  (`incomplete`), which a recorded end replaces. */
+function ends(work: Work, end: AgentWorkEnd): boolean {
+  return (
+    !agentStreamSubagentEnded(work.state) || (work.state === "incomplete" && end !== "incomplete")
+  );
+}
+
+/**
+ * The state of one session's work, derived in this one place from the lifecycle events its
+ * runtime's adapter reads from the runtime's records. Work is anything that can outlive its call's
+ * result: a subagent (a child), or background work that is no child (a job), such as Oh My Pi's
+ * async job, Claude Code's `Bash` with `run_in_background` and `Monitor`, or Codex's
+ * `exec_command` that yields. An adapter says only which record means which event; every state
+ * below is derived here.
+ *
+ * Each event may carry the time its record was written (`at`). An event dated before the one that
+ * last named a piece of work's state is older news and changes nothing, since an adapter reads its
+ * runtime's records from more than one file, in no fixed order.
+ *
+ * The children kept are those a `subagents` frame lists, at most `limit`, in the order the module
+ * first heard of each. Past it, the module forgets the child `agentStreamSubagentToEvict` picks
+ * and remembers its id, so a later record that names it neither makes it again nor counts it
+ * again (`omitted`). A child forgotten while it runs counts apart (`runningOmitted`) until an event
+ * ends it or the process ends. The module remembers only the newest `REMEMBERED` forgotten
+ * children and jobs, those that ended first, so work whose id it no longer remembers keeps its
+ * call in progress until the process ends.
+ */
+export class AgentWork<T> {
+  readonly #kept = new Map<string, { readonly work: Work; readonly facts: T }>();
+  /** The children forgotten past the limit and the jobs, oldest first. */
+  readonly #remembered = new Map<string, Work>();
+  /** The work each call started, by the call, oldest first. */
+  readonly #calls = new Map<string, CallWork>();
+  /** The ids of the jobs each child owns, by the child's id. */
+  readonly #owned = new Map<string, Set<string>>();
+  /** Each call the current event changed the work of, with its status before the event. */
+  readonly #touched = new Map<string, AgentStreamToolStatus | undefined>();
+  readonly #limit: number;
+  readonly #forget: AgentWorkOptions<T>["forget"];
+  readonly #callsMoved: AgentWorkOptions<T>["callsMoved"];
+  #omitted = 0;
+  #runningOmitted = 0;
+
+  constructor(options: AgentWorkOptions<T> = {}) {
+    this.#limit = options.limit ?? AGENT_STREAM_TOOL_LIMITS.subagents;
+    this.#forget = options.forget;
+    this.#callsMoved = options.callsMoved;
+  }
+
+  /**
+   * The child `id`, which the call `toolCallId` started: the facts kept of it, else `make()`'s,
+   * kept as the newest child. A new child runs, or waits as `pending` where `start` says so, from
+   * `start.at`. Undefined for a child the module forgot, now or before, and for the id of a job.
+   */
+  child(
+    id: string,
+    toolCallId: string,
+    make: () => T,
+    start: { readonly at?: number; readonly state?: "pending" | "running" } = {}
+  ): T | undefined {
+    const known = this.#kept.get(id);
+    if (known !== undefined || this.#remembered.has(id)) return known?.facts;
+    const state = start.state ?? "running";
+    const work: Work = {
+      child: true,
+      endedAt: undefined,
+      id,
+      message: undefined,
+      owner: undefined,
+      startedAt: state === "running" ? start.at : undefined,
+      state,
+      stateAt: start.at,
+      toolCallId,
+    };
+    const facts = make();
+    this.#add(work);
+    this.#kept.set(id, { facts, work });
+    this.#forgetPastLimit();
+    this.#report();
+    return this.#kept.get(id)?.facts;
+  }
+
+  /**
+   * The child or job `id` runs, from `at`: a pending child starts, and one that had ended works
+   * again (it waits on work of its own, or its records go on past its end), so its end and the
+   * message of its end are gone. Whether its state changed.
+   */
+  running(id: string, at?: number): boolean {
+    const work = this.#work(id);
+    if (work === undefined || older(work, at)) return false;
+    work.stateAt = at ?? work.stateAt;
+    if (work.state === "running") return false;
+    work.startedAt ??= at;
+    work.endedAt = undefined;
+    work.message = undefined;
+    this.#become(work, "running");
+    this.#report();
+    return true;
+  }
+
+  /**
+   * Background work `id` that is no child, which the call `toolCallId` started at `at`. An `owner`
+   * is the child whose own call started it: that child's end ends it too. One whose owner has
+   * already ended, at or after its start, ends at once as the owner's end ends it. Whether it is
+   * new: false for an id the module knows already.
+   */
+  jobStarted(
+    id: string,
+    toolCallId: string,
+    start: { readonly owner?: string; readonly at?: number } = {}
+  ): boolean {
+    if (this.#work(id) !== undefined) return false;
+    const { at, owner } = start;
+    const work: Work = {
+      child: false,
+      endedAt: undefined,
+      id,
+      message: undefined,
+      owner,
+      startedAt: at,
+      state: "running",
+      stateAt: at,
+      toolCallId,
+    };
+    this.#add(work);
+    this.#remember(work);
+    if (owner !== undefined) {
+      const jobs = this.#owned.get(owner) ?? new Set<string>();
+      jobs.add(id);
+      this.#owned.set(owner, jobs);
+      const parent = this.#work(owner);
+      if (
+        parent?.child === true &&
+        agentStreamSubagentEnded(parent.state) &&
+        (at === undefined || parent.endedAt === undefined || at <= parent.endedAt)
+      ) {
+        this.#end(work, ownedEnd(parent.state), parent.endedAt, undefined);
+      }
+    }
+    this.#report();
+    return true;
+  }
+
+  /**
+   * The child or job `id` ended at `at` as `end.state` says, with `end.message`. A child's end ends
+   * each job it owns that has no end, or none on record, with the same end, but a failed child's
+   * as `incomplete`, whenever that job started. An end is final, but for one with no record of how
+   * it went (`incomplete`), which a recorded end replaces. Whether it ended: false for an id the
+   * module does not know, older news, and work that has ended already.
+   */
+  ended(
+    id: string,
+    end: { readonly state: AgentWorkEnd; readonly message?: string; readonly at?: number }
+  ): boolean {
+    const work = this.#work(id);
+    if (work === undefined || older(work, end.at) || !ends(work, end.state)) return false;
+    this.#end(work, end.state, end.at, end.message);
+    if (work.child) {
+      const owned = ownedEnd(end.state);
+      for (const jobId of this.#owned.get(id) ?? []) {
+        const job = this.#remembered.get(jobId);
+        if (job !== undefined && ends(job, owned)) this.#end(job, owned, end.at, undefined);
+      }
+    }
+    this.#report();
+    return true;
+  }
+
+  /**
+   * A call acts on the child `id` without starting it (Codex's `send_message_to_thread` and
+   * `wait_threads`): whether the view may draw that child under the call, which it may only for a
+   * child this session started, kept or forgotten. A link drives no status: a call that only links
+   * children started no work, so its own result decides its status (`callStatus`).
+   */
+  linked(id: string): boolean {
+    return this.#kept.has(id) || this.#remembered.get(id)?.child === true;
+  }
+
+  /** The session's process ended: every child and job with no end, kept or forgotten, its id
+   *  remembered or not, ends `incomplete`. Whether any had no end. */
+  processGone(): boolean {
+    let changed = false;
+    for (const { work } of this.#kept.values()) {
+      if (agentStreamSubagentEnded(work.state)) continue;
+      this.#end(work, "incomplete", undefined, undefined);
+      changed = true;
+    }
+    for (const work of this.#remembered.values()) {
+      if (agentStreamSubagentEnded(work.state)) continue;
+      this.#end(work, "incomplete", undefined, undefined);
+      changed = true;
+    }
+    for (const [toolCallId, { counts }] of this.#calls) {
+      const running = counts.pending + counts.running;
+      if (running === 0) continue;
+      this.#touch(toolCallId);
+      counts.incomplete += running;
+      counts.pending = 0;
+      counts.running = 0;
+      changed = true;
+    }
+    this.#runningOmitted = 0;
+    this.#report();
+    return changed;
+  }
+
+  /** Forgets all work, as a conversation's clear does; whether it held any. */
+  clear(): boolean {
+    const held = this.#calls.size > 0 || this.#omitted > 0;
+    this.#kept.clear();
+    this.#remembered.clear();
+    this.#calls.clear();
+    this.#owned.clear();
+    this.#touched.clear();
+    this.#omitted = 0;
+    this.#runningOmitted = 0;
+    return held;
+  }
+
+  /**
+   * The status of the call `toolCallId` by the work it started, children kept and forgotten and
+   * jobs: `in_progress` while one has no end, else `failed` where one failed, else `incomplete`
+   * where one ended with no record of how, else `completed`. Undefined for a call that started no
+   * work (one that only links children included), whose own result decides its status.
+   */
+  callStatus(toolCallId: string): AgentStreamToolStatus | undefined {
+    const counts = this.#calls.get(toolCallId)?.counts;
+    if (counts === undefined) return undefined;
+    if (counts.pending + counts.running > 0) return "in_progress";
+    if (counts.failed > 0) return "failed";
+    return counts.incomplete > 0 ? "incomplete" : "completed";
+  }
+
+  /** What the events say of the child or job `id` now; undefined for an id the module does not
+   *  know. */
+  state(id: string): AgentWorkState | undefined {
+    const work = this.#work(id);
+    return work === undefined ? undefined : stateOf(work);
+  }
+
+  /** The facts kept of the child `id`; undefined for one the module does not keep. */
+  facts(id: string): T | undefined {
+    return this.#kept.get(id)?.facts;
+  }
+
+  /** The children kept, oldest first, each with its facts and state, for the `subagents` frame. */
+  children(): AgentWorkChild<T>[] {
+    return Array.from(this.#kept.values(), ({ facts, work }) => ({
+      ...stateOf(work),
+      facts,
+      id: work.id,
+      toolCallId: work.toolCallId,
+    }));
+  }
+
+  /** The ids of the children and jobs with no end that the module knows, the children kept
+   *  first, each oldest first. */
+  open(): string[] {
+    return [...[...this.#kept.values()].map((kept) => kept.work), ...this.#remembered.values()]
+      .filter((work) => !agentStreamSubagentEnded(work.state))
+      .map((work) => work.id);
+  }
+
+  /** How many children the module forgot past its limit. */
+  get omitted(): number {
+    return this.#omitted;
+  }
+
+  /** How many of the children forgotten have no end. */
+  get runningOmitted(): number {
+    return this.#runningOmitted;
+  }
+
+  #work(id: string): Work | undefined {
+    return this.#kept.get(id)?.work ?? this.#remembered.get(id);
+  }
+
+  /** Notes, before the current event changes the work of the call `toolCallId`, the status the
+   *  call had. */
+  #touch(toolCallId: string): void {
+    if (!this.#touched.has(toolCallId)) {
+      this.#touched.set(toolCallId, this.callStatus(toolCallId));
+    }
+  }
+
+  /** Names the calls whose status the current event changed. */
+  #report(): void {
+    if (this.#touched.size === 0) return;
+    const moved = [...this.#touched].flatMap(([toolCallId, before]) =>
+      this.callStatus(toolCallId) === before ? [] : [toolCallId]
+    );
+    this.#touched.clear();
+    if (moved.length > 0) this.#callsMoved?.(moved);
+  }
+
+  /** Counts new work in its call's. Past the bound, lets go of the oldest call the module knows
+   *  no work of by id and whose work has all ended. */
+  #add(work: Work): void {
+    this.#touch(work.toolCallId);
+    let call = this.#calls.get(work.toolCallId);
+    if (call === undefined) {
+      call = {
+        counts: { completed: 0, failed: 0, incomplete: 0, pending: 0, running: 0 },
+        held: 0,
+      };
+      this.#calls.set(work.toolCallId, call);
+    }
+    call.counts[work.state] += 1;
+    call.held += 1;
+    if (this.#calls.size <= REMEMBERED) return;
+    for (const [key, held] of this.#calls) {
+      if (held.held > 0 || held.counts.pending + held.counts.running > 0) continue;
+      this.#calls.delete(key);
+      break;
+    }
+  }
+
+  #become(work: Work, state: AgentStreamSubagentState): void {
+    this.#touch(work.toolCallId);
+    const call = this.#calls.get(work.toolCallId);
+    if (call !== undefined) {
+      call.counts[work.state] -= 1;
+      call.counts[state] += 1;
+    }
+    if (work.child && !this.#kept.has(work.id)) {
+      this.#runningOmitted += openCount(state) - openCount(work.state);
+    }
+    work.state = state;
+  }
+
+  #end(work: Work, end: AgentWorkEnd, at: number | undefined, message: string | undefined): void {
+    work.endedAt = at ?? work.endedAt;
+    work.message = message;
+    work.stateAt = at ?? work.stateAt;
+    this.#become(work, end);
+  }
+
+  /** Forgets the children past the limit, each as `agentStreamSubagentToEvict` picks it. */
+  #forgetPastLimit(): void {
+    while (this.#kept.size > this.#limit) {
+      const evicted = agentStreamSubagentToEvict(
+        Array.from(this.#kept.values(), (kept) => kept.work)
+      );
+      const kept = evicted === undefined ? undefined : this.#kept.get(evicted.id);
+      if (kept === undefined) break;
+      this.#kept.delete(kept.work.id);
+      this.#omitted += 1;
+      this.#runningOmitted += openCount(kept.work.state);
+      this.#remember(kept.work);
+      this.#forget?.(kept.work.id, kept.facts);
+    }
+  }
+
+  /** Remembers a forgotten child or a job by its id. Past the bound, lets go of the one
+   *  `agentStreamSubagentToEvict` picks: its counts stay with its call. */
+  #remember(work: Work): void {
+    this.#remembered.set(work.id, work);
+    if (this.#remembered.size <= REMEMBERED) return;
+    const dropped = agentStreamSubagentToEvict(this.#remembered.values());
+    if (dropped === undefined) return;
+    this.#remembered.delete(dropped.id);
+    this.#owned.delete(dropped.id);
+    const call = this.#calls.get(dropped.toolCallId);
+    if (call !== undefined) call.held -= 1;
+    if (dropped.owner === undefined) return;
+    const jobs = this.#owned.get(dropped.owner);
+    jobs?.delete(dropped.id);
+    if (jobs?.size === 0) this.#owned.delete(dropped.owner);
+  }
+}
+
+function stateOf(work: Work): AgentWorkState {
+  return {
+    state: work.state,
+    ...(work.startedAt === undefined ? {} : { startedAt: work.startedAt }),
+    ...(work.endedAt === undefined ? {} : { endedAt: work.endedAt }),
+    ...(work.message === undefined ? {} : { message: work.message }),
+  };
+}
+
+/**
+ * The subagents whose frame fits `subagents` and `stateFrameBytes`, as `capAgentStreamSubagents`
+ * and `agentStreamSubagentToEvict` leave children out, since the bar pins only a child that still
+ * runs; the count of all left out, with `omitted` the adapter's own count, and of those that have
+ * no end, with `runningOmitted` the adapter's own; and the ids of the children it dropped. A child
+ * the fit drops keeps its state where the adapter holds it, so its call's status stays as it was.
+ */
+export function fitSubagents(
+  subagents: readonly AgentStreamSubagent[],
+  omitted: number,
+  runningOmitted: number,
+  frame: (
+    subagents: readonly AgentStreamSubagent[],
+    omitted: number,
+    runningOmitted: number
+  ) => unknown
+): {
+  readonly subagents: readonly AgentStreamSubagent[];
+  readonly omitted: number;
+  readonly runningOmitted: number;
+  readonly dropped: readonly string[];
+} {
+  const running = (children: readonly AgentStreamSubagent[]) =>
+    children.filter((child) => !agentStreamSubagentEnded(child.state)).length;
+  const listed = running(subagents);
+  const capped = capAgentStreamSubagents(subagents);
+  let kept = capped.items;
+  let left = omitted + (capped.omitted ?? 0);
+  const runningLeft = () => runningOmitted + listed - running(kept);
+  while (
+    kept.length > 0 &&
+    jsonBytes(frame(kept, left, runningLeft())) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+  ) {
+    const evicted = agentStreamSubagentToEvict(kept);
+    kept = kept.filter((child) => child !== evicted);
+    left += 1;
+  }
+  const shown = new Set(kept);
+  return {
+    dropped: subagents.filter((child) => !shown.has(child)).map((child) => child.id),
+    omitted: left,
+    runningOmitted: runningLeft(),
+    subagents: kept,
+  };
+}

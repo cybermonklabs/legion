@@ -39,10 +39,7 @@ import {
   type AgentStreamPlan,
   type AgentStreamStateFrameName,
   type AgentStreamSubagent,
-  agentStreamSubagentEnded,
-  agentStreamSubagentToEvict,
   capAgentStreamList,
-  capAgentStreamSubagents,
   readAgentStreamToolCallView,
   readAgentStreamToolKind,
   readAgentStreamToolResultView,
@@ -76,6 +73,7 @@ import {
   type TranscriptEntry,
   type UncountedRows,
 } from "./agent-stream-history";
+import { fitSubagents } from "./agent-work";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
@@ -298,7 +296,8 @@ export type AgentStreamToolResultFields = Partial<
  * adapter titles not its tool's name as its title, reads each field as
  * `@legion/contracts/agent-stream-tools` does, so a field that does not check out goes out as no
  * field, and lists each message's or result's first `AGENT_STREAM_TOOL_LIMITS.images` images
- * with the count of the rest.
+ * with the count of the rest. A call whose turn ended with no result goes out `incomplete` where
+ * the adapter gave it no end of its own (`setTurn`).
  */
 export interface AgentStreamToolDescriber {
   /** `streaming` says whether the call's message is still streaming its arguments. */
@@ -405,44 +404,6 @@ function fitPlan(
     omitted += 1;
   }
   return fitted();
-}
-
-/** The subagents whose frame fits `subagents` and `stateFrameBytes`, as `capAgentStreamSubagents`
- *  and `agentStreamSubagentToEvict` leave children out, since the bar pins only a child that
- *  still runs, and the count left out, `omitted` the adapter's own count; and, where the adapter
- *  counts its own left out with no recorded end (`runningOmitted`), those left out that still
- *  run. */
-function fitSubagents(
-  subagents: readonly AgentStreamSubagent[],
-  omitted: number,
-  runningOmitted: number | undefined,
-  frame: (
-    subagents: readonly AgentStreamSubagent[],
-    omitted: number,
-    runningOmitted: number | undefined
-  ) => unknown
-): {
-  readonly subagents: readonly AgentStreamSubagent[];
-  readonly omitted: number;
-  readonly runningOmitted: number | undefined;
-} {
-  const running = (children: readonly AgentStreamSubagent[]) =>
-    children.filter((child) => !agentStreamSubagentEnded(child.state)).length;
-  const listed = running(subagents);
-  const capped = capAgentStreamSubagents(subagents);
-  let kept = capped.items;
-  let left = omitted + (capped.omitted ?? 0);
-  const runningLeft = () =>
-    runningOmitted === undefined ? undefined : runningOmitted + listed - running(kept);
-  while (
-    kept.length > 0 &&
-    jsonBytes(frame(kept, left, runningLeft())) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
-  ) {
-    const evicted = agentStreamSubagentToEvict(kept);
-    kept = kept.filter((child) => child !== evicted);
-    left += 1;
-  }
-  return { omitted: left, runningOmitted: runningLeft(), subagents: kept };
 }
 
 const EMPTY_COMMANDS: readonly AgentStreamCommand[] = [];
@@ -856,6 +817,20 @@ function conversationParts(
   return parts;
 }
 
+/** The ids of the tool calls `content` holds, as `conversationParts` reads them. */
+function toolCallIds(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((raw) => {
+    if (typeof raw !== "object" || raw === null) return [];
+    const part = raw as HostPart;
+    return part.type === "toolCall" && typeof part.id === "string" ? [part.id] : [];
+  });
+}
+
+/** How many calls whose turn ended with no result the publisher remembers, the newest: more than
+ *  any page of history holds, while a session that never ends keeps a bounded set. */
+const ENDED_CALLS = 4_096;
+
 /** `text` as a fenced block, its fence longer than any run of backticks inside it, so the viewer
  *  shows it verbatim, as the terminal's card does, and no fence inside it ends the block. */
 function fenced(text: string): string {
@@ -1024,13 +999,15 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
  *  each message its bound kept (`detached`). Every frame carries the entry's place, which the
  *  conversation order can have moved past the message's own stamp (`ConversationOrder`).
  *  `describe` is the runtime adapter's table of kinds (`AgentStreamPublisherDeps.describeTools`)
- *  as the publisher checks it (`frameDescriber`). */
+ *  as the publisher checks it (`frameDescriber`). A call whose turn ended with no result
+ *  (`unanswered`) reads `incomplete` where the table gave it no end of its own. */
 function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
   replayFrameBytes?: number,
   hasHistory = false,
-  describe?: FrameDescriber
+  describe?: FrameDescriber,
+  unanswered?: (toolCallId: string) => boolean
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
   const { dispatchMessageId, message } = entry;
@@ -1128,7 +1105,16 @@ function frameFor(
         content,
         describe === undefined
           ? undefined
-          : (call) => describe.call(call, message.host, entry.streaming)
+          : (call) => {
+              const fields = describe.call(call, message.host, entry.streaming);
+              const open =
+                fields.status === undefined ||
+                fields.status === "pending" ||
+                fields.status === "in_progress";
+              return open && unanswered?.(call.id) === true
+                ? { ...fields, status: "incomplete" }
+                : fields;
+            }
       ),
       role: message.role === "assistant" ? "assistant" : "user",
       streaming: entry.streaming,
@@ -1224,6 +1210,9 @@ export class AgentStreamPublisher {
   /** Each slot as last kept, as JSON without its sequence, which a new state is compared against. */
   #planJson: string | undefined;
   #subagentsJson: string | undefined;
+  /** The calls that had no result when the session's turn ended, oldest first: each reads
+   *  `incomplete` until a result answers it (`#endedUnanswered`). */
+  readonly #turnEndedCalls = new Set<string>();
 
   constructor(deps: AgentStreamPublisherDeps) {
     this.#deps = deps;
@@ -1399,6 +1388,7 @@ export class AgentStreamPublisher {
     this.#publishedAt.clear();
     this.#order.reset();
     this.#pendingOrder = undefined;
+    this.#turnEndedCalls.clear();
   }
 
   /** Announce the bounded replacement again, for a viewer that might not have seen it change. */
@@ -1455,17 +1445,20 @@ export class AgentStreamPublisher {
     }
   }
 
-  /** Keeps the latest turn state for replay and sends a change at once while watched. */
+  /** Keeps the latest turn state for replay and sends a change at once while watched. A turn's
+   *  end makes each call the ring holds with no result one whose turn ended (`#endTurnCalls`). */
   setTurn(subject: string, state: AgentStreamTurnState): void {
     // A caller can report the same state with its properties in a different order.
     const json = JSON.stringify(
       Object.fromEntries(Object.entries(state).sort(([left], [right]) => left.localeCompare(right)))
     );
     if (json === this.#turnJson) return;
+    const ends = this.#turn?.running !== false && !state.running;
     this.#turnJson = json;
     this.#seq += 1;
     this.#turn = { ...state, kind: "turn", seq: this.#seq, v: AGENT_STREAM_PROTOCOL };
     if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#turn));
+    if (ends) this.#endTurnCalls(subject);
     this.#fitCommands(subject);
   }
 
@@ -1617,38 +1610,38 @@ export class AgentStreamPublisher {
    * The subagents the session started, newest last, each as its runtime's lifecycle records last
    * told: kept for each replay that names `subagents`, and published at once when the list
    * differs from what was last kept while a viewer is attached. `omitted` counts the children
-   * the adapter itself left out, and `runningOmitted`, where the adapter counts them, those of
-   * them with no recorded end. A list past the cap or one state frame's bound leaves out an
-   * ended child before a running one (`capAgentStreamSubagents`), and the frame counts every
-   * child left out, and those still running where the adapter counts its own.
+   * the adapter itself left out, and `runningOmitted` those of them with no end. A list past the
+   * cap or one state frame's bound leaves out an ended child before a running one
+   * (`fitSubagents`), and the frame counts every child left out, and those with no end. Returns
+   * the ids of the children of `subagents` the frame left out.
    */
   setSubagents(
     subject: string,
     subagents: readonly AgentStreamSubagent[],
-    omitted = 0,
-    runningOmitted?: number
-  ): void {
+    omitted: number,
+    runningOmitted: number
+  ): readonly string[] {
     const frame = (
       fitted: readonly AgentStreamSubagent[],
       left: number,
-      running: number | undefined,
+      running: number,
       seq = this.#seq + 1
     ): AgentStreamSubagentsFrame => ({
       kind: "subagents",
       seq,
       subagents: fitted,
       v: AGENT_STREAM_PROTOCOL,
-      ...(left === 0 ? {} : { omitted: left }),
-      ...(left === 0 || running === undefined ? {} : { runningOmitted: running }),
+      ...(left === 0 ? {} : { omitted: left, runningOmitted: running }),
     });
     const kept = fitSubagents(subagents, omitted, runningOmitted, frame);
-    const json = JSON.stringify(kept);
-    if (json === this.#subagentsJson) return;
+    const json = JSON.stringify([kept.subagents, kept.omitted, kept.runningOmitted]);
+    if (json === this.#subagentsJson) return kept.dropped;
     this.#subagentsJson = json;
     this.#seq += 1;
     this.#subagents = frame(kept.subagents, kept.omitted, kept.runningOmitted, this.#seq);
     if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#subagents));
     this.#fitCommands(subject);
+    return kept.dropped;
   }
 
   /** Keeps the host-order prefix of the listed commands whose frame fits the replay's byte budget
@@ -1779,6 +1772,31 @@ export class AgentStreamPublisher {
     this.#show(subject, entry);
   }
 
+  /** Notes each call of the ring's messages that has no result as one whose turn ended, and shows
+   *  each such message again, under a new `seq`, with that call `incomplete`. */
+  #endTurnCalls(subject: string): void {
+    for (const previous of [...this.#history.values()]) {
+      if (previous.message.role !== "assistant") continue;
+      const ended = toolCallIds(previous.message.host.content).filter(
+        (id) => !this.#history.has(`t:${id}`) && !this.#turnEndedCalls.has(id)
+      );
+      if (ended.length === 0) continue;
+      for (const id of ended) {
+        this.#turnEndedCalls.add(id);
+        if (this.#turnEndedCalls.size > ENDED_CALLS) {
+          this.#turnEndedCalls.delete(this.#turnEndedCalls.values().next().value as string);
+        }
+      }
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(previous.key, entry);
+      this.#show(subject, entry);
+    }
+  }
+
+  /** Whether the call `toolCallId` had no result when its turn ended, and the ring holds none. */
+  readonly #endedUnanswered = (toolCallId: string): boolean =>
+    this.#turnEndedCalls.has(toolCallId) && !this.#history.has(`t:${toolCallId}`);
+
   /** Publishes `entry`'s frame while a viewer watches, else marks `subject`'s replay stale through
    *  it, so a page that kept its frames through a lapsed watch learns of the change. A `snapshot`
    *  of a message still streaming goes out at most once each `snapshotIntervalMs`, so a token storm
@@ -1805,7 +1823,8 @@ export class AgentStreamPublisher {
       this.#cleared,
       undefined,
       this.#attachedHistory(subject) !== undefined,
-      this.#describer
+      this.#describer,
+      this.#endedUnanswered
     );
     if (frame === undefined) return;
     // Keep the throttle's clock above separate from the stamp on the finished wire frame.
@@ -2301,7 +2320,8 @@ export class AgentStreamPublisher {
         this.#cleared,
         replayFrameBytes,
         history !== undefined,
-        this.#describer
+        this.#describer,
+        this.#endedUnanswered
       );
       if (frame === undefined) continue;
       const cost = jsonBytes(frame) + (frames.length > 0 || tail.length > 0 ? 1 : 0);
@@ -2480,7 +2500,9 @@ export class AgentStreamPublisher {
     const selection = selectHistoryPage(this.#history.values(), boundary);
     if (selection === undefined) return undefined;
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry) =>
-      Promise.resolve(frameFor(entry, this.#cleared, undefined, true, this.#describer))
+      Promise.resolve(
+        frameFor(entry, this.#cleared, undefined, true, this.#describer, this.#endedUnanswered)
+      )
     );
   }
 
@@ -2511,15 +2533,28 @@ export class AgentStreamPublisher {
     boundary: HistoryBoundary,
     transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<AgentStreamHistoryPage | undefined> | undefined {
+    // A result outside the ring answers a call too, so every candidate's slot is noted.
+    const answered = new Set<string>();
+    const noted = function* (entries: Iterable<RingEntry | TranscriptEntry<M>>) {
+      for (const entry of entries) {
+        if (entry.key.startsWith("t:")) answered.add(entry.key);
+        yield entry;
+      }
+    };
     const selection = selectHistoryPage(
-      this.#historyCandidates(transcript.messages, transcript.positionOf),
+      noted(this.#historyCandidates(transcript.messages, transcript.positionOf)),
       boundary
     );
     if (selection === undefined) return undefined;
+    const unanswered = (toolCallId: string) =>
+      this.#turnEndedCalls.has(toolCallId) && !answered.has(`t:${toolCallId}`);
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
-        if (!("raw" in entry))
-          return Promise.resolve(frameFor(entry, this.#cleared, undefined, true, this.#describer));
+        if (!("raw" in entry)) {
+          return Promise.resolve(
+            frameFor(entry, this.#cleared, undefined, true, this.#describer, unanswered)
+          );
+        }
         return materialize(entry.raw).then((body) => {
           const message = readMessage(body, entry.at);
           if (message === null || this.#attachedHistory() !== history || !this.watched) {
@@ -2538,7 +2573,8 @@ export class AgentStreamPublisher {
             this.#cleared,
             undefined,
             true,
-            this.#describer
+            this.#describer,
+            unanswered
           );
         });
       })
