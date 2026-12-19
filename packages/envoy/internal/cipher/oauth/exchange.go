@@ -187,6 +187,12 @@ type ExchangeConfig struct {
 	// machine, and it is required of a broker that registers a configured sign-in token type and
 	// unused by one that does not.
 	PersonSignIns PersonSignIns
+	// Enrollments reads the enrollment a box's assertion names (oauthwire.SubjectTokenTypeEnrollment),
+	// enroll.Service.TradedEnrollments, which is what the broker's wiring hands over. A broker
+	// that sets it takes that type as a subject token and names it in its metadata document;
+	// nil registers no such type, and its trade is refused as any type the exchange does not
+	// take.
+	Enrollments Enrollments
 	// Projects asks Dispatch whether a project is private, whether a person may see it, and what
 	// kind of member a person is (BROKER_PROJECT_ACCESS_URL). The exchange asks it before it opens
 	// its transaction, about the claims it decided: a token acting as its person names only
@@ -353,7 +359,8 @@ func subjectTokenTypes(types map[string]oauth2.RFC8693TokenType, registry *ident
 // context.Background for the ones New registers, which every other handler reads for a type's
 // name and kind alone. A type of two or more issuers (identity.TokenType.Issuers) gives the library
 // no issuer to compare, and its key is resolved against the keys of the issuer its token's iss
-// names (issuersKeyFunc).
+// names (issuersKeyFunc). An enrollment's assertion is registered where the broker reads
+// enrollments, as a plain type no library handler reads: enrollmentTypeHandler verifies it.
 func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
 	types := map[string]oauth2.RFC8693TokenType{
 		tokenTypeAccessToken: &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
@@ -378,6 +385,9 @@ func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC869
 				ValidateFunc:               validate,
 			},
 		}
+	}
+	if c.Enrollments != nil {
+		types[oauthwire.SubjectTokenTypeEnrollment] = &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypeEnrollment}
 	}
 	return types
 }
@@ -588,7 +598,15 @@ func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage
 // token: 503 temporarily_unavailable ISSUER_UNAVAILABLE with Retry-After. The library calls
 // keyFunc before it reads exp or iat, so an expired token sent while its key set cannot be read
 // is answered so too. A subject token of a type of several issuers whose iss names none of them is
-// refused invalid_request in words that say so (issuerNotTakenRefusal).
+// refused invalid_request in words that say so (issuerNotTakenRefusal). A single-use subject token
+// whose jti the store could not record is answered server_error, not the replay the library
+// writes for every failure of that write (oauthstore.ReplayRecord).
+//
+// An enrollment trade (oauthwire.SubjectTokenTypeEnrollment), verified and decided while the
+// library validates (enrollmentTypeHandler), is then held to the enrolled key and to its own
+// endpoint (enrollmentBound), read again in the transaction (liveEnrollment), and, once its token
+// is stored and its name claimed, holds its enrollment until the commit (enrollmentHeld). It mints
+// no launcher credential, whatever it asks.
 //
 // trade is TokenHooks.Trade: on the trade of one of the broker's own access tokens it runs once
 // the library has validated the request, before the exchange decides anything, and a *Refusal it
@@ -599,7 +617,7 @@ func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage
 // DispatchSignInOff right after trade, before the exchange decides anything: turning
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
-	ctx := r.Context()
+	ctx, replay := oauthstore.WithReplayRecord(r.Context())
 	approve, err := p.approveFlag(r.PostForm)
 	if err != nil {
 		p.writeError(ctx, w, nil, err)
@@ -612,6 +630,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	request, err := p.oauth.NewAccessRequest(ctx, r, oauthstore.NewExchangeSession())
 	noteClient(ctx, request)
 	if err != nil {
+		if failed := replay.Failed(); failed != nil {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(failed).WithDebugError(failed))
+			return
+		}
 		if unreadable := keySetUnreadable(ctx, err); unreadable != nil {
 			WriteRefusal(w, unreadable)
 			return
@@ -628,6 +650,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	subjectTokenType := request.GetRequestForm().Get(FormSubjectTokenType)
+	if subjectTokenType == oauthwire.SubjectTokenTypeEnrollment {
+		if err := enrollmentBound(r, request, session); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
+	}
 	if subjectTokenType == tokenTypeAccessToken && trade != nil {
 		if err := trade(ctx, session.GetSubjectToken()); err != nil {
 			var refused *Refusal
@@ -700,7 +728,14 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			p.writeError(ctx, w, request, err)
 			return
 		}
-		if err := p.approverAccount(txCtx, session); err != nil {
+		login, _ := session.GetSubjectToken()[oauthwire.ExtraCredentialID].(string)
+		if err := p.approverAccount(txCtx, session, login); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
+	}
+	if subjectTokenType == oauthwire.SubjectTokenTypeEnrollment {
+		if err := p.liveEnrollment(txCtx, session); err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
@@ -786,6 +821,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
+	}
+	if subjectTokenType == oauthwire.SubjectTokenTypeEnrollment {
+		if err := p.enrollmentHeld(txCtx, session); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
 	}
 	if err := p.store.Commit(txCtx); err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -908,8 +949,14 @@ func logSessionTaken(session *oauthstore.ExchangeSession, take oauthstore.Sessio
 // with its row, which the library read into this session when it validated the subject
 // (rfc8693.AccessTokenTypeHandler reads the subject token's row into the request's own session)
 // and which the library replaces with the new token's when it issues it, so it is read here,
-// before anything is issued.
+// before anything is issued. An enrollment's assertion is no token the narrowed one is traded
+// from but a proof good for a minute, so it bounds nothing here: the token is held to the
+// enrollment's lease instead, as every token of an enrollment trade is (liveEnrollment,
+// oauthstore.ExchangeSession.AccessNotAfter).
 func (p *Provider) subjectBound(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, subjectTokenType string) {
+	if subjectTokenType == oauthwire.SubjectTokenTypeEnrollment {
+		return
+	}
 	if subjectTokenType == tokenTypeAccessToken {
 		session.SubjectExpiresAt = session.GetExpiresAt(oauth2.AccessToken)
 		session.SubjectSignature = p.strategy.AccessTokenSignature(ctx, request.GetRequestForm().Get("subject_token"))
@@ -1011,13 +1058,18 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 
 // decide is the exchange's own decision, and the only one: what the minted token says, and who
 // the session name it says it is writing under belongs to. Both paths into the exchange reach it
-// — the four JWT subject types through Store.ExchangeSubject while the library validates the
-// request, the machine access-token type from exchangeGrant once it has — so one function decides
-// for all five. The one thing it asks outside the request is the machine access-token type's:
-// what kind of member Dispatch calls the login's approver (approverKind), which decides that
-// token's scope, and which it asks before any transaction opens, as exchangeGrant calls it for
-// that type alone. What Dispatch says about the projects it decided is projectAccess's question,
-// asked after it.
+// — the JWT subject types, an enrollment's assertion among them, through Store.ExchangeSubject
+// while the library validates the request, the machine access-token type from exchangeGrant once
+// it has — so one function decides for all of them. The one thing it asks outside the request is
+// what kind of member Dispatch calls the person a machine login acts for (approverKind), which
+// decides the scope of that login's token and of an enrollment's that login made, and which it
+// asks before any transaction opens. What Dispatch says about the projects it decided is
+// projectAccess's question, asked after it.
+//
+// An enrollment's assertion is decided as the trade of the machine login that made the enrollment
+// would be for its person (exchange.Set.Machine), under the session the enrollment names, which
+// the trade may name again and may not change (tradedEnrollment). So its principal is the
+// person's, the one the enrollment holds the session's name under.
 //
 // In order: the projects the request names, which must be a list (oauthwire.ParseProjects) before
 // anything else is read, and the cut, which only a trade asking for oauthwire.ScopeRead may name
@@ -1084,6 +1136,16 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			return "", refused
 		}
 		claims, err = p.exchange.Registry.Policy().Machine(credential, approver, name, projects, kind, consented)
+	} else if subjectTokenType == oauthwire.SubjectTokenTypeEnrollment {
+		enrollment, refused := p.tradedEnrollment(ctx, subjectToken, name)
+		if refused != nil {
+			return "", refused
+		}
+		kind, refused := p.approverKind(ctx, enrollment.Operator)
+		if refused != nil {
+			return "", refused
+		}
+		claims, err = p.exchange.Registry.Policy().Machine(enrollment.Credential, enrollment.Operator, enrollment.Session, projects, kind, nil)
 	} else {
 		tt, provider, ok := p.exchange.Registry.TokenType(subjectTokenType)
 		if !ok || tt.ActorOnly || !tt.Configured() {
@@ -1473,12 +1535,13 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 // what it checks is exactly what the token will carry.
 //
 // A token a person's own credential made: every project it names must be one Dispatch says that
-// person sees (projectaccess.Visible). That is a token acting as its person, a sign-in's or a
-// machine login's, and a restricted member's machine login's, which names exactly one project
-// (exchange.Set.Machine). Whether the person is a restricted member was settled before it was
-// decided: a sign-in is taken as a full member's and asks no member kind at all, since the broker
-// verified its account against BROKER_SIGNIN_DOMAIN itself, and a machine login's trade asked
-// Dispatch already (approverKind), so this asks no member kind of either. A list that names no
+// person sees (projectaccess.Visible). That is a token acting as its person, a sign-in's, a
+// machine login's or an enrollment's that machine login made, and a restricted member's machine
+// login's or enrollment's, which names exactly one project (exchange.Set.Machine). Whether the
+// person is a restricted member was settled before it was decided: a sign-in is taken as a full
+// member's and asks no member kind at all, since the broker verified its account against
+// BROKER_SIGNIN_DOMAIN itself, and a machine login's trade and an enrollment's asked Dispatch
+// already (approverKind), so this asks no member kind of any of them. A list that names no
 // project mints as it always has; one that names a project is never minted unchecked: with no
 // check configured it is refused naming the setting, and while Dispatch cannot be asked it is
 // refused temporarily_unavailable, which a client asks again on.
@@ -1532,7 +1595,8 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		return oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}
 	access := p.exchange.Projects
-	if (scope == oauthwire.ProjectScopeNamed && subjectTokenType != tokenTypeAccessToken) || scope == oauthwire.ProjectScopeResults {
+	machineLogin := subjectTokenType == tokenTypeAccessToken || subjectTokenType == oauthwire.SubjectTokenTypeEnrollment
+	if (scope == oauthwire.ProjectScopeNamed && !machineLogin) || scope == oauthwire.ProjectScopeResults {
 		if access == nil {
 			return nil
 		}
@@ -1650,19 +1714,19 @@ func (p *Provider) liveCredential(ctx context.Context, subjectToken map[string]a
 	return nil
 }
 
-// approverAccount writes onto the session of a token exchanged from a machine login's own the
-// Google account that approved that login (oauthstore.Store.CredentialApprover: the credential's
-// approver columns, written once when the login was approved) and when the login was made, read in
-// the exchange's transaction after liveCredential holds the credential. The token records both
-// from then on, so an introspection answers them from the token's own row (ClaimAccountIssuer,
-// ClaimCredentialCreatedAt). A login no account approved records no account, and its token none,
-// but its creation time all the same: that is what a resource server holds a token recording no
-// account to. A token naming no person records neither.
-func (p *Provider) approverAccount(ctx context.Context, session *oauthstore.ExchangeSession) error {
+// approverAccount writes onto the session of a token exchanged from a machine login's own, or from
+// the assertion of an enrollment that login made (liveEnrollment), the Google account that
+// approved credential, that login (oauthstore.Store.CredentialApprover: the credential's approver
+// columns, written once when the login was approved), and when the login was made, read in the
+// exchange's transaction after liveCredential holds the credential or liveEnrollment has read the
+// enrollment. The token records both from then on, so an introspection answers them from the
+// token's own row (ClaimAccountIssuer, ClaimCredentialCreatedAt). A login no account approved
+// records no account, and its token none, but its creation time all the same: that is what a
+// resource server holds a token recording no account to. A token naming no person records neither.
+func (p *Provider) approverAccount(ctx context.Context, session *oauthstore.ExchangeSession, credential string) error {
 	if person, _ := session.Extra[ClaimPerson].(string); person == "" {
 		return nil
 	}
-	credential, _ := session.GetSubjectToken()[oauthwire.ExtraCredentialID].(string)
 	read, err := p.store.CredentialApprover(ctx, credential)
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)

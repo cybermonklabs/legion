@@ -43,6 +43,7 @@ var tradeKinds = map[string][]string{
 	oauthwire.SubjectTokenTypeGoogle:      {"google-identity-no-person", "google-identity-with-a-person"},
 	oauthwire.SubjectTokenTypePerson:      {"person-sign-in"},
 	oauthwire.SubjectTokenTypeAccessToken: {"machine-login"},
+	oauthwire.SubjectTokenTypeEnrollment:  {"box-enrollment"},
 }
 
 // narrowingRow is how the narrowing tests trade one kind of tradeKinds.
@@ -55,12 +56,15 @@ type narrowingRow struct {
 
 // narrowingTrade is one trade a narrowing test sends (exchangeFixture.send): its form, asking for
 // no scope; the key its DPoP proof is signed with; the key its DPoP-Holder proof is signed with
-// when it asks for read, nil for a trade that sends none; and the session name its token carries.
+// when it asks for read, nil for a trade that sends none; the session name its token carries; and
+// the launcher credential behind its token, for the kinds whose token records when that
+// credential was made (withRecordedAccount), "" for every other kind.
 type narrowingTrade struct {
-	form    url.Values
-	key     *ecdsa.PrivateKey
-	holder  *ecdsa.PrivateKey
-	session string
+	form       url.Values
+	key        *ecdsa.PrivateKey
+	holder     *ecdsa.PrivateKey
+	session    string
+	credential string
 }
 
 // readKey is the key tr's token is bound to when it asks for read: its holder's, and its DPoP
@@ -82,6 +86,7 @@ const (
 	narrowedPinnedSession = "pinned-narrowed"
 	narrowedBoxSession    = "ada-box-narrowed"
 	narrowedDevBoxSession = "ada-devbox-narrowed"
+	narrowedEnrolledBox   = "ada-enrolled-box-narrowed"
 	narrowedGoldenCut     = "2026-11-18T09:30:00.123456Z"
 	narrowedGoldenCutKey  = "machine-login-with-a-cut"
 )
@@ -137,33 +142,44 @@ var narrowingRows = map[string]narrowingRow{
 		return narrowingTrade{form: f.personTrade(t, narrowedBoxSession), key: box, holder: newKey(t), session: narrowedBoxSession}
 	}},
 	"machine-login": {trade: func(t *testing.T, f *signInFixture) narrowingTrade {
-		machine := newKey(t)
-		return narrowingTrade{form: exchangeForm(f.devBoxToken(t, machine, person), oauthwire.SubjectTokenTypeAccessToken, narrowedDevBoxSession),
-			key: machine, holder: newKey(t), session: narrowedDevBoxSession}
+		machine, credential := newKey(t), f.dayOldCredential(t)
+		return narrowingTrade{form: exchangeForm(f.devBoxTokenOf(t, machine, person, credential), oauthwire.SubjectTokenTypeAccessToken, narrowedDevBoxSession),
+			key: machine, holder: newKey(t), session: narrowedDevBoxSession, credential: credential}
+	}},
+	"box-enrollment": {trade: func(t *testing.T, f *signInFixture) narrowingTrade {
+		// A box's session holds the key its person's machine login enrolled, and no launcher
+		// credential's key, so its read trade sends no holder proof and binds the enrolled key.
+		box, login := newKey(t), f.launcherCredential(t, person)
+		enrollment := f.enrol(t, login, box, narrowedEnrolledBox)
+		return narrowingTrade{form: enrollmentForm(f.assertion(t, box, box, enrollment, nil), narrowedEnrolledBox), key: box, session: narrowedEnrolledBox,
+			credential: login.ID.String()}
 	}},
 }
 
 // newNarrowingFixture is a sign-in fixture whose exchange lists every kind of trade tradeKinds
 // names: the exchange fixture's accounts, personlessAccount's entry, which names no person and no
 // project, the read entry and workflows, the sign-in fixture's fleet, whose entry names no person,
-// and pinnedMachine's fleet, whose entry names person and project. adjust is applied to the
-// configuration last.
+// and pinnedMachine's fleet, whose entry names person and project; and whose exchange reads the
+// enrollments of its own database (readingEnrollments). adjust is applied to the configuration
+// last.
 func newNarrowingFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, adjust, listingWithReads(
-		[]kubernetes.AccountEntry{
-			{Account: account, Project: project, Person: person},
-			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
-			{Account: otherAccount, Project: otherProject, Person: otherPerson},
-			{Account: personlessAccount, Session: personlessSession},
-		},
-		[]kubernetes.ReadEntry{{Account: readAccount, Service: readService, Session: readSession}},
-		[]github.WorkflowEntry{
-			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
-			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
-		},
-		google.GoogleEntry{Account: signInMachine, Service: signInFleet},
-		google.GoogleEntry{Account: pinnedMachine, Service: pinnedFleet, Project: project, Person: person}))
+	return readingEnrollments(adjust, func(adjust func(*oauth.Config)) *signInFixture {
+		return newSignInFixtureWith(t, adjust, listingWithReads(
+			[]kubernetes.AccountEntry{
+				{Account: account, Project: project, Person: person},
+				{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+				{Account: otherAccount, Project: otherProject, Person: otherPerson},
+				{Account: personlessAccount, Session: personlessSession},
+			},
+			[]kubernetes.ReadEntry{{Account: readAccount, Service: readService, Session: readSession}},
+			[]github.WorkflowEntry{
+				{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
+				{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
+			},
+			google.GoogleEntry{Account: signInMachine, Service: signInFleet},
+			google.GoogleEntry{Account: pinnedMachine, Service: pinnedFleet, Project: project, Person: person}))
+	}, enrollmentHooks{})
 }
 
 // personTrade is a person's sign-in trade on signInMachine, with fresh tokens of both halves.
@@ -237,10 +253,11 @@ func narrowedAnswer(t *testing.T, kind, jkt, session string, exp int64) oauthwir
 // withRecordedAccount copies into want what the broker answers beside a token whose credential
 // records it, after holding each to what the trade made: for kind person-sign-in, the Google
 // account of the sign-in (the issuer of this suite's Google stand-in and the person token's sub),
-// and for kind machine-login, when its machine login was made (within a minute of now, the broker's
-// clock in this test). A golden answer and a literal hold neither, since the issuer's URL and the
+// and for kinds machine-login and box-enrollment, when tr's launcher credential was made, as its
+// row records it, a day before the trade (launcherCredential, dayOldCredential), so the mint's own
+// moment is not it. A golden answer and a literal hold neither, since the issuer's URL and the
 // time change at every run; every other kind records neither, and want is left as it is.
-func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oauthwire.Introspection, want *oauthwire.Introspection) {
+func withRecordedAccount(t *testing.T, f *signInFixture, kind string, tr narrowingTrade, answer oauthwire.Introspection, want *oauthwire.Introspection) {
 	t.Helper()
 	switch kind {
 	case "person-sign-in":
@@ -250,36 +267,45 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 				answer.AccountIssuer, answer.AccountSubject, issuer, subject)
 		}
 		want.AccountIssuer, want.AccountSubject = answer.AccountIssuer, answer.AccountSubject
-	case "machine-login":
-		made := time.Unix(answer.CredentialCreatedAt, 0)
-		if since := time.Since(made); since < -time.Minute || since > time.Minute {
-			t.Errorf("the token answers its credential was made at %s, %s from now; want within a minute of now", made, since)
-		}
-		want.CredentialCreatedAt = answer.CredentialCreatedAt
+	case "machine-login", "box-enrollment":
+		want.CredentialCreatedAt = f.credentialMade(t, tr.credential)
 	}
 }
 
 // TestEveryTradeKindNarrowsOnRequest holds narrowingRows to every kind of trade the exchange
 // mints a token for. The kinds are those of every subject token type the exchange client accepts,
-// read from the client's own registration (oauthstore, GetClient), with the read entry beside the
-// pod entry under the Kubernetes type (tradeKinds). It fails for each accepted type tradeKinds
-// does not list, each type it lists that the client does not accept, each kind with no row, and
-// each row that names no kind. Every problem is collected first and the test fails once, naming
-// each of them.
+// read from the client's own registration (oauthstore, GetClient) as the provider registers it
+// (oauth.New), with the read entry beside the pod entry under the Kubernetes type (tradeKinds). It
+// fails for each accepted type tradeKinds does not list, each type it lists that the client does
+// not accept, each kind with no row, and each row that names no kind. Every problem is collected
+// first and the test fails once, naming each of them.
 func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 	t.Parallel()
 	// GetClient reads nothing of the store's own state: the two clients are the code's.
 	// The exchange client may present the subject token types this broker's identity providers
-	// register, which the provider tells the store at boot (oauth.New, oauthstore.Store
-	// .ExchangeTypes). A reader of that list says the same thing first, with every provider
-	// registered: a store told of none accepts the broker's own access token alone, and the walk
-	// below would read one type and call every row of narrowingRows unreachable.
+	// register, and the types the provider registers beside them where its configuration gives
+	// it what they need (an enrollment's assertion where it reads enrollments), which the provider
+	// tells the store at boot (oauth.New, oauthstore.Store.ExchangeTypes). So the store here is
+	// told by oauth.New itself, with every provider registered and every such setting given: a type
+	// the provider adds outside the registry is then listed here the day it is added, and a store
+	// told of none would accept the broker's own access token alone, and the walk below would read
+	// one type and call every row of narrowingRows unreachable.
 	registry, err := identities{}.build()
 	if err != nil {
 		t.Fatalf("the identity registry of every provider: %v", err)
 	}
 	store := &oauthstore.Store{}
-	store.ExchangeTypes(registry.TokenTypeNames())
+	if _, err := oauth.New(oauth.Config{
+		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour, ProofSkew: time.Second,
+		Exchange: oauth.ExchangeConfig{
+			Registry:           registry,
+			MachineCredentials: func(context.Context, oauth.MachineCredential) (string, error) { return "", nil },
+			PersonSignIns:      func(context.Context, oauth.PersonSignIn) (oauth.SignInState, error) { return oauth.SignInState{}, nil },
+			Enrollments:        noEnrollments{},
+		},
+	}, store); err != nil {
+		t.Fatalf("oauth.New: %v", err)
+	}
 	client, err := store.GetClient(context.Background(), oauthwire.ExchangeClientID)
 	if err != nil {
 		t.Fatalf("GetClient(%s): %v", oauthwire.ExchangeClientID, err)
@@ -354,7 +380,7 @@ func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 			status, body := f.send(t, tr, oauthwire.ScopeRead, c.cut)
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			want := narrowedAnswer(t, c.answer, thumbprint(t, tr.readKey()), tr.session, answer.ExpiresAt)
-			withRecordedAccount(t, f, c.kind, answer, &want)
+			withRecordedAccount(t, f, c.kind, tr, answer, &want)
 			want.ValidFor = answer.ValidFor
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want the golden answer %+v", answer, want)

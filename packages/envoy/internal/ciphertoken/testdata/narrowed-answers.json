@@ -95,6 +95,16 @@
       "exp": "${exp}",
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
+    },
+    "box-enrollment": {
+      "active": true,
+      "session": "${session}",
+      "person": "ada@example.com",
+      "project_scope": "read-person",
+      "scope": "read person",
+      "exp": "${exp}",
+      "client_id": "dispatch-token-exchange",
+      "jkt": "${jkt}"
     }
   }
 }

@@ -679,6 +679,7 @@ func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {
 		"person-sign-in":                personAndRead,
 		"machine-login":                 personAndRead,
 		"machine-login-with-a-cut":      personAndRead,
+		"box-enrollment":                personAndRead,
 	}
 	if kinds := slices.Sorted(maps.Keys(answers)); !slices.Equal(kinds, slices.Sorted(maps.Keys(wantScopes))) {
 		t.Fatalf("the golden file answers for %v, and this test names the scopes of %v", kinds, slices.Sorted(maps.Keys(wantScopes)))

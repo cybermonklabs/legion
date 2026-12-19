@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session in an agent box the broker enrolled trades its enrollment for its Envoy and Dispatch
+  token when `AGENT_SECRETS_MACHINE_IDENTITY=enrollment`: an assertion signed with the box's
+  enrolled key in `AGENT_SECRETS_KEY_DIR`, proved by that key, under the session the enrollment
+  names, which the broker answers as the person whose launcher credential enrolled the box.
+time: 2026-12-18T07:15:15Z
+custom:
+    Issue: INFRA-6427

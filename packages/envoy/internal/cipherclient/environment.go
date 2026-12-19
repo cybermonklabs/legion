@@ -89,6 +89,13 @@ const (
 	// (packages/cipher-client/src/device-login.ts) trades. A laptop sets it for its sessions, so a
 	// Go tool started there is told why it will not trade it.
 	identityDeviceLogin = "device-login"
+
+	// identityEnrollment is the other value IdentityVar takes that this client refuses by name: a
+	// box session's enrollment, proved with the box's enrolled key
+	// (packages/cipher-client/src/enrollment-identity.ts), which only the TypeScript client trades.
+	// A box's launcher sets it for the box's session, so a Go tool started there is told why it
+	// will not trade it.
+	identityEnrollment = "enrollment"
 )
 
 // callTimeout bounds one call a client of this package makes to the broker, including the dial.
@@ -186,7 +193,7 @@ func ProjectsRefusal(setting, held string) error {
 // is an error naming each of them, since a deployment that asked for one and gave it nothing has
 // a mistake in it. A kind it does not know is an error naming the variable and the kinds it
 // takes, and not the value, which is where a credential pasted into the wrong variable shows up;
-// device-login, which only the TypeScript client trades, is refused by name.
+// device-login and enrollment, which only the TypeScript client trades, are refused by name.
 func MachineIdentity(getenv func(string) string) (Source, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	switch kind {
@@ -249,6 +256,9 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	case identityDeviceLogin:
 		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s or %s",
 			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	case identityEnrollment:
+		return nil, fmt.Errorf("%s=%s is a box session's enrollment, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s or %s",
+			IdentityVar, identityEnrollment, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 	default:
 		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s or %s",
 			IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)

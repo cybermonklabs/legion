@@ -713,14 +713,15 @@ func launcherKeyRefusal(narrowed bool) error {
 	return oauth2.ErrInvalidRequest.WithHint("The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.")
 }
 
-// insertAccessToken writes request's session into oauth_access_tokens.
+// insertAccessToken writes request's session into oauth_access_tokens, with the enrollment it is
+// held to (enrollmentOf).
 func (s *Store) insertAccessToken(ctx context.Context, signature string, request oauth2.Requester) error {
 	raw, session, credential, err := sessionJSON(request)
 	if err != nil {
 		return err
 	}
-	_, err = s.db(ctx).Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at)
-		values ($1, $2, $3, $4, $5)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken))
+	_, err = s.db(ctx).Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at, enrollment_id)
+		values ($1, $2, $3, $4, $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), enrollmentOf(request))
 	if err != nil {
 		return fmt.Errorf("store access token: %w", err)
 	}
@@ -752,11 +753,20 @@ func (s *Store) insertNarrowedToken(ctx context.Context, signature string, reque
 		named = credential
 	}
 	_, err = s.db(ctx).Exec(ctx, `insert into oauth_narrowed_access_tokens
-		(signature, request_id, credential_id, request, expires_at, subject_signature, jwk_thumbprint)
-		values ($1, $2, $3, $4, $5, $6, $7)`,
-		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint())
+		(signature, request_id, credential_id, request, expires_at, subject_signature, jwk_thumbprint, enrollment_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint(), enrollmentOf(request))
 	if err != nil {
 		return fmt.Errorf("store narrowed access token: %w", err)
+	}
+	return nil
+}
+
+// enrollmentOf is the enrollment request's token is held to (ExchangeSession.Enrollment), nil for
+// a token held to none.
+func enrollmentOf(request oauth2.Requester) any {
+	if exchanged, ok := request.GetSession().(*ExchangeSession); ok && exchanged != nil && exchanged.Enrollment != "" {
+		return exchanged.Enrollment
 	}
 	return nil
 }
@@ -790,8 +800,9 @@ func (s *Store) clampNarrowed(ctx context.Context, exchanged *ExchangeSession, s
 
 // NarrowedLive is whether n, a row of oauth_narrowed_access_tokens, is live: its own row is
 // active and unexpired; the launcher credential it names, where it names one, is neither revoked
-// nor expired (the test LockCredential makes); and the machine login's access token it was traded
-// from, where it was, is still stored, active and unexpired. A sign-in revoke and a credential
+// nor expired (the test LockCredential makes); the machine login's access token it was traded
+// from, where it was, is still stored, active and unexpired; and the enrollment it is held to,
+// where it is held to one, is not revoked (enrollmentLive). A sign-in revoke and a credential
 // revoke both end the credential, a revoke of the login's token deactivates that token, and a
 // retire deletes it, on every broker build, so each of them ends the narrowed token too.
 //
@@ -802,17 +813,26 @@ const NarrowedLive = `n.active and n.expires_at > now()
 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
 		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))
 	and (n.subject_signature is null or exists (select 1 from oauth_access_tokens subject
-		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()))`
+		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()))
+	and (n.enrollment_id is null or exists (select 1 from enrollments e where e.id = n.enrollment_id and e.revoked_at is null))`
+
+// enrollmentLive is whether t, a row of oauth_access_tokens, is held to no enrollment or to one not
+// revoked: the token an enrollment trade minted ends with its enrollment, which a revoke of the
+// enrollment or of the machine login that made it ends, and a credential that merely expires
+// does not. The end also deactivates the token's row, by migration 0064's trigger on
+// enrollments.revoked_at, which is what a build that reads no enrollment_id goes by; this read
+// keeps the rule in the reader as well.
+const enrollmentLive = `(t.enrollment_id is null or exists (select 1 from enrollments e where e.id = t.enrollment_id and e.revoked_at is null))`
 
 // GetAccessTokenSession reads an access token's session from either table: oauth2.ErrNotFound for
 // none, and the request with oauth2.ErrInactiveToken once it is no longer live. A token of
-// oauth_access_tokens is live while its row is active. A narrowed token is live while
-// NarrowedLive holds, which is decided again at every read, an introspection's among them, rather
-// than written onto the narrowed row when its credential or its subject ends: a revoke, a retire
-// or a sweep made by a broker build before migration 0042, which never touches this table, ends
-// it too, and the broker rolls one replica at a time.
+// oauth_access_tokens is live while its row is active and its enrollment, where it is held to one,
+// is not revoked (enrollmentLive). A narrowed token is live while NarrowedLive holds. Both are
+// decided again at every read, an introspection's among them: a revoke, a retire or a sweep made
+// by a broker build before migration 0042, which never touches the narrowed table, ends a
+// narrowed token too, and the broker rolls one replica at a time.
 func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
-	return s.getToken(ctx, `select request, active from oauth_access_tokens where signature = $1
+	return s.getToken(ctx, `select t.request, t.active and `+enrollmentLive+` from oauth_access_tokens t where t.signature = $1
 		union all
 		select n.request, `+NarrowedLive+` from oauth_narrowed_access_tokens n where n.signature = $1`, signature, session)
 }

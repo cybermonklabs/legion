@@ -90,9 +90,11 @@ export interface DpopKey {
 /**
  * The `htu` claim for `url`: the target URI with no query and no fragment (RFC 9449 Section 4.2),
  * and no user info, which an http(s) target URI never carries (RFC 9110 Section 4.2.4), so a
- * password in the URL never goes out in a proof.
+ * password in the URL never goes out in a proof. An enrollment's assertion names the token
+ * endpoint by the same spelling (`enrollment-identity.ts`), since the broker holds its audience to
+ * the htu of the proof beside it.
  */
-function targetUri(url: string): string {
+export function proofTargetUri(url: string): string {
   const parsed = new URL(url);
   parsed.username = "";
   parsed.password = "";
@@ -136,7 +138,7 @@ function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
     async proof(request: ProofRequest): Promise<string> {
       return signed(
         request.method.toUpperCase(),
-        targetUri(request.url),
+        proofTargetUri(request.url),
         request.nonce,
         request.accessToken
       );

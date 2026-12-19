@@ -881,7 +881,8 @@ const DeviceLifetime = 15 * time.Minute
 // MachineLoginURL. Its token exchange reads issuer for both kinds of subject token — a pod's, for
 // ExchangeAudience, and a workflow run's, for githubAudience — and lists the four accounts and the
 // one workflow the Rig's constants name, so an exchange test has an identity to be, a registered
-// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. Given
+// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. It takes
+// a box's enrollment assertion, held to the enrollments of st, as cmd/cipherd does. Given
 // WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
@@ -907,9 +908,10 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		identities = newIdentities(t, issuer, config.google, config.secondCluster).Registry
 	}
 	exchangeConfig := oauth.ExchangeConfig{
-		Registry: identities,
-		Projects: config.projectAccess,
-		Hold:     config.hold,
+		Registry:    identities,
+		Projects:    config.projectAccess,
+		Hold:        config.hold,
+		Enrollments: (&enroll.Service{Store: st}).TradedEnrollments(),
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()

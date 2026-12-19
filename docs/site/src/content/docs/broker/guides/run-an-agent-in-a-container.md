@@ -77,6 +77,28 @@ agent-secrets: DEMO_READ_TOKEN from the broker AGENT_SECRETS_URL names (AWS Secr
 demo-read-token-value
 ```
 
+## Its sessions' Dispatch tokens
+
+An Oh My Pi session in the box needs a Dispatch access token of its own session name for Dispatch and the Envoy hub.
+The box holds no credential of the person whose machine login enrolled it, so the session's Dispatch and Envoy plugins trade the box's enrolled key for that token at the broker's token exchange.
+Set `AGENT_SECRETS_MACHINE_IDENTITY=enrollment` in the environment of that session, beside `AGENT_SECRETS_URL` and `AGENT_SECRETS_KEY_DIR`.
+Only those plugins trade it: `agent-secrets` and every other Go tool refuse that value, so set it for the session alone and not for the whole box.
+Each trade signs a new assertion with `key.pem`, naming the id in `$AGENT_SECRETS_KEY_DIR/enrollment`, and signs the trade's DPoP proof with the same key.
+The broker answers the token of the session the enrollment names, acting as the person whose machine login enrolled the box, bound to the box's key, and living no longer than the enrollment's lease.
+Once the enrollment, or the machine login that made it, is revoked, the broker answers the token inactive.
+The revoke deactivates the token in the database itself, so a broker of an earlier release, during a rolling update or after a rollback, refuses it too.
+
+So enroll the box under the session's name, with `--session-id`, and keep its lease renewed (step 3):
+
+```console
+$ agent-secrets enroll --helper --runtime-id example-box-1 --thumbprint 8fa_6Q6_dZjxymPd1gyObzWQpCn06S3L9L2PqZzN5dM --session-id example-session
+edd9a18c-41ff-46f9-8a15-bddb30f0abc3
+```
+
+A box whose enrollment names no session trades nothing (`invalid_grant`), and neither does one whose enrollment has been revoked or whose lease has run out.
+A trade that names another session than the enrollment's is refused `invalid_grant`.
+The enrollment holds the session's name for the person, so the machine's own identity is refused that name ([Sessions and enrollment](/legion/broker/concepts/#sessions-and-enrollment)).
+
 ## When the box stops
 
 Unenroll it from the machine when the container exits; it prints nothing and exits 0, and the

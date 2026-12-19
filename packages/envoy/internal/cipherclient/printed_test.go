@@ -254,6 +254,20 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 		IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
+// TestABoxEnrollmentIsRefusedByName: enrollment is the TypeScript client's own identity too, which
+// a box's launcher sets for the box's session, and no Go tool trades it. A Go tool started in the
+// box says so by name.
+func TestABoxEnrollmentIsRefusedByName(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{IdentityVar: "enrollment"}
+	source, err := MachineIdentity(func(name string) string { return env[name] })
+	if err == nil || source != nil {
+		t.Fatalf("MachineIdentity = %#v, %v; want enrollment refused", source, err)
+	}
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "enrollment", "TypeScript",
+		IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+}
+
 // TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken: GitHub gives a job its request
 // URL and its request token, and either can carry what lets another ask for the job's tokens, so
 // Describe, which every trade's log line and error carries, names each by its variable alone. The

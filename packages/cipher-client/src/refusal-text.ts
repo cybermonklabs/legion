@@ -376,6 +376,31 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `Refused: this pod's registration for session '${SESSION_SLOT}' was released; a pod trades only under a registration its registrar has not released\\.`,
   `The session name '${SESSION_SLOT}' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds\\.`,
   `The session name '${SESSION_SLOT}' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds\\.`,
+  // A box's enrollment trade (`oauth/enrollment.go`): an assertion of the wrong shape, an
+  // enrollment that is not live or was made with another key, one of a login that acts for no
+  // person or naming no session, a trade naming another session than the enrollment's (the name
+  // is the one this client traded under; the enrollment's own is never quoted, since the trade did
+  // not send it), and the proof or the audience beside the assertion.
+  "An enrollment assertion is a compact JWS signed with ES256 by the enrolled P-256 key\\.",
+  "An enrollment assertion carries the header typ 'enrollment\\+jwt'\\.",
+  "An enrollment assertion names its enrollment's id, spelled as the broker issued it, as both iss and sub\\.",
+  "An enrollment assertion carries iat and exp, and lives at most [0-9]{1,5} seconds from one to the other\\.",
+  "An enrollment assertion carries the enrolled key's public P-256 JWK in its jwk header\\.",
+  "An enrollment assertion's signature does not verify with the key its jwk header carries\\.",
+  "An enrollment assertion's iat is later than the broker's clock by more than BROKER_PROOF_SKEW_SECONDS: check the box's clock\\.",
+  "An enrollment assertion's nbf, where it carries one, is a time in seconds since the epoch\\.",
+  "An enrollment assertion's nbf is later than the broker's clock by more than BROKER_PROOF_SKEW_SECONDS: check the box's clock\\.",
+  "An enrollment assertion has expired by the broker's clock\\. A box signs a new one for each trade: check the box's clock\\.",
+  "An enrollment assertion carries a jti, which the broker takes once\\.",
+  "An enrollment assertion's jti has been presented before\\. A box signs a new assertion for each trade\\.",
+  "The subject token is signed with a key other than the one its enrollment was made with\\. A box signs its assertion with the key in its key directory, the one its launcher enrolled\\.",
+  "The enrollment the subject token names is unknown, revoked or past its lease, so its key trades nothing\\. The box's launcher enrols it again, which writes the new enrollment id beside its key\\.",
+  "The DPoP proof is signed with a key other than the enrolled key the subject token proves: an enrollment trade signs both with the enrolled key, and its token is bound to it\\.",
+  "An enrollment assertion's aud is the token endpoint's URL exactly as the request's DPoP proof spells it in htu, and nothing beside it\\.",
+  "The enrollment the subject token names holds its session's name for no person, and this trade is a person's box's: a machine trades its own Google identity token, and a pod its service-account token\\.",
+  "The enrollment the subject token names names no session, so its token would write under none\\. The box's launcher enrols it under the session's name\\.",
+  `The trade names the session '${SESSION_SLOT}', and the enrollment its subject token names was made for another session\\. Trade under the enrollment's session, or name none\\.`,
+  "The trade names a session of [0-9]{1,6} bytes, which is no session name\\. Trade under the enrollment's session, or name none\\.",
   // A trade for the approve capability's proxy placeholder that is no person's sign-in, or that a
   // broker serving no approve capability was asked (`approve.go`'s grantApprove): which of the two
   // the person reads off their own box, and neither is a broken sign-in. Beside it, a placeholder

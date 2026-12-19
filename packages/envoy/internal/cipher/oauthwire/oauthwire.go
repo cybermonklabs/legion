@@ -207,6 +207,18 @@ const (
 	// proves here is different: not who is asking, but which box the person is asking from.
 	// Broker-defined for the reason SubjectTokenTypeKubernetes is.
 	ActorTokenTypeMachine = "urn:envoy:params:oauth:token-type:machine-google-identity"
+	// SubjectTokenTypeEnrollment is the subject_token_type a session in a box presents the key its
+	// box was enrolled with under: an assertion, a compact JWS signed with ES256 by that key, whose
+	// protected header is typ EnrollmentAssertionType, alg ES256 and the key's public JWK, and whose
+	// claims name the enrollment's id as iss and sub, the token endpoint's URL as aud (exactly as the
+	// trade's DPoP proof spells it in htu), iat, exp and a single-use jti. The trade's DPoP proof is
+	// signed with the same key. The broker answers the token of the session the enrollment names, as
+	// the person the launcher credential that made it acts for. Broker-defined for the reason
+	// SubjectTokenTypeKubernetes is.
+	SubjectTokenTypeEnrollment = "urn:envoy:params:oauth:token-type:enrollment"
+	// EnrollmentAssertionType is the typ of a SubjectTokenTypeEnrollment assertion's protected
+	// header.
+	EnrollmentAssertionType = "enrollment+jwt"
 	// SubjectTokenTypeAccessToken is RFC 8693's own name for an access token: the only kind the
 	// exchange mints, the kind it asks for, and the kind a dev box session presents its machine
 	// login's token as. The library spells it in a package its users cannot import.
