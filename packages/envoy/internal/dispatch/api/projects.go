@@ -208,7 +208,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	var projectHeld, settingHeld bool
 	if err := tx.QueryRow(r.Context(), `
 		select exists(select 1 from projects where key = $1),
-			exists(select 1 from `+deliveryrank.SettingTable+` where project_key = $1)
+			exists(select 1 from project_rank_orders where project_key = $1)
 	`, input.Key).Scan(&projectHeld, &settingHeld); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
