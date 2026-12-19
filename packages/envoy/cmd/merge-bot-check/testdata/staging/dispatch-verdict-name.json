@@ -6,6 +6,8 @@
     "id": 101,
     "event": "push",
     "path": ".github/workflows/ci.yaml",
+    "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+    "triggering_actor": { "login": "legion-implementer[bot]", "id": 343353655 },
     "display_title": "merge bot staging",
     "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
