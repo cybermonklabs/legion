@@ -17,11 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"golang.org/x/tools/go/packages"
 )
 
 // leaderDatabase is a database of its own with the table the leader migration creates, read from
@@ -354,20 +352,9 @@ var ungatedWrites = map[string]bool{"(*Session).Migrate": true, "(*Pool).TakeEpo
 // by file, line and function.
 func wantUngatedWriters(t *testing.T, want map[string]int) {
 	t.Helper()
-	module := testcheckout.In(t, "../../..")
-	repository := filepath.Dir(filepath.Dir(module))
-	loaded, err := packages.Load(&packages.Config{
-		Dir:  module,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax,
-	}, "./...")
-	if err != nil || len(loaded) == 0 {
-		t.Fatalf("UNKNOWN: load the daemon module's packages: %v (%d packages)", err, len(loaded))
-	}
+	loaded, _, repository := daemonModule(t)
 	got, where := map[string]int{}, map[string][]string{}
 	for _, pkg := range loaded {
-		if len(pkg.Errors) != 0 {
-			t.Fatalf("UNKNOWN: load %s: %v", pkg.PkgPath, pkg.Errors)
-		}
 		dir := strings.TrimPrefix(pkg.PkgPath, "github.com/sjawhar/legion/daemon/")
 		for _, file := range pkg.Syntax {
 			name := pkg.Fset.Position(file.Pos()).Filename

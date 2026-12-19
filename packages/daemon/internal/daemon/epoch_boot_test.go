@@ -3,11 +3,9 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -28,55 +26,15 @@ func awaitServed(t *testing.T, b *separateBoot) {
 	}
 }
 
-// statementOrder is a pgx tracer that keeps the text of each statement a pool sends, a batch's
-// queued statements included, in the order the pool sends them.
-type statementOrder struct {
-	mu   sync.Mutex
-	sent []string
+// firstHolding and lastHolding are the index of the first and the last statement of sent that
+// holds part, -1 for none.
+func firstHolding(sent []string, part string) int {
+	return slices.IndexFunc(sent, func(sql string) bool { return strings.Contains(sql, part) })
 }
 
-func (s *statementOrder) add(sql string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sent = append(s.sent, sql)
-}
-
-func (s *statementOrder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	s.add(data.SQL)
-	return ctx
-}
-
-func (*statementOrder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (s *statementOrder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, query := range data.Batch.QueuedQueries {
-		s.add(query.SQL)
-	}
-	return ctx
-}
-
-func (*statementOrder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*statementOrder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-// first and last are the index of the first and the last statement sent that holds part, -1 for
-// none.
-func (s *statementOrder) first(part string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, sql := range s.sent {
-		if strings.Contains(sql, part) {
-			return i
-		}
-	}
-	return -1
-}
-
-func (s *statementOrder) last(part string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := len(s.sent) - 1; i >= 0; i-- {
-		if strings.Contains(s.sent[i], part) {
+func lastHolding(sent []string, part string) int {
+	for i := len(sent) - 1; i >= 0; i-- {
+		if strings.Contains(sent[i], part) {
 			return i
 		}
 	}
@@ -87,7 +45,7 @@ func TestTheBootTakesTheEpochAfterTheHoldAndTheMigrations(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	logs := &testlog.Buffer{}
-	order := &statementOrder{}
+	order := &sentStatements{}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.storeTracer = order
 	b := startBoot(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -95,7 +53,8 @@ func TestTheBootTakesTheEpochAfterTheHoldAndTheMigrations(t *testing.T) {
 	if err := b.stop(t); err != nil {
 		t.Fatal(err)
 	}
-	migrations, take, boot := order.last("schema_version"), order.first("insert into leader"), order.first("insert into daemon_boot")
+	sent := order.statements()
+	migrations, take, boot := lastHolding(sent, "schema_version"), firstHolding(sent, "insert into leader"), firstHolding(sent, "insert into daemon_boot")
 	if migrations < 0 || take < 0 || boot < 0 || migrations >= take || take >= boot {
 		t.Fatalf("the migrations' last statement at %d, the take at %d and the boot's record at %d; want each, in that order", migrations, take, boot)
 	}
