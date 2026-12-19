@@ -6,11 +6,14 @@
   "type": "module",
   "exports": {
     "./checks": "./checks/index.ts",
-    "./theme.css": "./src/theme.css"
+    "./theme.css": "./src/theme.css",
+    "./proposed-theme.css": "./src/proposed-theme.css"
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 60000"
+    "test": "bun test --timeout 60000",
+    "consumer": "vite --config consumer/vite.config.ts",
+    "e2e:consumer": "playwright test --config playwright.config.ts"
   },
   "dependencies": {
     "@tailwindcss/node": "^4.3.3",
@@ -20,6 +23,15 @@
     "typescript": "^5.3.0"
   },
   "devDependencies": {
-    "@types/bun": "1.4.2"
+    "@axe-core/playwright": "^4.14.0",
+    "@playwright/test": "^1.64.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/bun": "1.4.2",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^4.3.4",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "vite": "^5"
   }
 }
