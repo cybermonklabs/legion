@@ -276,7 +276,7 @@ set_option maxRecDepth 100000 in
 theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, _, [], gitHub_merge r1 (by unfold GitHubWrite; decide +kernel), by contract_dec rank,
     by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- `b` stands on main by its own pull request and is done; `a`'s start is still owed. -/
 theorem fact2_route :
@@ -345,7 +345,7 @@ def r4 : State := factOf step r3 (acts4 r3) 500 [] []
 theorem acts4_ok : FactActs step 500 [] [] r3 [] (acts4 r3) := by
   refine ⟨trivial, [], [], .readAnswer r3 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 theorem r4_inv : Inv r4 ∧ Progress.Kept r4 := ⟨by inv_dec rank, by decide +kernel⟩
 
@@ -431,7 +431,7 @@ theorem acts3o_ok : FactActs step 420 [] [] r1 [] (acts3 r1) := by
 theorem acts4o_ok : FactActs step 500 [] [] r3o [] (acts4 r3o) := by
   refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 theorem acts5o_ok : FactActs step 610 [] [] r4o [] (acts5 r4o) := by
   refine ⟨trivial, _, [], .joinAnswer r4o 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
