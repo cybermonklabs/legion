@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -245,20 +246,27 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 			h.pulls[1].Files = []string{"pkg/one.go"}
 			h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 		}
+		diag := func(what string) { t.Logf("diag %s %s", time.Now().UTC().Format(time.RFC3339Nano), what) }
+		diag("start harness")
 		h := startMergeBotRuntime(t, "land", scenario, true)
+		t.Cleanup(func() { t.Logf("diag server output:\n%s", h.process.Output.String()) })
+		diag("harness ready")
 		first := h.awaitStaging("first staging to run", func(s mergebot.Staging) bool {
 			return len(s.Pushes) > 0 && s.Pushes[0].Run != 0 && s.EndedAt.IsZero()
 		})
+		diag("first staging runs")
 		runtimePersonOrderAsk(t, h, h.pulls[1].Head, "Next, despite the hold", "", false)
 		h.mu.Lock()
 		h.visible = 2
 		h.mu.Unlock()
 		h.publishPull(h.pulls[1])
+		diag("published #2")
 		testwait.Until(t, "the later order to enter a bot judgement", func() (withOutput[string], bool) {
 			group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), personOrderRepo)
 			ordered := found && slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 })
 			return readWith(fmt.Sprintf("group=%+v err=%v", group, err), h.process.Output), err == nil && ordered
 		})
+		diag("later order judged")
 		for _, s := range h.stagings() {
 			if s.ID == first.ID && !s.EndedAt.IsZero() {
 				t.Fatalf("the later order ended in-flight staging: %+v", s)
@@ -282,5 +290,6 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 			}
 			return readWith(fmt.Sprintf("%+v", rows), h.process.Output), false
 		})
+		diag("same staging passed")
 	})
 }

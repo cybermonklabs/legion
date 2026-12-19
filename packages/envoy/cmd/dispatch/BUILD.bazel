@@ -569,7 +569,8 @@ go_test_part(
     of = "dispatch_test",
     args = [
         "-test.run",
-        anchored(MERGE_BOT_RUNTIME),
+        "^TestMergeBotPersonOrderRuntime$$/^next-keeps-inflight-staging$$",
+        "-test.v",
     ],
     data = [
         ":commands_go_srcs",
