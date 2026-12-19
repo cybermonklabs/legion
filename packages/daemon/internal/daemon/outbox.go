@@ -141,14 +141,20 @@ type outbox struct {
 	// A missing topic fails delivery instead of sending an alert to the controller.
 	alerts *alertline.Route
 	// owedDelivered tells the workflow core that the task one of its effects owed reached its claim
-	// at at, the moment the outbox saw it delivered (now), which is the event's source time
-	// (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand, tells nothing.
+	// at at, the moment the outbox saw it delivered on the core's clock (coreTime), which is the
+	// event's source time (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand,
+	// tells nothing.
 	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	// corePoint applies the point a core_point row carries in the workflow core's runner, which
 	// takes it once its time has come on the runner's clock (workflowRuntime.deliverCorePoint,
 	// corerun.Runner.DeliverPoint); nil, an outbox a test builds by hand, refuses the row, which
 	// retries on its backoff.
 	corePoint func(ctx context.Context, issue string, point record.CorePoint) error
+	// coreNow is the workflow core's clock, the daemon's one (workflowRuntime.clockNow), which the
+	// engine and the core's runner read too: the core-point lane runs on it, since a point's row is
+	// due at the point's runner time (nowFor), and a delivery told to the core is stamped with it
+	// (owedDelivered). nil, an outbox a test builds by hand, is now.
+	coreNow func() time.Time
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -232,11 +238,12 @@ type outbox struct {
 	// makes is written from. Set by attach after newOutbox; a test that builds the outbox by hand
 	// leaves it nil, and the fact then carries no read, so its correction writes nothing.
 	prepareHandover func(context.Context, intake.Handover) (intake.Handover, error)
-	// now is the moment a row is listed, claimed, renewed and retried at; clock arms the lanes'
-	// timers — the sweep's, a lane's wait for its next due row, a running row's lease renewal.
-	// Both are the wall clock in production, and a test holds both still (heldClock). A test that
-	// builds the outbox by hand and only drains it (RunOnce) leaves clock nil, which is the wall
-	// clock (timers).
+	// now is the moment a row of every lane but the core-point lane (nowFor) is listed, claimed,
+	// renewed and retried at, the wall clock as the store writes those rows due at the database's
+	// now(); clock arms the lanes' timers — the sweep's, a lane's wait for its next due row, a
+	// running row's lease renewal. Both are the wall clock in production, and a test holds both
+	// still (heldClock). A test that builds the outbox by hand and only drains it (RunOnce) leaves
+	// clock nil, which is the wall clock (timers).
 	now   func() time.Time
 	clock supervise.Clock
 	// sweepEvery is how often Run sweeps the lanes (sweepInterval): zero is outboxLease, the
@@ -1144,7 +1151,7 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 // tree's close waiting for a member's production check names the check's bound, and the row runs
 // again then rather than climbing its backoff for days. A named moment already past is the backoff's.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
-	now := r.now().UTC()
+	now := r.nowFor(row.Kind)
 	delay := fault.Backoff(row.Attempts)
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
@@ -4289,7 +4296,7 @@ func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload recor
 	if payload.OwedEffect == 0 || r.owedDelivered == nil {
 		return nil
 	}
-	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), r.now()); err != nil {
+	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
 		return fmt.Errorf("tell the workflow core that the outbox is done with the start of %s's %s it owed: %w", issue, payload.Role, err)
 	}
 	return nil
@@ -5122,7 +5129,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row's entry, or taken by the declared wait the claim resumes. A claim that holds an
 		// earlier entry's task has not been given this one.
 		if payload.OwedEffect != 0 && r.owedDelivered != nil && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
-			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.now()); err != nil {
+			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
 		}

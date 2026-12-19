@@ -29,7 +29,7 @@ import (
 // so the obligation stays open as it does when a start cannot deliver. The daemon's clock is an
 // hourClock, which the test moves past the work point, or the real clock where the case measures
 // how soon after its due time a point is delivered; the points are due on the runner's time, which
-// is that clock, and the outbox reads the same clock (workflowRuntime.newOutbox).
+// is that clock, and the outbox's core-point lane reads the same clock (workflowRuntime.newOutbox).
 
 // obligationSweepWait is how long a running daemon has to deliver a work point once a moved clock
 // is past it: the outbox's sweep interval (outboxLease, half a minute), which wakes the point's lane
@@ -196,7 +196,7 @@ func (r *obligationSweepRig) queuedWorkPoints() int {
 // pointLane runs the core-point lane of r's issue once, as the daemon's outbox runs it
 // (outbox.drain over record.LaneCorePoint's kinds), through an outbox built as openWorkflow builds
 // the daemon's own (workflowRuntime.newOutbox) on a runtime whose one clock reads now: the
-// engine's, the workflow core runner's and the outbox's.
+// engine's, the workflow core runner's and the outbox's core-point lane's.
 func pointLane(r *stepRecordsRig, now func() time.Time) {
 	r.t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories,

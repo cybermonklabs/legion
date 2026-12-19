@@ -32,11 +32,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// checkerWaitClock advances supervision, the workflow engine and the outbox, which lists and claims
-// rows on the daemon's clock (workflowRuntime.newOutbox), not a check's saved schedule. A move of
-// it is what brings each named timer it passes due, so a stage reads what its looks are counted
-// against, and arms the turn it holds, before it moves the clock. The inherited stillClock timers
-// never fire.
+// checkerWaitClock advances supervision and the workflow engine, not a check's saved schedule.
+// The outbox still reads the wall clock, so the proof brings each named timer and its freshly
+// queued immediate effects due explicitly. The inherited stillClock timers never fire.
 type checkerWaitClock struct {
 	stillClock
 	ahead atomic.Int64
@@ -190,16 +188,12 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 	checkerWaitReport(t, rig, issue, extra, "pending", &wake)
 	checks["extra"] = readCheckOpenedAt(t, rig.pool, rig.records, extra)
-	// The move past every named wake brings each check's check_wake row due on the outbox's clock,
-	// so the prompts each look is counted after, and the shared role's held turn, come first.
-	baselines := checkerWaitBaselines(rig, checks)
-	held := checkerWaitHoldTurn(rig, issue)
 	clock.ahead.Store(int64(61 * time.Minute))
 	looked := map[string]record.ProductionCheck{}
 	if !t.Run("named-looks", func(t *testing.T) {
 		run, wait := subtestsAtOnce(t)
 		run(issue.name, func(t *testing.T) {
-			first, second := checkerWaitCompetingLooks(t, rig, issue, held, checks[issue.key], checks["extra"])
+			first, second := checkerWaitCompetingLooks(t, rig, issue, checks[issue.key], checks["extra"])
 			checkerWaitReport(t, rig, issue, first, "pending", &first.BoundAt)
 			checkerWaitReport(t, rig, issue, second, "pending", &second.BoundAt)
 			first, second = readCheckOpenedAt(t, rig.pool, rig.records, first), readCheckOpenedAt(t, rig.pool, rig.records, second)
@@ -213,7 +207,9 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 			}
 			owner := checkerWaitIssue(rig, check.Issue)
 			run(owner.name, func(t *testing.T) {
-				got := checkerWaitLook(t, rig, check, check.Looks+1, false, baselines[check.Issue])
+				baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
+				checkerWaitDue(t, rig, check, "check_wake")
+				got := checkerWaitLook(t, rig, check, check.Looks+1, false, baseline)
 				checkerWaitReport(t, rig, owner, got, "pending", &got.BoundAt)
 				got = readCheckOpenedAt(t, rig.pool, rig.records, got)
 				checksMu.Lock()
@@ -226,9 +222,6 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 		return
 	}
 	checks = looked
-	// The move past every check's bound brings each check's check_bound row due on the outbox's
-	// clock, the shared role's two at once.
-	baselines = checkerWaitBaselines(rig, checks)
 	clock.ahead.Store(int64(3 * time.Hour))
 	if !t.Run("bounds", func(t *testing.T) {
 		run, wait := subtestsAtOnce(t)
@@ -244,7 +237,9 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 			}
 			run(owner.name, func(t *testing.T) {
 				for _, check := range owned {
-					got := checkerWaitLook(t, rig, check, check.Looks+1, true, baselines[check.Issue])
+					baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
+					checkerWaitDue(t, rig, check, "check_bound")
+					got := checkerWaitLook(t, rig, check, check.Looks+1, true, baseline)
 					checkerWaitReport(t, rig, owner, got, "pending", nil)
 					closed := readCheckOpenedAt(t, rig.pool, rig.records, got)
 					if closed.Open() || closed.Outcome != record.CheckNotRun {
@@ -269,6 +264,7 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 				}
 				if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
 					idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
+						checkerWaitEffectsDue(t, rig, issue.key)
 						return rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired) && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
 					})
 				}
@@ -368,6 +364,7 @@ func checkerWaitReport(t *testing.T, r *idleWakeRig, issue idleRigIssue, check r
 	}
 	idleRigEventually(t, "the report's role effects to finish on "+issue.key, func() bool {
 		var finished bool
+		checkerWaitEffectsDue(t, r, issue.key)
 		if err := r.pool.QueryRow(t.Context(), `select not exists (select 1 from outbox where issue = $1
 			and kind = 'supervise' and payload->>'op' in ('retire_look', 'suspend', 'issue_close'))`, issue.key).Scan(&finished); err != nil {
 			t.Fatal(err)
@@ -630,35 +627,42 @@ func checkerWaitPauseHeldStart(ctx context.Context, pool *store.Pool, issue stri
 	return held, err
 }
 
-// checkerWaitBaselines is how many prompts the checking role of each check of checks holds now, by
-// issue: what a look the caller's next clock move starts is counted after (checkerWaitLook). Two
-// checks of one issue share its role, and each look's fresh id appears in no prompt before it.
-func checkerWaitBaselines(r *idleWakeRig, checks map[string]record.ProductionCheck) map[string]int {
-	baselines := make(map[string]int, len(checks))
-	for _, check := range checks {
-		baselines[check.Issue] = len(r.agents.prompts(check.Issue, string(check.Role)))
+func checkerWaitDue(t *testing.T, r *idleWakeRig, check record.ProductionCheck, kind string) {
+	t.Helper()
+	moved, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
+		where issue = $1 and kind = $2 and (payload->>'openedAt')::timestamptz = $3`, check.Issue, kind, check.OpenedAt)
+	if err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("bring %s of %s's check opened %s due: %d rows, %v", kind, check.Issue, check.OpenedAt, moved.RowsAffected(), err)
 	}
-	return baselines
 }
 
-// checkerWaitHoldTurn has issue's role hold the next turn it takes, and answers what the rig has
-// seen of the role before that turn: checkerWaitCompetingLooks's baselines.
-func checkerWaitHoldTurn(r *idleWakeRig, issue idleRigIssue) idleRigRole {
-	before := r.agents.role(issue.key, string(issue.role))
-	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
-	return before
+// checkerWaitEffectsDue lets the outbox run immediate effects the advanced workflow clock
+// queued, including the look's start, its task retirement and the closed issue's cleanup.
+// Named timers keep their own driver, and no retry's backoff or live lease is changed.
+func checkerWaitEffectsDue(t *testing.T, r *idleWakeRig, issue string) {
+	t.Helper()
+	clock, advancing := r.clock.(*checkerWaitClock)
+	if !advancing || clock.ahead.Load() == 0 {
+		return
+	}
+	if _, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
+		where issue = $1 and attempts = 0 and lease_token = '' and next_at > now() and next_at <= $2
+		and kind not in ('check_wake', 'check_look', 'check_bound', 'linger_close')`, issue, clock.Now()); err != nil {
+		t.Fatalf("bring the immediate effects of %s due on the outbox's wall clock: %v", issue, err)
+	}
 }
 
 // checkerWaitLook waits for look of check to stand open, last as asked, under a look id of its
 // own, and for that id to reach the checking process in exactly one of the prompts it was given
 // after its first baseline ones. baseline is how many prompts the role held before the caller
-// queued the look's start or moved the clock past its timer, so a delivery faster than this wait
-// still counts and no prompt from before it does. An empty id is no look's, and a new look that
-// kept the id of the look before it is refused.
+// queued the look's start or brought its timer due, so a delivery faster than this wait still
+// counts and no prompt from before it does. An empty id is no look's, and a new look that kept
+// the id of the look before it is refused.
 func checkerWaitLook(t *testing.T, r *idleWakeRig, check record.ProductionCheck, look int, last bool, baseline int) record.ProductionCheck {
 	t.Helper()
 	var got record.ProductionCheck
 	idleRigEventually(t, fmt.Sprintf("look %d of %s reaching the checking process in one prompt after its first %d", look, check.Issue, baseline), func() bool {
+		checkerWaitEffectsDue(t, r, check.Issue)
 		got = readCheckOpenedAt(t, r.pool, r.records, check)
 		id := got.CurrentLookID()
 		if got.Looks != look || !got.LookOpen || got.Last != last || id == "" {
@@ -727,9 +731,8 @@ func checkerWaitClaim(t *testing.T, r *idleWakeRig, issue idleRigIssue) supervis
 	return c
 }
 
-// checkerWaitCompetingLooks takes the named looks of two checks of issue, which the caller's clock
-// move brought due together while the role holds the turn it takes on the first look it is sent
-// (checkerWaitHoldTurn, which saw before of the role first). The other look waits as the claim's
+// checkerWaitCompetingLooks brings the named looks of two checks of issue due together while the
+// role holds the turn it takes on the first look it is sent. The other look waits as the claim's
 // stored, queued task, neither prompted nor delivered, while the claim serves the look in that
 // turn. Wire prompts are recorded before the serial handler can acknowledge them, with the
 // delivery whose turn was running at the read, so an unacknowledged send cannot hide in the queue.
@@ -738,13 +741,18 @@ func checkerWaitClaim(t *testing.T, r *idleWakeRig, issue idleRigIssue) supervis
 // id reaches the role in exactly one prompt after the ones it held before. Both deliveries' own
 // turns must start and end, and the stored claim must retire the queued task before this answers
 // the two checks, in the order given, with their new looks open.
-func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue, before idleRigRole, first, second record.ProductionCheck) (record.ProductionCheck, record.ProductionCheck) {
+func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue, first, second record.ProductionCheck) (record.ProductionCheck, record.ProductionCheck) {
 	t.Helper()
+	before := r.agents.role(issue.key, string(issue.role))
 	baseline := len(before.Prompts)
 	wireBaseline := len(before.WirePrompts)
 	turnBaseline := len(before.Turns)
+	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
+	checkerWaitDue(t, r, first, "check_wake")
+	checkerWaitDue(t, r, second, "check_wake")
 	var a, b record.ProductionCheck
 	idleRigEventually(t, "both competing named looks of "+issue.key+" open under fresh distinct ids", func() bool {
+		checkerWaitEffectsDue(t, r, issue.key)
 		a = readCheckOpenedAt(t, r.pool, r.records, first)
 		b = readCheckOpenedAt(t, r.pool, r.records, second)
 		return a.LookOpen && b.LookOpen && a.Looks == first.Looks+1 && b.Looks == second.Looks+1 &&
@@ -754,6 +762,7 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 	var held supervise.Claim
 	var active, queued record.ProductionCheck
 	idleRigEventually(t, "one look's turn held on "+issue.key+" and the competing look durably queued", func() bool {
+		checkerWaitEffectsDue(t, r, issue.key)
 		held = checkerWaitClaim(t, r, issue)
 		if held.State != supervise.StateWorking || held.Pending == nil || !held.Pending.ConfirmedAt.IsZero() {
 			return false
