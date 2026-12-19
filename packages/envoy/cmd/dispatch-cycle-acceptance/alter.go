@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -46,8 +47,10 @@ type alteration struct {
 }
 
 // alterations is every copy the negative control lists, twelve that fail, each on its own rule, and
-// two that pass, and five more that fail on a missing rule: copies that keep the spans a reading
-// claims and empty its rows, which an hour that holds no row would otherwise read as a zero.
+// two that pass; five more that fail on a missing rule: copies that keep the spans a reading
+// claims and empty its rows, which an hour that holds no row would otherwise read as a zero; and a
+// relation past R1's threshold that the freeze did not freeze, which fails, and one it froze,
+// which passes.
 var alterations = []alteration{
 	{Copy{Name: "pg-type-age-at-limit", Expect: expectFail, Rule: "age-reading", Files: []string{fileAges},
 		What: "pg_type's last daily age is 200,000,000"}, alterPgTypeAge},
@@ -83,10 +86,14 @@ var alterations = []alteration{
 		What: "the record names no measured platform factor"}, alterNoFactor},
 	{Copy{Name: "platform-factor-from-cycles", Expect: expectFail, Rule: "platform-factor", Files: []string{filePlatform},
 		What: "the platform factor divides the two cycles' durations instead of their rebuild windows"}, alterFactorFromCycles},
+	{Copy{Name: "relation-past-threshold-not-frozen", Expect: expectFail, Rule: "freeze-each-past-threshold", Files: []string{fileAges},
+		What: "public.schema_migrations' first daily age is 152,000,000, past R1's threshold, no freeze line with outcome=done names it, and its next daily age is that age plus the transaction IDs assigned since"}, alterPastThresholdNotFrozen},
 	{Copy{Name: "pg-authid-wraparound-reported", Expect: expectPass, Files: []string{fileWraparounds},
 		What: "an 11-minute wraparound vacuum of pg_authid, a shared catalog, 14.5 h after the deploy: reported, not judged"}, alterAuthidWraparound},
 	{Copy{Name: "catalog-reads-inside-window", Expect: expectPass, Files: []string{fileStatements},
 		What: "the six catalog and statistics reads the check needs, run inside the traffic window"}, alterCatalogReadsInside},
+	{Copy{Name: "relation-past-threshold-frozen", Expect: expectPass, Files: []string{fileAges, fileServerLines},
+		What: "public.schema_migrations' first daily age is 152,000,000, past R1's threshold, the freeze's line with outcome=done names it an hour later, and its next daily age is the transaction IDs assigned since that line"}, alterPastThresholdFrozen},
 }
 
 // alter writes each copy of alterations, made from the record in from, under into, which must be
@@ -400,5 +407,51 @@ func alterCatalogReadsInside(r *Record) error {
 		read.At = c.End.Add(time.Duration(at) * time.Minute)
 		r.Statements.Statements = append(r.Statements.Statements, read)
 	}
+	return nil
+}
+
+// pastThresholdRelation is the table the past-threshold copies move past R1's threshold: an
+// application table with a daily reading on each day of the record.
+const pastThresholdRelation = "public.schema_migrations"
+
+func alterPastThresholdNotFrozen(r *Record) error { return pastThreshold(r, false) }
+
+func alterPastThresholdFrozen(r *Record) error { return pastThreshold(r, true) }
+
+// pastThreshold sets pastThresholdRelation's first daily age 2,000,000 past R1's threshold. Where
+// frozen, the freeze's line with outcome=done names it an hour after that reading, and its next
+// daily age is the transaction IDs the instance assigned from that line to the reading; otherwise
+// no line names it, and its next daily age is the first plus those assigned between the two
+// readings. Either way no age rule fails beside the rule the copy is for.
+func pastThreshold(r *Record, frozen bool) error {
+	var series []int
+	for at, reading := range r.Ages.Readings {
+		if reading.Relation == pastThresholdRelation {
+			series = append(series, at)
+		}
+	}
+	if len(series) < 2 {
+		return fmt.Errorf("%s has %d daily readings, not two", pastThresholdRelation, len(series))
+	}
+	slices.SortFunc(series, func(a, b int) int { return r.Ages.Readings[a].ReadAt.Compare(r.Ages.Readings[b].ReadAt) })
+	first, next := &r.Ages.Readings[series[0]], &r.Ages.Readings[series[1]]
+	first.Age = freezeThreshold + 2_000_000
+	from := first.ReadAt
+	if frozen {
+		from = first.ReadAt.Add(time.Hour)
+	}
+	assigned, covered := assignedBetween(r.XIDs.Points, from, next.ReadAt)
+	if !covered {
+		return fmt.Errorf("the transaction IDs assigned from %s to %s are not all read", stamp(from), stamp(next.ReadAt))
+	}
+	if !frozen {
+		next.Age = first.Age + assigned
+		return nil
+	}
+	before, _ := assignedBetween(r.XIDs.Points, first.ReadAt, from)
+	next.Age = assigned
+	r.ServerLines.Lines = append(r.ServerLines.Lines, ServerLine{At: from, Level: "INFO", Message: freezeLine, Fields: map[string]string{
+		"table": pastThresholdRelation, "age_before": strconv.FormatInt(first.Age+before, 10), "outcome": "done",
+		"age_after": "1200", "index_scans": "0"}})
 	return nil
 }

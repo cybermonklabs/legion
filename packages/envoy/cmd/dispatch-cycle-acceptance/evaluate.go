@@ -22,6 +22,14 @@ import (
 // (autovacuum_freeze_max_age): a reading or an interval's bound that reaches it fails.
 const ageLimit = 200_000_000
 
+// freezeThreshold is R1's threshold on production: autovacuum_freeze_max_age (ageLimit) less
+// hnswfreeze.Margin, 150,000,000. The freeze vacuums a relation whose age passes it.
+const freezeThreshold = ageLimit - hnswfreeze.Margin
+
+// freezeLine is the message of the freeze's line for each relation past the threshold
+// (hnswfreeze's Pass), whose outcome is done for a completed run.
+const freezeLine = "dispatch: HNSW freeze"
+
 // writeClasses are embeddings_write_counts' classes, each judged on its own.
 var writeClasses = []string{"insert", "delete", "update_embed", "update_vector", "update_keep"}
 
@@ -962,7 +970,7 @@ func (e *evaluation) reportLines() {
 			e.reported.GaveWay = append(e.reported.GaveWay, line)
 		case indexupkeep.LineRefused:
 			e.reported.Refused++
-		case "dispatch: HNSW freeze":
+		case freezeLine:
 			e.reported.Freezes++
 		case hnswfreeze.OldestRelationMessage:
 			oldest := line

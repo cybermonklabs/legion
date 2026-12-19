@@ -100,7 +100,7 @@ func TestTheProbeVerdictPassesOnlyOnEveryCount(t *testing.T) {
 		}
 		return s
 	}
-	if v := passing().verdict(); !v.Pass || v.Probes != probeCount || v.AlteredFailed != 17 || v.BenignPassed != 2 || v.Check != "cf-production-probe" {
+	if v := passing().verdict(); !v.Pass || v.Probes != probeCount || v.AlteredFailed != 18 || v.BenignPassed != 3 || v.Check != "cf-production-probe" {
 		t.Fatalf("a summary of every probe and copy as wanted gave %+v", v)
 	}
 	for name, change := range map[string]func(*probeSummary){

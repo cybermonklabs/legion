@@ -86,7 +86,9 @@ A rule that needs a reading the record lacks is not applied, so one absence fail
 | `search-records-cycle-hour-empty`: no entry for the cycle's last hour | fail | `missing:search-records` |
 | `platform-factor-missing` | fail | `missing:platform-factor` |
 | `platform-factor-from-cycles`: the factor divides the cycles' durations | fail | `platform-factor` |
+| `relation-past-threshold-not-frozen`: public.schema_migrations' first daily age 152,000,000, no done freeze line, its next age still past the threshold | fail | `freeze-each-past-threshold` |
 | `pg-authid-wraparound-reported`: an 11-minute wraparound vacuum of pg_authid | pass | reported |
 | `catalog-reads-inside-window`: the six catalog and statistics reads inside the window | pass | none |
+| `relation-past-threshold-frozen`: the same first age, a done freeze line an hour later, its next age the transaction IDs since | pass | none |
 
 `TestTheEvaluationFailsEachAlteredCopy` requires each failing copy to fail on its own rule and no other.

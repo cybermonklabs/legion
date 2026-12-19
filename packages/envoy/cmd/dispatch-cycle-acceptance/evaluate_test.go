@@ -56,14 +56,20 @@ var alteredCopies = map[string]string{
 	"platform-factor-missing": "missing:platform-factor",
 	// a record whose platform factor divides the two cycles' durations instead of their rebuild windows
 	"platform-factor-from-cycles": "platform-factor",
+	// a table whose daily age passed R1's threshold, with no done freeze line before its next reading,
+	// which is still past it
+	"relation-past-threshold-not-frozen": "freeze-each-past-threshold",
 }
 
-// benignCopies is each copy cf-production's negative control says passes.
+// benignCopies is each copy cf-production's negative control says passes, and the copy whose
+// relation past R1's threshold the freeze froze.
 var benignCopies = []string{
 	// an 11-minute wraparound vacuum of pg_authid, a shared catalog, reported
 	"pg-authid-wraparound-reported",
 	// statements inside the window that are only the catalog and statistics reads
 	"catalog-reads-inside-window",
+	// a table whose daily age passed R1's threshold, with a done freeze line before its next reading
+	"relation-past-threshold-frozen",
 }
 
 func evaluateDir(t *testing.T, dir string) Verdict {
@@ -150,10 +156,10 @@ func TestTheEvaluationFailsEachAlteredCopy(t *testing.T) {
 	}
 }
 
-// TestTheEvaluationPassesTheTwoBenignCopies: an 11-minute wraparound vacuum of pg_authid passes
-// and is reported, and so do statements inside the window that are only the catalog and
-// statistics reads.
-func TestTheEvaluationPassesTheTwoBenignCopies(t *testing.T) {
+// TestTheEvaluationPassesTheBenignCopies: an 11-minute wraparound vacuum of pg_authid passes and is
+// reported, and so do statements inside the window that are only the catalog and statistics reads,
+// and a table past R1's threshold that the freeze froze before its next daily reading.
+func TestTheEvaluationPassesTheBenignCopies(t *testing.T) {
 	t.Parallel()
 	into, made := copies(t)
 	var benign []string
