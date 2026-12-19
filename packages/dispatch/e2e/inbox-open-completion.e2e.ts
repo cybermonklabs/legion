@@ -1276,29 +1276,200 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
   expectCreditedMove(opened, judged, before.element, "the open of the diagram's thread");
 });
 
-// SLOW(>=2s): a thread opened at its unread reply, under a read reply standing above the column's view and a picture above that, whose bytes are held while the unread reply's byline holds the open.
-test("a picture that loads above a read reply standing above the column's view moves that reply into view, and the open ends natively at the frame the load painted, crediting that reply", async ({
+/** Marks thread `root` read for alice through its reply `reply`, so its open starts at the reply
+ *  after it. */
+async function readUpTo(root: string, reply: string): Promise<void> {
+  await sql(
+    `update user_threads set read_through = (select created_at from comments where id = ${sqlLiteral(reply)}::uuid) where login = 'alice' and thread_id = ${sqlLiteral(root)}::uuid`
+  );
+}
+
+/** The most a box's top may stand from its line in a frame and still be on it: a scroll offset
+ *  the browser rounds to the device's pixels. */
+const LINE_TOLERANCE_PX = 0.5;
+
+/** The frames holding the picture drawn that a watch of the opening's line reads before it stops,
+ *  so a move the load starts a frame or more late is read too. */
+const FRAMES_AFTER_PICTURE = 5;
+
+/** One frame of an open under a picture still loading (`watchOpeningLine`): the tops of the turn
+ *  the thread opened at and of the watched reply under the top of the column's view, whether the
+ *  record reads that reply in view, each element of the column that stood out of its view when
+ *  the watch began and stands in it now, and whether the picture is drawn. */
+interface LineFrame {
+  readonly at: number;
+  readonly turn: number;
+  readonly reply: number;
+  readonly replyInView: boolean;
+  readonly entered: readonly string[];
+  readonly drawn: boolean;
+}
+
+/**
+ * Starts reading, at every frame, where turn `turn`, reply `reply` and picture `picture` stand in
+ * the column (`LineFrame`), against every element of the column with an Element Timing tag that the
+ * record reads out of view as it starts. Answers the frame read as it starts, and the stop, which
+ * waits until `FRAMES_AFTER_PICTURE` frames have held the picture drawn and answers every frame.
+ */
+async function watchOpeningLine(
+  page: Page,
+  turn: string,
+  reply: string,
+  picture: string
+): Promise<{ first: LineFrame; stop: () => Promise<LineFrame[]> }> {
+  const first = await page.evaluate(
+    ({ picture, reply, turn }) => {
+      const state = window.__completion;
+      const column = document.querySelector("[data-inbox-pane-scroller]");
+      const around = document.querySelector(turn)?.closest("[data-inbox-thread]");
+      if (state === undefined || column === null || around === null || around === undefined) {
+        throw new Error(`${turn} is not drawn in the column`);
+      }
+      const outside = [...column.querySelectorAll("[elementtiming]")].filter(
+        (element) => !state.inView(element)
+      );
+      const frames: LineFrame[] = [];
+      let stopped = false;
+      const readAt = (at: number): LineFrame => {
+        const edge = column.getBoundingClientRect().top + column.clientTop;
+        const watched = document.querySelector(reply);
+        const image = document.querySelector(picture);
+        return {
+          at,
+          drawn: image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0,
+          entered: outside
+            .filter((element) => state.inView(element))
+            .map(
+              (element) => `${element.localName} ${(element.textContent ?? "").trim().slice(0, 60)}`
+            ),
+          reply: (watched?.getBoundingClientRect().top ?? Number.NaN) - edge,
+          replyInView: watched !== null && state.inView(watched),
+          turn: (document.querySelector(turn)?.getBoundingClientRect().top ?? Number.NaN) - edge,
+        };
+      };
+      const sample = () => {
+        frames.push(readAt(performance.now()));
+        if (!stopped) requestAnimationFrame(sample);
+      };
+      // The opening hold answers a growth it first sees in a size callback, which runs after this
+      // frame's animation callbacks and before its paint: a size callback made after the hold's
+      // reads the frame again, so each frame holds the place the frame painted.
+      const sizes = new ResizeObserver(() => {
+        const last = frames.length - 1;
+        if (last >= 0) frames[last] = readAt(frames[last].at);
+      });
+      sizes.observe(around);
+      Reflect.set(window, "__openingLine", frames);
+      Reflect.set(window, "__stopOpeningLine", () => {
+        stopped = true;
+        sizes.disconnect();
+        return frames;
+      });
+      sample();
+      return frames[0];
+    },
+    { picture, reply, turn }
+  );
+  return {
+    first,
+    stop: async () => {
+      await page.waitForFunction(
+        (after) =>
+          (Reflect.get(window, "__openingLine") as LineFrame[]).filter((frame) => frame.drawn)
+            .length >= after,
+        FRAMES_AFTER_PICTURE,
+        { timeout: 15_000 }
+      );
+      return page.evaluate(() => (Reflect.get(window, "__stopOpeningLine") as () => LineFrame[])());
+    },
+  };
+}
+
+/** Where picture `picture` stands in the column now: whether it has loaded, its height, whether
+ *  its box lies in the column's view by the opening hold's own test (`drawsBefore`), and whether
+ *  an element with an Element Timing tag before it, and not around it, is in view. */
+function pictureStanding(page: Page, picture: string) {
+  return page.evaluate((picture) => {
+    const state = window.__completion;
+    const column = document.querySelector("[data-inbox-pane-scroller]");
+    const image = document.querySelector(picture);
+    if (state === undefined || column === null || !(image instanceof HTMLImageElement)) {
+      throw new Error(`${picture} is not drawn in the column`);
+    }
+    const edge = column.getBoundingClientRect().top + column.clientTop;
+    const { bottom, height, top } = image.getBoundingClientRect();
+    return {
+      complete: image.complete,
+      height,
+      inView: bottom > edge && top < edge + column.clientHeight,
+      timedAboveInView: [...column.querySelectorAll("[elementtiming]")].some((element) => {
+        const position = image.compareDocumentPosition(element);
+        return (
+          (position & Node.DOCUMENT_POSITION_PRECEDING) !== 0 &&
+          (position & Node.DOCUMENT_POSITION_CONTAINS) === 0 &&
+          state.inView(element)
+        );
+      }),
+    };
+  }, picture);
+}
+
+/** Holds every frame of `frames` to the reader's place: no element of the column that stood out
+ *  of its view when the watch began stands in it, and the turn the thread opened at stands on the
+ *  line it stood on then. */
+function expectPlaceKept(frames: readonly LineFrame[], what: string): void {
+  const [first] = frames;
+  expect(first, `cannot decide: ${what}: no frame was read`).toBeDefined();
+  expect(
+    frames.filter((frame) => frame.entered.length > 0).map(({ at, entered }) => ({ at, entered })),
+    `${what}: frames in which an element that stood out of the column's view stood in it`
+  ).toEqual([]);
+  expect(
+    frames
+      .filter((frame) => !(Math.abs(frame.turn - first.turn) <= LINE_TOLERANCE_PX))
+      .map(({ at, turn }) => ({ at, turn })),
+    `${what}: frames in which the turn the thread opened at stood off its line, ${first.turn} px under the column's top`
+  ).toEqual([]);
+}
+
+/** Holds the open to an end at the paint of what was in view at completion, crediting nothing: an
+ *  element end the end rule over the record bears out, no missed paint, no element the mark names
+ *  as moved into view, and none the end rule credits. */
+function expectNoCredit(evidence: OpenEvidence, what: string): void {
+  const judged = expectElementEnd(evidence, what);
+  expect(judged.renderSource, `${what}: what timed the mark`).toBe("element");
+  expect(judged.missedPaint, `${what}: the missed paint the mark names`).toBeNull();
+  expect(
+    evidence.mark?.context,
+    `${what}: the elements the mark credits (moved_into_view)`
+  ).not.toHaveProperty("moved_into_view");
+  expect(judged.rule, `${what}: the elements the end rule over the record credits`).toHaveProperty(
+    "credited",
+    []
+  );
+}
+
+// SLOW(>=2s): a thread opened at its unread reply, under a read reply standing above the column's view and a lazy picture above that, whose bytes are held while every frame is read and the unread reply's byline holds the open.
+test("a lazy picture that loads above a read reply standing above the column's view moves nothing into view: the turn the thread opened at keeps its line in every frame, and the open ends at the paint of what is in view, crediting nothing", async ({
   page,
 }) => {
   const issue = await seedIssue();
   const picture = await seedPicture(issue, "above.png", 240, 400);
   const thread = await seedThread(issue, picture.markdown, [
-    { body: "The read reply that the picture's load moves into view." },
+    { body: "The read reply above the column's view, under the picture." },
     { body: filler(20, "The first unread reply"), by: "other" },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
-  const [moved, unread] = thread.replies;
-  await sql(
-    `update user_threads set read_through = (select created_at from comments where id = ${sqlLiteral(moved)}::uuid) where login = 'alice' and thread_id = ${sqlLiteral(thread.root)}::uuid`
-  );
+  const [readReply, unread] = thread.replies;
+  await readUpTo(thread.root, readReply);
   await awaitListed([thread.root, other.root]);
   await readyPage(page);
   const bytes = await holdGets(page, (url) => url.pathname === picture.bytes);
   const registry = await holdRegistry(page, OTHER_SESSION.session_id);
   await openInbox(page);
-  const root = `${turnOf(thread.root)} [data-inbox-open-body]`;
-  const words = `${turnOf(moved)} [data-inbox-open-body] p`;
-  const target = threadTarget(thread.root, { kinds: { moved: words } });
+  const image = `${turnOf(thread.root)} [data-inbox-open-body] img`;
+  const words = `${turnOf(readReply)} [data-inbox-open-body] p`;
+  const target = threadTarget(thread.root);
   await leaveRow(page, target.row);
   const from = await aim(page, target);
   await selectRow(page, target.row);
@@ -1317,41 +1488,126 @@ test("a picture that loads above a read reply standing above the column's view m
       message: "cannot decide: the page never asked for the picture's bytes",
     })
     .toBeGreaterThan(0);
-  const before = await standing(page, root, words);
+  const loading = await pictureStanding(page, image);
   expect(
-    before.top,
+    loading.complete,
+    "cannot decide: the picture loaded before its bytes were let through"
+  ).toBe(false);
+  expect(
+    loading.inView,
+    "cannot decide: the picture stood in the column's view, where the opening hold keeps the turn"
+  ).toBe(false);
+  const { first, stop } = await watchOpeningLine(page, turnOf(unread), words, image);
+  expect(
+    first.reply,
     "cannot decide: the read reply did not stand above the column's view while the picture loaded"
   ).toBeLessThan(0);
   bytes.release();
-  await expect(
-    pane.locator(`${root} img`),
-    "cannot decide: the picture never loaded"
-  ).toHaveJSProperty("complete", true);
-  await nextFrames(page);
-  const after = await standing(page, root, words);
+  await expect(pane.locator(image), "cannot decide: the picture never loaded").toHaveJSProperty(
+    "complete",
+    true
+  );
+  const frames = await stop();
+  const loaded = await pictureStanding(page, image);
   expect(
-    after.inView,
-    "cannot decide: the picture's load did not move the read reply into view"
-  ).toBe(true);
-  const releasedAt = await page.evaluate(() => performance.now());
+    loaded.height - loading.height,
+    "cannot decide: the picture's load grew it by less than the read reply stood above the column's view, so the reply could not have entered it"
+  ).toBeGreaterThan(-first.reply);
+  expectPlaceKept(frames, "the open under the lazy picture");
+  expect(
+    frames.filter((frame) => frame.replyInView).map(({ at, reply }) => ({ at, reply })),
+    "frames in which the read reply that stood above the column's view stood in it"
+  ).toEqual([]);
+  const drawnAt = await page.evaluate(() => performance.now());
   registry.release();
   const opened = await awaitMark(page, from, target);
   expect(
     opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
-    "cannot decide: the open was marked before the picture moved the read reply into view"
-  ).toBeGreaterThan(releasedAt);
-  const judged = judge(opened);
+    "cannot decide: the open was marked before the picture drew"
+  ).toBeGreaterThan(drawnAt);
+  expectNoCredit(opened, "the open under the lazy picture");
+});
+
+// SLOW(>=2s): a thread whose long root ends in a picture in view above a short read reply and a short unread reply the column cannot scroll to its top, whose bytes are held while every frame is read and the unread reply's byline holds the open.
+test("a picture that loads in view above a turn the column cannot scroll to its top moves nothing into view: that turn and the read reply above it keep their lines in every frame, and the open ends at the paint of what is in view, crediting nothing", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const picture = await seedPicture(issue, "in-view.png", 240, 400);
+  const thread = await seedThread(issue, `${filler(30, "The long root")}\n\n${picture.markdown}`, [
+    { body: "The read reply under the picture." },
+    { body: "The first unread reply, the thread's last.", by: "other" },
+  ]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  const [readReply, unread] = thread.replies;
+  await readUpTo(thread.root, readReply);
+  await awaitListed([thread.root, other.root]);
+  await page.setViewportSize({ height: 1000, width: 1280 });
+  await readyPage(page);
+  const bytes = await holdGets(page, (url) => url.pathname === picture.bytes);
+  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
+  await openInbox(page);
+  const image = `${turnOf(thread.root)} [data-inbox-open-body] img`;
+  const words = `${turnOf(readReply)} [data-inbox-open-body] p`;
+  const target = threadTarget(thread.root);
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  const pane = inboxPane(page);
+  await expect(
+    pane.locator(`${turnOf(unread)} [data-agent-name][data-inbox-open-naming]`),
+    "cannot decide: the unread reply's byline never stood unsettled, holding the open"
+  ).toHaveCount(1);
+  await expect(pane.locator(words)).toBeAttached();
+  await expect(pane.locator(image), "cannot decide: the root drew no picture").toBeAttached();
+  await expect
+    .poll(() => bytes.seen(), {
+      message: "cannot decide: the page never asked for the picture's bytes",
+    })
+    .toBeGreaterThan(0);
+  const loading = await pictureStanding(page, image);
   expect(
-    judged.shown.map(({ element }) => element),
-    "cannot decide: the read reply the picture moved was not in view at the mark"
-  ).toContain(before.element);
-  const why =
-    "Chromium paints the read reply while it stands above the column's view, and the picture's load then moves it down into view with no new entry of it; the open ends at its paint only where the end rule credits the frame that moved it, and with the credit removed the open is a missing observation, a frame estimate whose missed_paint names that reply";
-  expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
-  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
-  expectElementEnd(opened, "the open under the picture");
-  expectCounted(judged, "moved", "the open under the picture");
-  expectCreditedMove(opened, judged, before.element, "the open under the picture");
+    loading.complete,
+    "cannot decide: the picture loaded before its bytes were let through"
+  ).toBe(false);
+  expect(
+    loading.inView,
+    "cannot decide: the picture did not stand in the column's view, where the opening hold leaves the turn to Chromium's own scroll anchoring"
+  ).toBe(true);
+  expect(
+    loading.timedAboveInView,
+    "cannot decide: nothing before the picture stood in the column's view, so Chromium's own scroll anchoring could keep the turn below it"
+  ).toBe(true);
+  const { first, stop } = await watchOpeningLine(page, turnOf(unread), words, image);
+  expect(
+    first.turn,
+    "cannot decide: the column scrolled the turn the thread opened at to its top"
+  ).toBeGreaterThan(0);
+  bytes.release();
+  await expect(pane.locator(image), "cannot decide: the picture never loaded").toHaveJSProperty(
+    "complete",
+    true
+  );
+  const frames = await stop();
+  const loaded = await pictureStanding(page, image);
+  expect(loaded.height, "cannot decide: the picture's load did not grow it").toBeGreaterThan(
+    loading.height + LINE_TOLERANCE_PX
+  );
+  expectPlaceKept(frames, "the open under the picture in view");
+  expect(
+    frames
+      .filter((frame) => !(Math.abs(frame.reply - first.reply) <= LINE_TOLERANCE_PX))
+      .map(({ at, reply }) => ({ at, reply })),
+    `frames in which the read reply stood off its line, ${first.reply} px under the column's top`
+  ).toEqual([]);
+  const drawnAt = await page.evaluate(() => performance.now());
+  registry.release();
+  const opened = await awaitMark(page, from, target);
+  expect(
+    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
+    "cannot decide: the open was marked before the picture drew"
+  ).toBeGreaterThan(drawnAt);
+  expectNoCredit(opened, "the open under the picture in view");
 });
 
 /** Records, from the page's first script on, each read mark the page sends for thread `root`
