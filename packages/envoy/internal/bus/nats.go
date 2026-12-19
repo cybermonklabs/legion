@@ -713,9 +713,10 @@ type Client struct {
 	// nats.go's answer for its connection's close, the order nats.go gives when close clears the
 	// pending requests before its status report.
 	lifeEndGate func()
-	// jetStreamWatchTaken runs as a legacy wrapper or RequestOnConnection takes the connection's
-	// watch (watchOwnedConnection, RequestOnConnectionWithoutWait). Nothing outside a test sets it:
-	// a test counts those watches, or holds one until the connection has dropped.
+	// jetStreamWatchTaken runs as a call takes its connection's watch, before it reads it: through
+	// watchOwnedConnection (a watched call of a JetStream context or a bucket handle, watchedBy, and
+	// BoundedOn) or RequestOnConnectionWithoutWait. Nothing outside a test sets it: a test counts
+	// those watches, holds one until the connection has dropped, or reads one as a call admitted.
 	jetStreamWatchTaken func()
 	// watchRead, when not nil, is called with the read of the watch a call through a bucket handle
 	// or a JetStream context is waited for beside (watchedBy), on the goroutine that reads it, and
