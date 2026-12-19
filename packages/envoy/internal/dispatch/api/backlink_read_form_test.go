@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -26,14 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The issue read's forms of its own backlink count (backlinkCountForm): GET
-// /api/v1/issues/{key}?referenced_by_count=stored, the new page's, and ?referenced_by_count=
-// stored_or_live, today's page's. The checks here read each form beside the read that names no
-// form, on one state, through a pool that records every statement each request sends
-// (issueReadTracer), and hold both what the answer carries and what the read sent: the stored read
-// in batch 1 in the live statement's place, and the issue's own live count statement only where
-// today's page's form finds no stored count, in batch 2, which the open asks' own count statement
-// beside it is told from by its text.
+// The issue read's forms of its own backlink count (backlinkCountForm): GET /api/v1/issues/{key}
+// with no form, ?referenced_by_count=stored, the new page's, ?referenced_by_count=stored_or_live,
+// today's page's, and ?referenced_by_count=none, and GET /api/v2/issues/{key} with
+// include=referenced_by_count, which takes no form. The checks here read each form beside a read
+// on the same state that answers the rest of the issue alike, through a pool that records every
+// statement each request sends (issueReadTracer), and hold both what the answer carries and what
+// the read sent: the stored read in batch 1 in the live statement's place, and the issue's own live
+// count statement only where a read that answers the live count on a miss finds no stored count,
+// in batch 2, which the open asks' own count statement beside it is told from by its text.
 
 // issueReadStatementsKey is the context key of the statements one traced request sent.
 type issueReadStatementsKey struct{}
@@ -410,19 +412,45 @@ func (r *backlinkFormRig) requireForm(t *testing.T, issue, form, login string, w
 	plain, _ := r.read(t, target, login)
 	answered, sent := r.read(t, withCountForm(target, form), login)
 	what := "GET " + withCountForm(target, form) + " as " + login
-	requireAnswerButCount(t, what, answered, plain, want)
+	requireAnswerButCount(t, what, answered, plain, "the read with no form", want)
 	requireCountTrace(t, what, sent, trace)
 }
 
-// requireAnswerButCount holds answered to plain, the read with no form on the same state: one
+// requireNoForm reads issue with no form and in the form none, which reads no count, as login,
+// and holds the first's answer to the second's but for referenced_by_count, which it carries as
+// want, and what it sent to trace.
+func (r *backlinkFormRig) requireNoForm(t *testing.T, issue, login string, want *int, trace countTrace) {
+	t.Helper()
+	target := "/api/v1/issues/" + issue
+	counted, _ := r.read(t, withCountForm(target, "none"), login)
+	answered, sent := r.read(t, target, login)
+	what := "GET " + target + " as " + login
+	requireAnswerButCount(t, what, answered, counted, "the read in the form none", want)
+	requireCountTrace(t, what, sent, trace)
+}
+
+// requireV2Count reads issue through GET /api/v2/issues/{key} with include=referenced_by_count and
+// without it, as login, and holds the first's answer to the second's but for referenced_by_count,
+// which the second leaves out and the first carries as want, and what the first sent to trace.
+func (r *backlinkFormRig) requireV2Count(t *testing.T, issue, login string, want *int, trace countTrace) {
+	t.Helper()
+	target := "/api/v2/issues/" + issue
+	plain, _ := r.read(t, target, login)
+	answered, sent := r.read(t, target+"?include=referenced_by_count", login)
+	what := "GET " + target + "?include=referenced_by_count as " + login
+	requireAnswerButCount(t, what, answered, plain, "the read without include=referenced_by_count", want)
+	requireCountTrace(t, what, sent, trace)
+}
+
+// requireAnswerButCount holds answered to other, the read reference names on the same state: one
 // status 200, and one body but for referenced_by_count, which answered carries as want, nil for
 // null.
-func requireAnswerButCount(t *testing.T, what string, answered, plain *httptest.ResponseRecorder, want *int) {
+func requireAnswerButCount(t *testing.T, what string, answered, other *httptest.ResponseRecorder, reference string, want *int) {
 	t.Helper()
-	if answered.Code != http.StatusOK || plain.Code != http.StatusOK {
-		t.Fatalf("%s answered %d %s, and with no form %d %s; want 200 to both", what, answered.Code, cutBody(answered.Body.String()), plain.Code, cutBody(plain.Body.String()))
+	if answered.Code != http.StatusOK || other.Code != http.StatusOK {
+		t.Fatalf("%s answered %d %s, and %s %d %s; want 200 to both", what, answered.Code, cutBody(answered.Body.String()), reference, other.Code, cutBody(other.Body.String()))
 	}
-	got, base := decodeAnswerObject(t, answered), decodeAnswerObject(t, plain)
+	got, base := decodeAnswerObject(t, answered), decodeAnswerObject(t, other)
 	count, present := got["referenced_by_count"]
 	switch {
 	case !present:
@@ -435,8 +463,8 @@ func requireAnswerButCount(t *testing.T, what string, answered, plain *httptest.
 	delete(got, "referenced_by_count")
 	delete(base, "referenced_by_count")
 	if !reflect.DeepEqual(got, base) {
-		t.Errorf("%s answers otherwise than the read with no form, but for referenced_by_count:\n%s\nwhere the read with no form answered\n%s",
-			what, cutBody(answered.Body.String()), cutBody(plain.Body.String()))
+		t.Errorf("%s answers otherwise than %s, but for referenced_by_count:\n%s\nwhere %s answered\n%s",
+			what, reference, cutBody(answered.Body.String()), reference, cutBody(other.Body.String()))
 	}
 }
 
@@ -520,12 +548,15 @@ const (
 	unreadColumnMigration   = `alter table public.issues add column backlink_unread text`
 )
 
-// Each row reads one form beside the read with no form, on one state, and requires
-// the two answers equal but for referenced_by_count, and the read's trace to hold the stored read
-// in its first batch and the issue's own live count statement only where today's page's form found
-// no stored count, in its second batch, told from the open asks' own count statement by its text.
-// The shared rig has every issue counted but for one comment naming cited, so cited's stored count
-// is one below its Q(NULL) with a mark owed; late was made after the worker settled.
+// Each row reads one form beside a read on the same state that answers the rest of the issue
+// alike, and requires the two answers equal but for referenced_by_count, and the read's trace to
+// hold the stored read in its first batch and the issue's own live count statement only where a
+// read that answers the live count on a miss found no stored count, in its second batch, told from
+// the open asks' own count statement by its text. The shared rig has every issue counted but for
+// one comment naming cited, so cited's stored count is one below its Q(NULL) with a mark owed;
+// late was made after the worker settled. A form is read beside the read with no form; the read
+// with no form beside the form none; the /api/v2 read with include=referenced_by_count beside the
+// one without it.
 //
 //   - stored-hit, stored-or-live-hit: cited answers its stored count, Q(NULL) − 1, in both forms.
 //   - stored-zero: bare, which nothing cites, answers its stored count 0, not null, in one batch.
@@ -537,8 +568,20 @@ const (
 //     fingerprint reads, while the process still holds its definition: a miss in either form.
 //   - stored(-or-live)-unrelated-table, -unread-column: a migration makes a table or adds to issues
 //     a column the count does not read: the stored count is still answered in either form.
-//   - cut: at a cut either form answers what the read with no form answers there, which leaves the
-//     count out, and the trace holds neither the stored read nor the count.
+//   - no-form-hit, no-form-miss, no-form-catalog-changed: the read with no form answers as
+//     today's page's form does: cited's stored count, Q(NULL) − 1, with no count statement; and
+//     Q(NULL) through the live statement in batch 2 for late, for a late issue with no artifact and
+//     no open ask, for moved, whose counts another definition alone stores, and after the migration
+//     of catalog-changed.
+//   - none-reads-no-count: the form none answers null and sends neither the stored read nor the
+//     issue's count, for cited and for late.
+//   - v2-count-hit, v2-count-miss: /api/v2 with include=referenced_by_count answers what the read
+//     with no form answers: cited's stored count, and late's Q(NULL) through the live statement in
+//     batch 2.
+//   - v2-refuses-a-form: /api/v2 takes no referenced_by_count, and refuses each form 400
+//     QUERY_KEY_UNKNOWN, as the base does, with no stored read and no count sent.
+//   - cut: at a cut every form answers what the read with no form answers there, which leaves the
+//     count out, and the trace of each holds neither the stored read nor the count.
 //   - not-found: either form of a key no issue carries answers the read with no form's 404.
 //   - invalid-value, empty-value, repeated-value: any other value, an empty one or the key given
 //     twice is 400 INVALID_QUERY, with no stored read and no count sent.
@@ -607,6 +650,41 @@ func TestReadForm(t *testing.T) {
 				lateBare, len(batches), statementLines(sent))
 		}
 	})
+	t.Run("no-form-hit", func(t *testing.T) {
+		rig.requireNoForm(t, rig.cited, "alice", count(cited-1), countTrace{stored: true, asks: true})
+	})
+	t.Run("no-form-miss", func(t *testing.T) {
+		rig.requireNoForm(t, late, "alice", count(rig.q(t, late)), countTrace{stored: true, live: 2})
+		rig.requireNoForm(t, lateBare, "alice", count(rig.q(t, lateBare)), countTrace{stored: true, live: 2})
+		rig.requireNoForm(t, rig.moved, "alice", count(rig.q(t, rig.moved)), countTrace{stored: true, live: 2})
+		_, sent := rig.read(t, "/api/v1/issues/"+lateBare, "alice")
+		liveBatch := []string{localSettingSQL, localSettingSQL, backlinkCountText(t, "issue", nil)}
+		if batches := sent.batches(); len(batches) != 2 || !slices.Equal(batches[1], liveBatch) {
+			t.Errorf("the read with no form of %s, which holds no artifact and no open ask and has no stored count, sent %d batches, want two, the second the live count with its plan settings:\n%s",
+				lateBare, len(batches), statementLines(sent))
+		}
+	})
+	t.Run("none-reads-no-count", func(t *testing.T) {
+		rig.requireForm(t, rig.cited, "none", "alice", nil, countTrace{asks: true})
+		rig.requireForm(t, late, "none", "alice", nil, countTrace{})
+	})
+	t.Run("v2-count-hit", func(t *testing.T) {
+		rig.requireV2Count(t, rig.cited, "alice", count(cited-1), countTrace{stored: true})
+	})
+	t.Run("v2-count-miss", func(t *testing.T) {
+		rig.requireV2Count(t, late, "alice", count(rig.q(t, late)), countTrace{stored: true, live: 2})
+		rig.requireV2Count(t, lateBare, "alice", count(rig.q(t, lateBare)), countTrace{stored: true, live: 2})
+	})
+	t.Run("v2-refuses-a-form", func(t *testing.T) {
+		for _, form := range []string{"stored", "stored_or_live", "none"} {
+			target := withCountForm("/api/v2/issues/"+rig.cited, form)
+			answered, sent := rig.read(t, target, "alice")
+			if code, _ := refusalOf(t, answered); answered.Code != http.StatusBadRequest || code != apicode.QueryKeyUnknown.Name() {
+				t.Errorf("GET %s answered %d %s, want 400 %s", target, answered.Code, cutBody(answered.Body.String()), apicode.QueryKeyUnknown.Name())
+			}
+			requireCountTrace(t, "GET "+target, sent, countTrace{})
+		}
+	})
 	for _, row := range []struct {
 		name, migration string
 		// kept is whether the migration leaves what the count reads: the stored count is
@@ -643,10 +721,22 @@ func TestReadForm(t *testing.T) {
 			})
 		}
 	}
+	t.Run("no-form-catalog-changed", func(t *testing.T) {
+		t.Parallel()
+		changed := newBacklinkFormRig(t, true)
+		changed.settle(t)
+		changed.citeUncounted(t)
+		changed.applyRigMigration(t, changed.newestRigMigration(t)+1, changed.changedBlockRefListed(t, "a later migration's body"))
+		if held, ok := changed.identity.Current(); !ok || held.ID != changed.definition {
+			t.Fatalf("the process holds %+v (%v) after the migration, want its definition %s, which no timer moved", held, ok, changed.definition)
+		}
+		changed.requireNoForm(t, changed.cited, "alice", count(changed.q(t, changed.cited)), countTrace{stored: true, live: 2, asks: true})
+	})
 	t.Run("cut", func(t *testing.T) {
 		target := withAsOf(t, "/api/v1/issues/"+rig.cited, cut)
-		plain, _ := rig.read(t, target, "alice")
-		for _, form := range []string{"stored", "stored_or_live"} {
+		plain, sent := rig.read(t, target, "alice")
+		requireCountTrace(t, "GET "+target, sent, countTrace{})
+		for _, form := range []string{"stored", "stored_or_live", "none"} {
 			answered, sent := rig.read(t, withCountForm(target, form), "alice")
 			absent := contracts.DispatchAsOfAbsentHeader
 			if answered.Code != http.StatusOK || answered.Code != plain.Code || answered.Body.String() != plain.Body.String() ||
@@ -770,13 +860,16 @@ func TestNoStoredCountOfTheReadingDefinition(t *testing.T) {
 			}
 			requireCountTrace(t, "today's page's form", sent, countTrace{stored: row.registered, live: row.live, asks: true})
 			answered, sent := rig.read(t, withCountForm(target, "stored"), "alice")
-			requireAnswerButCount(t, "the new page's form", answered, plain, nil)
+			requireAnswerButCount(t, "the new page's form", answered, plain, "the read with no form", nil)
 			requireCountTrace(t, "the new page's form", sent, countTrace{stored: row.registered, asks: true})
 		})
 	}
 }
 
-func TestTheRouteDeclaresBothCountForms(t *testing.T) {
+// The route declares each form of the count, none, stored and stored_or_live, and the read with
+// none: its parameters' enum in the route table and in the OpenAPI document, and its description,
+// in the table and in the document, says what each form and the read with no form answer.
+func TestTheRouteDeclaresEachCountForm(t *testing.T) {
 	t.Parallel()
 	var declared *apiRoute
 	for _, route := range readOnlyTable() {
@@ -817,9 +910,16 @@ func TestTheRouteDeclaresBothCountForms(t *testing.T) {
 	if !slices.Equal(values, []any{"none", "stored", "stored_or_live"}) {
 		t.Errorf("the document names GET /api/v1/issues/{key}'s referenced_by_count with the values %v, want none, stored and stored_or_live", values)
 	}
-	if description, _ := operation["description"].(string); !strings.Contains(description, "referenced_by_count=stored ") ||
-		!strings.Contains(description, "referenced_by_count=stored_or_live ") {
-		t.Errorf("the document's description of GET /api/v1/issues/{key} names neither form: %s", description)
+	documented, _ := operation["description"].(string)
+	for _, description := range []struct{ where, text string }{
+		{"the route table's description", declared.Description},
+		{"the document's description", documented},
+	} {
+		for _, form := range []string{"With no referenced_by_count, ", "?referenced_by_count=stored_or_live ", "?referenced_by_count=stored ", "?referenced_by_count=none "} {
+			if !strings.Contains(description.text, form) {
+				t.Errorf("%s of GET /api/v1/issues/{key} says nothing that starts %q: %s", description.where, form, description.text)
+			}
+		}
 	}
 	schema, _ := document["components"].(map[string]any)["schemas"].(map[string]any)["IssueDetails"].(map[string]any)
 	required, _ := schema["required"].([]any)

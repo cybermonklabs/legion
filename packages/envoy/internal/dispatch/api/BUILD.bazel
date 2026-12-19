@@ -1127,6 +1127,7 @@ go_test(
         "backlink_count_relay_test.go",
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
+        "backlink_landing_gate_test.go",
         "backlink_read_form_test.go",
         "backlink_read_parts_test.go",
         "backlink_redeploy_test.go",
