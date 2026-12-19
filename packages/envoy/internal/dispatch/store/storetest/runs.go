@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -211,8 +212,8 @@ func sweepRun(ctx context.Context, conn *pgx.Conn, ownRun, run string, names []s
 		case err == nil:
 			fmt.Fprintf(w, "storetest: swept %s, of run %s, whose lock no session holds any longer (this binary's run is %s, pid %d)\n", name, run, ownRun, os.Getpid())
 			counts.dropped++
-		case errors.As(err, &pgError) && pgError.Code == "3D000":
-		case errors.As(err, &pgError) && pgError.Code == "55006":
+		case errors.As(err, &pgError) && pgError.Code == pgerrcode.InvalidCatalogName:
+		case errors.As(err, &pgError) && pgError.Code == pgerrcode.ObjectInUse:
 			fmt.Fprintf(w, "storetest: kept %s, of run %s, whose lock no session holds, since a session still uses it (%s): a later sweep drops it\n", name, run, pgError.Message)
 			counts.kept++
 		default:

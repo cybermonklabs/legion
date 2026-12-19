@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -363,7 +364,7 @@ func rowLogin(t *testing.T, conn *pgx.Conn, options string) (string, string) {
 	password := randomHex(t, 16)
 	if _, err := conn.Exec(ctx, "create role "+role+" "+options+" password '"+password+"'"); err != nil {
 		var pgError *pgconn.PgError
-		if errors.As(err, &pgError) && pgError.Code == "42501" {
+		if errors.As(err, &pgError) && pgError.Code == pgerrcode.InsufficientPrivilege {
 			testdb.SkipOutsideCI(t, "the server refuses the login %s a role of the row's own (%s), so the row has no second login", login, pgError.Message)
 		}
 		t.Fatalf("make the login %s: %v", role, err)

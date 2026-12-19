@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -430,9 +430,8 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 			}
 			taken, err := worker.TryDrainSearchItemsQueue(failCtx)
 			if phase == "try" {
-				var poison, refused *pgconn.PgError
-				if !errors.As(injected, &poison) || poison.Code != "22012" ||
-					!errors.As(err, &refused) || refused.Code != "25P02" {
+				if !store.ReadSQLState(injected).Is(pgerrcode.DivisionByZero) ||
+					!store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) {
 					t.Fatalf("the try's failed transaction answered %v after injection %v; want an aborted-transaction error after division by zero", err, injected)
 				}
 			} else if !errors.Is(err, failure) {
