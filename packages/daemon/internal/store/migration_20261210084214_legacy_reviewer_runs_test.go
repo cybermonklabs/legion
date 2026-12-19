@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -187,7 +188,7 @@ func runsAStep(t *testing.T, st *store.Store, token, issue string) bool {
 // many runs it opened.
 func openUncountedRuns(t *testing.T, st *store.Store) int {
 	t.Helper()
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
 	var opened int
 	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error

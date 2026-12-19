@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person's changes request whose notice waits in the outbox is published only while it is
@@ -80,7 +81,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 				t.Fatalf("register the spec gate at version 3: %v", err)
 			}
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, tc.queued)
 			request := soleNoticeRow(t, pool, "design-changes-requested")
 			wantQueued := record.Notice{Kind: "design-changes-requested", Version: 3,
@@ -301,7 +302,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			clock := reviewed.Add(time.Hour)
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, tc.queued)
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -452,7 +453,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			var cleared bytes.Buffer
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
 				Repositories: testRepositories, Steps: steps, Clock: now},
-				slog.New(slog.NewTextHandler(&cleared, nil)))
+				slog.New(slog.NewTextHandler(&cleared, nil)), workflowtest.Core)
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -626,7 +627,7 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
-				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger())
+				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

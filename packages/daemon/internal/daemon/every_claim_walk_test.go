@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -334,7 +335,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-		ProductionCheckBound: 48 * time.Hour}, quietLogger())
+		ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	const root, child = "LEGION-207", "LEGION-209"
 	parent := root
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

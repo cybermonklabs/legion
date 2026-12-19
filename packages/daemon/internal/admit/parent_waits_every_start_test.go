@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // pwBackFromRetro is the reason of the implementer's move back out of retro, the one move from a
@@ -44,7 +45,7 @@ func pwAdmission(t *testing.T, cap int) *Admission {
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow },
 		Hooks: []workflow.Hook{{Name: "back", On: workflow.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
-			Prompt: "Read the failing check first."}}}, nil)
+			Prompt: "Read the failing check first."}}}, nil, workflowtest.Core)
 	return admission
 }
 

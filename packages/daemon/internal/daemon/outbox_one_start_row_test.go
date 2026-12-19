@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -100,7 +101,7 @@ func newOneStartRig(t *testing.T) oneStartRig {
 		t.Fatalf("record the planner's phases row: %v", err)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	applyCompletion(t, pool, "plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key,
 		Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan", HandoffVersion: 1}, engine)
 

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // stateTestRun is the run id the state rows these tests write carry, as a daemon run's own rows
@@ -695,7 +696,7 @@ func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	t.Helper()
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	log := quietLogger()
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", log)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})

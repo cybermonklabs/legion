@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The proofs of dispatch://INFRA-3320's checks k3 and k11 on the person-handover rig
@@ -752,7 +753,7 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 // handlers answered.
 func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact) intake.Result {
 	r.t.Helper()
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	var result intake.Result
 	var err error
 	if completion, ok := fact.(intake.HandoffComplete); ok {

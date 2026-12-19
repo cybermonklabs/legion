@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // An idle review role that the deployment or the issue's plan defines can be relaunched before
@@ -155,7 +156,7 @@ func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postg
 		Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: cfg.Deployment()}, quietLogger())
+		Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: cfg.Deployment()}, quietLogger(), workflowtest.Core)
 	factCtx := engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
 	if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {

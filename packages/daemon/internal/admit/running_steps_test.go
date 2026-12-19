@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
@@ -157,7 +158,7 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(records, engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
@@ -199,7 +200,7 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(records, engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
@@ -344,7 +345,7 @@ func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(records, engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)

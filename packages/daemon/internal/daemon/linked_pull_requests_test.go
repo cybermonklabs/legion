@@ -314,9 +314,8 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	for _, change := range tune {
 		change(&cfg)
 	}
-	w.engine = workflow.New(record.NewStore(), cfg, log)
+	w.engine = workflow.New(record.NewStore(), cfg, log, w.workflowCore)
 	w.handlers = []intake.Handler{w.engine}
-	w.wireCore()
 	rig.w = w
 	return rig
 }

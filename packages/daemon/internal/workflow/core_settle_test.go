@@ -107,7 +107,7 @@ func TestTheEnginesSettleLeavesAnIssuesOwnRunToTheCore(t *testing.T) {
 			}
 			door := &recordedSettles{CoreEvents: engine.coreEvents}
 			if !core {
-				engine.UseCoreEvents(door)
+				engine.coreEvents = door
 			}
 			execSQL(t, pool, `update issues set phase = 'testing' where key = $1`, root.Key)
 			execSQL(t, pool, `update plan_tasks set position = 3 where issue = $1 and task = 'default'`, root.Key)
@@ -244,10 +244,7 @@ func TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce(t *testin
 	engine, logged := waitEngine()
 	wrapped := &busyAtWaitedStart{Engine: engine}
 	adapter := workflowcore.New(adapterStore(engine), wrapped)
-	coreEventsSet.Lock()
-	coreEventsOf[engine] = true
-	coreEventsSet.Unlock()
-	engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(corePool(pool), adapter).WithClock(engine), adapter))
+	engine.coreEvents = workflowcore.NewEvents(workflowcore.Runner(corePool(pool), adapter).WithClock(engine), adapter)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,

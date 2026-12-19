@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -379,7 +380,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := &leftClock{}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 4, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
 	// The daemon's store as a daemon with a workflow runs it (daemon.go): a claim write that

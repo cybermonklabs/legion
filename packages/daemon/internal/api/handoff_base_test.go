@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // baseGitHub is GitHub's REST API for acme/widgets as an implementer's completion reads it: the
@@ -274,7 +275,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			github, served := newBaseGitHub(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 				WorkspaceDir: func(key string, _ ghrepo.Repository) string { return "/workspaces/" + key }},
-				slog.New(slog.NewTextHandler(io.Discard, nil)))
+				slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
 			seedTasksOfBases(t, h, tc.key, tc.task)
 			seedIssueAt(t, h, tc.key, phase.Implementing)

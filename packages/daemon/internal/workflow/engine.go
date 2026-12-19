@@ -274,8 +274,7 @@ type Engine struct {
 	// once its move has committed. The daemon builds one engine at each boot.
 	unprovedStarts atomic.Int64
 	// coreEvents is the door to the workflow core the engine's handlers and its settle of each fact
-	// raise the core's events through: its own core's (useOwnCore), or the daemon's runner's
-	// (UseCoreEvents).
+	// raise the core's events through, which New builds (CoreDoor).
 	coreEvents CoreEvents
 }
 
@@ -285,8 +284,8 @@ var _ intake.Handler = (*Engine)(nil)
 // deployment and clock for every one of them a caller omits, and the daemon's own slot rule
 // (record.MainRule) where it names none. A deployment it takes is a fresh map of Legion's own roles
 // for each engine, so a role one engine adds reaches no other. The engine settles its issues
-// through a workflow core of its own (useOwnCore) until UseCoreEvents gives it the daemon's.
-func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
+// through the workflow core core builds over it (CoreDoor).
+func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
@@ -308,7 +307,7 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 	cfg.SlotRule = cfg.SlotRule.OrMain()
 	e := &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
-	e.useOwnCore()
+	e.coreEvents = core(store, e)
 	return e
 }
 

@@ -135,7 +135,7 @@ func mergingEngineAt(now time.Time) *Engine {
 		ProductionCheckRole: claim.RoleTester,
 		Deployment:          deploymentRoles(),
 		Clock:               func() time.Time { return now },
-	}, nil)
+	}, nil, testCore)
 }
 
 // applyFacts is applyFactsRaw that then ends the join of each task whose step waits for one
@@ -167,7 +167,6 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 			return completeRaw(t, pool, engine, id, done)
 		}
 		bootBefore(t, pool, engine)
-		withCoreEvents(pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
 		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
@@ -206,7 +205,6 @@ func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fa
 // workflow core's runner over engine (runnerOf), given each completion as the route sends it
 // (routed).
 func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
-	withCoreEvents(pool, engine)
 	return routedCompletion{workflowcore.Completion(runnerOf(corePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
 }
 
@@ -226,25 +224,15 @@ func runnerOf(pool corerun.Pool, core workflowcore.Core, engine *Engine) workflo
 	return workflowcore.Runner(pool, core).WithClock(engine)
 }
 
-// coreEventsSet orders the one setting of each test engine's door to the runner (withCoreEvents)
-// before every apply that reads it, and coreEventsOf holds each engine it was set for.
-var (
-	coreEventsSet sync.Mutex
-	coreEventsOf  = map[*Engine]bool{}
-)
-
-// withCoreEvents has engine raise the workflow core's events through a runner over it on pool, as
-// the daemon's wiring has its own engine, once for each engine: the runner's adapter reads the
+// testCore is the workflow core of each engine this package's tests build (CoreDoor), as
+// internal/workflow/workflowtest's Core builds it for other packages' tests: the adapter over the
 // engine's store less a test's counter of the engine's own reads (adapterStore), so that count is
-// of the engine's start path alone.
-func withCoreEvents(pool store.TxPool, engine *Engine) {
-	coreEventsSet.Lock()
-	defer coreEventsSet.Unlock()
-	if !coreEventsOf[engine] {
-		coreEventsOf[engine] = true
-		core := workflowcore.New(adapterStore(engine), engine)
-		engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(corePool(pool), core).WithClock(engine), core))
-	}
+// of the engine's start path alone, and the core's runner on the engine's clock. The engine applies
+// each event in its fact's transaction (corerun.Runner.ApplyIn), which takes no pool, so the runner
+// holds none.
+func testCore(_ record.Store, e *Engine) CoreEvents {
+	core := workflowcore.New(adapterStore(e), e)
+	return workflowcore.NewEvents(workflowcore.Runner(nil, core).WithClock(e), core)
 }
 
 // routedCompletion is runner, the runner's handler, given each completion as the route sends it.

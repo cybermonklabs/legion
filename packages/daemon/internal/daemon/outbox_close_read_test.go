@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
@@ -477,7 +478,7 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 			}
 			now := since.Add(2 * time.Minute)
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
-				Clock: func() time.Time { return now }}, quietLogger())
+				Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
 				handlers: []intake.Handler{handler, engine}, now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			done := make(chan error, 1)
@@ -578,7 +579,7 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				t.Fatalf("store the complete merge snapshot: %v", err)
 			}
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories,
-				ProductionCheckRole: claim.RoleTester, Linger: time.Hour, Clock: clock}, quietLogger())
+				ProductionCheckRole: claim.RoleTester, Linger: time.Hour, Clock: clock}, quietLogger(), workflowtest.Core)
 			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
 				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{
 					BlockID: "c-after", When: dispatch.CheckAfterMerge,

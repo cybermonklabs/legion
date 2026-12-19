@@ -103,7 +103,7 @@ func suspendReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, issue)
@@ -745,7 +745,7 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer))

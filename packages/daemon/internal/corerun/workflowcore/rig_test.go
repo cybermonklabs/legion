@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // workflowcoreTestParallelism is how many of this package's tests run at once when the command line
@@ -138,7 +139,7 @@ func (r *rig) adapter() workflowcore.Core {
 	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
 		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr },
 		Hooks: []engine.Hook{{Name: "back", On: engine.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
-			Prompt: "Read the failing check first."}}}, log))
+			Prompt: "Read the failing check first."}}}, log, workflowtest.Core))
 }
 
 // runner is a new runner of a new adapter on the rig's clock.

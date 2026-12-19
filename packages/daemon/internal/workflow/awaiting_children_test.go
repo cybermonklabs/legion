@@ -497,7 +497,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return cwAt },
 		Hooks: []Hook{{Name: "back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: "Read the failing check first."}},
-	}, nil)
+	}, nil, testCore)
 	for _, tc := range []struct {
 		name  string
 		child bool

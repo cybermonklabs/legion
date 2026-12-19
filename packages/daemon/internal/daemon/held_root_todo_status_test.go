@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A root whose plan has no acceptance step is held before its retro for the issue beneath it, and
@@ -56,7 +57,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			records := record.NewStore()
 			now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Linger: time.Hour, Clock: func() time.Time { return now }}, quietLogger())
+				Linger: time.Hour, Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			parent := rootKey
 			root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var errStartFailureRead = errors.New("start-failure store unavailable")
@@ -33,7 +34,7 @@ func TestSweepReportsCommittedPointsBeforeACarrierFailure(t *testing.T) {
 	r.apply(report.Key, workflow.NewReport(0, report))
 	r.clock.Advance(2010 * time.Second)
 	records := record.NewStore()
-	flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler))
+	flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core)
 	runner := r.daemonOf(workflowcore.Runner(r.facts, workflowcore.New(failingStartFailureStore{Store: records}, flow)), rigProject, r.clock)
 	if n, err := runner.Sweep(t.Context()); n != 1 || !errors.Is(err, errStartFailureRead) {
 		t.Fatalf("Sweep = %d, %v; want the committed work point and the start-error reader's failure", n, err)

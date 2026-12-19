@@ -54,7 +54,7 @@ func newRetroRig(t *testing.T) *retroRig {
 	clock := &checkClock{now: retroOpened}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
-		Clock: clock.Now}, nil)
+		Clock: clock.Now}, nil, testCore)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
 }
 

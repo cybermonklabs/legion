@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
@@ -154,7 +155,7 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	}
 	w := &workflowRuntime{}
 	w.outboxWake.Store(r.runner)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	session, role, topic := "", string(c.Token), ""
 	switch kind {
 	case intake.ListenerWakeAgent:

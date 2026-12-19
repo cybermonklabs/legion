@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The pace these tests hold the daemon to: the shipped eight wakes a minute in bursts of one
@@ -104,7 +105,7 @@ func wakeEngine(records record.Store, pacing *catchUpPacing, now func() time.Tim
 	if pacing != nil {
 		cfg.HoldCatchUp = pacing.hold
 	}
-	return workflow.New(records, cfg, quietLogger())
+	return workflow.New(records, cfg, quietLogger(), workflowtest.Core)
 }
 
 // letOutCatchUps moves clock to each of the pacer's next count turns, each of which lets out the

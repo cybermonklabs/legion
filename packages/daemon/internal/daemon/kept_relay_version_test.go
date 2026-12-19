@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person's changes request on a tree nobody in it hears is kept for the root's next start or
@@ -66,7 +67,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
-				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger())
+				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

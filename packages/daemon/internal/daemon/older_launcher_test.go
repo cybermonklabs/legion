@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -206,7 +207,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	records := record.NewStore()
 	workflowLog := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(workflowLog, nil))
-	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log, workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 
 	r := &olderLauncherRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), pool: pool, st: st, rt: rt, clock: clock, token: token,

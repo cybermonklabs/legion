@@ -117,7 +117,14 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger())
+	// The rig's runtime builds the workflow core as the daemon does (workflowCore), and its outbox
+	// tells the core each owed start it delivers or is done with (owedDelivered), as the daemon's
+	// outbox does (workflowRuntime.newOutbox): every start of a step is the core's to owe, so an
+	// outbox that told the core nothing would leave each owe standing for good, and the core would
+	// answer a later start of that task at that place "already owed" — a re-admission's promotion
+	// of the child's running step among them, whose entry then writes no record.
+	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger(), answers.workflowCore)
 	r := &newsPathRig{t: t, ctx: context.Background(), pool: pool, records: records, engine: engine,
 		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()), client: &changeSetDispatch{},
 		notices: &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}
@@ -134,15 +141,7 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	// The daemon's store, with the tree's lifecycle open under the workflow as admission opens it.
 	st := outboxTreeStore(t, pool, r.root)
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
-	// The rig's runtime wires the workflow core as the daemon does (wireCore), and its outbox tells
-	// the core each owed start it delivers or is done with (owedDelivered), as the daemon's outbox
-	// does (workflowRuntime.newOutbox): every start of a step is the core's to owe (INFRA-3570 S2),
-	// so an outbox that told the core nothing would leave each owe standing for good, and the core
-	// would answer a later start of that task at that place "already owed" — a re-admission's
-	// promotion of the child's running step among them, whose entry then writes no record.
-	answers := &workflowRuntime{pool: pool, records: records, engine: engine, handlers: []intake.Handler{engine, r.admission},
-		gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
-	answers.wireCore()
+	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st
 	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
 	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews

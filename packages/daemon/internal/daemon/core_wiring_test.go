@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -36,11 +37,13 @@ func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 }
 
 // coreRuntime is the workflow runtime of the daemon of project LEGION over pool, holding engine and
-// the workflow core wired over it as openWorkflow wires it (wireCore), and nothing else.
+// the core's runner over it as openWorkflow builds it (workflowCore), and nothing else. engine keeps
+// the door to the core it was built with (workflowtest.Core), which applies the same core in its
+// fact's transaction; the runtime's runner applies the boot, the owed deliveries and the points.
 func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workflowRuntime {
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, handlers: []intake.Handler{engine},
 		tokens: outboxTokens{}, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(), log: quietLogger()}
-	w.wireCore()
+	w.workflowCore(nil, engine)
 	return w
 }
 
@@ -179,7 +182,7 @@ func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T
 	}
 	started := func() *workflowRuntime {
 		return coreRuntime(t, pool, workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()}, quietLogger()))
+			Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core))
 	}
 
 	for boot := int64(1); boot <= 2; boot++ {

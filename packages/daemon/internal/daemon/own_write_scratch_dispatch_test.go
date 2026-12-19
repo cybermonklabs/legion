@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // loggedEvent is one event of an issue's Dispatch event log, as Dispatch serves it
@@ -487,7 +488,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	// Rebuild every workflow handler as at a restart. The route has answered, so no writer in
 	// r.pool's registry remains in flight.
 	engine := workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger(), workflowtest.Core)
 	admission := admit.New(r.records, engine, 4, mnwProject, quietLogger())
 	admission.UseClock(r.clock)
 	handlers := []intake.Handler{blockers.NewMirror(r.records, mnwProject), engine, admission}

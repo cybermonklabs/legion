@@ -29,7 +29,6 @@ func TestARelaunchOnAnotherProfileKeepsTheOwedStartOfTheRunItStartsAgain(t *test
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)
-	withCoreEvents(pool, engine)
 	root := stepRoot(t, pool, phase.Implementing)
 	seedAt(t, pool, root, phase.Implementing)
 	bootBefore(t, pool, engine)

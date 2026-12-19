@@ -199,11 +199,10 @@ func (r *obligationSweepRig) queuedWorkPoints() int {
 // engine's, the workflow core runner's and the outbox's core-point lane's.
 func pointLane(r *stepRecordsRig, now func() time.Time) {
 	r.t.Helper()
-	engine := workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: now}, quietLogger())
-	w := &workflowRuntime{pool: r.st.Pool(), records: r.records, engine: engine, dispatchProject: r.cfg.Project,
+	w := &workflowRuntime{pool: r.st.Pool(), records: r.records, dispatchProject: r.cfg.Project,
 		stateDir: r.t.TempDir(), log: quietLogger(), now: now}
-	w.wireCore()
+	w.engine = workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Clock: now}, quietLogger(), w.workflowCore)
 	out := w.newOutbox(nil, nil, nil, nil, false)
 	if drained, _ := out.drain(r.t.Context(), r.key, record.LaneKinds(record.LaneCorePoint)); !drained {
 		r.t.Fatalf("the core-point lane of %s did not drain", r.key)

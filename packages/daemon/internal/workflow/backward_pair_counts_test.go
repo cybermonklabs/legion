@@ -26,7 +26,7 @@ func workBackEngine(hooks ...Hook) *Engine {
 		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp,
 		Repositories: testRepositories, Hooks: hooks,
 		Clock: func() time.Time { return time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC) },
-	}, nil)
+	}, nil, testCore)
 }
 
 // seedWorkBackIssue puts the issue in implementing with an open pull request at head and the
@@ -141,7 +141,7 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 	var reads []PullRequestKey
 	reading := engine.cfg
 	reading.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
-	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log, testCore), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Claim: reviewer, Summary: "technical review finished; the required ci cannot run on the conflicting head",
 		Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
 	if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {

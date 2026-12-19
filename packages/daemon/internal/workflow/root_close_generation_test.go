@@ -34,7 +34,7 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
-	}, nil)
+	}, nil, testCore)
 	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), source, id, fact, engine, admissionStub{})

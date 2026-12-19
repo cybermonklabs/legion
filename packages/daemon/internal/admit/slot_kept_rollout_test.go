@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // earlierSlotAdmission uses the current engine and store with a test-local copy of the previous
@@ -34,7 +35,7 @@ func earlierSlotAdmission(cap int) *Admission {
 	log := silent()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: clock, SlotRule: rule}, log)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: clock, SlotRule: rule}, log, workflowtest.Core)
 	admission := New(records, engine, cap, testProject, log)
 	admission.now = clock
 	return admission

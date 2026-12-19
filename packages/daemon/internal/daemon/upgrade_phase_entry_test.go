@@ -526,13 +526,12 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	// The daemon of this release, running nothing but its entry sweep over that record.
-	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, admission: admission,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: upgradeProject, bootID: "test-boot",
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
-	w.wireCore()
+	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
+	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	if err := w.openUncountedRuns(ctx); err != nil {
 		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
 	}

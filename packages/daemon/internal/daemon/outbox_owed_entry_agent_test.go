@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -171,7 +172,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
 
 				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-					Steps: config.DesignGateOff.Steps()}, quietLogger())
+					Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 				if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					fctx := engine.OpenFact(ctx)
 					standing, err := records.Issue(fctx, tx, key)

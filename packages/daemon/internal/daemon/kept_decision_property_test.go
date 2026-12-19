@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -1050,7 +1051,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	records := &keptForgetStore{Store: base}
 	closeLog := &keptLog{}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		slog.New(slog.NewJSONHandler(closeLog, nil)))
+		slog.New(slog.NewJSONHandler(closeLog, nil)), workflowtest.Core)
 	trees := outboxTreeStore(t, pool, keptRoot)
 	run := &keptRun{
 		t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,

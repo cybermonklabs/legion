@@ -109,7 +109,7 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 		t.Helper()
 		var queued []record.OutboxRow
 		records := startRecords{taskRecords: taskRecordsAt(t, issue, stored, rows), run: level, queued: &queued}
-		e := New(records, Config{}, slog.New(slog.DiscardHandler))
+		e := New(records, Config{}, slog.New(slog.DiscardHandler), testCore)
 		inNoTx(t, func(ctx context.Context, tx pgx.Tx) error {
 			runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 			if err != nil {

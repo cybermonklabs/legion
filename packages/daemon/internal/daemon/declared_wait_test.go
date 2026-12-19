@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
@@ -446,7 +447,7 @@ func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := workflow.New(projectRecords{Store: records, project: "LEGION", wake: w.wakeOutbox, log: quietLogger()},
-		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger())
+		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	w.handlers = []intake.Handler{engine}
 	declared := time.Now().UTC().Truncate(time.Microsecond)
 	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,

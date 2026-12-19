@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // keptFactsRuntime is reviewReadRuntime with the engine wired for kept facts as the daemon's boot
@@ -46,7 +47,7 @@ func keptFactsRuntimeLogging(pool *store.Pool, api string, renames ghrepo.Rename
 	engineCfg := engineConfig(cfg, reviewReadApp, nil)
 	engineCfg.Repositories = testRepositories
 	w.keptFactsConfig(&engineCfg)
-	w.engine, w.admission, w.handlers = composeWorkflow(record.NewStore(), cfg, engineCfg, time.Now, log)
+	w.engine, w.admission, w.handlers = composeWorkflow(record.NewStore(), cfg, engineCfg, workflowtest.Core, time.Now, log)
 	return w
 }
 

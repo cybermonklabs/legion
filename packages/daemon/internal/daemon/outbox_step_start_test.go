@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -92,7 +93,7 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 			}
 		}
 		seeded.OwnState = record.IssueStateNone
-		return workflow.New(records, workflow.Config{Project: seeded.Project}, quietLogger()).WriteIssue(ctx, tx, seeded)
+		return workflow.New(records, workflow.Config{Project: seeded.Project}, quietLogger(), workflowtest.Core).WriteIssue(ctx, tx, seeded)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s at step %d: %v", stepStartKey, at, err)
 	}

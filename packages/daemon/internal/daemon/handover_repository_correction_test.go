@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A hand-over the outbox completes is the one door into the workflow that raises a generation with
@@ -54,7 +55,7 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 	r := &handOverCorrectionRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: handOverCorrectionRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger())
+		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, "LEGION", quietLogger())
 	r.seed()
 	return r

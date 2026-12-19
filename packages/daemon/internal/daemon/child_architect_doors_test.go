@@ -95,16 +95,16 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			t.Fatalf("seed the claim %s: %v", c.Token, err)
 		}
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	// The rig's runtime builds the workflow core as the daemon does (workflowCore), and its outbox
+	// tells the core each owed start it delivers or is done with (owedDelivered), as the daemon's
+	// outbox does (workflowRuntime.newOutbox): every start of a step is the core's to owe, so a rig
+	// whose outbox told the core nothing would leave each owe standing for good, and the core would
+	// answer a later start of that task at that place "already owed".
+	answers := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), answers.workflowCore)
 	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
-	// The rig's runtime wires the workflow core as the daemon does (wireCore), and its outbox tells
-	// the core each owed start it delivers or is done with (owedDelivered), as the daemon's outbox
-	// does (workflowRuntime.newOutbox): every start of a step is the core's to owe (INFRA-3570 S2),
-	// so a rig whose outbox told the core nothing would leave each owe standing for good, and the
-	// core would answer a later start of that task at that place "already owed".
-	answers := &workflowRuntime{pool: pool, records: records, engine: engine, handlers: handlers, dispatchProject: "LEGION", log: quietLogger()}
-	answers.wireCore()
+	answers.engine, answers.handlers = engine, handlers
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	sup.deps.StepStands = answers.stepStands

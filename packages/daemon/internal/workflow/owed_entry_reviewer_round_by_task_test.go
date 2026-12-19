@@ -57,7 +57,7 @@ func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 		}
 		var queued []record.OutboxRow
 		e := New(startRecords{taskRecords: records, queued: &queued}, Config{},
-			slog.New(slog.DiscardHandler))
+			slog.New(slog.DiscardHandler), testCore)
 		inNoTx(t, func(ctx context.Context, tx pgx.Tx) error {
 			run, err := e.entryRunOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
 			if err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // ownerBound is the silence bound of the owner's tests below (config.Config.WorkerSilence).
@@ -104,7 +105,7 @@ func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Ti
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger())
+		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger(), workflowtest.Core)
 }
 
 // ownerRoot is LEGION-208, a root of its own, standing in phase at with status.
@@ -721,7 +722,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return now }, WorkerSilence: ownerBound}, quietLogger())
+		Clock: func() time.Time { return now }, WorkerSilence: ownerBound}, quietLogger(), workflowtest.Core)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, pool, "api", id, fact, engine)

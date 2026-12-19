@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // retroAdmission is the engine and the admission the tests of the retro after a close drive, on
@@ -28,7 +29,7 @@ import (
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil)
+		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 3, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.now = clock
 	return engine, admission
