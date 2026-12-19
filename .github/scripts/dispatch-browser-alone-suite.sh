@@ -132,6 +132,11 @@ kill "$sampler" 2>/dev/null || true
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.txt" |
   tail -n 1 > "$report/rows/alone-$project.txt"
+# The row-count check (e2e/tools/blob-rows.ts): this attempt's blob report exists and holds as many
+# rows as the run printed. A failed suite keeps its own status.
+rows_status=0
+bun e2e/tools/blob-rows.ts alone "$project" || rows_status=$?
+[ "$status" -ne 0 ] || status=$rows_status
 # The sampler's two readings, titled with this leg so a run's notices say which
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.

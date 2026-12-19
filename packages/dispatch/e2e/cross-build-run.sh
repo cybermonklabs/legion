@@ -11,7 +11,10 @@
 # $TEST_TMPDIR with
 # packages/envoy/scripts/dispatch-build-prepare.sh (a verified copy of a DISPATCH_BUILD_CACHE entry,
 # else the build), and reads the first-rollout commit from that script's pin, so no other test has
-# to run first and no two targets share a directory.
+# to run first and no two targets share a directory. On such a leg, where DISPATCH_BUILD_CACHE is
+# set, the leg built the previous release for its readers, so the previous target first holds itself
+# to that copy (e2e/previous-build-check.sh) and fails by name where the leg left none, rather than
+# let prepare build one; the first rollout is no such build.
 #
 # The run writes its Playwright output under e2e/test-results/<target> (--output, which Playwright
 # resolves from this package): a run empties its output directory when it starts, so a shared one
@@ -38,6 +41,9 @@ dir=${!variable:-}
 if [[ -z "$dir" ]]; then
   : "${TEST_TMPDIR:?e2e/cross-build-run.sh prepares its build under TEST_TMPDIR, which Bazel sets, unless $variable names one}"
   dir=$TEST_TMPDIR/dispatch-$build
+  if [[ "$build" == previous && -n "${DISPATCH_BUILD_CACHE:-}" ]]; then
+    e2e/previous-build-check.sh
+  fi
   "$prepare" prepare "$build" "$dir"
 fi
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"

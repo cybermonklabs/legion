@@ -550,6 +550,11 @@ if [ "$lane" = pull-request ] &&
    [ -f "$report/rows/$leg.ran.jsonl" ] && [ ! -s "$report/rows/$leg.ran.jsonl" ]; then
   printf '0\n' > "$report/rows/$leg.txt"
 fi
+# The row-count check (e2e/tools/blob-rows.ts): this attempt's blob report and row lists exist, and
+# the report holds as many rows as the run printed. A failed suite keeps its own status.
+rows_status=0
+bun e2e/tools/blob-rows.ts shard "$leg" || rows_status=$?
+[ "$status" -ne 0 ] || status=$rows_status
 # The sampler's two readings, titled with this leg so a run's notices say which
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.

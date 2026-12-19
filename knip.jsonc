@@ -138,6 +138,8 @@
         "read-token-live.ts",
         // served-addresses.e2e.ts runs it as a process.
         "served-hosts-proxy.ts",
+        // .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh.
+        "tools/blob-rows.ts",
         // README.md gives its command.
         "tools/check-table-controls-coverage.ts",
         // .github/scripts/dispatch-browser-reading-rows.sh.

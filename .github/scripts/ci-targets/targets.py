@@ -41,7 +41,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and a
      test of the browser class tagged requires-docker, ci-step or not, since only a test-arm64 or
      test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
-     container image with no dockerd, and its job has no canary step.
+     container image with no dockerd, and its job has no canary step. A reader of the previous
+     release's build (tagged leg-prepare:dispatch-previous) refuses it, each by a rule of its own,
+     where it is not of the x86_64 class, since only a test-x86_64 leg restores that build and
+     builds it (ci-leg.sh's test step), and where it does not declare DISPATCH_BUILD_CACHE in its
+     env_inherit, through which its run script finds that build and checks it.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
      image targets the image leg's preparation builds (step 4); pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
@@ -61,11 +65,14 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      its estimated work, or of its longest test's where that is longer, since no leg ends before
      its longest test: at least one, never more legs than tests, and never more than its job's
      maximum in JOBS. Its tests pack onto those legs longest processing time first, which, with
-     every estimate equal, deals the sorted labels to the legs in turn. The listener image's
-     readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
-     the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
-     it, so only that leg builds the image and no other waits for it; a selection with no reader
-     has no image leg. A class that selects no test still takes one leg, with an empty part:
+     every estimate equal, deals the sorted labels to the legs in turn. The readers of the previous
+     release's build pack as one item, their estimates summed, so they share one leg of
+     test-x86_64, whose test step builds that release at most once for them (ci-leg.sh ordinary);
+     they take no leg of their own. The listener image's readers all go to one more leg,
+     test-x86_64's last, the image leg, whose preparation builds the image once for them
+     (ci-leg.sh prepare), and the class's other tests to the legs before it, so only that leg
+     builds the image and no other waits for it; a selection with no reader has no image leg. A
+     class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
      job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true),
      unless step 5 gives it a ci-step test's fact (docker): then it sets up, runs that step, and
@@ -77,9 +84,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
-     leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
-     a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
+     leg-prepare:docs-chromium (the leg installs docs/site's Chromium); dispatch_previous, true
+     where one has the tag leg-prepare:dispatch-previous (the leg's test step builds the previous
+     release once, before its Bazel run, where the leg's restore found no complete copy of it:
+     ci-leg.sh ordinary); machine_watch, true where a test has the requires-userns tag;
+     dispatch_build_cache, true where a public test declares DISPATCH_BUILD_CACHE in env_inherit;
+     daily and daily_withheld; docker, true where a test has
      the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
      each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
      test's class where no leg of it has the fact already: the leg with the least estimated test
@@ -190,6 +200,14 @@ LEG_PREPARE_PREFIX = "leg-prepare:"
 LEG_PREPARE_JOBS = ("test-x86_64", "test-browser")
 DISPATCH_HOST_TAG = "leg-prepare:dispatch-host"
 DOCS_CHROMIUM_TAG = "leg-prepare:docs-chromium"
+# A reader of the previous release's build (packages/dispatch's e2e_multiprocess and
+# e2e_cross_build_previous). ci-leg.sh, not dispatch-e2e-prepare.sh, makes this preparation, in the
+# leg's test step: the selected readers share one leg of test-x86_64, the one job whose legs restore
+# that build and set DISPATCH_BUILD_CACHE, which builds the release there at most once.
+DISPATCH_PREVIOUS_TAG = "leg-prepare:dispatch-previous"
+DISPATCH_PREVIOUS_JOB = "test-x86_64"
+# The one packing item those readers take in place of their labels.
+DISPATCH_PREVIOUS_ITEM = "<the readers of the previous release's build>"
 PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 # @bun_checkout's install, as a label of the module's repository: `@bun_checkout//:install`, or
 # its canonical form `@@+_repo_rules+bun_checkout//:install`, as query output prints it.
@@ -707,8 +725,17 @@ def select(args):
         if prepared and job not in LEG_PREPARE_JOBS:
             raise Refusal(f"{label} carries {', '.join(prepared)} and runs in the {klass} class, but only a "
                           f"{' or '.join(LEG_PREPARE_JOBS)} leg makes a leg-prepare preparation "
-                          f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
-                          f"browser, or take the tag off")
+                          f"(dispatch-e2e-prepare.sh, or ci-leg.sh's test step), so its leg would run it unprepared: "
+                          f"tag it x86_64 or browser, or take the tag off")
+        if DISPATCH_PREVIOUS_TAG in tags and job != DISPATCH_PREVIOUS_JOB:
+            raise Refusal(f"{label} carries {DISPATCH_PREVIOUS_TAG} and runs in the {klass} class, but only a "
+                          f"{DISPATCH_PREVIOUS_JOB} leg restores the previous release's build and builds it for its "
+                          f"readers, so its leg would run it with no build: tag it x86_64, not browser, or take the "
+                          f"tag off")
+        if DISPATCH_PREVIOUS_TAG in tags and "DISPATCH_BUILD_CACHE" not in rules[label]["env_inherit"]:
+            raise Refusal(f"{label} carries {DISPATCH_PREVIOUS_TAG} but does not declare DISPATCH_BUILD_CACHE in its "
+                          f"env_inherit, through which a reader finds the build its leg made and checks it, so it "
+                          f"would run that build unchecked: add the variable to its env_inherit or take the tag off")
         if DOCKER_TAG in tags and job not in DOCKER_JOBS:
             raise Refusal(f"{label} carries {DOCKER_TAG} and runs in the {klass} class, but only a "
                           f"{' or '.join(DOCKER_JOBS)} leg starts the test Docker and checks its contract (a "
@@ -749,7 +776,14 @@ def select(args):
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
-        parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
+        # The readers of the previous release's build pack as one item, so they share a leg.
+        previous = sorted(label for label in others if DISPATCH_PREVIOUS_TAG in tests[label]["tags"])
+        items = {label: seconds for label, seconds in others.items() if label not in previous}
+        if previous:
+            items[DISPATCH_PREVIOUS_ITEM] = sum(others[label] for label in previous)
+        parts, predicted = pack(items, leg_count(items, most - 1 if image else most))
+        parts = [sorted(label for item in part for label in (previous if item == DISPATCH_PREVIOUS_ITEM else [item]))
+                 for part in parts]
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
@@ -774,6 +808,7 @@ def select(args):
                 "playwright": PLAYWRIGHT_DATA in reached,
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
+                "dispatch_previous": any(DISPATCH_PREVIOUS_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],
