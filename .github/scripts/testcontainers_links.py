@@ -75,7 +75,7 @@ PACKAGE_FIELDS = "ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,IgnoredGo
 # binary that uses it, not at each start of a child.
 STARTED_ONCE_PER_TEST_BINARY = {
     "github.com/sjawhar/envoy/internal/testnats/cmd/natsimage",
-    "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage",
+    "github.com/sjawhar/envoy/internal/eventstoreimage",
 }
 
 

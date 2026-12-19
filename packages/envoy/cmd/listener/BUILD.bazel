@@ -854,9 +854,9 @@ go_test_part(
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
 # .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
-# telemetrytest's image helper (cmd/storeimage, which TELEMETRY_STORE_IMAGE_HELPER names), and the
-# listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of listener_test's,
-# and listener_test's declared binaries and data, with the helper.
+# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER
+# names), and the listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of
+# listener_test's, and listener_test's declared binaries and data, with the helper.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -865,14 +865,14 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage"],
+    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
     deadline = 1800,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
         "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
         "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
         "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage)",
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
     },
     images = [
         "//bazel/images:ci_clickhouse_server",

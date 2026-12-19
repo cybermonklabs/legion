@@ -1,22 +1,23 @@
-// Package helper is the service the storeimage command serves: Go's net/rpc, in JSON
+// Package containerhelper is the lifecycle an image helper command serves: Go's net/rpc, in JSON
 // (net/rpc/jsonrpc), over the process's standard input and output, which are the test binary's
 // pipes to it. Its one service, Helper, has two methods:
 //
-//	Helper.Start(StartArgs) StartReply
+//	Helper.Start(args) reply
 //	Helper.Stop(id) bool
 //
-// Start runs the event store's servers (KindStore), its reader (KindReader) or the Postgres a test
-// of the store runs Dispatch on (KindPostgres) with the Starter Run was given, and Stop removes
-// what one start ran. When the process's standard input ends, because the test binary closed it or
-// ended, or when the process is signalled, Run removes everything a start ran, that of starts still
-// running then among it once they end, and answers a non-zero exit code if a removal failed. A
-// reply it can no longer write, its test binary gone, does not stop that.
+// Start runs args with the Starter Run was given, and Stop removes what one start ran. When the
+// process's standard input ends, because the test binary closed it or ended, or when the process
+// is signalled, Run removes everything a start ran, that of starts still running then among it
+// once they end, and answers a non-zero exit code if a removal failed. A reply it can no longer
+// write, its test binary gone, does not stop that.
 //
-// It imports no testcontainers, so its own test binary, which starts itself as a helper and as a
-// test binary that starts one, links none (.github/scripts/testcontainers_links.py), and neither
-// does telemetrytest, which calls it; the command gives it the Starter that runs the containers.
-// It is internal/testnats/cmd/natsimage/helper's service with the store's arguments.
-package helper
+// A test binary that starts itself again cannot link testcontainers-go, whose package init each
+// start would pay (.github/scripts/testcontainers_links.py), so an image helper command links it
+// instead and the test binary calls the command. This package imports no testcontainers, so the
+// packages of the commands' arguments (internal/testnats/cmd/natsimage/helper,
+// internal/eventstoreimage/helper), which the test binaries import, link none either. Each
+// command gives Run its arguments' and reply's types and the Starter that runs its containers.
+package containerhelper
 
 import (
 	"context"
@@ -32,86 +33,44 @@ import (
 	"syscall"
 )
 
-// The kinds of start.
-const (
-	// KindStore runs the store's servers: NATS and ClickHouse, on a Docker network of their own.
-	KindStore = "store"
-	// KindReader runs the reader, Redpanda Connect, on a store's network or on the host's.
-	KindReader = "reader"
-	// KindPostgres runs a Postgres server, for a test that runs Dispatch beside the store on a
-	// target that names no server of its own (a requires-docker target takes no service).
-	KindPostgres = "postgres"
-)
-
-// StartArgs is what Helper.Start runs. A store (KindStore) is NATSImage with the configuration
-// NATSConfig and ClickHouseImage with the server configuration ServerConfig and the users
-// configuration UsersConfig, each image "" for the command's own. A reader (KindReader) is
-// ReaderImage ("" for the command's own) with the configuration file at the host path
-// ReaderConfig and the environment Env, on the network of the store whose id is Store, or on the
-// host's network where Store is "". A Postgres (KindPostgres) is PostgresImage, "" for the
-// command's own. Log is the file the reader's output goes to; a store's and a Postgres's servers
-// log to none, and their starts name none.
-type StartArgs struct {
-	Kind string
-
-	NATSImage       string
-	NATSConfig      string
-	ClickHouseImage string
-	ServerConfig    string
-	UsersConfig     string
-
-	Store        string
-	ReaderImage  string
-	ReaderConfig string
-	Env          map[string]string
-
-	PostgresImage string
-
-	Log string
+// Args is what one start runs: LogPath is the file its output goes to, "" for none, and What
+// names what it runs, for the errors of its start.
+type Args interface {
+	LogPath() string
+	What() string
 }
 
-// StartReply is what Helper.Start ran: ID, which Helper.Stop takes. For a store: ClickHouse's HTTP
-// URL, its native interface's host:port and NATS's client URL, each on the host, and NATS's URL and
-// ClickHouse's native host:port as a reader on the store's network reaches them. For a reader on a
-// store's network: its HTTP server's host:port on the host; a reader on the host's network serves
-// at the address its Env names, and Address is "". For a Postgres: its postgres database's
-// connection URL on the host.
-type StartReply struct {
-	ID string
-
-	ClickHouseURL     string
-	ClickHouseNative  string
-	NATSURL           string
-	NetworkNATSURL    string
-	NetworkClickHouse string
-
-	Address string
-
-	PostgresURL string
+// Reply is what one start ran: StartID is the id Helper.Stop takes.
+type Reply interface {
+	StartID() string
 }
 
-// Starter runs args, the reader's output going to log (nil for a store), and answers the reply
-// and the removal of what it ran; on an error it has removed whatever it started.
-type Starter func(ctx context.Context, args StartArgs, log *os.File) (StartReply, func() error, error)
+// Starter runs args, its output going to log (nil where args name no log file), and answers the
+// reply and the removal of what it ran; on an error it has removed whatever it started.
+type Starter[A Args, R Reply] func(ctx context.Context, args A, log *os.File) (R, func() error, error)
 
 // Run serves Helper, starting with start, over this process's standard input and output until the
 // input ends or the process is signalled, then removes everything a start ran, and answers the
-// exit code.
-func Run(start Starter) int { return run(start, nil) }
+// exit code. command names the command in what it writes to standard error.
+func Run[A Args, R Reply](command string, start Starter[A, R]) int {
+	return run(command, start, nil)
+}
 
 // run is Run, calling closed, when it is not nil, once the removal has begun: Start refuses from
 // then on.
-func run(start Starter, closed func()) int {
+func run[A Args, R Reply](command string, start Starter[A, R], closed func()) int {
 	// A reply written after the test binary died goes to a pipe with no reader. Unignored, that
 	// write kills this process with SIGPIPE before removeAll runs, and with no reaper nothing
 	// removes its containers; ignored, the write fails with EPIPE and removeAll still runs.
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	h := &Helper{ctx: ctx, start: start, closedHook: closed, running: map[string]*running{}}
+	h := &Helper[A, R]{ctx: ctx, start: start, closedHook: closed, running: map[string]*running{}}
 	server := rpc.NewServer()
-	if err := server.Register(h); err != nil {
-		fmt.Fprintf(os.Stderr, "storeimage: register the service: %v\n", err)
+	// The service's name is Helper whatever its arguments' types: RegisterName, since Register
+	// would name it after the instantiated type.
+	if err := server.RegisterName("Helper", h); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: register the service: %v\n", command, err)
 		return 1
 	}
 	served := make(chan struct{})
@@ -124,7 +83,7 @@ func run(start Starter, closed func()) int {
 	case <-ctx.Done():
 	}
 	if err := h.removeAll(); err != nil {
-		fmt.Fprintf(os.Stderr, "storeimage: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", command, err)
 		return 1
 	}
 	return 0
@@ -144,9 +103,9 @@ var _ io.ReadWriteCloser = stdio{}
 // removeAll when the process ends: with no reaper, nothing else would remove it. Once removeAll has
 // begun (closed), a Start refuses, and one already running puts its run in running when it ends;
 // removeAll waits for those (starting) before it removes what running holds.
-type Helper struct {
+type Helper[A Args, R Reply] struct {
 	ctx        context.Context
-	start      Starter
+	start      Starter[A, R]
 	closedHook func()
 
 	mu       sync.Mutex
@@ -155,7 +114,7 @@ type Helper struct {
 	starting sync.WaitGroup
 }
 
-// running is what one start ran, its removal, and the file the reader logs to (nil for a store),
+// running is what one start ran, its removal, and the file its output goes to (nil for none),
 // which closes once the removal succeeds. mu orders a Stop and removeAll that remove it at once,
 // so it is removed once.
 type running struct {
@@ -169,7 +128,7 @@ type running struct {
 // Start runs args and answers once it runs. Everything a start ran goes into running, a start that
 // ends after the removal began among it, so removeAll's drain, which waits for such starts, removes
 // it and answers its failure: there is one path that removes what this process started.
-func (h *Helper) Start(args StartArgs, reply *StartReply) error {
+func (h *Helper[A, R]) Start(args A, reply *R) error {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -179,10 +138,10 @@ func (h *Helper) Start(args StartArgs, reply *StartReply) error {
 	h.mu.Unlock()
 	defer h.starting.Done()
 	var log *os.File
-	if args.Log != "" {
+	if path := args.LogPath(); path != "" {
 		var err error
-		if log, err = os.OpenFile(args.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
-			return fmt.Errorf("open the log of the %s: %w", args.Kind, err)
+		if log, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+			return fmt.Errorf("open the log of %s: %w", args.What(), err)
 		}
 	}
 	started, terminate, err := h.start(h.ctx, args, log)
@@ -192,18 +151,19 @@ func (h *Helper) Start(args StartArgs, reply *StartReply) error {
 		}
 		return err
 	}
+	id := started.StartID()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.running[started.ID] = &running{terminate: terminate, log: log}
+	h.running[id] = &running{terminate: terminate, log: log}
 	if h.closed {
-		return fmt.Errorf("the helper ended while %s %s started, so it removes it as it ends", args.Kind, started.ID)
+		return fmt.Errorf("the helper ended while %s %s started, so it removes it as it ends", args.What(), id)
 	}
 	*reply = started
 	return nil
 }
 
 // Stop removes what the start that answered id ran. It forgets it only once the removal succeeds.
-func (h *Helper) Stop(id string, removed *bool) error {
+func (h *Helper[A, R]) Stop(id string, removed *bool) error {
 	h.mu.Lock()
 	r, ok := h.running[id]
 	h.mu.Unlock()
@@ -222,7 +182,7 @@ func (h *Helper) Stop(id string, removed *bool) error {
 // among it, and forgets each it removed. It first closes the helper and waits for the starts still
 // running, each of which puts its run in running, so a start that ends after this one began leaves
 // nothing that this removal does not remove or name.
-func (h *Helper) removeAll() error {
+func (h *Helper[A, R]) removeAll() error {
 	h.mu.Lock()
 	h.closed = true
 	h.mu.Unlock()
@@ -254,7 +214,7 @@ func (h *Helper) removeAll() error {
 }
 
 // forget drops id from running, if it still names r.
-func (h *Helper) forget(id string, r *running) {
+func (h *Helper[A, R]) forget(id string, r *running) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.running[id] == r {
