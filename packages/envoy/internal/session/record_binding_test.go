@@ -243,7 +243,7 @@ func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.
 	// (bus.WithBucketReadTimeout). Each waits until the test's give-up, not its 10 s default. No row
 	// here judges an age, so the registry sets no TTL that could expire a record a row needs.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionRequestWait(untilGiveUp(t)))
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	// unknownAfter registers sessionID over what the bucket holds and answers the stored record's
 	// value of key, "" when it holds none.
