@@ -107,6 +107,14 @@ function mountPaint(
           expect(completed).toBeGreaterThan(after);
           // An earlier sliced paint can finish while the last requested frame is still owed.
           expect(body).not.toHaveAttribute("data-markdown-pending");
+          // A table's controls are a chunk of their own that mounts into its frame after the
+          // paint (`tableFrames`): a snapshot is of a paint whose frames hold their line and
+          // their header controls, so two paints compare the same whenever that chunk came in.
+          for (const slot of body.querySelectorAll(
+            "[data-markdown-table-bar], [data-markdown-table-header-controls]"
+          )) {
+            expect(slot.childElementCount).toBeGreaterThan(0);
+          }
         },
         { container: body }
       );
