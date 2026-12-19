@@ -1,6 +1,6 @@
 # Check results
 
-Read it before you decide, qualify, record, carry or mark a check result, and before a neutral cleanup.
+Read it before you decide, qualify, record or carry a check result, and before a neutral cleanup.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
@@ -28,8 +28,12 @@ Read it before you decide, qualify, record, carry or mark a check result, and be
    Judge implementation proof separately from independent evidence.
    A `ci_check` remains CI's: read its derived result, never run or record it; its pass counts for implementer and tester.
    Only the CI App's run counts: the App `.dispatch/ci-checks.yaml` names for the name under `apps`, else its `app_id`, else GitHub Actions.
-   A `skipped` run never replaces a run of its name; else the highest id decides, even across workflows.
-   A pull request that renames a CI job maps the old name to the new ones under `checks` there, and each must pass; the newest import sets its version.
+   Of GitHub Actions runs, only those GitHub counts for the pull request count: a run whose workflow ran on `push`, `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` or `deployment_status`.
+   A run of another event, such as a hand-dispatched run, proves a name only where the file's `workflows` member names that run's workflow file for the name; that entry then holds at every head, and a run of any other workflow proves nothing.
+   A skipped run counts for nothing, so it never replaces a run of its name.
+   Where the counting runs of a name are of one workflow file, the suite of the name's latest run decides; runs of one suite that concluded alike decide.
+   Other disagreeing runs read `ambiguous`: read the runs its detail names, and ask for the `workflows` entry in a pull request of that repository.
+   A pull request that renames a CI job maps the old name to the new ones under `checks` there, and each must pass; the newest import of the default branch sets its version.
 
 3. **Record what the run observed.**
    Run checks from one fixed-path clone for your role under `$TMPDIR`, checking out each head there, unless the check needs the workspace itself.
@@ -75,22 +79,4 @@ Read it before you decide, qualify, record, carry or mark a check result, and be
    It never permits approval of behaviour implemented by the deciding session.
    Keep each repository's protection and last-push-approval restrictions, read as part 2 of `skill://legion-pr-state` says.
 
-6. **Mark live checks only where compatible.**
-   For a live `after_merge` or `default_branch` check, use `subject=production`, or `subject=graph` for Dispatch's stored graph.
-   Add `program` only when `dispatch deploys --repo <repo>` lists the applicable program.
-   If none is listed, or either attribute is refused, write neither attribute.
-   Unmarked checks keep ordinary branch semantics.
-
-7. **Record a live observation at the current program deploy commit shown by `dispatch results`.**
-   A live pass requires that deploy to contain the merge.
-   For a `production` or `graph` check, if no deploy exists or none contains the merge, record a failed live result at the merge commit.
-   State the missing deploy evidence, not an unobserved behaviour failure.
-   Dispatch then reads the live check as not known.
-   For any other check, missing deploy evidence is no result: record what you observed.
-   The look verdict is separate: production missing the merge can mean `pending`.
-   With no `after_merge` check, invent no result for one, and name the gap.
-   The newest eligible observation at the current program deploy decides, including fail after pass.
-   Keep earlier valid observations: supersession needs no retraction, and retraction corrects false evidence.
-   Other `after_merge` results need a commit containing the merge on a compared branch.
-   A new deployment or changed observation input requires a new live observation.
-   Unchanged pre-merge inputs retain the unaffected-carry rule of step 4.
+6. **Before you mark or record a live `after_merge` or `default_branch` check, read `skill://legion-pr-state/references/live-checks.md`.**
