@@ -69,7 +69,7 @@ import (
 // marked. A move that fails is logged at WARN and noted on the pass's attempt, as a failed read of a
 // parent's pull request is, and holds back no row after it and does not fail the pass. It runs on
 // every pass, not once at a deploy, so a row the release before writes under the fork while a release
-// rolls moves at the next pass (cmd/dispatch/README.md, "Migration guardrails").
+// rolls moves at the next pass (internal/dispatch/store/README.md, "Migration guardrails").
 
 // ParentPullRequestReadEvery is how long the reconcile leaves an open parent's pull request (a row
 // with a read_via) after its last read before it reads it again.

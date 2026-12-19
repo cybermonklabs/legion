@@ -173,17 +173,37 @@ func (r *Reconcile) HasApp() bool {
 // requests - so N processes reconciling is N times those calls for one result.
 const deliveryReconcileLease = "delivery-reconcile"
 
-// Run re-imports delivery facts about every interval it ticks on (ReconcileInterval unless
-// TickEvery shortened it), and never waits longer than that interval after a pass, until ctx is
-// cancelled. The first tick is jittered so a restart does not stampede GitHub, and a server
-// without App credentials logs once and stops: no import can be signed.
+// Run repairs missing delivery facts at ReconcileInterval using duty.RunJittered. The first
+// scheduled tick is jittered within one interval even when FirstPassAtStart adds an immediate
+// pass before the loop. TickEvery can override the interval for a test. A server without App
+// credentials logs once and stops.
 //
-// Each pass runs under deliveryReconcileLease for one period of duty.LeasePeriod of that interval,
-// so one process reconciles per period however many serve the database: the two tickers are
-// jittered to phases of their own, so the second's tick lands between the first's rather than on
-// it, and finds the period reconciled. leases is required: unlike StartIntakes, which opens the
-// lease pool itself because it is the boot's error-returning constructor, Run has no error to
-// return, so it takes the pool cmd/dispatch has already opened (and exits at boot without).
+// Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
+// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), and never a
+// row with a read_via, which the parent pull requests step reads instead, under its own caller
+// kind. After the head pass the parent pull requests step runs (ReadParentPullRequests), whatever
+// the settings say: it reads each open pull request of a fork's parent that Dispatch learned from
+// the fork's commit and keeps under the parent (pull_request_heads.read_via), once its last read
+// is an hour old (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation
+// token, since no event of the parent reaches Dispatch; one whose read failed is stamped and read
+// again an hour on. It also reads, once, each merged such row that no read has stamped, which a
+// read-through leaves where its attribution was incomplete; a merged row a read has stamped, and a
+// closed one, is never read again, so a raised attribution rule judges no such merged row again.
+// Before it reads, and only while every live process serves this build
+// (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
+// every other unstamped process), it moves to the parent's key each row the release before keyed
+// under the fork, whose url names a pull request of the repository GitHub names as the fork's
+// parent and whose head a read with the fork's token shows lives in the fork; a row that names
+// another repository and is no parent's (another fork's pull request, a transfer, a rename to a
+// repository the App is not installed on) stays where it is, named once a process at WARN, and a
+// move that fails is logged at WARN and noted on the pass's attempt, holds back no other row, and
+// does not fail the pass. Its calls count under the caller kind parent_pull_requests, and it logs
+// one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
+// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
+// deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
+// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
+// delivery settings or the deploy repository permission check. The remaining deployment-timeline
+// work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
