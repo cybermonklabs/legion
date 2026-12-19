@@ -29,9 +29,8 @@ var (
 // repository's commit and #71 at H1, and an issue with no Verification document has #80 at
 // another SHA-256 commit. One settle stores each check's state and each head's set of checks at
 // every head, the 64-digit ones as the 40-digit one, appends an event naming each head, and leaves
-// no mark. It fails before migration 20261217175329, where check_states and check_state_sets
-// refuse every head that is not 40 hex digits, so each settle of either issue rolls back and keeps
-// its marks.
+// no mark. Without migration 20261217175329, check_states and check_state_sets refuse every head
+// that is not 40 hex digits, so each settle of either issue is refused and stores nothing.
 func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -75,8 +74,8 @@ func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 // nothing owed, stores nothing, deletes every mark it read, and logs at ERROR the issue, the head,
 // the check and the constraint. The next pass finds nothing due, so no write is tried again until
 // another write marks the issue. A mark written after the round read its marks is left for the next
-// round. It fails at main, whose settle answers the refusal as a failure and keeps the marks, so
-// every later pass computes and is refused again.
+// round. It fails where the settle answers the refusal as a failure and keeps the marks, so every
+// later pass computes and is refused again.
 func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the settler's records.
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -106,12 +105,22 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 		"issue": rig.issue, "repo": ciJobRepository, "head": refusedHead, "check": "k1",
 		"constraint": "check_states_head_sha_check", "code": "23514",
 	}
-	if !loggedAtError(records, "dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped", want) {
+	const refusalLine = "dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped"
+	if !loggedAtError(records, refusalLine, want) {
 		t.Fatalf("no ERROR record names %v; the records are %v", want, recordLines(records))
 	}
-	settleOwed(t, rig)
+	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.issue)
+	}
+	refusals := 0
+	for _, record := range records.Records() {
+		if record.Level == slog.LevelError && record.Message == refusalLine {
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Fatalf("the refused settle and the next pass logged %d refusals, want one", refusals)
 	}
 
 	// A refused round deletes the marks it read and no other: a mark written after the read stays.
@@ -137,9 +146,8 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 // insert of an issue's first set of checks. A check_violation (23514) and a data exception (class
 // 22, here 22P02) drop the marks the settle read, and the settle answers no failure; a
 // unique_violation (23505) and an exclusion_violation (23P01), which two writers racing can raise,
-// keep every mark and answer a failure, so a later pass tries again. The first half fails at main,
-// which keeps the marks on every refusal; the second half guards against dropping them on any
-// refusal.
+// keep every mark and answer a failure, so a later pass tries again. The first half fails where the
+// settle keeps marks on every refusal; the second half guards against dropping them on any refusal.
 func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -233,6 +241,12 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	}
 	if slices.Contains(owed, rig.issue) {
 		t.Fatalf("owedIssues names the refused %s with no mark of it (%v), want it left out", rig.issue, owed)
+	}
+	if ran, failed, _ := rig.settler.settle(ctx, rig.issue); !ran || failed {
+		t.Fatalf("a settle of the held %s with no mark answered ran=%v failed=%v, want one that ran and did not fail", rig.issue, ran, failed)
+	}
+	if got := refusals(); got != 1 {
+		t.Fatalf("a settle of the held %s with no mark made %d refused writes in all, want 1", rig.issue, got)
 	}
 
 	rig.owe(t, rig.issue)
