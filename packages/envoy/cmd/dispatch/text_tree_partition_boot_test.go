@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // textTreePartitionOf reports whether text_trees has an attached partition named for version.
@@ -232,14 +233,18 @@ func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
 	}
 }
 
-// The reviewer's probe of two waits in one FINALIZE: a lock on text_trees held for 2 s, then a
-// transaction older than the FINALIZE held for 25 s from the start. The FINALIZE first waits 2 s
-// for text_trees, then for the old transaction; each wait has its own 14 s lock timeout, so the
-// second ends with 55P03 about 16 s in - before the statement timeout, which is long for that
-// reason - and the boot tries again and repairs the partition once the old transaction ends. With a
-// statement timeout of 15 s the same FINALIZE ended with 57014 at 15 s, which the boot does not
-// retry, and the partition stayed pending. The holders stay on the test goroutine; the boot's ensure
-// runs on a goroutine of its own.
+// The reviewer's probe of two waits in one FINALIZE: the boot's FINALIZE first waits for a lock on
+// text_trees, then for a transaction older than itself. Each wait has its own 14 s lock timeout, so
+// the second ends with 55P03 about 16 s in - before the statement timeout, which is long for that
+// reason - and the boot tries again and repairs the partition once the old transaction ends. With
+// a statement timeout of 15 s the same FINALIZE ended with 57014 at 15 s, which the boot does not
+// retry, and the partition stayed pending.
+//
+// Both holds end on what the test reads, not on a timer, so the probe does not depend on when the
+// FINALIZE starts: the lock on text_trees once the FINALIZE has waited 2 s for it (pg_locks'
+// waitstart), and the old transaction once the boot has started a second FINALIZE, its try after
+// the 55P03, or has returned. The holders stay on the test goroutine; the boot's ensure runs on a
+// goroutine of its own.
 func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -251,7 +256,7 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))
 	releaseParent := holdTextTreesParent(t, database)
 	snapshot := holdOldTransaction(t, database)
-	const parentHeld, snapshotHeld = 2 * time.Second, 25 * time.Second
+	const parentWait = 2 * time.Second
 
 	type ensureResult struct {
 		err  error
@@ -263,18 +268,51 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
 		result <- ensureResult{err, time.Since(began)}
 	}()
-	time.Sleep(parentHeld)
+
+	// The first FINALIZE, once it has waited parentWait for the lock on text_trees.
+	first := testwait.Until(t, "the boot's FINALIZE to wait 2 s for the lock on text_trees", func() (time.Time, bool) {
+		var started time.Time
+		err := database.Pool.QueryRow(ctx, `select a.query_start from pg_stat_activity a
+			join pg_locks l on l.pid = a.pid and not l.granted
+			where a.datname = current_database() and a.pid <> pg_backend_pid() and a.wait_event_type = 'Lock'
+			  and a.query ilike '%detach partition%finalize%'
+			  and l.locktype = 'relation' and l.relation = 'public.text_trees'::regclass
+			  and clock_timestamp() - l.waitstart >= make_interval(secs => $1)`, parentWait.Seconds()).Scan(&started)
+		return started, err == nil
+	})
 	releaseParent()
-	time.Sleep(snapshotHeld - time.Since(began))
+	t.Logf("the first FINALIZE began %s after the boot's ensure and waited %s for text_trees", first.Sub(began).Round(time.Millisecond), parentWait)
+
+	// Then the boot's second FINALIZE, or its return.
+	var ensured *ensureResult
+	retried := testwait.Until(t, "the boot to start a second FINALIZE or return", func() (bool, bool) {
+		select {
+		case r := <-result:
+			ensured = &r
+			return false, true
+		default:
+		}
+		var again bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and state = 'active'
+			  and query ilike '%detach partition%finalize%' and query_start > $1)`, first).Scan(&again); err != nil {
+			t.Fatal(err)
+		}
+		return again, again
+	})
 	if err := snapshot.Rollback(ctx); err != nil {
 		t.Errorf("end the old transaction: %v", err)
 	}
-	ensured := <-result
-	if ensured.err != nil {
-		t.Fatalf("the boot's ensure behind a %s lock on text_trees and a %s old transaction answered %v after %s, want it to repair the partition once the transaction ends", parentHeld, snapshotHeld, ensured.err, ensured.took)
+	if ensured == nil {
+		r := <-result
+		ensured = &r
 	}
-	if ensured.took < snapshotHeld {
-		t.Errorf("the boot's ensure returned after %s, before the old transaction ended at %s", ensured.took, snapshotHeld)
+	t.Logf("the boot's ensure returned after %s with %v (second FINALIZE seen: %t)", ensured.took.Round(time.Millisecond), ensured.err, retried)
+	if ensured.err != nil {
+		t.Fatalf("the boot's ensure behind a %s wait for text_trees and then an old transaction answered %v after %s, want it to try again and repair the partition once the transaction ends", parentWait, ensured.err, ensured.took)
+	}
+	if !retried {
+		t.Fatalf("the boot's ensure repaired the partition after %s with no second FINALIZE: its first did not wait for the old transaction, so the probe held nothing back", ensured.took)
 	}
 	if !textTreePartitionOf(t, database, version) {
 		t.Errorf("text_trees has no attached partition of version %d after the boot's ensure", version)

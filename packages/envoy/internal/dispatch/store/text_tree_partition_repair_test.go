@@ -532,10 +532,11 @@ func TestAnEnsureRepairsAPartitionThatStaysPendingThreeTimesAndAnswersItsError(t
 }
 
 // A repair whose FINALIZE waits behind a snapshot older than itself for longer than its lock
-// timeout ends with that lock timeout (55P03), which the boot tries again, and not with its
-// statement timeout (57014), which no caller tries again, since it ends only a statement stuck in
-// its own work: the lock timeout bounds each wait, and the statement timeout is far above it. The
-// partition stays pending.
+// timeout ends with that lock timeout (55P03), which the boot tries again: each single wait ends at
+// the 14 s lock timeout. The 55 s statement timeout (57014, which no caller tries again, since a
+// statement timeout can be a genuinely slow statement) ends only a statement stuck in its own
+// catalog work, or a rare chain of four or more lock waits that together pass 55 s; the next fill
+// pass repairs a partition left pending that way. The partition stays pending.
 func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
