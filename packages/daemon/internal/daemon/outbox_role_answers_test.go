@@ -34,13 +34,14 @@ import (
 // listener's publish route gives: a 200 that stored the message and a 202 that kept it end the row
 // delivered; a 5xx, a 504 delivery_failed, a transport error, a 408, any 429 (no earlier than its
 // Retry-After floor) and a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation the
-// broker token transport invalidated send the row again under its own key (record.OutboxKey); a
-// 404 that says no live session holds the role and nothing was kept keeps the kind's own answer
-// and ends no row with an ERROR; and a 409 stream_refused, like every other 4xx (including a
-// fixed-bearer or absent-credential coded 401), is final and ends the row with exactly one ERROR
-// line (and, for hook_prompt, also queues its undelivered issue message, but for a message the
-// listener refuses for itself, a 400 or a 413 with its own error, notify.ErrMessageRefused, which
-// ends with that one line and no follow-up of any kind).
+// broker token transport invalidated send the row again under its own key (record.OutboxKey, and
+// for an update ask the claim's and row's record.UpdateAskKey); a 404 that says no live session
+// holds the role and nothing was kept keeps the kind's own answer and ends no row with an ERROR;
+// and a 409 stream_refused, like every other 4xx (including a fixed-bearer or absent-credential
+// coded 401), is final and ends the row with exactly one ERROR line (and, for hook_prompt, also
+// queues its undelivered issue message, but for a message the listener refuses for itself, a 400
+// or a 413 with its own error, notify.ErrMessageRefused, which ends with that one line and no
+// follow-up of any kind).
 //
 // Each row is a row of the real store, run by the outbox's own drain (RunOnce) through the daemon's
 // own publisher (notify.HTTPPublisher) against a listener that answers as the real one writes each
@@ -369,13 +370,15 @@ var roleAnswers = []roleAnswer{
 }
 
 // roleRig is one flow's outbox over a database of its own, as the daemon runs it: the runner, its
-// pool, the topic the flow publishes to, and the session a 200 names as the holder the listener
-// stored the message for.
+// pool, the topic the flow publishes to, the session a 200 names as the holder the listener
+// stored the message for, and the key every attempt of row id publishes under, nil for the row's
+// own (record.OutboxKey).
 type roleRig struct {
 	runner *outbox
 	pool   *store.Pool
 	topic  string
 	holder string
+	key    func(id int64) string
 }
 
 // roleFlow is one way the outbox sends a role message: the kind, the send site, whether it
@@ -558,8 +561,9 @@ func updateAskFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (ro
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
-	return roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-tester"}, "LEGION-208",
-		record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText}
+	rig := roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-tester",
+		key: func(id int64) string { return record.UpdateAskKey(token, id) }}
+	return rig, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText}
 }
 
 // controllerNoticeFlowRig is a controller notice of LEGION-208, for a project whose registered
@@ -728,6 +732,9 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	listener.mu.Unlock()
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
 	key := record.OutboxKey(id)
+	if rig.key != nil {
+		key = rig.key(id)
+	}
 
 	drainAt(t, rig.runner, 0, "the row's first attempt")
 	first, _ := listener.answered()
@@ -753,7 +760,7 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	}
 	for i, published := range publishes {
 		if published.topic != rig.topic || published.key != key || published.keep != flow.keeps {
-			t.Errorf("publish %d went to %s under key %q with keep %t, want %s under the row's own key %q with keep %t",
+			t.Errorf("publish %d went to %s under key %q with keep %t, want %s under the row's key %q with keep %t",
 				i+1, published.topic, published.key, published.keep, rig.topic, key, flow.keeps)
 		}
 	}
