@@ -7879,13 +7879,11 @@ const contextEndedLine = `msg="dispatch: test hook: a request's context ended wh
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener
 // holds the send it made, which is after its commit, and waits for the client to return. The send
 // is answered only once Dispatch has ended the request's context, so the answer reaches only a
-// send that outlives its request. A POST whose answer the client read to its end has had its
-// context end: net/http ends it when the handler returns, before it flushes the answer the handler
-// left buffered. A POST the cancellation cut off waits for p's line that its context ended while
-// its handler ran (contextEndedLine, for the connection the POST went out on), or, where its
-// handler had returned and its answer was still on the way, for its access-log line, which that
-// handler's return writes just before net/http ends the context. It answers the send's
-// idempotency key.
+// send that outlives its request: for a POST answered before the cut, once the client has read the
+// answer to its end; for a POST the cut stopped, once p logs that its context ended while its
+// handler ran (contextEndedLine, for the connection the POST went out on), or, where its handler
+// had returned and its answer was still on the way, its access-log line, which that handler's
+// return writes just before net/http ends the context. It answers the send's idempotency key.
 func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string) string {
 	t.Helper()
 	sends := listener.hold(listenerSend)
@@ -7919,6 +7917,9 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	remote := testwait.Receive(t, "the connection of POST "+path, local)
 	held := sends.next(t, "the send of POST "+path)
 	cancel()
+	// Go's HTTP/1.1 server, which Dispatch is to this http:// client, ends a request's context before
+	// it writes the end of the response (conn.serve: cancelCtx, then finishRequest), so the client's
+	// EOF follows the context's end.
 	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
 		ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
