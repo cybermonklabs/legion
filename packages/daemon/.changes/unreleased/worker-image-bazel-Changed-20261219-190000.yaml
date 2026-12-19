@@ -2,15 +2,15 @@ kind: Changed
 body: >-
   The worker image `ghcr.io/cybermonklabs/legion-worker` is built by Bazel, as
   `//packages/daemon/image:image`, from declared layers each held to a pinned digest, in place
-  of `packages/daemon/docker/worker.Dockerfile`, which is gone. Its paths, owners, modes,
+  of its Dockerfile build, which is gone. Its paths, owners, modes,
   environment, user and entrypoint are the Dockerfile build's; the differences are its pinned
   tools (Node 24.22.3, yq 4.55.1, gh 2.107.0, jq from its release rather than Debian), GNU tar
   built against musl 1.2.6 at fortify level 2, `/usr/bin/tar` owned by root, and
   `/opt/codegraph/node` a link to the image's Node in place of a bundled copy. The image's
   checks run as Bazel tests: its probes, the release-marker refusal, the tar control and the
   install-scripts parity start the image or its base on the test Docker, and a release runs the
-  probes and the tar control on the image it publishes. The tar-build CI image and the registry
-  layer cache are gone.
+  probes and the tar control on the image it publishes. The CI image GNU tar was built in and the
+  registry layer cache are gone.
 time: 2026-12-19T19:00:00Z
 custom:
     Issue: worker-image-bazel
