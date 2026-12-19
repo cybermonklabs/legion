@@ -64,7 +64,7 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
-  when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
+  when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster, trying up to three times a minute apart, since a delete can fail while the node's gVisor sandboxes are still ending ("could not kill container … did not receive an exit event"), and prints the command to run by hand where all three fail.
   It does nothing before `kind_sandbox_create` named a cluster, or once kind lists the cluster as gone;
   a listing that fails says neither, and the cluster is deleted all the same.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone

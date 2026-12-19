@@ -199,6 +199,13 @@ kind_sandbox_teardown() {
     } >"$evidence/cluster-at-failure.txt" 2>&1 || true
     echo "the cluster's pods, Sandboxes, volume claims, events and container logs at the failure: $evidence/cluster-at-failure.txt" >&2
   fi
-  "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" >/dev/null 2>&1 ||
-    echo "could not delete kind cluster $kind_cluster; delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
+  # A delete can fail while the node's gVisor sandboxes are still ending ("could not kill
+  # container … did not receive an exit event", seen after warm-wake-kind.sh's large volumes), and
+  # the next try finds them ended: three tries, a minute apart, before the caller is told.
+  local try
+  for try in 1 2 3; do
+    "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" >/dev/null 2>&1 && return 0
+    [ "$try" = 3 ] || sleep 60
+  done
+  echo "could not delete kind cluster $kind_cluster; delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
 }
