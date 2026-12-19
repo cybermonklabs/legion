@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
@@ -16,9 +16,10 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
 
-/** How long the clock reads a run's millisecond after the run, in real time: long enough that the
- *  queue's wait loop runs, and short of the 50 ms it waits at most (`codexTakes`' `queue`). */
-const RUN_MILLISECOND_HELD_MS = 10
+/** How many clock reads after a run give its millisecond: the read a waiting queue takes it from
+ *  and two checks of it, so a queue that checks the clock once (`<` for `<=`) or not at all leaves
+ *  the next read, the second run's record, in that millisecond. */
+const RUN_MILLISECOND_READS = 3
 
 /** A completed UserMessage of `text`, with the client id `clientId` where it has one. */
 function userLine(id: string, text: string, clientId?: string): string {
@@ -105,16 +106,16 @@ test("a queue's return is no take: each run's own row takes its message, among i
   const codex = await storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const runs: { readonly argument: string; readonly clientId: string }[] = []
-  // After the first run, the clock reads the millisecond that run made its id in for a few real
-  // milliseconds, as on a host where a run exits within it: the second run's record must still
-  // start later, so the queue waits out that millisecond.
+  // After the first run, the clock's next reads give the millisecond that run made its id in, as
+  // on a host where a run exits within it: the second run's record must still start later, so the
+  // queue waits out that millisecond. Counting reads, not time, keeps the hold whatever the load.
   const realNow = Date.now
-  let heldFrom: number | undefined
+  let heldReads = 0
   Date.now = () => {
     const made = codex.made()
-    if (made === undefined) return realNow()
-    heldFrom ??= performance.now()
-    return performance.now() - heldFrom < RUN_MILLISECOND_HELD_MS ? made : realNow()
+    if (made === undefined || heldReads === RUN_MILLISECOND_READS) return realNow()
+    heldReads++
+    return made
   }
   try {
     for (const messageId of ["first", "second"]) {
@@ -129,7 +130,7 @@ test("a queue's return is no take: each run's own row takes its message, among i
   } finally {
     Date.now = realNow
   }
-  expect(heldFrom).toBeDefined()
+  expect(heldReads).toBeGreaterThan(0)
   const [first, second] = runs
   if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
@@ -161,26 +162,30 @@ test("a queue's return is no take: each run's own row takes its message, among i
 
 test("a queue settles though the wall clock stops after its run: no later write waits on it", async () => {
   const directory = scratch()
-  const journal = join(directory, "rollout.jsonl")
-  await writeFile(journal, "")
   const codex = await storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const realNow = Date.now
   const stopped = realNow()
   Date.now = () => stopped
   try {
-    for (const messageId of ["first", "second"]) {
-      await takes.queue(
-        codex.command,
-        "thread",
-        { content: "identical body", take: { sessionId: "recipient", messageId } },
-        journal,
+    for (const [messageId, content] of [
+      ["first", "the first words"],
+      ["second", "the second words"],
+    ] as const) {
+      await settled(
+        `the queue of the ${messageId} message with the wall clock stopped`,
+        takes.queue(
+          codex.command,
+          "thread",
+          { content, take: { sessionId: "recipient", messageId } },
+          join(directory, "rollout.jsonl"),
+        ),
       )
     }
   } finally {
     Date.now = realNow
   }
-  expect((await codex.run()).argument).toBe("identical body")
+  expect((await codex.run()).argument).toBe("the second words")
 })
 
 test("a fitted long queue's row takes the message of the recipient it was sent for, across /new, and the whole words take nothing", async () => {
