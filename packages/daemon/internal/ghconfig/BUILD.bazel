@@ -26,6 +26,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":ghconfig"],
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/paneuser",

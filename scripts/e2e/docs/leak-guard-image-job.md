@@ -34,3 +34,6 @@
   A run without `--control` proves only the head;
   `--dry-run` renders the manifest and validates it with `kubectl` without creating anything.
   Legion pod only
+
+  - The labels `owner` and `project` on each arm's Job and on its pod template: the login of the person who answers for the run (`--owner`, with no default), and the key of the project the run is for (`--project`, else `LEGION_PROJECT`).
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.

@@ -139,6 +139,23 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
+// boardOverBase is this build's Dispatch on a database built in production's order: the archived
+// Dispatch migrates it from empty and stops, then this build's migrates it forward. An archived
+// release refuses a database this build created from empty once a migration it holds was edited
+// after it (internal/pgmigrate/doc.go, "Limits of identity checking and the versions command"),
+// while it boots on one it created.
+func (p *deliveryRankProof) boardOverBase() *rankBoardRig {
+	base := startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
+	})
+	if !base.stop() {
+		p.t.Fatal("the archived Dispatch that migrated the step's database did not stop")
+	}
+	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.root, natsURL: p.broker, log: p.dispatchLog, database: base.database,
+	}))
+}
+
 // startBase runs the archived pre-reader executable (buildBase) with the same daemon database the
 // new build can open after it stops.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
@@ -453,6 +470,16 @@ func (p *deliveryRankProof) upgrade() {
 		p.t.Fatalf("durable %s was replaced or rewound: before %s %+v, after %s %+v", name, before.Created, before.AckFloor, after.Created, after.AckFloor)
 	}
 	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
+}
+
+// legionState runs this checkout's `legion state` with args against r's daemon, as an operator's
+// shell runs it, and answers what it printed; a run that fails fails the step. It presents the
+// daemon's operator bearer (--operator-token-file), which every state read needs (contract entry
+// 20261130025255).
+func (p *deliveryRankProof) legionState(r *rankProject, args ...string) string {
+	p.t.Helper()
+	argv := []string{"env", "LEGION_DAEMON_URL=" + r.d.base, p.legion, "state", "--operator-token-file", r.d.cfg.OperatorTokenFile}
+	return rankRun(p.t, p.root, append(argv, args...)...)
 }
 
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {

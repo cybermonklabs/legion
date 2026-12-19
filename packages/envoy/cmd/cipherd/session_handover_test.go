@@ -435,7 +435,8 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 			status, body := trade(t, live, podAccount, "handover-racing-pod", handoverRace)
 			done <- result{status, body}
 		}()
-		const lockedRead = `select principal, expires_at > now() from oauth_session_bindings where session = $1 for update`
+		// oauthstore's claim query (session_bindings.go), byte for byte as pg_stat_activity holds it.
+		const lockedRead = "select principal, expires_at > now(), expires_at = 'infinity'::timestamptz\n\t\t\tfrom oauth_session_bindings where session = $1 for update"
 		var waiterPID int
 		queryCtx := testwait.Context(t)
 		testwait.Until(t, "the exact broker claim backend to queue behind this transaction", func() (string, bool) {
