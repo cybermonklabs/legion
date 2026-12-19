@@ -581,13 +581,23 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	newest := b.states[len(b.states)-1]
 	// The two deferred insert triggers would recompute issue_resolved and priority_members at commit
 	// one issue a call, thousands of calls a bulk; each recompute runs once instead, last, over the
-	// keys the triggers would have passed it, and writes the rows they would have written.
+	// keys the triggers would have passed it, and writes the rows they would have written. The
+	// insert trigger of meaning_vectors would queue each issue that already holds an embedded
+	// window (meaning_vectors_queue_owner_if_source), which it learns by reading every issue window
+	// there is, since its predicate's `or` keeps the primary key from answering it: one read of a
+	// growing table an issue, thousands of them a bulk. It runs once instead, where the trigger
+	// would have run, right after the insert, for the issues of the bulk that hold an embedded
+	// window, which the primary key finds, as those are the issues it queues.
 	statements := []bulkStatement{
-		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`, nil},
+		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+			disable trigger meaning_vectors_issue_insert`, nil},
 		{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
 			b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
-		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`, nil},
+		{`select public.meaning_vectors_queue_owner_if_source('issue', e.id) from public.embeddings e
+			where e.kind = 'issue' and e.id = any(array(select ` + key + series + `)) and e.embedding is not null and e.model is not null`, nil},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+			enable trigger meaning_vectors_issue_insert`, nil},
 	}
 	for index, state := range b.states {
 		kind := "issue.updated"

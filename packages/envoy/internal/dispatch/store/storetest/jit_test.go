@@ -12,16 +12,16 @@ import (
 // Every database this package hands a test runs with JIT off, as production's does, and the
 // setting is the database's own, not the server's: a server whose own jit were off would answer off
 // from its default. Open's clone answers it on its own pool and on a second one, OpenFilled's clone
-// on its own pool, and Empty's database on a connection of its own. OpenFilled's clone is of a
-// Filled of this test's own, whose Fill writes one row the clone must hold, so the setting read is
-// a clone of that template's, not of Open's. Dispatch's pools send jit = off at startup
-// (store.sessionSettings), so a session of Open's and OpenFilled's pools reads the setting from the
-// client, and the database's own setting is read from the server's catalog (pg_db_role_setting),
-// where WithoutJIT writes it; a server default is never there. Open's template and the filled
-// template refuse connections, so each one's own setting is read from the catalog too. Open's
-// template is the server's, which TestMain may have found rather than made: a process that made it
-// under the same name turned JIT off on its build too, since that step is part of what names it
-// (templateForm), and the setting stays with the build through its rename.
+// on its own pool, and Empty's database and CopyOf's copy of it each on a connection of its own.
+// OpenFilled's clone is of a Filled of this test's own, whose Fill writes one row the clone must
+// hold, so the setting read is a clone of that template's, not of Open's. Dispatch's pools send
+// jit = off at startup (store.sessionSettings), so a session of Open's and OpenFilled's pools reads
+// the setting from the client, and the database's own setting is read from the server's catalog
+// (pg_db_role_setting), where WithoutJIT writes it; a server default is never there. Open's template
+// and the filled template refuse connections, so each one's own setting is read from the catalog
+// too. Open's template is the server's, which TestMain may have found rather than made: a process
+// that made it under the same name turned JIT off on its build too, since that step is part of what
+// names it (templateForm), and the setting stays with the build through its rename.
 func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,12 +77,18 @@ func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 	}
 	requireNoJIT("OpenFilled's clone", filledClone.Pool.QueryRow(ctx, read))
 	requireTemplateNoJIT("the filled template", filled.Key)
-	conn, err := pgx.Connect(ctx, Empty(t))
-	if err != nil {
-		t.Fatalf("connect to Empty's database: %v", err)
-	}
-	requireNoJIT("Empty's database", conn.QueryRow(ctx, read))
-	if err := conn.Close(ctx); err != nil {
-		t.Fatalf("close the connection to Empty's database: %v", err)
+	empty := Empty(t)
+	// The copy is made before any session opens on Empty's database, which Postgres requires of a
+	// database it copies.
+	copied := CopyOf(t, empty)
+	for _, database := range []struct{ what, url string }{{"Empty's database", empty}, {"CopyOf's copy of it", copied}} {
+		conn, err := pgx.Connect(ctx, database.url)
+		if err != nil {
+			t.Fatalf("connect to %s: %v", database.what, err)
+		}
+		requireNoJIT(database.what, conn.QueryRow(ctx, read))
+		if err := conn.Close(ctx); err != nil {
+			t.Fatalf("close the connection to %s: %v", database.what, err)
+		}
 	}
 }

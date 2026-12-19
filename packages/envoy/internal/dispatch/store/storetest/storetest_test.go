@@ -264,3 +264,31 @@ func backendWALBytes(t *testing.T, conn *pgxpool.Conn) int64 {
 	}
 	return written
 }
+
+// CopyOf copies only a database this package made for a test, on this package's own server: a
+// source on another server, or a database of the server that is no test's, such as template1, stops
+// the test before any database is made. TestEveryDatabaseRunsWithoutJIT copies Empty's database.
+func TestCopyOfCopiesOnlyATestsDatabaseOfThisServer(t *testing.T) {
+	t.Parallel()
+	ready(t)
+	elsewhere := shared.server
+	elsewhere.Host = "127.0.0.1:1"
+	for _, source := range []struct{ what, url, named string }{
+		{"a test's database on another server", databaseURL(elsewhere, testDatabasePrefix+"0123456789abcdef"), elsewhere.Host},
+		{"the server's template1", databaseURL(shared.server, emptyTemplate), `"` + emptyTemplate + `"`},
+	} {
+		recorder := &stoppingTB{TB: t}
+		copied := make(chan string)
+		go func() {
+			defer close(copied)
+			copied <- CopyOf(recorder, source.url)
+		}()
+		if made, ok := <-copied; ok {
+			t.Errorf("CopyOf of %s made a copy, %s; want a stop that names %s", source.what, made, source.named)
+			continue
+		}
+		if stopped := recorder.stop(); !strings.Contains(stopped, source.named) {
+			t.Errorf("CopyOf of %s stopped with %q, want a stop that names %s", source.what, stopped, source.named)
+		}
+	}
+}
