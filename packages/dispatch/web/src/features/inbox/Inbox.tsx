@@ -2088,10 +2088,15 @@ function InboxBody({
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
+    // An ask's thread row in the Inbox, and in Done the ask's own row: its id moves when its
+    // dismissed thread goes back into the Inbox or into Done (`rowId`), so the row leaves Done
+    // while the ask stays in it.
     changeUnderWay: (row) =>
-      row.kind === "thread" &&
-      row.thread.kind === "ask" &&
-      answerChangeUnderWay(row.thread.thread_id),
+      row.kind === "answered"
+        ? answerChangeUnderWay(row.answered.id)
+        : row.kind === "thread" &&
+          row.thread.kind === "ask" &&
+          answerChangeUnderWay(row.thread.thread_id),
     columns,
     drawUndrawnRow,
     filter,

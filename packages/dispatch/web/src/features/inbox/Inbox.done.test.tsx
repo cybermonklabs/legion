@@ -1421,3 +1421,90 @@ test.each([390, 1024])(
     }
   }
 );
+
+/**
+ * Done holding the reader's answered `ask-1` with its dismissed thread: one row, the thread's
+ * (`reply:ask-1`). `back` has the Dismissed read leave the thread out, as once someone else
+ * replies on it and Dispatch moves it back into the Inbox: Done then lists the ask again without
+ * the thread, under the ask's own id (`rowId`), so the row the reader was on has left Done.
+ */
+function answeredWithDismissedThread() {
+  let dismissed: MyReplyRow[] = [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")];
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(
+    spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
+      dismissedPage(asked.state === "dismissed" ? dismissed : [])
+    )
+  );
+  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+  restores.push(mockIssueReads());
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry()])));
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  return {
+    back: async (client: QueryClient) => {
+      dismissed = [];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    },
+    /** Change answer on the row, words typed after the recorded ones, the focus taken out of
+     *  the box. Answers the column and the box. */
+    change: async (user: UserEvent) => {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
+      await user.click(within(row("reply:ask-1")).getByRole("button", { name: "Change answer" }));
+      const pane = await screen.findByTestId("inbox-pane");
+      const box = await within(pane).findByLabelText("Your answer");
+      expect(box).toHaveValue("Go now.");
+      await user.click(box);
+      await user.keyboard("{End} Hold the rest.");
+      act(() => box.blur());
+      return { box, pane };
+    },
+  };
+}
+
+// The change the reader is making keeps the row it is in after the row leaves Done, as in the
+// Inbox (`changeUnderWay`), and the page says it left Done.
+test("in Done, a row whose answer the reader is changing keeps the column and the changed words when its thread goes back into the Inbox, and the page says it left Done", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.change(user);
+    await reads.back(queryClient);
+    expect(rowIds()).toEqual(["ask-1"]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(within(pane).getByLabelText("Your answer")).toBe(box);
+    expect(box).toHaveValue("Go now. Hold the rest.");
+    expect(screen.getByText("This item left Done.").getAttribute("role")).toBe("status");
+  } finally {
+    unmount();
+    width();
+  }
+});
+
+// A cancelled change leaves nothing to keep the row for: the column moves on to the ask as Done
+// lists it now.
+test("in Done, a row kept for a change of its answer lets the column move on once the reader cancels the change", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { pane } = await reads.change(user);
+    await reads.back(queryClient);
+    expect(screen.getByText("This item left Done.")).toBeTruthy();
+
+    await user.click(within(pane).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(address()).toBe("/?item=ask-1&show=done"));
+    expect(screen.queryByText("This item left Done.")).toBeNull();
+    expect(within(screen.getByTestId("inbox-pane")).queryByLabelText("Your answer")).toBeNull();
+  } finally {
+    unmount();
+    width();
+  }
+});
