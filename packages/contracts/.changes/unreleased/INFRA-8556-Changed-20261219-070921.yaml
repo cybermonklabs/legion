@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The search answer's `query.broadened` is true again where it says something: a search of the
+  present whose query writes a phrase, an `OR` or a `-word`, and whose conditions no item the
+  search keeps meets, is answered by the items that hold the query's words, read as plain words.
+  It is false in every other answer, a search at a past time's included. The OpenAPI documents of
+  the search routes and of the search records routes say so.
+time: 2026-12-19T07:09:22Z
+custom:
+  Issue: INFRA-8556

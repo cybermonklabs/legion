@@ -1,0 +1,319 @@
+package api
+
+import (
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The keyword half's fallback for a query whose conditions nothing meets (readBM25): a query that
+// writes an operator matches what its websearch_to_tsquery matches, which requires every word of
+// it beside the operator, so a paragraph that quotes a phrase no item holds matched nothing at all.
+// Where the condition-based read answers no row of any kind, the search reads the query's words
+// again as ranked plain words, and the answer and its record say it was broadened. A query whose
+// condition matches something, and a query that writes no operator, run the one read they ran
+// before.
+
+// fallbackHeldPhrase is a phrase one comment of the fallback world holds, and fallbackAbsentPhrase
+// one no item holds: no item holds any of its words.
+const (
+	fallbackHeldPhrase   = "copper gannet whistles twice"
+	fallbackAbsentPhrase = "brass quillfeather wobbles sideways"
+)
+
+// fallbackParagraph is a paragraph-shaped query that quotes phrase among words the fallback world's
+// items hold. It writes no OR and no word led by a dash, so the phrase is its one operator.
+func fallbackParagraph(phrase string) string {
+	return `We keep asking whether the lighthouse keeper logs the tide at dawn, and the harbour clerk wrote "` + phrase +
+		`" in the margin of the ferry ledger, so check what the keeper wrote before the pilot boat leaves.`
+}
+
+// searchBM25ReadMark is a piece of the bm25 read's text (searchBM25ReadSQL) that no other
+// statement of a search holds, so counting the statements that hold it counts the reads a search
+// made.
+const searchBM25ReadMark = "select list, kind, id, written_at\n  from ("
+
+// fallbackWorld is a server traced by recorder, with an issue of project FALL and four comments
+// on it: held, the paragraph quoting fallbackHeldPhrase; near, eight of the paragraph's words;
+// decoy, one of them; and galley, none.
+type fallbackWorld struct {
+	handler                   http.Handler
+	database                  *store.Store
+	served                    *server
+	recorder                  *storetest.StatementRecorder
+	issue                     string
+	held, near, decoy, galley string
+}
+
+func newFallbackWorld(t *testing.T, options testServerOptions) *fallbackWorld {
+	t.Helper()
+	recorder := &storetest.StatementRecorder{}
+	options.tracer = recorder
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "FALL", "Harbour pilot roster", "")
+	return &fallbackWorld{
+		handler: handler, database: database, served: served, recorder: recorder, issue: issue.Key,
+		held:   searchComment(t, handler, issue.Key, "alice", fallbackParagraph(fallbackHeldPhrase)),
+		near:   searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn."),
+		decoy:  searchComment(t, handler, issue.Key, "alice", "Spring tide floods the slipway."),
+		galley: searchComment(t, handler, issue.Key, "alice", "Bread rises in the warm galley."),
+	}
+}
+
+// fallbackSearch is one search of the fallback world as alice: its answer, its record, how many
+// bm25 reads it made, and the statements it ran between its first read and its second.
+type fallbackSearch struct {
+	answer  displaymodel.SearchResponse
+	record  storedSearchRecord
+	reads   int
+	between []string
+}
+
+// search serves GET /api/v1/search with query as alice, and reads its record once the server has
+// stored it.
+func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
+	t.Helper()
+	mark := len(w.recorder.Statements())
+	response := serveSearch(w.handler, searchAs("/api/v1/search?"+query.Encode(), "alice", ""))
+	id := searchIDOf(t, "the search of "+query.Get("q"), response)
+	var search fallbackSearch
+	for _, statement := range searchStatementsSince(w.recorder, mark) {
+		if strings.Contains(statement, searchBM25ReadMark) {
+			search.reads++
+		} else if search.reads == 1 {
+			search.between = append(search.between, statement)
+		}
+	}
+	w.served.detached.Wait()
+	search.answer = decodeBody[displaymodel.SearchResponse](t, response)
+	search.record = oneSearchRecord(t, w.database, "id = $1::uuid", id)
+	return search
+}
+
+// requireSecondReadWithinTheBound fails t unless search, between its two bm25 reads, set the
+// statement timeout once, below bound: to what the first read, which takes some milliseconds, left
+// of the search's one bound, so the second read takes no bound of its own. The recorder traces the
+// whole pool, so the server's background work can run a statement between the two as well; only
+// the settings are read.
+func requireSecondReadWithinTheBound(t *testing.T, search fallbackSearch, bound time.Duration) {
+	t.Helper()
+	var settings []int64
+	for _, statement := range search.between {
+		if value, set := strings.CutPrefix(statement, "set local statement_timeout = "); set {
+			milliseconds, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("the search ran %q between its two reads, which sets no number of milliseconds", statement)
+			}
+			settings = append(settings, milliseconds)
+		}
+	}
+	if len(settings) != 1 || settings[0] < 1 || settings[0] >= bound.Milliseconds() {
+		t.Fatalf("the search set the statement timeout to %v ms between its two reads (of %q), want once, below the bound, %d ms",
+			settings, search.between, bound.Milliseconds())
+	}
+}
+
+// requireRecordedAsAnswered fails t unless the search's record holds what its answer holds: each
+// result in rank order, the total and whether it broadened.
+func requireRecordedAsAnswered(t *testing.T, what string, search fallbackSearch) {
+	t.Helper()
+	var kinds, ids []string
+	for _, result := range search.answer.Results {
+		kinds, ids = append(kinds, result.Kind), append(ids, result.ID)
+	}
+	if !slices.Equal(search.record.ResultKinds, kinds) || !slices.Equal(search.record.ResultIDs, ids) {
+		t.Errorf("%s: the record holds the results %v %v, want the answer's %v %v", what, search.record.ResultKinds, search.record.ResultIDs, kinds, ids)
+	}
+	if search.record.Total == nil || *search.record.Total != search.answer.Total {
+		t.Errorf("%s: the record's total is %v, want the answer's %d", what, search.record.Total, search.answer.Total)
+	}
+	if search.record.Broadened != search.answer.Query.Broadened {
+		t.Errorf("%s: the record's broadened is %t, want the answer's %t", what, search.record.Broadened, search.answer.Query.Broadened)
+	}
+}
+
+// A paragraph that quotes a phrase no item holds, beside words the items hold, is answered by the
+// items that hold its words, ranked as a query of those plain words ranks them: the comment that
+// holds every word but the phrase's first, the one that holds eight of them above the one that
+// holds one, and the comment that holds none of them nowhere. The answer and its record say it was
+// broadened, and the answer still names the phrase it read. The search reads twice, the condition
+// and then the words. A build with no fallback answers nothing: websearch_to_tsquery requires the
+// phrase and every word beside it. The meaning statement reads the same way, and holds its meaning
+// hits to no condition either, since the broadened reading has none: the comment of eight words,
+// which the meaning list holds first and the body list second, then leads, as a hit two lists hold
+// leads one that one list holds (searchBM25FusedSQL), and the comment of every word but the
+// phrase's follows it.
+func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *testing.T) {
+	t.Parallel()
+	q := fallbackParagraph(fallbackAbsentPhrase)
+	for _, row := range []struct {
+		name    string
+		meaning bool
+	}{{"keywords only", false}, {"with the meaning half", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			options := testServerOptions{}
+			embedder := &fakeEmbedder{vectors: map[string][]float32{q: queryVector()}}
+			if row.meaning {
+				options.embedder = embedder
+			}
+			w := newFallbackWorld(t, options)
+			query := url.Values{"q": {q}}
+			if row.meaning {
+				embedWindowsAs(t, w.database, embedder, "comment_block", "comment/"+w.near, angledVector(0.9, 3))
+				processAllPending(t, w.database, embedder)
+			} else {
+				query.Set("keywords_only", "true")
+			}
+			search := w.search(t, query)
+			answer := search.answer
+			if row.meaning && answer.Degraded != "" {
+				t.Fatalf("the search answered degraded %q, want its meaning half run", answer.Degraded)
+			}
+			if len(answer.Results) == 0 {
+				t.Fatalf("the paragraph answered no result (total %d), want the comments that hold its words", answer.Total)
+			}
+			lead := []string{w.held}
+			if row.meaning {
+				lead = []string{w.near, w.held}
+			}
+			for place, id := range lead {
+				if place >= len(answer.Results) || answer.Results[place].Kind != "comment" || answer.Results[place].ID != id {
+					t.Fatalf("results = %v, want the comments %v first", searchRowsOf(answer), lead)
+				}
+			}
+			near, decoy := searchPlaceOf(answer, "comment", w.near), searchPlaceOf(answer, "comment", w.decoy)
+			if near < 0 || decoy < 0 || near > decoy {
+				t.Fatalf("results = %v, want the comment %s (eight words) above the comment %s (one word)", searchRowsOf(answer), w.near, w.decoy)
+			}
+			if searchPlaceOf(answer, "comment", w.galley) >= 0 {
+				t.Fatalf("results = %v, want nothing of the comment %s, which holds no word of the query", searchRowsOf(answer), w.galley)
+			}
+			if !answer.Query.Broadened || !slices.Equal(answer.Query.Operators, []string{contracts.SearchOperatorPhrase}) {
+				t.Fatalf("query = %+v, want broadened, and the phrase it read named", answer.Query)
+			}
+			if !search.record.Broadened {
+				t.Fatalf("the record stores broadened false, want true")
+			}
+			requireRecordedAsAnswered(t, "the broadened search", search)
+			if search.reads != 2 {
+				t.Fatalf("the search made %d bm25 reads, want 2: the condition's and the words'", search.reads)
+			}
+			requireSecondReadWithinTheBound(t, search, w.served.statementBound())
+		})
+	}
+}
+
+// An exclusion is a condition too: `slipway keeper -tide` requires slipway and keeper without tide,
+// which no item holds together, so the search reads slipway and keeper again with no condition, and
+// the comments that hold either of them come back though each holds tide, broadened. tide ranks
+// nothing, and the comment that holds none of the three is nowhere.
+func TestSearchAnswersAnExclusionNoItemMeetsByItsOtherWordsBroadened(t *testing.T) {
+	t.Parallel()
+	w := newFallbackWorld(t, testServerOptions{})
+	search := w.search(t, keywords("slipway keeper -tide"))
+	for _, id := range []string{w.decoy, w.near, w.held} {
+		if searchPlaceOf(search.answer, "comment", id) < 0 {
+			t.Fatalf("results = %v, want the comment %s, which holds slipway or keeper", searchRowsOf(search.answer), id)
+		}
+	}
+	if searchPlaceOf(search.answer, "comment", w.galley) >= 0 {
+		t.Fatalf("results = %v, want nothing of the comment %s, which holds no word of the query", searchRowsOf(search.answer), w.galley)
+	}
+	if !search.answer.Query.Broadened || !search.record.Broadened ||
+		!slices.Equal(search.answer.Query.Operators, []string{contracts.SearchOperatorExclude}) {
+		t.Fatalf("query = %+v, record broadened %t, want broadened in both and the exclusion named", search.answer.Query, search.record.Broadened)
+	}
+	requireRecordedAsAnswered(t, "the broadened exclusion", search)
+	if search.reads != 2 {
+		t.Fatalf("the search made %d bm25 reads, want 2", search.reads)
+	}
+	requireSecondReadWithinTheBound(t, search, w.served.statementBound())
+}
+
+// The same paragraph quoting the phrase an item holds is answered by its condition, as before: the
+// comment that holds the phrase and every word beside it is first, the answer is not broadened, and
+// the search made its one read.
+func TestSearchAnswersAParagraphWhosePhraseAnItemHoldsByItsCondition(t *testing.T) {
+	t.Parallel()
+	w := newFallbackWorld(t, testServerOptions{})
+	search := w.search(t, keywords(fallbackParagraph(fallbackHeldPhrase)))
+	if len(search.answer.Results) == 0 || search.answer.Results[0].Kind != "comment" || search.answer.Results[0].ID != w.held {
+		t.Fatalf("results = %v, want first the comment %s, which holds the phrase", searchRowsOf(search.answer), w.held)
+	}
+	if search.answer.Query.Broadened || search.record.Broadened {
+		t.Fatalf("the answer's broadened is %t and the record's %t, want false: the condition matched", search.answer.Query.Broadened, search.record.Broadened)
+	}
+	requireRecordedAsAnswered(t, "the phrase that matched", search)
+	if search.reads != 1 {
+		t.Fatalf("the search made %d bm25 reads, want 1", search.reads)
+	}
+}
+
+// A query whose condition matches something - an exclusion, an OR, a phrase - and a query that
+// writes no operator, whether its words match or not, answer as they did before the fallback: the
+// rows and their order, the total, the operators it read, not broadened, from one read.
+func TestSearchAnswersAQueryWhoseConditionMatchesOrThatWritesNoneAsBefore(t *testing.T) {
+	t.Parallel()
+	w := newFallbackWorld(t, testServerOptions{})
+	type hit struct{ kind, id string }
+	for _, row := range []struct {
+		q         string
+		operators []string
+		want      []hit
+	}{
+		{"lighthouse keeper -gannet", []string{contracts.SearchOperatorExclude}, []hit{{"comment", w.near}}},
+		{"slipway OR galley", []string{contracts.SearchOperatorOr}, []hit{{"comment", w.galley}, {"comment", w.decoy}}},
+		{`"keeper logs the tide"`, []string{contracts.SearchOperatorPhrase}, []hit{{"comment", w.near}, {"comment", w.held}}},
+		{"lighthouse keeper dawn", []string{}, []hit{{"comment", w.near}, {"comment", w.held}}},
+		{"quillfeather sideways", []string{}, nil},
+	} {
+		t.Run(row.q, func(t *testing.T) {
+			search := w.search(t, keywords(row.q))
+			var got []hit
+			for _, result := range search.answer.Results {
+				got = append(got, hit{result.Kind, result.ID})
+			}
+			if !slices.Equal(got, row.want) || search.answer.Total != len(row.want) {
+				t.Fatalf("results = %v (total %d), want %v", got, search.answer.Total, row.want)
+			}
+			if search.answer.Query.Broadened || !slices.Equal(search.answer.Query.Operators, row.operators) {
+				t.Fatalf("query = %+v, want the operators %v and not broadened", search.answer.Query, row.operators)
+			}
+			requireRecordedAsAnswered(t, row.q, search)
+			if search.reads != 1 {
+				t.Fatalf("the search made %d bm25 reads, want 1", search.reads)
+			}
+		})
+	}
+}
+
+// A search at a past time runs no fallback: its keyword legs read every query as its
+// websearch_to_tsquery reads it, a query of plain words too, which there requires each of its words
+// (search_as_of.go), so a phrase no item held then is no stricter than a word no item held, and the
+// paragraph that quotes one answers nothing, not broadened.
+func TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "FALLCUT", "Harbour pilot roster", "The roster.")
+	held := w.comment(t, fallbackParagraph(fallbackHeldPhrase))
+	cut := w.cut(t)
+	awaitDatabasePast(t, w.database, cut.Time())
+	w.fill(t, cut)
+
+	if found := w.searchAt(t, keywords(fallbackParagraph(fallbackHeldPhrase)), cut); found.hit("comment", held) == nil {
+		t.Fatalf("results = %v, want the comment %s, which held the phrase at the cut", searchRowsOf(found.SearchResponse), held)
+	}
+	answer := w.searchAt(t, keywords(fallbackParagraph(fallbackAbsentPhrase)), cut)
+	if len(answer.Results) != 0 || answer.Total != 0 || answer.Query.Broadened {
+		t.Fatalf("results = %v (total %d), query = %+v, want none and not broadened", searchRowsOf(answer.SearchResponse), answer.Total, answer.Query)
+	}
+}

@@ -912,7 +912,8 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 // nothing, and its body list is the newest items that meet the conditions. phrase, or and exclude
 // are the operator forms the tsquery holds, which the answer names (query.operators). nodes is
 // numnode of the query's websearch_to_tsquery: 0 where the query holds no lexeme, which a search
-// of the present answers with no hit (runSearch).
+// of the present answers with no hit (runSearch). A query of operators whose conditions no item
+// meets is read again as its words alone (searchEngine.broadened, readBM25).
 //
 // websearch_to_tsquery joins the words and phrases written side by side with AND and those on
 // either side of an OR with OR, so `alpha "beta gamma"` asks for alpha and the phrase, `alpha beta
@@ -922,6 +923,19 @@ type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
 	nodes               int
+}
+
+// broadened is e with its conditions left out: the words it ranks by, its positive part's, read as
+// a query of plain words reads them, so an item that holds any of them matches, and no phrase, OR
+// or exclusion holds any item back. An excluded word is no word it ranks by. ok is false where e
+// writes no condition, since it would read the same again, and where it ranks by no word (`the
+// -ferry`), since it would then read nothing.
+func (e searchEngine) broadened() (broadened searchEngine, ok bool) {
+	if e.conditions == "" || e.ranked == "" {
+		return e, false
+	}
+	e.conditions = ""
+	return e, true
 }
 
 // searchQuerier reads the query on the pool for searchAnswer or runSearch, or on a test
@@ -967,13 +981,16 @@ func searchBM25AnyWord(text string) string {
 // query's reading (readSearchEngine), whose ranked words and conditions the statement binds too.
 // deadline is when the search's bound ends, the read's start and the bound (readBM25), and matched
 // is the capped count's answer (countBM25), which the statement binds after the arrays; it is nil
-// where no count statement ran.
+// where no count statement ran. broadened is whether the candidates are the broadened read's
+// (readBM25), whose engine is then the query's reading broadened (searchEngine.broadened), so the
+// count and the page statement read the query as the candidates were read.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
 	engine            searchEngine
 	deadline          time.Time
 	matched           *int64
+	broadened         bool
 }
 
 // searchBM25CountArguments binds the capped count's arguments (searchBM25CountSQL), which the count
@@ -1027,6 +1044,18 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 // (TestEmptyBM25ReadRestoresPlanSettings). A nil engine occurs when a test calls a runner or
 // readBM25 directly; production reads it in searchAnswer or runSearch before opening this
 // transaction.
+//
+// A read of a query that writes conditions (a phrase, an OR, an exclusion) that answers no
+// candidate of any kind is run once more, as the query's words read alone (searchEngine.broadened),
+// and its answer says so (searchBM25Read.broadened): websearch_to_tsquery requires every word
+// written beside an operator, so a paragraph that quotes a phrase no item holds, or that holds one
+// word no item holds beside a dash's exclusion, otherwise answers nothing at all. It is the same
+// statement, in the same transaction, filters and visibility, and it shares the one bound: the
+// statement timeout is set to what the first read left of it before the second runs. It drops the
+// exclusions too, since pasted text writes dashes that are no exclusion (a list's bullets, a
+// command's flags), and an excluded word is no word it ranks by. A query that writes no condition,
+// and one whose conditions any candidate meets, runs the one read; a query that ranks by no word
+// (`the -ferry`) is not run again, since its words would read nothing.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
 	statements := parameters.statements()
@@ -1043,12 +1072,18 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	}
 	read := searchBM25Read{engine: engine}
 	if statement != "" {
-		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames)...)
-		if err != nil {
+		var err error
+		if read, err = runBM25Read(ctx, tx, statement, parameters, engine, statements.bm25ReadNames); err != nil {
 			return searchBM25Read{}, err
 		}
-		if read, err = scanBM25Read(rows, engine); err != nil {
-			return searchBM25Read{}, err
+		if broadened, ok := engine.broadened(); ok && len(read.ids) == 0 {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
+				return searchBM25Read{}, err
+			}
+			if read, err = runBM25Read(ctx, tx, statement, parameters, broadened, statements.bm25ReadNames); err != nil {
+				return searchBM25Read{}, err
+			}
+			read.broadened = true
 		}
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
@@ -1056,6 +1091,16 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	}
 	read.deadline = started.Add(bound)
 	return read, nil
+}
+
+// runBM25Read runs statement, a text of the bm25 read, in tx for parameters, reading the query as
+// engine reads it, and answers its candidates (scanBM25Read).
+func runBM25Read(ctx context.Context, tx pgx.Tx, statement string, parameters searchParameters, engine searchEngine, names bool) (searchBM25Read, error) {
+	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
+	if err != nil {
+		return searchBM25Read{}, err
+	}
+	return scanBM25Read(rows, engine)
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,
