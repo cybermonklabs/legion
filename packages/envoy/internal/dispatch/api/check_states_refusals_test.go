@@ -29,9 +29,9 @@ var (
 // repository's commit and #71 at H1, and an issue with no Verification document has #80 at
 // another SHA-256 commit. One settle stores each check's state and each head's set of checks at
 // every head, the 64-digit ones as the 40-digit one, appends an event naming each head, and leaves
-// no mark. It fails at main before INFRA-9171, whose check_states and check_state_sets refuse
-// every head that is not 40 hex digits, so each settle of either issue rolls back and keeps its
-// marks.
+// no mark. It fails before migration 20261217175329, where check_states and check_state_sets
+// refuse every head that is not 40 hex digits, so each settle of either issue rolls back and keeps
+// its marks.
 func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -193,8 +193,8 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 // the write once: the refused settle holds the issue (refusedIssues), a round with no due mark
 // leaves it alone, and owedIssues no longer names it. A mark, a real change, settles it again. It
 // fails where the unmarked round and owedIssues read no refused set, whose passes are refused on
-// every pass, each an ERROR line in Postgres's log, as a settle refused for good was before
-// INFRA-9171.
+// every pass, each an ERROR line in Postgres's log, as every settle refused for good was before
+// the settler dropped such a settle's marks.
 func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(t.Context())
