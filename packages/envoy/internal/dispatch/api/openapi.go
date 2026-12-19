@@ -222,9 +222,9 @@ func openAPIGenericName(name string) string {
 	base, arguments, _ := strings.Cut(name, "[")
 	arguments = openAPIQualifier.ReplaceAllString(arguments, "$1")
 	var named strings.Builder
-	named.WriteString(openAPICamel(base))
+	named.WriteString(Camel(base))
 	named.WriteString("Of")
-	named.WriteString(openAPICamel(arguments))
+	named.WriteString(Camel(arguments))
 	return named.String()
 }
 
@@ -822,34 +822,9 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	name := route.Method + " " + route.Pattern
 	shape := route.shape()
 	operation := &openapi31.Operation{}
-	operation.WithID(openAPIOperationID(route.Method, route.Pattern))
+	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
-
-	extensions := map[string]any{"x-auth": string(route.Auth)}
-	if route.Scope != "" {
-		extensions["x-write-scope"] = string(route.Scope)
-	}
-	if len(route.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
-	}
-	if hook {
-		extensions["x-test-hook"] = true
-	}
-	if route.v2Bound() {
-		maps.Copy(extensions, openAPIV2Members(route))
-	}
-	if route.Version == apiV2 {
-		switch {
-		case len(route.CLI) > 0:
-			extensions["x-cli"] = map[string]any{"bindings": route.CLI}
-		case route.NoCommand != "":
-			extensions["x-cli"] = map[string]any{"no_command": route.NoCommand}
-		}
-		if len(route.DataChecks) > 0 {
-			extensions["x-data-checks"] = route.DataChecks
-		}
-	}
-	operation.WithMapOfAnything(extensions)
+	operation.WithMapOfAnything(Extensions(mountedPolicy(route), routeFactsOf(route, hook)))
 
 	parameters, err := e.parameters(route, shape)
 	if err != nil {
@@ -880,29 +855,94 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	return operation, nil
 }
 
-// openAPIV2Members are the members a /api/v2 row's operation carries beside those of every
+// RouteFacts are the facts of one mounted route that its published extensions read beside its
+// Policy: what the mount decides rather than the declaration, and what package api reads off the
+// route's query and body types (routeFactsOf).
+type RouteFacts struct {
+	// Method is the route's HTTP method.
+	Method string
+	// V2 is a route mounted under /api/v2, and Decoded one whose request the decoder reads: a
+	// route that is both is bound by /api/v2's rules.
+	V2      bool
+	Decoded bool
+	// TestHook is a test hook's route, which a server mounts only with its test hooks on.
+	TestHook bool
+	// ApproveStates are the states an approve-only token may send a route that takes several by
+	// its body's state, which the approve list stamps on the mount; nil on every other route.
+	ApproveStates []string
+	// List is a list's limit bounds as GET /api/v2 writes them, nil for a route whose query takes
+	// no limit, and Offset a route whose query takes an offset.
+	List   *RouteIndexList
+	Offset bool
+	// Position is a log's position field as GET /api/v2 writes it, nil for a route that is no log.
+	Position *RouteIndexPosition
+	// Body is how the route's request body is written, and BodyNamesWriter a body that names its
+	// writer in an actor member.
+	Body            BodyKind
+	BodyNamesWriter bool
+	// AddressesSessions is a write into one session's rows, by its path or by its body.
+	AddressesSessions bool
+	// ActsAsPerson is a route that acts as the person on every request: its OAuthScopes hold
+	// person.
+	ActsAsPerson bool
+	// Keyed is a write that takes an Idempotency-Key.
+	Keyed bool
+}
+
+// Extensions are the members an operation of the route carries beside OpenAPI's own: who may call
+// it (x-auth), what its write belongs to (x-write-scope), the scopes it needs (x-oauth-scopes) and
+// a test hook's mark (x-test-hook); on a route /api/v2's rules bind, the declarations a client
+// reads to call it (v2Extensions); and on every route mounted under /api/v2, its command bindings
+// (x-cli) and its data checks (x-data-checks).
+func Extensions(p Policy, facts RouteFacts) map[string]any {
+	extensions := map[string]any{"x-auth": string(p.Auth)}
+	if p.Scope != "" {
+		extensions["x-write-scope"] = string(p.Scope)
+	}
+	if len(p.OAuthScopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(p.OAuthScopes)
+	}
+	if facts.TestHook {
+		extensions["x-test-hook"] = true
+	}
+	if facts.V2 && facts.Decoded {
+		maps.Copy(extensions, v2Extensions(p, facts))
+	}
+	if facts.V2 {
+		switch {
+		case len(p.CLI) > 0:
+			extensions["x-cli"] = map[string]any{"bindings": p.CLI}
+		case p.NoCommand != "":
+			extensions["x-cli"] = map[string]any{"no_command": p.NoCommand}
+		}
+		if len(p.DataChecks) > 0 {
+			extensions["x-data-checks"] = p.DataChecks
+		}
+	}
+	return extensions
+}
+
+// v2Extensions are the members a /api/v2 row's operation carries beside those of every
 // operation, each a declaration of the row's that a client reads to call it: the refusal codes it
 // can answer, each with its status (x-refusal-codes), and where the row declares them, its log's
 // position field, its list's limit bounds, the fields it windows on in time, and the authority
 // each value of a request needs (R1 and R6 of dispatch://INFRA-4071). The position and the bounds
-// are written as GET /api/v2 writes them (routeIndexV2Entries), so the index and the document
-// cannot disagree.
-func openAPIV2Members(route apiRoute) map[string]any {
-	members := map[string]any{"x-refusal-codes": openAPIOperationCodes(route)}
-	entry := routeIndexV2Entries([]apiRoute{route})[0]
-	if entry.Position != nil {
-		members["x-position"] = *entry.Position
+// are the ones GET /api/v2 writes (RouteFacts), so the index and the document cannot disagree.
+func v2Extensions(p Policy, facts RouteFacts) map[string]any {
+	members := map[string]any{"x-refusal-codes": RefusalCodes(p, facts)}
+	if facts.Position != nil {
+		members["x-position"] = *facts.Position
 	}
-	if entry.List != nil {
-		members["x-list"] = *entry.List
+	if facts.List != nil {
+		members["x-list"] = *facts.List
 	}
-	if len(route.TimeFields) > 0 {
-		members["x-time-fields"] = slices.Clone(route.TimeFields)
+	if len(p.TimeFields) > 0 {
+		members["x-time-fields"] = slices.Clone(p.TimeFields)
 	}
-	if len(route.Authorities) > 0 {
-		authorities := make([]openAPIAuthority, 0, len(route.Authorities))
-		for _, rule := range route.Authorities {
-			authorities = append(authorities, openAPIAuthority{
+	if len(p.Authorities) > 0 {
+		authorities := make([]authorityExtension, 0, len(p.Authorities))
+		for _, rule := range p.Authorities {
+			authorities = append(authorities, authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
 				Scopes: slices.Clone([]string(rule.Scopes)),
 			})
@@ -912,11 +952,11 @@ func openAPIV2Members(route apiRoute) map[string]any {
 	return members
 }
 
-// openAPIAuthority is one authority rule of a row (authorityRule) as the document writes it: the
+// authorityExtension is one authority rule of a row (AuthorityRule) as the document writes it: the
 // part of the request and the member or key it reads, the value that needs the scopes (none for a
 // rule on a member's presence), absent for a rule that holds where the query key names no value,
 // and the scopes, every one of which the credential must hold (gateV2Authorities).
-type openAPIAuthority struct {
+type authorityExtension struct {
 	In     string   `json:"in"`
 	Name   string   `json:"name"`
 	Value  string   `json:"value,omitempty"`
@@ -924,33 +964,35 @@ type openAPIAuthority struct {
 	Scopes []string `json:"scopes"`
 }
 
-// callerCodes are the codes the resolution of a request's caller can answer (optionalActor,
+// CallerCodes are the codes the resolution of a request's caller can answer (optionalActor,
 // through writeAuthenticationError): a bearer that is no token or a revoked one, a
 // service-account token refused or its issuer out of reach, each refusal of a broker-issued token
 // (brokerTokenActor), and the identity layer's own (identity.Refusal).
-var callerCodes = []apicode.Code{
-	apicode.Unauthorized, apicode.TokenRevoked, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
-	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
-	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
-	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+func CallerCodes() []apicode.Code {
+	return []apicode.Code{
+		apicode.Unauthorized, apicode.TokenRevoked, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
+		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
+		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
+		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+	}
 }
 
-// openAPIOperationCodes are the refusal codes one /api/v2 route can answer, by name, each with its
-// status: the refusals its row declares, the codes a layer the mount runs the route behind
-// (routeHandler) can write, under the condition that layer runs in, and the codes of the writer's
-// resolution a handler runs that a row's body or scopes say it runs:
+// RefusalCodes are the refusal codes one /api/v2 route can answer, by name, each with its status:
+// the refusals its row declares, the codes a layer the mount runs the route behind (routeHandler)
+// can write, under the condition that layer runs in, and the codes of the writer's resolution a
+// handler runs that a row's body or scopes say it runs:
 //
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
-//     a read without that mark that holds no history (asOfNoHistory), which refuses a token
-//     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, asOfMemberReads,
+//     a read without that mark that holds no history (AsOfNoHistory), which refuses a token
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, AsOfMemberReads,
 //     leaves that refusal in each member's body, not the envelope's code list); a route without
 //     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
 //     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
-//     every code that resolution answers (callerCodes);
+//     every code that resolution answers (CallerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
@@ -976,50 +1018,46 @@ var callerCodes = []apicode.Code{
 // guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check), the
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
 // with no store answers.
-func openAPIOperationCodes(route apiRoute) map[string]any {
+func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
-	for _, refusal := range route.Refusals {
+	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if !route.CallerIntrospection {
+	if !p.CallerIntrospection {
 		// A route the approve list names whole never answers it; one it names by state answers it for
-		// every other state (apiRoute.ApproveStates).
-		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
+		// every other state (RouteFacts.ApproveStates).
+		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
 		// The limited-token gate answers a results token on every route that states neither
 		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
-		if !route.ResultsScope {
+		if !p.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}
-		if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {
+		if p.Read.Writes != ReadWritesNothing || p.Read.RefuseReadOnly {
 			codes = append(codes, apicode.ReadOnlyToken)
 		}
-		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
+		if p.Read.Writes == ReadWritesNothing && p.Read.AsOf == AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
 	}
-	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+	if p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-	if route.Auth != authPublic || gated {
-		codes = append(codes, callerCodes...)
+	gated := len(p.OAuthScopes) > 0 || len(p.Authorities) > 0
+	if p.Auth != AuthPublic || gated {
+		codes = append(codes, CallerCodes()...)
 	}
-	if query, err := compileV2Query(route.Query); err == nil {
-		for _, field := range query.fields {
-			switch field.kind {
-			case queryLimit:
-				codes = append(codes, apicode.InvalidLimit)
-			case queryOffset:
-				codes = append(codes, apicode.InvalidOffset)
-			}
-		}
+	if facts.List != nil {
+		codes = append(codes, apicode.InvalidLimit)
+	}
+	if facts.Offset {
+		codes = append(codes, apicode.InvalidOffset)
 	}
 	if gated {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
-	if ids := route.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
+	if ids := p.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
 		codes = append(codes, apicode.IDAmbiguous)
 		for _, notFound := range []apicode.Code{ids.NotFound, ids.BlockNotFound} {
 			if !notFound.IsZero() {
@@ -1027,63 +1065,92 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			}
 		}
 	}
-	tooLarge := route.bodyLimit().TooLarge
-	if route.Method != http.MethodGet {
+	tooLarge := p.BodyLimit.Code
+	if facts.Method != http.MethodGet {
 		// The run layer answers a write whose Dispatch-Going-Run names a run that is not live,
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
-		switch route.Scope {
-		case scopeProject:
+		switch p.Scope {
+		case ScopeProject:
 			// The project layer's refusal for the class it mounts. A row that names its project in
-			// its body (scopeProjectInBody) answers a project out of reach in a 404 of its own,
+			// its body (ScopeProjectInBody) answers a project out of reach in a 404 of its own,
 			// which the row declares.
 			codes = append(codes, apicode.ProjectScope)
-		case scopeDeployment:
+		case ScopeDeployment:
 			codes = append(codes, apicode.ProjectScopeDeployment)
 		}
-		if tooLarge != nil {
-			// The bound a body is held to, and its refusal, are the route's own (routeRow.bodyLimit).
-			codes = append(codes, tooLarge.code)
+		if !tooLarge.IsZero() {
+			// The bound a body is held to, and its refusal, are the route's own (Policy.BodyLimit).
+			codes = append(codes, tooLarge)
 		}
 	}
-	if addressesOneSession(route) || addressesSessions(route.Body) {
+	if facts.AddressesSessions {
 		codes = append(codes, apicode.SessionScope)
 	}
-	switch route.Body.Kind {
-	case bodyJSON, bodyStateUnion, bodyKindUnion:
+	switch facts.Body {
+	case BodyJSON, BodyStateUnion, BodyKindUnion:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable)
-	case bodyUpload:
+	case BodyUpload:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
 	}
-	switch route.Body.Kind {
-	case bodyStateUnion:
+	switch facts.Body {
+	case BodyStateUnion:
 		codes = append(codes, apicode.StateInvalid)
-	case bodyKindUnion:
+	case BodyKindUnion:
 		codes = append(codes, apicode.InvalidKind)
 	}
-	if tooLarge != nil && route.Body.Kind != bodyNone {
-		codes = append(codes, tooLarge.code)
+	if !tooLarge.IsZero() && facts.Body != BodyNone {
+		codes = append(codes, tooLarge)
 	}
-	if route.RefusesClosedOwner {
+	if p.RefusesClosedOwner {
 		codes = append(codes, apicode.IssueClosed, apicode.IssueNotFound)
 	}
-	if keyedMethod(route) {
+	if facts.Keyed {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
-	if namesWriter || actsAsPerson {
+	if facts.BodyNamesWriter || facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
-	if namesWriter && !actsAsPerson {
+	if facts.BodyNamesWriter && !facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
 	named := map[string]any{}
 	for _, code := range codes {
-		named[code.Name()] = openAPICodeStatus(code)
+		named[code.Name()] = CodeStatus(code)
 	}
 	return named
+}
+
+// openAPIOperationCodes are the refusal codes route can answer, by name, each with its status
+// (RefusalCodes).
+func openAPIOperationCodes(route apiRoute) map[string]any {
+	return RefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
+}
+
+// mountedPolicy is the Policy route is mounted under: its row's, with the admissions the table
+// stamps on the mount (applyApprovePolicy) and the bound its body is held to (routeRow.bodyLimit).
+func mountedPolicy(route apiRoute) Policy {
+	policy := route.routeRow.policy()
+	policy.ApproveOnly, policy.ApproveApprovalAsks, policy.ResultsScope = route.ApproveOnly, route.ApproveApprovalAsks, route.ResultsScope
+	policy.BodyLimit = route.bodyLimit()
+	return policy
+}
+
+// routeFactsOf is route's RouteFacts, hook marking a test hook's route.
+func routeFactsOf(route apiRoute, hook bool) RouteFacts {
+	facts := RouteFacts{
+		Method: route.Method, V2: route.Version == apiV2, Decoded: route.decoded(), TestHook: hook,
+		ApproveStates: route.ApproveStates, List: routeIndexListOf(route), Position: routeIndexPositionOf(route),
+		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
+		AddressesSessions: addressesOneSession(route) || addressesSessions(route.Body),
+		ActsAsPerson:      slices.Contains(route.OAuthScopes, model.ScopePerson), Keyed: keyedMethod(route),
+	}
+	if query, err := compileV2Query(route.Query); err == nil {
+		_, facts.Offset = query.Field("offset")
+	}
+	return facts
 }
 
 // bodyNamesWriter reports whether a body of this declaration, or of one of its arms, names the
@@ -1100,9 +1167,9 @@ func bodyNamesWriter(body requestBody) bool {
 	})
 }
 
-// openAPICodeStatus is the status a code answers with as the document writes it: the status, or
+// CodeStatus is the status a code answers with as the document writes it: the status, or
 // `*` for the code whose status is the call's (ANSWER_NOT_KEPT), as v1-codes.txt writes it.
-func openAPICodeStatus(code apicode.Code) any {
+func CodeStatus(code apicode.Code) any {
 	if code.StatusFromCall() {
 		return "*"
 	}
@@ -1121,7 +1188,7 @@ func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
 		if !code.InV2() {
 			continue
 		}
-		status := openAPICodeStatus(code)
+		status := CodeStatus(code)
 		if listed, named := codes[code.Name()]; named && listed != status {
 			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), listed, status)
 		}
@@ -1134,30 +1201,30 @@ func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
 	spec.Components = nil
 }
 
-// openAPIOperationID names one operation, from its method and its pattern alone: the method
+// OperationID names one operation, from its method and its pattern alone: the method
 // lower-cased, then every segment of the path, a literal segment camel-cased with its separators
 // dropped and a {brace} segment written `By` and the parameter's name. The handler's own name will
 // not do, since getArtifact serves four rows. GET /api/v1 is getApiV1, GET /api/v1/issues/{key} is
 // getApiV1IssuesByKey, and POST /api/v1/agents/{session_id}/stream/_test/publish is
 // postApiV1AgentsBySessionIdStreamTestPublish.
-func openAPIOperationID(method, pattern string) string {
+func OperationID(method, pattern string) string {
 	id := strings.ToLower(method)
 	for _, segment := range strings.Split(strings.TrimPrefix(pattern, "/"), "/") {
 		if segment == "" {
 			continue
 		}
 		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-			id += "By" + openAPICamel(segment[1:len(segment)-1])
+			id += "By" + Camel(segment[1:len(segment)-1])
 			continue
 		}
-		id += openAPICamel(segment)
+		id += Camel(segment)
 	}
 	return id
 }
 
-// openAPICamel turns one path segment into one upper camel-cased word: every run of characters
+// Camel turns one path segment into one upper camel-cased word: every run of characters
 // that are not letters or digits ends a word.
-func openAPICamel(segment string) string {
+func Camel(segment string) string {
 	var word strings.Builder
 	upper := true
 	for _, letter := range segment {
@@ -1296,32 +1363,32 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 // INVALID_OFFSET) and what it reads an absent key as. A required tag documents a key whose
 // presence the handler checks. None can be null. The limit of a list whose include names members
 // that render each listed row (`renders`) says in its description the page it takes with them
-// (holdIncludedPage), which no schema keyword states beside the list's own bounds.
+// (HoldIncludedPage), which no schema keyword states beside the list's own bounds.
 func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error) {
 	query, err := compileV2Query(route.Query)
 	if err != nil {
 		return nil, err
 	}
-	fields := slices.Clone(query.fields)
-	slices.SortFunc(fields, func(left, right queryField) int { return slices.Compare(left.index, right.index) })
+	fields := slices.Clone(query.Fields)
+	slices.SortFunc(fields, func(left, right QueryField) int { return slices.Compare(left.Index, right.Index) })
 	parameters := make([]openapi31.ParameterOrReference, 0, len(fields))
 	for _, field := range fields {
 		parameter := &openapi31.Parameter{
-			Name:   field.key,
+			Name:   field.Key,
 			In:     openapi31.ParameterInQuery,
 			Schema: openAPIQueryFieldSchema(field, route.List),
 		}
-		if field.required {
+		if field.Required {
 			parameter.WithRequired(true)
 		}
-		if field.comma {
+		if field.Comma {
 			// The key repeats, and each of its values is a comma list as well (R1.9): no style
 			// OpenAPI names reads both, so the document says so beside the form style.
 			parameter.WithMapOfAnythingItem("x-comma-list", true)
 		}
-		if field.kind == queryLimit && query.rendering != nil {
-			parameter.WithDescription(includedPageText(route.List, query.rendering.renders) +
-				rendersEachRowText(query.rendering.renders) + ".")
+		if field.Kind == QueryLimit && query.Rendering != nil {
+			parameter.WithDescription(IncludedPageText(route.List, query.Rendering.Renders) +
+				RendersEachRowText(query.Rendering.Renders) + ".")
 		}
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
@@ -1329,11 +1396,11 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 }
 
 // openAPIQueryFieldSchema is the schema of one key of a query the decoder reads, as it reads it
-// (queryField.decode).
-func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any {
-	switch field.kind {
-	case queryLimit:
-		least, fallback, most := bounds.limits()
+// (QueryField.Decode).
+func openAPIQueryFieldSchema(field QueryField, bounds listBounds) map[string]any {
+	switch field.Kind {
+	case QueryLimit:
+		least, fallback, most := bounds.Limits()
 		schema := map[string]any{"type": "integer", "minimum": least}
 		if !bounds.Whole {
 			// A catalogue read whole takes any limit of 1 or more, and every item where the
@@ -1341,14 +1408,14 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 			schema["maximum"], schema["default"] = most, fallback
 		}
 		return schema
-	case queryOffset:
+	case QueryOffset:
 		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
-	case querySortValue:
-		values := make([]string, 0, 2*len(field.enum))
-		for _, sortable := range field.enum {
+	case QuerySortValue:
+		values := make([]string, 0, 2*len(field.Enum))
+		for _, sortable := range field.Enum {
 			values = append(values, sortable, "-"+sortable)
 		}
-		order := field.fallback.Interface().(querySort)
+		order := field.Fallback.Interface().(QuerySort)
 		fallback := order.Field
 		if order.Descending {
 			fallback = "-" + fallback
@@ -1356,15 +1423,15 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 		return map[string]any{"type": "string", "enum": values, "default": fallback}
 	}
 	scalar := openAPIQueryScalarSchema(field)
-	switch field.kind {
-	case queryList:
+	switch field.Kind {
+	case QueryList:
 		return map[string]any{"type": "array", "items": scalar}
-	case queryFilterValue:
+	case QueryFilterValue:
 		// `none` is the unset value of the field the filter reads (R1.6).
-		return map[string]any{"anyOf": []any{scalar, map[string]any{"const": queryNone}}}
-	case queryOne:
-		if field.hasFallback {
-			scalar["default"] = field.fallback.Interface()
+		return map[string]any{"anyOf": []any{scalar, map[string]any{"const": QueryNone}}}
+	case QueryOne:
+		if field.HasFallback {
+			scalar["default"] = field.Fallback.Interface()
 		}
 	}
 	return scalar
@@ -1372,25 +1439,25 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 
 // openAPIQueryScalarSchema is the schema of one value of a query key: an RFC3339 time, a string
 // and the values its enum takes, a boolean, or an integer and the bounds its tags name.
-func openAPIQueryScalarSchema(field queryField) map[string]any {
+func openAPIQueryScalarSchema(field QueryField) map[string]any {
 	switch {
-	case field.scalar == timeType:
+	case field.Scalar == TimeType():
 		return map[string]any{"type": "string", "format": "date-time"}
-	case field.scalar.Kind() == reflect.String:
+	case field.Scalar.Kind() == reflect.String:
 		schema := map[string]any{"type": "string"}
-		if len(field.enum) > 0 {
-			schema["enum"] = slices.Clone(field.enum)
+		if len(field.Enum) > 0 {
+			schema["enum"] = slices.Clone(field.Enum)
 		}
 		return schema
-	case field.scalar.Kind() == reflect.Bool:
+	case field.Scalar.Kind() == reflect.Bool:
 		return map[string]any{"type": "boolean"}
 	}
 	schema := map[string]any{"type": "integer"}
-	if field.min != nil {
-		schema["minimum"] = *field.min
+	if field.Min != nil {
+		schema["minimum"] = *field.Min
 	}
-	if field.max != nil {
-		schema["maximum"] = *field.max
+	if field.Max != nil {
+		schema["maximum"] = *field.Max
 	}
 	return schema
 }

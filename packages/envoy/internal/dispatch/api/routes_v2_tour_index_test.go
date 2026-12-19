@@ -95,7 +95,7 @@ func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if _, pages := query.field("limit"); !pages {
+		if _, pages := query.Field("limit"); !pages {
 			continue
 		}
 		lists++

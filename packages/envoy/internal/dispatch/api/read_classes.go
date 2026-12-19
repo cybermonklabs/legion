@@ -15,10 +15,10 @@ import (
 type ReadWrites int
 
 const (
-	// readWritesUnset is the zero value: an entry that decides nothing. It is never a class, so
+	// ReadWritesUnset is the zero value: an entry that decides nothing. It is never a class, so
 	// an entry that leaves Writes unset is a row nobody has read yet.
-	readWritesUnset readWrites = iota
-	// readWritesNothing is a read. Wherever its writes run, on the request's own context or on
+	ReadWritesUnset ReadWrites = iota
+	// ReadWritesNothing is a read. Wherever its writes run, on the request's own context or on
 	// the server's context in work the request starts or waits on, such a route writes nothing
 	// but these caches and proofs:
 	//
@@ -45,10 +45,10 @@ const (
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark
 	// admits a read-only credential on such a route.
-	readWritesNothing
-	// readWritesState is a GET that writes: anything a read may not, wherever it runs. Its
+	ReadWritesNothing
+	// ReadWritesState is a GET that writes: anything a read may not, wherever it runs. Its
 	// WriteNote names what it writes.
-	readWritesState
+	ReadWritesState
 )
 
 // AsOfKind is how one GET row of the table answers a read at a past time, the cut: a request's
@@ -56,33 +56,33 @@ const (
 type AsOfKind int
 
 const (
-	// asOfUnset is the zero value: an entry that decides nothing. It is never a kind, so an
+	// AsOfUnset is the zero value: an entry that decides nothing. It is never a kind, so an
 	// entry that leaves AsOf unset is a row nobody has decided for as_of yet.
-	asOfUnset asOfKind = iota
-	// asOfAnswers is a row that answers what existed at the cut, from the records Dispatch
+	AsOfUnset AsOfKind = iota
+	// AsOfAnswers is a row that answers what existed at the cut, from the records Dispatch
 	// keeps (package asof): the cut of an as_of, or the cut of a read-only token, which wins
 	// over any as_of the request sends (asOfGate). The read class's table of these rows is the
 	// plan's table "Routes and their kinds" (INFRA-4620).
-	asOfAnswers
-	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
+	AsOfAnswers
+	// AsOfNoHistory is a row that holds no history: it answers the present only, refuses every
 	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
 	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded). On a read of this
 	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
 	// AS_OF_TOKEN_NOT_SERVED, unless the route is marked for caller introspection.
-	asOfNoHistory
-	// asOfCaller is GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me alone
+	AsOfNoHistory
+	// AsOfCaller is GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me alone
 	// (asOfCallerRows): each describes the caller now, the cut its token carries included, and
 	// refuses as_of as a row that holds no history does. readClassRefusals refuses it on every
 	// other row. The limited-token gate lets a token that carries a cut reach such a row
 	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
 	// so the row would answer that token with the present.
-	asOfCaller
-	// asOfMemberReads is a row that runs other rows' single reads (asOfMemberReadsRows). It
+	AsOfCaller
+	// AsOfMemberReads is a row that runs other rows' single reads (asOfMemberReadsRows). It
 	// keeps no history of its own and answers no as_of. The limited-token gate lets a read-only
 	// token that carries a cut reach it, and the as_of gate runs it with no cut on its context.
 	// Each single read then answers that token through its own layers: at its cut where that
 	// route answers as_of, otherwise 403 AS_OF_TOKEN_NOT_SERVED in that member's body.
-	asOfMemberReads
+	AsOfMemberReads
 )
 
 // asOfCallerRow is the /api/v1 row of kind asOfCaller.
@@ -126,7 +126,7 @@ func callerIntrospectionRoutes(name string) bool {
 // row that answers one, what it answers at a cut.
 type Read struct {
 	// Writes is the row's class: readWritesNothing or readWritesState, never readWritesUnset.
-	Writes readWrites
+	Writes ReadWrites
 	// RefuseReadOnly preserves the live socket's credential boundary for conversation reads.
 	RefuseReadOnly bool
 	// WriteNote names what the row writes, and the statement or the function that writes it. A
@@ -136,7 +136,7 @@ type Read struct {
 	WriteNote string
 	// AsOf is the row's as_of kind: asOfAnswers, asOfNoHistory, asOfCaller or asOfMemberReads,
 	// never asOfUnset.
-	AsOf asOfKind
+	AsOf AsOfKind
 	// AtACut is what a row of kind answers (asOfAnswers) answers at a past time, the cut. routes()
 	// puts it in the row's description before the sentences that every such row shares
 	// (asOfDescription). Every row of kind answers carries one, and no other row does
@@ -149,7 +149,7 @@ type Read struct {
 // TextWithTokenAndBlocks, Blocks and BlockPath, each through its readDocument).
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
-// asOfDescription is the paragraph that routes() adds to the description of each GET row whose
+// AsOfDescription is the paragraph that routes() adds to the description of each GET row whose
 // query the as_of gate reads (one that is not apiRoute.decoded), from the row's read class
 // (routeDecl.Read) and its list of absent fields (routeDecl.AbsentFields): how the row answers
 // as_of and a read-only token that carries a cut. It is written once here for every row of a
@@ -157,17 +157,17 @@ const docsCompactionNote = "Writes nothing itself. A cold read of a document who
 // of each such row. The members that the answer of a row can leave out at a cut are read from
 // absent, the list that the answer's Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the
 // description cannot name another list. What a row of kind answers answers at a cut is the row's
-// own sentence (readEntry.AtACut). No row of kind asOfMemberReads reaches it: both mounts of the
-// read of several records decode their query, and their row's own description carries
+// own sentence (Read.AtACut). No row of kind AsOfMemberReads reaches it: both mounts of the read
+// of several records decode their query, and their row's own description carries
 // asOfMemberReadsDescription.
-func asOfDescription(entry readEntry, absent []asof.AbsentField) string {
-	switch entry.AsOf {
-	case asOfAnswers:
-		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(absent), asOfCutErrorDescription}, " ")
-	case asOfCaller:
+func AsOfDescription(read Read, absent []asof.AbsentField) string {
+	switch read.AsOf {
+	case AsOfAnswers:
+		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(absent), asOfCutErrorDescription}, " ")
+	case AsOfCaller:
 		return " " + asOfCallerDescription
-	case asOfNoHistory:
-		if entry.Writes == readWritesState {
+	case AsOfNoHistory:
+		if read.Writes == ReadWritesState {
 			return " " + asOfNoHistoryWriteDescription
 		}
 		return " " + asOfNoHistoryDescription

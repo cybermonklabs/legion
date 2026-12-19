@@ -109,14 +109,14 @@ func isPluralWord(word string) bool {
 }
 
 // queryFieldsOf is the keys route's query declares, by key.
-func queryFieldsOf(route apiRoute) map[string]queryField {
+func queryFieldsOf(route apiRoute) map[string]QueryField {
 	schema, err := compileV2Query(route.Query)
 	if err != nil {
 		return nil
 	}
-	fields := map[string]queryField{}
-	for _, field := range schema.fields {
-		fields[field.key] = field
+	fields := map[string]QueryField{}
+	for _, field := range schema.Fields {
+		fields[field.Key] = field
 	}
 	return fields
 }
@@ -312,7 +312,7 @@ func shapeRules() []shapeRule {
 					faults = append(faults, "filters by project, and is no read across projects (CrossProject)")
 				case route.CrossProject && (route.Method != http.MethodGet || len(segments) != 1):
 					faults = append(faults, "reads across projects at a path that is no top-level collection")
-				case route.CrossProject && (!filtered || project.kind != queryList || project.hasFallback):
+				case route.CrossProject && (!filtered || project.Kind != QueryList || project.HasFallback):
 					faults = append(faults, "reads across projects with no repeatable project filter free of a default")
 				}
 				if route.CrossProject && table.projectCollections[route.Resource] && !shapeR13Rows[name] {
@@ -393,13 +393,13 @@ func shapeRules() []shapeRule {
 						wanted = window[:2]
 					}
 					for _, key := range wanted {
-						if field, named := fields[key]; !named || field.scalar != timeType {
+						if field, named := fields[key]; !named || field.Scalar != TimeType() {
 							faults = append(faults, fmt.Sprintf("time fields %v and no time key %s", route.TimeFields, key))
 						}
 					}
 				}
 				for key, field := range fields {
-					if field.scalar == timeType && (len(route.TimeFields) == 0 || !slices.Contains(window, key)) {
+					if field.Scalar == TimeType() && (len(route.TimeFields) == 0 || !slices.Contains(window, key)) {
 						faults = append(faults, fmt.Sprintf("the time key %s windows no declared time field", key))
 					}
 				}
@@ -460,15 +460,15 @@ func shapeRules() []shapeRule {
 			faults: func(route apiRoute, _ shapeTable) []string {
 				var faults []string
 				for key, field := range queryFieldsOf(route) {
-					if field.kind == querySortValue && (key != "sort" || len(field.enum) == 0 || !field.hasFallback) {
+					if field.Kind == QuerySortValue && (key != "sort" || len(field.Enum) == 0 || !field.HasFallback) {
 						faults = append(faults, "a sort that is not sort=<field> with its fields and its default")
 					}
-					if field.kind != querySortValue && len(field.enum) == 2 && !slices.ContainsFunc(field.enum, func(value string) bool {
+					if field.Kind != QuerySortValue && len(field.Enum) == 2 && !slices.ContainsFunc(field.Enum, func(value string) bool {
 						return !slices.Contains(shapeBooleanSpellings, value)
 					}) {
-						faults = append(faults, fmt.Sprintf("%s is a boolean spelled %v, not true or false", key, field.enum))
+						faults = append(faults, fmt.Sprintf("%s is a boolean spelled %v, not true or false", key, field.Enum))
 					}
-					for _, value := range field.enum {
+					for _, value := range field.Enum {
 						if slices.Contains(shapeUnsetWords, value) {
 							faults = append(faults, fmt.Sprintf("%s spells its unset value %s, not none", key, value))
 						}
@@ -553,7 +553,7 @@ func shapeRules() []shapeRule {
 				if segments := shapeSegments(route); route.Method == http.MethodGet && len(segments) > 0 && slices.Contains(shapeFormWords, segments[len(segments)-1]) {
 					faults = append(faults, fmt.Sprintf("a read whose last segment names the form %s", segments[len(segments)-1]))
 				}
-				if include, named := queryFieldsOf(route)["include"]; named && (include.kind != queryList || !include.comma || len(include.enum) == 0) {
+				if include, named := queryFieldsOf(route)["include"]; named && (include.Kind != QueryList || !include.Comma || len(include.Enum) == 0) {
 					faults = append(faults, "an include that is no comma list of the forms it names")
 				}
 				return faults
