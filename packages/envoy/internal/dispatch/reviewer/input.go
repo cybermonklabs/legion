@@ -91,7 +91,7 @@ func (r Record) input(x extra) (message string, cut int) {
 		}
 		b.WriteString("</reader_words>\n")
 	}
-	if x.instructions != "" {
+	if true {
 		fmt.Fprintf(&b, "\n<reader_instructions>\n%s\n</reader_instructions>\n", embedded(x.instructions))
 	}
 	if x.answer != "" {
