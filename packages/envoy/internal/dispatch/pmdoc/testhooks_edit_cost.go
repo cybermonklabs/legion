@@ -2,11 +2,13 @@ package pmdoc
 
 import (
 	"bytes"
+	"fmt"
 	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -36,6 +38,202 @@ func (editCostPrimitives) VerbatimTextCause(block *Node, first bool) string {
 // two footnote labels the parser reads as one.
 func (editCostPrimitives) NarrowedVerbatimBlocks(tree *Node) ([]int, bool, error) {
 	return NarrowedVerbatimBlocks(tree)
+}
+
+// StreamedToken is the document token of the tree fragment holds, with its top-level block
+// touched[i] replaced by blocks[i].
+func (editCostPrimitives) StreamedToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
+	var token string
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		token, err = StreamDocumentToken(txn, fragment, touched, blocks)
+	})
+	return token, err
+}
+
+// StreamedBlockToken is the block precondition token: the span of the last node in pre-order
+// whose block id is id.
+func (editCostPrimitives) StreamedBlockToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
+	var token string
+	var found bool
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		token, found, err = StreamBlockToken(txn, fragment, id)
+	})
+	return token, found, err
+}
+
+// ReadBlockInTransaction reads the top-level block at index, with the flag saying
+// whether ReadInTransaction would refuse it.
+func (editCostPrimitives) ReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, index int) (*Node, bool, error) {
+	children := fragment.Children()
+	if index < 0 || index >= len(children) {
+		return nil, false, fmt.Errorf("block %d of %d", index, len(children))
+	}
+	element, ok := children[index].(*crdt.YXmlElement)
+	if !ok {
+		return nil, false, fmt.Errorf("top-level child %d is %T", index, children[index])
+	}
+	var block *Node
+	var refused bool
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		block, refused, err = ReadBlockInTransaction(txn, element)
+	})
+	return block, refused, err
+}
+
+// BlockIndex is the block-id locator: the top-level index of the first holder of id in document
+// order, or with last the last holder in pre-order. The whole-tree answer it is compared with has
+// no refusal, and a refused walk answers no holder, as that answer does for a document it cannot read.
+func (editCostPrimitives) BlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool) {
+	var index int
+	var found bool
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		index, found, err = NewLiveFinder(txn, fragment).BlockIndex(id, last)
+	})
+	return index, found && err == nil
+}
+
+// RangeBlocks maps a located range to the top-level blocks it spans, which the edit
+// reads: the indexes of the blocks holding target's two ends.
+func (editCostPrimitives) RangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, target Range) (first, last int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		first, last, err = NewLiveFinder(txn, fragment).BlockIndexes(target)
+	})
+	return first, last, err
+}
+
+// BlockBounds is the ProseMirror range of every top-level block, in document order, which an
+// edit's sparse document stands its untouched blocks in.
+func (editCostPrimitives) BlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, dst []Range) (bounds []Range, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		bounds, err = NewLiveFinder(txn, fragment).BlockBounds(dst)
+	})
+	return bounds, err
+}
+
+// FindQuote locates a quote.
+func (editCostPrimitives) FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewLiveFinder(txn, fragment).Quote(quote, occurrence, near)
+	})
+	return found, err
+}
+
+// FindQuoteBare locates a quote for a caller that tries another locator after a miss: the
+// range Quote answers, and a miss that names no nearest block.
+func (editCostPrimitives) FindQuoteBare(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewLiveFinder(txn, fragment).QuoteBare(quote, occurrence, near)
+	})
+	return found, err
+}
+
+// FindListItem is the list-item selector, which the edit route asks after a quote missed.
+func (editCostPrimitives) FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, _, err = NewLiveFinder(txn, fragment).FindListItem(quote, occurrence)
+	})
+	return found, err
+}
+
+// FindHeading is the `heading:Title` anchor locator.
+func (editCostPrimitives) FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewLiveFinder(txn, fragment).Heading(title, occurrence)
+	})
+	return found, err
+}
+
+// SubstitutedBlockIndex locates a block id over the document a change makes
+// (NewSubstitutedFinder): the blocks the change touched as it left them, every other block
+// streamed from the live document. A refused walk answers no holder, as BlockIndex does.
+func (editCostPrimitives) SubstitutedBlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, id string, last bool) (int, bool) {
+	var index int
+	var found bool
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		index, found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockIndex(id, last)
+	})
+	return index, found && err == nil
+}
+
+// SubstitutedRangeBlocks maps a located range to the top-level blocks it spans over
+// the document a change makes.
+func (editCostPrimitives) SubstitutedRangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, target Range) (first, last int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		first, last, err = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockIndexes(target)
+	})
+	return first, last, err
+}
+
+// SubstitutedBlockBounds is the ProseMirror range of every top-level block over the document a
+// change makes.
+func (editCostPrimitives) SubstitutedBlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, dst []Range) (bounds []Range, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		bounds, err = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockBounds(dst)
+	})
+	return bounds, err
+}
+
+// SubstitutedQuote locates a quote over the document a change makes.
+func (editCostPrimitives) SubstitutedQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence, near *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).Quote(quote, occurrence, near)
+	})
+	return found, err
+}
+
+// SubstitutedListItem is the list-item selector over the document a change makes.
+func (editCostPrimitives) SubstitutedListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, _, err = NewSubstitutedFinder(txn, fragment, runs, blocks).FindListItem(quote, occurrence)
+	})
+	return found, err
+}
+
+// SubstitutedHeading is the `heading:Title` anchor locator over the document a change makes.
+func (editCostPrimitives) SubstitutedHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, title string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).Heading(title, occurrence)
+	})
+	return found, err
+}
+
+// MarkTreeRange is the tree a mark write leaves: the tree the document doc reads as after
+// MarkRange writes mark over r.
+func (editCostPrimitives) MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error) {
+	return MarkTreeRange(doc, r, mark)
+}
+
+// AnchorQuotes is the streamed anchor quotes read beside the token: what FindMarks answers for keys. A
+// document the pass refuses answers nothing, as a refused read does.
+func (editCostPrimitives) AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound {
+	var found map[MarkRef]MarkFound
+	doc.Transact(func(txn *crdt.Transaction) {
+		quotes, err := StreamAnchorQuotes(txn, fragment, keys)
+		if err != nil {
+			return
+		}
+		found = quotes
+	})
+	return found
 }
 
 // ParseTouchedBlocks parses touched blocks from the rendering layout was recorded with.
@@ -182,6 +380,38 @@ func (editCostPrimitives) SpliceSum(markdown string, offsets []BlockOffset, layo
 	return layout.SpliceSum(markdown, offsets, runs, read)
 }
 
+// BlockIDCensus is the census of the live document: how many blocks carry each stored block
+// id, and the top-level index of every block a stamp of the whole document would write an id into.
+func (editCostPrimitives) BlockIDCensus(doc *crdt.Doc, fragment *crdt.YXmlFragment) (counts map[string]int, repair []int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		counts = make(map[string]int, census.held)
+		for at := range census.held {
+			counts[census.id(at)] = census.Count(census.id(at))
+		}
+		repair = census.RepairBlocks()
+	})
+	return counts, repair, err
+}
+
+// BlockIDCensusSize is that same census with nothing copied out of it: how many block ids it
+// holds, how many top-level blocks, and how many of them a stamp would write into. It is what an
+// allocation measure of the pass itself calls, where BlockIDCensus above builds a map of the
+// document's ids for the caller and that map is the caller's own cost.
+func (editCostPrimitives) BlockIDCensusSize(doc *crdt.Doc, fragment *crdt.YXmlFragment) (ids, blocks, repairs int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		ids, blocks, repairs = census.held, census.Blocks(), len(census.RepairBlocks())
+	})
+	return ids, blocks, repairs, err
+}
+
 // SparseStandIn is the sparse document's stand-in for the live document's top-level block index,
 // size positions long, and SparseFill gives one the block a read of the live document gave.
 func (editCostPrimitives) SparseStandIn(index, size int) *Node {
@@ -204,6 +434,53 @@ func (editCostPrimitives) SparseLiveIndex(node *Node) (int, bool, bool) {
 // doc, as the runs and blocks every per-block primitive takes.
 func (editCostPrimitives) SparseRuns(doc *Node, liveBlocks int) ([]BlockRun, []*Node) {
 	return SparseRuns(doc, liveBlocks)
+}
+
+// SparseStamp is the stamp of the sparse document sparse against the live document's census: the
+// ids EnsureBlockIDsCount gives the whole document, and how many it wrote.
+func (editCostPrimitives) SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (stamped int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		stamped, err = EnsureBlockIDsSparse(sparse, census)
+	})
+	return stamped, err
+}
+
+// SparseRepeatedBlockID is RepeatedBlockID's verdict over a sparse document: live and next are
+// that document before and after an operation, and named is what the operation wrote.
+func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) (err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		err = RepeatedBlockIDSparse(live, next, named, census)
+	})
+	return err
+}
+
+// StreamedMarks is the marks the token pass reads beside its token, in document order: the type of
+// each and its attributes, as a walk of the document's nodes over their marks gives them.
+func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (types []string, attrs []MarkAttrs, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		_, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(markType string, markAttrs MarkAttrs) {
+			types = append(types, markType)
+			attrs = append(attrs, cloneMarkAttrs(markAttrs))
+		})
+	})
+	return types, attrs, err
+}
+
+// StreamedMarkCount is the same pass with a visitor that keeps nothing: how many marks it read
+// and its token, which is what the pass itself costs beside the visitor's own work.
+func (editCostPrimitives) StreamedMarkCount(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (marks int, token string, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(string, MarkAttrs) { marks++ })
+	})
+	return marks, token, err
 }
 
 // ReadBackPadding is the two padding counts for each top-level block, as the layout keeps them.

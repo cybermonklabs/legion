@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 // TestMultilineCodeLanguageEqualsItsNormalizedBlock compares the original browser input with
@@ -25,6 +27,7 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 	probe := editCostProbe(t)
 	parse := headPrimitive[func(string, *Layout, []int) ([]*Node, error)](t, probe, "ParseTouchedBlocks")
 	verdict := headPrimitive[func(*Node, *Layout, *Node, []BlockRun) error](t, probe, "MisreadVerdict")
+	token := headPrimitive[func(*crdt.Doc, *crdt.YXmlFragment, []int, []*Node) (string, error)](t, probe, "StreamedToken")
 	s := &narrowedSoundness{
 		agentSplice: headPrimitive[func(string, []BlockOffset, *Layout, []BlockRun, func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int)](t, probe, "AgentSplice"),
 	}
@@ -46,7 +49,7 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 			t.Fatalf("%s: parsed token bytes differ", what)
 		}
 	}
-	renders, parses, followers, refusals, verdicts := 0, 0, 0, 0, 0
+	renders, parses, followers, refusals, verdicts, tokens := 0, 0, 0, 0, 0, 0
 	check := func(t *testing.T, original, normalized *Node, writer int) (editCostRendering, editCostRendering) {
 		t.Helper()
 		got := renderingOf(t, original)
@@ -154,6 +157,17 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 					}
 					rows++
 					before, normalBefore := check(t, original, normalized, writer)
+					live, fragment := yjsDocument(t, original)
+					checkToken := func(touched []int, blocks []*Node) {
+						got, err := token(live, fragment, touched, blocks)
+						want, wantErr := wholeStreamedToken(live, fragment, touched, blocks)
+						assertRefusal(t, "streamed and whole token", err, wantErr)
+						if got != want {
+							t.Fatalf("streamed token %q; whole token %q", got, want)
+						}
+						tokens++
+					}
+					checkToken(nil, nil)
 					changes, normalChanges := corpusWrites(t, original), corpusWrites(t, normalized)
 					for index, block := range original.Children {
 						if edited(block) != nil {
@@ -188,14 +202,22 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 						if ok != normalOK || why != normalWhy {
 							t.Fatalf("%s: splice decision %v (%q), normalized %v (%q)", change.name, ok, why, normalOK, normalWhy)
 						}
+						touched := touchedBlocks(change)
+						if len(change.next.Children) == len(original.Children) {
+							blocks := make([]*Node, len(touched))
+							for at, block := range touched {
+								blocks[at] = change.next.Children[block]
+							}
+							checkToken(touched, blocks)
+						}
 					}
 				})
 			}
 		}
 	}
-	if rows == 0 || refusals == 0 || followers == 0 || verdicts == 0 {
+	if rows == 0 || refusals == 0 || followers == 0 || verdicts == 0 || tokens == 0 {
 		t.Fatal("the equality matrix did not exercise every oracle, including refusals")
 	}
-	t.Logf("placements/followers: %d applicable, %d inapplicable; renders %d, block parses %d, followers %d, refused parses %d, verdicts %d; splice comparisons %d (%d spliced, %d declined)",
-		rows, inapplicable, renders, parses, followers, refusals, verdicts, s.edits, s.spliced, s.declined)
+	t.Logf("placements/followers: %d applicable, %d inapplicable; renders %d, block parses %d, followers %d, refused parses %d, verdicts %d, tokens %d; splice comparisons %d (%d spliced, %d declined)",
+		rows, inapplicable, renders, parses, followers, refusals, verdicts, tokens, s.edits, s.spliced, s.declined)
 }

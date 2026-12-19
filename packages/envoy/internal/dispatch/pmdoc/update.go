@@ -53,6 +53,166 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 	return writeDocument(txn, frag, want.doc, func() *Node { return held })
 }
 
+// UpdateDocumentBlocks is UpdateDocument of want, a tree its holder has already validated, that
+// writes only the top-level children runs says the change touched: each changed block is
+// written into the element frag holds in its place, each inserted block is created there and
+// each deleted one is removed, so a write costs the blocks it changed and not the document's.
+// It reads the fragment's children through the child iterator, which builds no slice of them,
+// and compares none of the blocks runs keeps: the caller guarantees that each of them is what
+// want holds in its place, as it guarantees it to Layout.Splice.
+//
+// runs is the change from the document frag holds to want, in document order (BlockRun). A
+// change the runs do not describe - runs of another document's blocks, or a want holding other
+// blocks than they count - is refused, rather than written as a document no caller asked for.
+// It refuses an element this build may not create yet, over the blocks it writes, as Update
+// does, and judges a `minutes` value by its block's place in the whole document it stores
+// (heldMinutes): where a written block holds such an element or such a value, it reads the held
+// document once (heldInFragment), and otherwise reads no block it does not write.
+func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, runs []BlockRun) error {
+	if err := updateShape(txn, frag, want.doc); err != nil {
+		return err
+	}
+	children := want.doc.Children
+	held := 0
+	frag.EachChild(func(int, crdt.XMLNode) bool {
+		held++
+		return true
+	})
+	blocks, ok := newBlocks(runs, held)
+	if !ok || blocks != len(children) {
+		return fmt.Errorf("%w: the change describes %d blocks of %d, and the document holds %d", ErrSchema, blocks, held, len(children))
+	}
+	written := writtenBlocks(children, runs)
+	// A block the change writes holds the content it writes: a stand-in holds none, so writing one
+	// would empty the block it stands for.
+	if err := standInAmong(written, "a block write"); err != nil {
+		return err
+	}
+	// A `minutes` value is paired by its block's place in the whole document the write stores
+	// (heldMinutes), which is held's blocks where the runs keep them and want's elsewhere.
+	document := heldInFragment(frag)
+	if err := refuseUncreatableIn(written, document, func() []*Node { return blocksAfter(document(), children, runs) }, nil); err != nil {
+		return err
+	}
+	elements := changedElements(frag, runs)
+	var buffers writeBuffers
+	at, next, old := 0, 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			at, next, old = at+run.Blocks, next+run.Blocks, old+run.Blocks
+		case BlockDeleted:
+			frag.Delete(txn, at, run.Blocks)
+			old += run.Blocks
+		case BlockChanged:
+			for range run.Blocks {
+				if err := writeBlock(txn, frag, at, elements[old], children[next], &buffers); err != nil {
+					return err
+				}
+				at, next, old = at+1, next+1, old+1
+			}
+		case BlockInserted:
+			if err := insertPChildren(txn, frag, at, appendPNodeContent(nil, children[next:next+run.Blocks]), &buffers); err != nil {
+				return err
+			}
+			at, next = at+run.Blocks, next+run.Blocks
+		}
+	}
+	return nil
+}
+
+// blocksAfter is the top-level blocks of the document a block write stores (UpdateDocumentBlocks):
+// the blocks of held, the document the write starts from, where runs keep them, the blocks of
+// children, the written document's, where runs change or insert them, and none where runs delete
+// them. A held document holding fewer blocks than runs keep gives the blocks it holds, so a block
+// past its end is paired with none (heldMinutes).
+func blocksAfter(held *Node, children []*Node, runs []BlockRun) []*Node {
+	var kept []*Node
+	if held != nil {
+		kept = held.Children
+	}
+	blocks := make([]*Node, 0, len(children))
+	old, next := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			blocks = append(blocks, kept[min(old, len(kept)):min(old+run.Blocks, len(kept))]...)
+			old, next = old+run.Blocks, next+run.Blocks
+		case BlockDeleted:
+			old += run.Blocks
+		case BlockChanged:
+			blocks = append(blocks, children[next:next+run.Blocks]...)
+			old, next = old+run.Blocks, next+run.Blocks
+		case BlockInserted:
+			blocks = append(blocks, children[next:next+run.Blocks]...)
+			next += run.Blocks
+		}
+	}
+	return blocks
+}
+
+// writtenBlocks is the blocks of children, want's, that runs changed or inserted: the blocks a
+// block write writes, and so the ones it is refused for where they hold an element this build
+// cannot create (refuseUncreatable). A block it keeps is in the document already.
+func writtenBlocks(children []*Node, runs []BlockRun) []*Node {
+	var written []*Node
+	next := 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockDeleted:
+		case BlockKept:
+			next += run.Blocks
+		default:
+			written = append(written, children[next:next+run.Blocks]...)
+			next += run.Blocks
+		}
+	}
+	return written
+}
+
+// changedElements is the child frag holds at each old index runs changes, read in one pass of
+// the child iterator, which walks the fragment's items once and builds nothing for the children
+// the change keeps. A child of another kind is left out, and the write replaces it.
+func changedElements(frag *crdt.YXmlFragment, runs []BlockRun) map[int]*crdt.YXmlElement {
+	changing := map[int]bool{}
+	old := 0
+	for _, run := range runs {
+		if run.Edit == BlockChanged {
+			for index := old; index < old+run.Blocks; index++ {
+				changing[index] = true
+			}
+		}
+		if run.Edit != BlockInserted {
+			old += run.Blocks
+		}
+	}
+	if len(changing) == 0 {
+		return nil
+	}
+	elements := make(map[int]*crdt.YXmlElement, len(changing))
+	frag.EachChild(func(index int, child crdt.XMLNode) bool {
+		if changing[index] {
+			if element, ok := child.(*crdt.YXmlElement); ok {
+				elements[index] = element
+			}
+		}
+		return true
+	})
+	return elements
+}
+
+// writeBlock writes want, a block the change changed, where the element frag holds at index
+// stands: into that element where it is one of the block's kind, as updateChildren writes a
+// child that matches, and in its place otherwise, deleted and written again, as updateChildren
+// writes one that does not.
+func writeBlock(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, element *crdt.YXmlElement, want *Node, buffers *writeBuffers) error {
+	if element != nil && element.NodeName == want.Type {
+		return updateElement(txn, element, want, buffers)
+	}
+	frag.Delete(txn, index, 1)
+	return insertPChildren(txn, frag, index, appendPNodeContent(nil, []*Node{want}), buffers)
+}
+
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if txn == nil || frag == nil || want == nil {
 		return fmt.Errorf("%w: Update requires transaction, fragment, and document", ErrSchema)
@@ -69,7 +229,8 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 // every writer here does once the tree it writes is validated.
 func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
 	// A whole-document write writes every block, and a sparse document holds blocks whose content
-	// no edit read: writing one would empty them.
+	// no edit read: writing one would empty them. A write of the blocks an edit changed is
+	// UpdateDocumentBlocks'.
 	if err := wholeDocumentStandIn(want, "a whole-document write"); err != nil {
 		return err
 	}

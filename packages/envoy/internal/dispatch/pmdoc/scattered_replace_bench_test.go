@@ -2,34 +2,45 @@ package pmdoc
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 )
 
+// BenchmarkUpdateReplacingEveryOtherBlock times UpdateDocument, the whole-document writer, over
+// the scattered replacements (benchmarkScatteredReplace).
 func BenchmarkUpdateReplacingEveryOtherBlock(b *testing.B) {
-	for _, shape := range []string{"alternating", "1MiB"} {
+	benchmarkScatteredReplace(b, func(int) scatteredWrite { return replaceScattered })
+}
+
+// scatteredWrite writes want over the document fragment holds.
+type scatteredWrite func(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error
+
+// benchmarkScatteredReplace times the write writer gives for a replacement of every other block
+// in runs runs, on the alternating document and on the 1 MiB one (scatteredDocuments), and
+// reports the time per replaced run. The seed, its kept ids, the replacement and the write are
+// built outside the timer, and the garbage of building them is collected there too, so that no
+// collection of it runs inside a timed write.
+func benchmarkScatteredReplace(b *testing.B, writer func(runs int) scatteredWrite) {
+	for _, shape := range scatteredShapes {
 		b.Run(shape, func(b *testing.B) {
 			for _, runs := range []int{64, 128, 256, 512} {
 				b.Run(fmt.Sprintf("runs=%d", runs), func(b *testing.B) {
-					var old, next string
-					bytesReplaced := runs * len("a\n\n")
-					if shape == "alternating" {
-						old, next = strings.Repeat("#\n\na\n\n", runs), strings.Repeat("a\n\n", 2*runs)
-					} else {
-						old, next, bytesReplaced = scatteredProse(runs)
-					}
+					old, next, bytesReplaced := scatteredDocuments(shape, runs)
 					want := scatteredReplacement(b, next)
+					write := writer(runs)
 					for b.Loop() {
 						b.StopTimer()
 						doc, fragment, err := scatteredSeed(old)
 						if err != nil {
 							b.Fatal(err)
 						}
+						scatteredKeptIDs(b, fragment, want)
+						runtime.GC()
 						b.StartTimer()
-						err = replaceScattered(doc, fragment, want)
-						if err != nil {
+						if err := write(doc, fragment, want); err != nil {
 							b.Fatal(err)
 						}
 					}
@@ -40,6 +51,19 @@ func BenchmarkUpdateReplacingEveryOtherBlock(b *testing.B) {
 			}
 		})
 	}
+}
+
+// scatteredShapes are the documents of the scattered replacements: headings and one-letter
+// paragraphs in turn, and the 1 MiB document of scatteredProse.
+var scatteredShapes = []string{"alternating", "1MiB"}
+
+// scatteredDocuments is the document of shape before and after a replacement of every other
+// block in runs runs, and the input markdown bytes of the replaced blocks.
+func scatteredDocuments(shape string, runs int) (old, next string, bytesReplaced int) {
+	if shape == "alternating" {
+		return strings.Repeat("#\n\na\n\n", runs), strings.Repeat("a\n\n", 2*runs), runs * len("a\n\n")
+	}
+	return scatteredProse(runs)
 }
 
 // scatteredProse holds the size near a MiB by changing each block's length, not by adding
@@ -68,9 +92,30 @@ func scatteredSeed(markdown string) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	return doc, fragment, updateDocument(doc, fragment, tree)
 }
 
-// alternatingDocument is a document of blocks blocks, headings and paragraphs in turn.
+// alternatingDocument is a document of blocks top-level blocks, headings and paragraphs in turn.
 func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
+}
+
+// The independently parsed target has fresh ids, but an upload leaves the kept paragraphs'
+// identities unchanged. Use each iteration's own seed so those rewrites are not measured.
+func scatteredKeptIDs(t testing.TB, fragment *crdt.YXmlFragment, want ValidDocument) {
+	t.Helper()
+	children := fragment.Children()
+	if len(children) != len(want.Node().Children) {
+		t.Fatalf("seed has %d blocks, replacement has %d", len(children), len(want.Node().Children))
+	}
+	for index := 1; index < len(children); index += 2 {
+		paragraph, ok := children[index].(*crdt.YXmlElement)
+		if !ok || paragraph.NodeName != "paragraph" || want.Node().Children[index].Type != "paragraph" {
+			t.Fatalf("kept block %d is not a paragraph in both trees", index)
+		}
+		id, ok := paragraph.GetAttribute(BlockIDAttr)
+		if !ok || id == "" {
+			t.Fatalf("kept paragraph %d has no block id", index)
+		}
+		want.Node().Children[index].SetID(id)
+	}
 }
 
 func scatteredReplacement(t testing.TB, markdown string) ValidDocument {
@@ -94,6 +139,15 @@ func replaceScattered(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocu
 
 func TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems(t *testing.T) {
 	t.Parallel()
+	replacingEveryOtherBlockKeepsItems(t, func(int) scatteredWrite { return replaceScattered })
+}
+
+// replacingEveryOtherBlockKeepsItems checks the write writer gives for a replacement of every
+// other block of an alternating document: each kept block keeps its Yjs item and each replaced
+// block gets a new one, and a peer's edit of a kept block, made before the write, merges into the
+// written document.
+func replacingEveryOtherBlockKeepsItems(t *testing.T, writer func(runs int) scatteredWrite) {
+	t.Helper()
 	const runs = 8
 	doc, fragment, err := alternatingDocument(2 * runs)
 	if err != nil {
@@ -124,7 +178,7 @@ func TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems(t *testing.T) {
 	peerUpdate := crdt.EncodeStateAsUpdateV1(peer, clock)
 
 	want := scatteredReplacement(t, strings.Repeat("a\n\n", 2*runs))
-	if err := replaceScattered(doc, fragment, want); err != nil {
+	if err := writer(runs)(doc, fragment, want); err != nil {
 		t.Fatal(err)
 	}
 	for index, old := range before {
