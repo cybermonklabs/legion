@@ -62,23 +62,25 @@ const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
  *  background (`pIr` in its binary): started with `run_in_background`, or moved there at a turn's
  *  abort or at the subagent's final response, all in one sentence; and moved at its timeout, by
  *  the person, or to hand the subagent a message. A subagent's rows carry no `toolUseResult`, so
- *  each opening marks a foreground command as background work, and the rest names its task. */
+ *  each opening marks a foreground command as background work, and the rest names its task. Each
+ *  counts only at the start of the result's text: a foreground command's own output can hold the
+ *  same words on any line. */
 const COMMAND_STARTS: readonly { readonly opening: RegExp; readonly task: RegExp }[] = [
   {
-    opening: /^Command running in background\b/m,
-    task: /^Command running in background with ID: ([\w-]{1,128})\./m,
+    opening: /^Command running in background\b/,
+    task: /^Command running in background with ID: ([\w-]{1,128})\./,
   },
   {
-    opening: /^Command did not complete within its\b/m,
-    task: /^Command did not complete within its \d+s timeout and was moved to the background \(ID: ([\w-]{1,128})\)\./m,
+    opening: /^Command did not complete within its\b/,
+    task: /^Command did not complete within its \d+s timeout and was moved to the background \(ID: ([\w-]{1,128})\)\./,
   },
   {
-    opening: /^Command was manually backgrounded by user\b/m,
-    task: /^Command was manually backgrounded by user with ID: ([\w-]{1,128})\./m,
+    opening: /^Command was manually backgrounded by user\b/,
+    task: /^Command was manually backgrounded by user with ID: ([\w-]{1,128})\./,
   },
   {
-    opening: /^Command was moved to the background\b/m,
-    task: /^Command was moved to the background \(ID: ([\w-]{1,128})\) so that a message that arrived while it was running can reach you;/m,
+    opening: /^Command was moved to the background\b/,
+    task: /^Command was moved to the background \(ID: ([\w-]{1,128})\) so that a message that arrived while it was running can reach you;/,
   },
 ]
 
@@ -147,7 +149,7 @@ export function timeOf(value: unknown): number | undefined {
 }
 
 /** `at` as the optional time of an event of the session's work. */
-export function dated(at: number | undefined): { readonly at?: number } {
+export function when(at: number | undefined): { readonly at?: number } {
   return at === undefined ? {} : { at }
 }
 
@@ -580,7 +582,7 @@ export class ClaudeSubagents {
         title: start?.title,
         toolCount: 0,
       }),
-      dated(start?.at ?? at),
+      when(start?.at ?? at),
     )
     if (child !== undefined) this.#follow(child)
     if (child !== undefined || work.omitted !== omitted) this.#options.changed()
@@ -590,7 +592,7 @@ export class ClaudeSubagents {
   /** Ends the child `id` as Claude Code's own record of its end says, at that record's time, and
    *  stops following its file once it is read through. */
   #end(id: string, state: AgentWorkEnd, at: number | undefined): void {
-    if (!this.#options.work.ended(id, { state, ...dated(at) })) return
+    if (!this.#options.work.ended(id, { state, ...when(at) })) return
     this.#options.changed()
     const child = this.#options.work.facts(id)
     if (child === undefined) return

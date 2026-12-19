@@ -1,13 +1,14 @@
 /**
  * The background jobs of a Claude Code session and of its subagents, mapped onto the session's
  * work from real Claude Code 2.1.310 sessions (`./fixtures/claude-2.1.310-taskstop`, recorded for
- * these tests), each of whose fixtures holds only user, assistant and queue-operation rows and a
- * subagent's meta file. A command run with `run_in_background` and a `Monitor`'s watch start a
- * job with their call's result; a `TaskStop` call that names the job's task ends it, incomplete,
- * once a result that is no error answers the call, since Claude Code writes no notice of such a
- * stop; and a subagent's end ends the jobs its own calls started. Driven through the session's
- * records, each recorded row of the session's fed in order and each of the subagent's written to
- * its file.
+ * these tests), each of whose fixtures holds only user, assistant and queue-operation rows, the
+ * `queued_command` attachment of a notice delivered mid-turn and a subagent's meta file. A command
+ * run with `run_in_background` and a `Monitor`'s watch start a job with their call's result; a
+ * `TaskStop` call that names the job's task ends it, incomplete, once a result that is no error
+ * answers the call, since Claude Code writes no notice of such a stop; a `TaskStop` call that
+ * stops a background subagent ends nothing itself, since Claude Code's notice of that stop does;
+ * and a subagent's end ends the jobs its own calls started. Driven through the session's records,
+ * each recorded row of the session's fed in order and each of the subagent's written to its file.
  */
 import { expect, test } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
@@ -54,6 +55,14 @@ const COMMAND_D = "toolu_017DUtyVfxnJfWtk4QGtuc78"
 const WATCH_D = "toolu_01KZQ9KwZGsguVUFNEAQT8XR"
 const STOP_COMMAND_D = "toolu_013Ne5F4ZVcERkFAAoYFXA1Q"
 const STOP_WATCH_D = "toolu_01DnKXr7FGGDFVpsdD6wKizG"
+/** Case f: the session starts a subagent in the background, which runs a 30 s command in the
+ *  foreground, stops the subagent with `TaskStop` while that command runs, then runs a 20 s
+ *  command of its own. */
+const SESSION_F = "3f5057ae-4ac0-472d-a6cd-08d6e11efc7d"
+const CHILD_F = "a3f3395e55ef4f1f4"
+const LAUNCH_F = "toolu_012nSY7cEixtoXJZfMghQek5"
+const COMMAND_F = "toolu_017qMAjm23LBKevmjqUBwTfJ"
+const STOP_F = "toolu_01CtaXdMYuPXLiptJo3PMbwQ"
 
 const caseFile = (name: string, session: string, child?: string): string =>
   join(
@@ -377,6 +386,51 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
   }
 })
 
+// Case f: Claude Code answers the session's `TaskStop` of its background subagent at once, writes
+// the subagent's own rows of that stop after that answer, and queues its notice of the stop
+// (`killed`) after those; it hands the notice to the session only after the session's next call
+// returns, as a `queued_command` attachment dated when it was queued. The notice alone ends the
+// subagent, at its own time, and the call that started it with it.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows, a background subagent the session's TaskStop stops reads running past that call's result and its own rows of the stop, and incomplete at Claude Code's notice of the stop, and so does its call", async () => {
+  const rows = await recordedRows(caseFile("case-f", SESSION_F))
+  const childRows = await recordedRows(caseFile("case-f", SESSION_F, `${CHILD_F}.jsonl`))
+  const launched = rows.findIndex(resultRow(LAUNCH_F))
+  const stopped = rows.findIndex(resultRow(STOP_F))
+  const noticed = rows.findIndex((row) => row["type"] === "attachment")
+  const commanded = childRows.findIndex((row) =>
+    blocks(row).some((block) => block["id"] === COMMAND_F),
+  )
+  const { fed, lists, records, subagents } = await watched(SESSION_F)
+  const childFile = join(subagents, `agent-${CHILD_F}.jsonl`)
+  const child = () => lists.at(-1)?.find(({ id }) => id === CHILD_F)
+  const command = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
+  try {
+    await writeFile(
+      join(subagents, `agent-${CHILD_F}.meta.json`),
+      await readFile(caseFile("case-f", SESSION_F, `${CHILD_F}.meta.json`)),
+    )
+    await writeFile(childFile, jsonl(childRows.slice(0, commanded + 1)))
+    fed(...rows.slice(0, launched + 1))
+    await waitFor(async () => command() === "in_progress", "the subagent's command")
+
+    fed(...rows.slice(launched + 1, stopped + 1))
+    expect(records.resultStatus(LAUNCH_F)).toEqual({ status: "in_progress" })
+    await appendFile(childFile, jsonl(childRows.slice(commanded + 1)))
+    await waitFor(async () => command() === "failed", "the subagent's command Claude Code rejected")
+    expect(child()?.state).toBe("running")
+    fed(...rows.slice(stopped + 1, noticed))
+    expect(records.resultStatus(LAUNCH_F)).toEqual({ status: "in_progress" })
+
+    fed(...rows.slice(noticed))
+    const notice = { endedAt: timeOfRow(rows[noticed]), status: "incomplete" } as const
+    expect(records.resultStatus(LAUNCH_F)).toEqual(notice)
+    await waitFor(async () => child()?.state === "incomplete", "the notice of the stop")
+    expect(child()).toMatchObject({ endedAt: notice.endedAt, state: "incomplete" })
+  } finally {
+    records.stop()
+  }
+})
+
 /** The words Claude Code 2.1.310 answers an `Agent` call it launched in the background with,
  *  naming the subagent `agentId` (a real session's, the id changed). */
 const launchedWords = (agentId: string): string =>
@@ -527,39 +581,50 @@ const MOVED_COMMAND = "toolu_01UpUWKnwvfMKApX6fdFWJLh"
 const FOREGROUND_COMMAND = "toolu_01LPVyWCi7ScrfNAySzmps2i"
 const MOVED_OUTPUT = `/tmp/claude/claude-1000/-work-project/${MOVED_SESSION}/tasks/budl434u7.output`
 
-/** The records of the recorded subagent with its moved command's result changed to `words`: the
- *  command reads in progress once its result is read, and ends at the notice of its task. */
-async function movedCommand(words: string): Promise<void> {
-  const rows = await recordedRows(join(MOVED, `${MOVED_SESSION}.jsonl`))
-  const recorded = await recordedRows(
-    join(MOVED, MOVED_SESSION, "subagents", `agent-${MOVED_AGENT}.jsonl`),
-  )
-  const childRows = recorded.map((row) =>
-    resultRow(MOVED_COMMAND)(row)
+/** `rows` with the result of the call `id` changed to the words `words`. */
+const withResult = (rows: readonly Row[], id: string, words: string): Row[] =>
+  rows.map((row) =>
+    resultRow(id)(row)
       ? {
           ...row,
           message: {
-            content: [
-              { content: words, is_error: false, tool_use_id: MOVED_COMMAND, type: "tool_result" },
-            ],
+            content: [{ content: words, is_error: false, tool_use_id: id, type: "tool_result" }],
             role: "user",
           },
         }
       : row,
   )
+
+/** The recorded subagent's files, but for their suffix. */
+const MOVED_CHILD = join(MOVED, MOVED_SESSION, "subagents", `agent-${MOVED_AGENT}`)
+
+/** The records of the recorded subagent, running in this process: the session's rows of the call
+ *  that starts it, its rows `childRows` (the recorded ones, or a test's change of them) written to
+ *  its file through the row at `last`, and its newest entry of each list the records hand on. */
+async function movedRecords(childRows: readonly Row[], last: number) {
+  const rows = await recordedRows(join(MOVED, `${MOVED_SESSION}.jsonl`))
+  const watching = await watched(MOVED_SESSION)
+  const childFile = join(watching.subagents, `agent-${MOVED_AGENT}.jsonl`)
+  await writeFile(
+    join(watching.subagents, `agent-${MOVED_AGENT}.meta.json`),
+    await readFile(`${MOVED_CHILD}.meta.json`),
+  )
+  await writeFile(childFile, jsonl(childRows.slice(0, last + 1)))
+  watching.fed(...rows.slice(0, rows.findIndex(resultRow(MOVED_CALL)) + 1))
+  const child = () => watching.lists.at(-1)?.find(({ id }) => id === MOVED_AGENT)
+  return { ...watching, child, childFile }
+}
+
+/** The records of the recorded subagent with its moved command's result changed to `words`: the
+ *  command reads in progress once its result is read, and ends at the notice of its task. */
+async function movedCommand(words: string): Promise<void> {
+  const childRows = withResult(await recordedRows(`${MOVED_CHILD}.jsonl`), MOVED_COMMAND, words)
   const moved = childRows.findIndex(resultRow(MOVED_COMMAND))
   const noticed = childRows.findIndex(
     (row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification",
   )
-  const { fed, records, subagents } = await watched(MOVED_SESSION)
+  const { childFile, records } = await movedRecords(childRows, moved)
   try {
-    await writeFile(
-      join(subagents, `agent-${MOVED_AGENT}.meta.json`),
-      await readFile(join(MOVED, MOVED_SESSION, "subagents", `agent-${MOVED_AGENT}.meta.json`)),
-    )
-    const childFile = join(subagents, `agent-${MOVED_AGENT}.jsonl`)
-    await writeFile(childFile, jsonl(childRows.slice(0, moved + 1)))
-    fed(...rows.slice(0, rows.findIndex(resultRow(MOVED_CALL)) + 1))
     await waitFor(
       async () => records.resultStatus(MOVED_COMMAND)?.status === "in_progress",
       "the command Claude Code runs on in the background",
@@ -617,4 +682,25 @@ test("from a fixture of user, assistant and queue-operation rows, a subagent's f
   await movedCommand(
     `Command was manually backgrounded by user; its task is budl434u7. Output is being written to: ${MOVED_OUTPUT}.`,
   )
+})
+
+// Claude Code's words of a command that runs on in the background open that command's result, so
+// the same words on a later line of a foreground command's own output, as a printed file of
+// recorded rows holds them, start no work: the command ends with its result.
+test("from a fixture of user, assistant and queue-operation rows, a subagent's foreground command whose output holds Claude Code's words of a background command on a later line starts no work and reads completed at its result", async () => {
+  const childRows = withResult(
+    await recordedRows(`${MOVED_CHILD}.jsonl`),
+    FOREGROUND_COMMAND,
+    ["rows of an earlier run:", "Command running in background with ID: x1.", "ready"].join("\n"),
+  )
+  const reply = childRows.findIndex((row) => blocks(row).some(({ text }) => text === "ready"))
+  const { child, records } = await movedRecords(childRows, reply)
+  try {
+    await waitFor(async () => child()?.activity === "ready", "the subagent's reply")
+    expect(records.resultStatus(FOREGROUND_COMMAND)).toBeUndefined()
+    expect(records.resultStatus(MOVED_COMMAND)).toEqual({ status: "in_progress" })
+    expect(child()?.recentCalls?.map(({ status }) => status)).toEqual(["in_progress", "completed"])
+  } finally {
+    records.stop()
+  }
 })

@@ -17,9 +17,9 @@ import {
   type CallRecord,
   type ClaudeChild,
   ClaudeSubagents,
-  dated,
   RECORDS_MAX,
   timeOf,
+  when,
 } from "./claude-subagents"
 import {
   type ClaudeTaskChange,
@@ -407,20 +407,22 @@ export class ClaudeSessionRecords {
     rememberBoundedEntry(this.#jobs, toolCallId, { owner, watch }, RECORDS_MAX)
     if (task !== undefined) rememberBoundedEntry(this.#taskCalls, task, toolCallId, RECORDS_MAX)
     this.#work.jobStarted(toolCallId, toolCallId, {
-      ...dated(at),
+      ...when(at),
       ...(owner === undefined ? {} : { owner }),
     })
   }
 
   /** A `TaskStop` call's result, the session's or a subagent's: one that is no error stopped the
    *  job the call's own `task_id` names, at the result's time, since Claude Code writes no notice of
-   *  a stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job ends
-   *  `incomplete`, as Claude Code's `killed` does. The result's words never name the task here. */
+   *  a job's stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job
+   *  ends `incomplete`, as Claude Code's `killed` does. The result's words never name the task here.
+   *  A child it stops ends as any background child does, with Claude Code's notice of that stop
+   *  (`killed`), which is dated after the child's last rows, so the call ends no child itself. */
   #taskStopped(call: CallRecord, failed: boolean, at: number | undefined): void {
     if (call.name !== "TaskStop" || failed) return
     const task = stringOf(fieldsOf(call.input)?.["task_id"])
     const job = task === undefined ? undefined : this.#taskCalls.get(task)
-    if (job !== undefined) this.#work.ended(job, { state: "incomplete", ...dated(at) })
+    if (job !== undefined) this.#work.ended(job, { state: "incomplete", ...when(at) })
   }
 
   /**
@@ -454,7 +456,7 @@ export class ClaudeSessionRecords {
     }
     const end =
       ended ?? (this.#jobs.get(job)?.watch === true ? taskNotificationWatchEnd(text) : undefined)
-    if (end !== undefined) this.#work.ended(job, { state: end, ...dated(at) })
+    if (end !== undefined) this.#work.ended(job, { state: end, ...when(at) })
   }
 
   /** Draws again the result of each call whose status the session's work says moved, and lists
