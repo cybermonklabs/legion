@@ -36,7 +36,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	t.Helper()
 	scope := parameters.projectScope()
 	page := presentPageStatement(parameters, meaning)
-	_, count := parameters.statements().bm25For(parameters)
+	count := parameters.bm25Count()
 	labels := strings.Count(page, searchBM25Label(scope)+" and ")
 	if count == "" {
 		if labels != 1 || !strings.Contains(countedCTE(t, page), searchBM25Label(scope)) {
@@ -93,7 +93,8 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
 				parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
 					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
-				read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+				text, path := bm25ReadOf(t, database, parameters)
+				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
 				want := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, true)
 				if want.total == 0 {
@@ -128,7 +129,8 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 		t.Run(form.name, func(t *testing.T) {
 			parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
-			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, bm25ReadOf(parameters), parameters), parameters)
+			text, path := bm25ReadOf(t, database, parameters)
+			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
 			if !slices.Contains(read.ids, stale) {
 				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", read.ids, stale)
 			}

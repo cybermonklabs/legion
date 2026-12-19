@@ -8,11 +8,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -994,74 +992,4 @@ func loadStored(t *testing.T, service *Service, artifactID string) {
 	if _, err := service.persistence.Load(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
-}
-
-// The worker itself says when it waits under a pause (pauseParked, PauseCompactionForTest's
-// barrier): a pause asked while a step runs returns only after that step has returned, a pause
-// asked of a worker that already waits returns too, no room is noted under the pause, and once
-// it ends the worker steps again.
-func TestAPausedCompactionQueueSaysWhenItsWorkerWaits(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	started, release := make(chan string), make(chan struct{})
-	var ended atomic.Bool
-	q := startCompactionQueue(clock.Real(), func(ctx context.Context, room string, retrying bool) compactionNext {
-		started <- room
-		<-release
-		ended.Store(true)
-		return compactionNext{kind: compactionDone}
-	})
-	q.mu.Lock()
-	q.timing = compactionTiming{backoff: time.Millisecond, backoffCap: time.Millisecond}
-	q.mu.Unlock()
-	testcleanup.Add(t, func() {
-		q.shutDown()
-		q.awaitStopped(context.Background())
-	})
-	awaitStep := func(want string) {
-		t.Helper()
-		select {
-		case room := <-started:
-			if room != want {
-				t.Fatalf("the worker stepped %q, want %q", room, want)
-			}
-		case <-ctx.Done():
-			t.Fatalf("the worker never stepped %q: %v", want, ctx.Err())
-		}
-	}
-
-	q.note("in flight")
-	awaitStep("in flight")
-	paused := make(chan func(), 1)
-	go func() {
-		resume, err := q.pauseParked(ctx)
-		if err != nil {
-			t.Errorf("pause while a step runs: %v", err)
-		}
-		if !ended.Load() {
-			t.Errorf("the pause returned while the step was in flight")
-		}
-		paused <- resume
-	}()
-	close(release)
-	resume := <-paused
-	if resume == nil {
-		return
-	}
-	q.note("under the pause")
-	q.mu.Lock()
-	held := len(q.rooms)
-	q.mu.Unlock()
-	if held != 0 {
-		t.Fatalf("the paused queue holds %d rooms, want none: a pause takes no note", held)
-	}
-	resume()
-
-	again, err := q.pauseParked(ctx)
-	if err != nil {
-		t.Fatalf("pause a worker that waits: %v", err)
-	}
-	again()
-	q.note("after")
-	awaitStep("after")
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The PostgreSQL 18 server of //bazel/postgres:server, :server_pg_stat and :server_bun (itest_service): a new
+# The PostgreSQL 18 server of //bazel/postgres:server, :server_pg_stat, :server_bun and :server_counted (itest_service): a new
 # cluster in $TEST_TMPDIR, serving the port svcinit assigned on 127.0.0.1 alone.
 #
 # Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
@@ -30,7 +30,8 @@
 # server holds more there. CI's services keep posix, with a 1 GiB /dev/shm
 # (postgres-service-settings.sh). server-dsm.test.sh holds the setting and such a build.
 #
-# Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>] pg_server.sh [option...]
+# Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>]
+#        [COUNTER_QEMU=<runfiles path of the counter's qemu-user> COUNTER_PLUGIN=<runfiles path of libinsnproc.so>] pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
 #   (server_pg_stat's -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200).
 #   initdb and pg_isready are the files beside bin/postgres. The runfiles are $RUNFILES_DIR's, which
@@ -122,7 +123,7 @@ timing() {
 # A cluster of an earlier start on this port (svcinit restarts a service under ibazel) is replaced:
 # initdb refuses a directory that is not empty. Its pg-<port>.started and pg_ready.sh's marker
 # pg-<port>.timed go with it, so the new server's first passing check writes its own lines.
-rm -rf -- "$data" "$data.started" "$data.timed"
+rm -rf -- "$data" "$data.started" "$data.timed" "$TEST_TMPDIR/postgres-server-counts"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
@@ -136,12 +137,34 @@ if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=t
 fi
 timing initdb "$began"
 
+# A counted server (COUNTER_QEMU and COUNTER_PLUGIN, //bazel/postgres:server_counted) runs under the
+# counter's qemu-user with the insnproc plugin, which keeps each server process's instructions in
+# $TEST_TMPDIR/postgres-server-counts, the file the test reads (LEGION_TEST_SERVER_COUNTS). Nothing
+# in the background may add to a backend's work while a test counts it, so autovacuum is off, the
+# writers sleep their longest, each backend does its own I/O (io_method=sync) and no query is
+# compiled (jit=off). On x86_64 the server runs natively and keeps no counts: qemu-x86_64 7.2 kills
+# PostgreSQL's backends with SIGSEGV at commit, and a test that reads the counts then fails, naming
+# them not known.
+run=("$bin/postgres")
+counted=()
+if [ -n "${COUNTER_QEMU:-}" ]; then
+  if [ "$(uname -m)" = aarch64 ]; then
+    run=("$runfiles/$COUNTER_QEMU" -U LD_LIBRARY_PATH -seed 1 -cpu max
+      -plugin "$runfiles/$COUNTER_PLUGIN,counts=$TEST_TMPDIR/postgres-server-counts" -d plugin -D "$data.counter.log"
+      "$bin/postgres")
+    counted=(-c autovacuum=off -c io_method=sync -c bgwriter_delay=10000 -c bgwriter_lru_maxpages=0
+      -c wal_writer_delay=10000 -c checkpoint_timeout=1d -c max_wal_size=64GB -c jit=off)
+  else
+    echo "pg_server.sh: on $(uname -m) the counted server runs natively and keeps no counts" >>"$log"
+  fi
+fi
+
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
 
-exec "$bin/postgres" -D "$data" -p "$PORT" \
+exec "${run[@]}" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
   -c max_connections=1055 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
-  -c pg_textsearch.compress_segments=off \
+  -c pg_textsearch.compress_segments=off "${counted[@]}" \
   "$@" >>"$log" 2>&1

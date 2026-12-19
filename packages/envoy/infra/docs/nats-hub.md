@@ -156,7 +156,8 @@ It refuses:
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
-  create the `ENVOY_CI_EVENTS` stream. Every other set denies GitHub's lane, and every other set
+  create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
+  set denies GitHub's lane, and every other set
   but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
   listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
   its CI-lane publishes alike.
@@ -942,6 +943,13 @@ The release that adds the CI lane adds `notifications.ci.>` to the publish deny 
 a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
 VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that declares ClickHouse's durable `clickhouse-ci` on `ENVOY_CI_EVENTS` adds its info
+and creates to `WebhookListenerHostPermissions`, which changes the rendered user of every hub with
+a `githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
+a hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
+`natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
+refused the durable's info and create until its copy is taken again.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the

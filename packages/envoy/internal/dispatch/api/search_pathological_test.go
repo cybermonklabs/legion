@@ -2,14 +2,19 @@ package api
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,11 +35,11 @@ import (
 // quadratic to the work each one does, which a busy machine cannot move.
 //
 // Postgres's text-search parser rescans a whitespace-free run from every point where letters or
-// digits meet an underscore, so a run of `a_` cost time quadratic in its length: 64 KiB of it saved
-// in 46 s. search_text (migration 0056) breaks a run after its sixteenth underscore-joined segment.
+// digits meet an underscore, so a run of `a_` cost time quadratic in its length. search_text
+// (migration 0056) breaks a run after its sixteenth underscore-joined segment.
 // The parser's work reaches no count a test can read; its input does. The row's server runs on
 // connections whose search_path puts a schema of recording functions ahead of pg_catalog, one for
-// each form pg_proc lists of the functions parserFunctionNames names
+// each form pg_proc lists of the functions parserEntryNames names
 // (recordPathologicalParserInput). A call that names one of those functions by its bare name, and
 // resolves it through the connection's search_path when it is planned, passes the recorder first:
 // every save must hand the recorder exactly parserCallsPerSave texts, at least as many characters
@@ -44,9 +49,9 @@ import (
 // holds. With search_text answering its input unchanged, the 1 KiB document of `a_` hands it a run
 // of 507; a trigger that parses the text once more, or once for every so many characters of it,
 // makes more calls; one that hands search_vector the text repeated once for every so many of its
-// characters hands it more characters. A run joined again after search_text, as the ask-block
-// removal of the documents trigger can join one, is held by the row of the change that moves that
-// removal ahead of search_text, not by this one: no document here holds an ask block.
+// characters hands it more characters. A run joined again after search_text by the documents
+// trigger's ask-block removal is held by TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock, not
+// here: no document here holds an ask block.
 //
 // A write that reads a fragment's children once for each block it replaces does work that grows
 // with the square of the blocks, since each read walks every child of the fragment; so does one
@@ -79,39 +84,28 @@ import (
 // (heldInFragment), which none of these writes makes; a parser call whose name is resolved other
 // than through the connection's search_path - by a qualified name, after the search_path changes
 // at run time (set_config, SET LOCAL), or as an operator's function - or that is stored in a
-// catalog the check does not scan; a parser entry point parserFunctionNames does not name, such as
-// the text @@ operators, whose C functions call the parser directly; and a save that costs more CPU
-// inside Postgres without making another call or handing the parser another text, more characters
-// or a longer run: the counter below reads this process alone.
+// catalog the check does not scan; a parser entry point parserEntryNames does not name, such as
+// the text @@ operators, whose C functions call the parser directly; and, on the replacement and
+// the `)_` document, a save that costs more CPU inside Postgres without making another call or
+// handing the parser another text, more characters or a longer run.
 //
-// Beside those counts, "counted saves" holds every save of main's ladders to a growth bound on the
-// instructions the save executes, which a loaded machine does not move. A save's window runs from
-// just before the handler's ServeHTTP is called to its return, on the test's goroutine, and is
-// counted under QEMU's user mode with the insnwin plugin, in a child of this test that
-// internal/insncounttest starts (a test that cannot find the counter fails); the collector is
-// collected before each window and held off inside it until the window has allocated the helper's
-// headroom, and the count is every thread's, so work a save hands to another goroutine is counted
-// too.
-// growsLinearly reads each ladder as main's check reads its times: the first rung three times
-// before the second and three times after, the least of the six kept, and each later rung held to
-// growthAllowance times the first per unit of input growth. The largest rung must also exceed the
-// first by more than the square root of the input's growth, which a count that does not follow
-// the save cannot (checkGrowsWithItsInput). The ladders are main's: documents of `a_`, `a_b*` and
-// `)_`, a comment at a thirty-second, a quarter and all of the block bound, and a quote of 2,184,
-// 10,922 and 21,844 headings replaced with as many rules, each seed written and its base read
-// before the replacement's window opens. In the child the mention sender's claim refreshes run on
-// a held clock and the compaction queue is paused with its worker's own word that it waits, so no
-// background work runs in a window. A race build's instrumentation would be counted, so a race
-// build saves those ladders natively and checks each answer alone; the bound is checked in the
-// race-off part api_pathological_counted_test.
+// Beside those counts, "counted saves" holds every save of main's ladders to main's growth bound on
+// the instructions it executes, which a loaded machine does not move (countedSaves), and each save
+// of a document there to at least one call the child-edit recorder reads. On the documents of `a_`
+// and `a_b*` and the comment, whose work main's wall clock read inside Postgres too, a save's
+// instructions are this process's and those of the server's client backends over the same window
+// (serverInstructions), and on every ladder a save whose server work passes its stop is cancelled
+// and fails by name, inside the counted part's deadline. Only a server under the counter keeps
+// those counts, on aarch64; on x86_64, where qemu-x86_64 7.2 kills Postgres's backends at commit,
+// every counted leaf fails, naming the server's instructions not known on this machine.
 //
 // Settlement is held off, so no settlement writes a document while a save is read; the test
-// server's shutdown settles each document still loaded, after every count is read. A related-terms
-// refresh runs on the recorded pool during the first save ("search term statistics refreshed for a
-// project the related-item check found without them") and hands the parser nothing today; a
-// refresh that called a recorded function during a save would change that save's count and fail
-// it. The database, its recorder and the server are this test's own, and it holds no bound on
-// time.
+// server's shutdown settles each document still loaded, after every count is read. The first
+// save's related-item check starts a refresh of the project's term statistics on the recorded pool
+// ("search term statistics refreshed for a project the related-item check found without them"),
+// which hands the parser nothing; a refresh that called a recorded function during a save would
+// change that save's count and fail it. The database, its recorder and the server are this test's
+// own, and it holds no bound on time.
 func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	// Not parallel: it writes through another package's test hook (pmdoc.RecordChildEditsForTest),
 	// which docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md
@@ -119,7 +113,7 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	database := storetest.Open(t)
 	assertParserReachedByBareName(t, database)
 	recorded, parsed := recordPathologicalParserInput(t, database)
-	handler, _, deps := newTestServer(t, testServerOptions{settle: time.Hour, store: recorded, mentionRefreshClock: clocktest.Held()})
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, store: recorded, mentionRefreshClock: clocktest.Held()})
 	issue := createArtifactIssue(t, handler)
 	// save runs one save and holds what it handed the parser (parserInput) against the text it
 	// saved, read back from the row the save's 201 answer names (savedRow).
@@ -148,42 +142,29 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 		}
 	}
 	documents := 0
-	for _, test := range []struct {
-		shape string
-		sizes []int
-	}{
-		{"a_", []int{1 << 10, 64 << 10, 1 << 20}},
-		{"a_b*", []int{2 << 10, 128 << 10, 1 << 20}},
-		{")_", []int{256, 16 << 10, 256 << 10}},
-	} {
-		t.Run("document "+test.shape, func(t *testing.T) {
-			for _, size := range test.sizes {
-				const fence = "```\n"
-				body := fence + strings.Repeat(test.shape, (size-2*len(fence)-1)/len(test.shape)) + "\n" + fence
+	for _, ladder := range pathologicalDocuments {
+		t.Run("document "+ladder.shape, func(t *testing.T) {
+			for _, size := range ladder.sizes {
 				documents++
 				fields := map[string]string{"name": fmt.Sprintf("pathological-%d.md", documents)}
-				save(t, fmt.Sprintf("a document of %s of `%s`", sizeText(size), test.shape), func() savedRow {
-					response := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", fields, "body.md", "text/markdown", []byte(body), "alice")
+				save(t, fmt.Sprintf("a document of %s of `%s`", sizeText(size), ladder.shape), func() savedRow {
+					response := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", fields, "body.md", "text/markdown", []byte(pathologicalDocumentBody(ladder.shape, size)), "alice")
 					if response.Code != http.StatusCreated {
-						t.Fatalf("upload %s of %q: status=%d body=%.200s", sizeText(size), test.shape, response.Code, response.Body.String())
+						t.Fatalf("upload %s of %q: status=%d body=%.200s", sizeText(size), ladder.shape, response.Code, response.Body.String())
 					}
 					return savedDocument(t, response)
 				})
 			}
 		})
 	}
-	// A comment's whole body is one search_text run, as a document's is, so the same shape is held
-	// at the longest block a caller may send, and at a thirty-second and a quarter of it.
-	t.Run("comment a_", func(t *testing.T) {
-		const shape = "a_"
-		for _, size := range []int{contracts.DispatchBlockUnits / 32, contracts.DispatchBlockUnits / 4, contracts.DispatchBlockUnits} {
-			body := strings.Repeat(shape, size/len(shape))
-			save(t, fmt.Sprintf("a comment of %s of `%s`", sizeText(size), shape), func() savedRow {
+	t.Run("comment "+pathologicalComment.shape, func(t *testing.T) {
+		for _, size := range pathologicalComment.sizes {
+			save(t, fmt.Sprintf("a comment of %s of `%s`", sizeText(size), pathologicalComment.shape), func() savedRow {
 				response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-					"body": body,
+					"body": pathologicalCommentBody(size),
 				}, "alice")
 				if response.Code != http.StatusCreated {
-					t.Fatalf("comment of %s of %q: status=%d body=%.200s", sizeText(size), shape, response.Code, response.Body.String())
+					t.Fatalf("comment of %s of %q: status=%d body=%.200s", sizeText(size), pathologicalComment.shape, response.Code, response.Body.String())
 				}
 				return savedComment(t, response)
 			})
@@ -263,109 +244,438 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 			}
 		}
 	})
-	// The growth bound on the instructions of every save of main's ladders (countedSaves).
+	// The growth bound on the instructions of every save of main's ladders (countedSaves). The
+	// counter's variables come from the counted part's tool, so where they are set this subtest must
+	// run: a -test.run that no longer names it would pass the part with nothing counted.
+	counted := false
 	t.Run("counted saves", func(t *testing.T) {
+		counted = true
 		switch {
 		case raceEnabled:
 			t.Logf("a race build's instrumentation would be counted, so this run saves main's ladders natively and checks each answer alone: " +
 				"their growth bound is checked under the counter by the race-off part api_pathological_counted_test")
-			countedSaves(t, handler, issue, nil)
+			countedSaves(t, handler, issue, nil, nil)
 		case !insncounttest.Child():
-			insncounttest.Run(t, "^TestSavingAPathologicalBodyIsBounded$/^counted_saves$")
+			stop := stopServerWork(t, database.Pool)
+			insncounttest.Run(t, anchoredTestName(t))
+			stop()
 		default:
+			// A window counts every thread, so no background work may run in one: the mention
+			// sender's claim refreshes run on the held clock the server was given, the compaction
+			// queue's worker waits under a pause it has acknowledged, and the project's
+			// term-statistics refresh, which the related-item check starts on a goroutine of its own
+			// when it finds the project without them, runs to its end before the first window.
 			resume, err := deps.Docs.(*docs.Service).PauseCompactionForTest(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("pause the compaction queue until its worker waits: %v", err)
 			}
 			defer resume()
-			countedSaves(t, handler, issue, func(save func()) uint64 { return insncounttest.Count(t, save).All })
+			if refreshed := testwait.Receive(t, "the refresh of the project's term statistics to end", served.ensureSearchTermStats(issue.Project)); refreshed.Err != nil {
+				t.Fatalf("refresh the project's term statistics: %v", refreshed.Err)
+			}
+			countedSaves(t, handler, issue, func(save func()) uint64 { return insncounttest.Count(t, save).All },
+				func(t *testing.T, count func(save func()) uint64) func(save func(), stop uint64) (process, server uint64) {
+					return serverInstructions(t, database.Pool, count)
+				})
 		}
 	})
+	if !counted && !raceEnabled && os.Getenv(insncounttest.QEMUVariable) != "" {
+		t.Fatalf("%s names the counter and no counted save ran: the test run names a subtest this test does not have", insncounttest.QEMUVariable)
+	}
 }
 
-// countedSaves saves main's ladders of TestSavingAPathologicalBodyIsBounded through handler, each
-// save answered 201. With count, each save is one window, count answers its instructions, and
-// each ladder is held to growsLinearly's bound; with no count (a race build) each save runs
-// natively and nothing is bounded.
-func countedSaves(t *testing.T, handler http.Handler, issue model.Issue, count func(save func()) uint64) {
-	t.Helper()
-	// send runs one save through a handler: the window of its ServeHTTP alone when counting.
-	send := func(save func(http.Handler)) uint64 {
-		if count == nil {
-			save(handler)
-			return 0
-		}
-		var counted uint64
-		save(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			counted = count(func() { handler.ServeHTTP(w, r) })
-		}))
-		return counted
+// anchoredTestName is a -test.run pattern that selects t's test alone, each level of its name
+// anchored.
+func anchoredTestName(t *testing.T) string {
+	levels := strings.Split(t.Name(), "/")
+	for i, level := range levels {
+		levels[i] = "^" + regexp.QuoteMeta(level) + "$"
 	}
-	ladder := func(t *testing.T, what string, sizes []int, counted func(size int) uint64) {
+	return strings.Join(levels, "/")
+}
+
+// pathologicalDocuments is main's document ladders: each shape, saved as one code block's text
+// (pathologicalDocumentBody), at the sizes of its three rungs, and whether its counted saves add
+// the Postgres server's instructions to the count its bound holds (countedSaves).
+var pathologicalDocuments = []struct {
+	shape       string
+	sizes       []int
+	serverAdded bool
+}{
+	{"a_", []int{1 << 10, 64 << 10, 1 << 20}, true},
+	{"a_b*", []int{2 << 10, 128 << 10, 1 << 20}, true},
+	{")_", []int{256, 16 << 10, 256 << 10}, false},
+}
+
+// pathologicalDocumentBody is a document of size bytes whose one block is a code block of shape
+// repeated.
+func pathologicalDocumentBody(shape string, size int) string {
+	const fence = "```\n"
+	return fence + strings.Repeat(shape, (size-2*len(fence)-1)/len(shape)) + "\n" + fence
+}
+
+// pathologicalComment is main's comment ladder. A comment's whole body is one search_text run, as
+// a document's is, so the same shape is held at the longest block a caller may send, and at a
+// thirty-second and a quarter of it.
+var pathologicalComment = struct {
+	shape string
+	sizes []int
+}{"a_", []int{contracts.DispatchBlockUnits / 32, contracts.DispatchBlockUnits / 4, contracts.DispatchBlockUnits}}
+
+// pathologicalCommentBody is a comment of size characters of pathologicalComment's shape.
+func pathologicalCommentBody(size int) string {
+	return strings.Repeat(pathologicalComment.shape, size/len(pathologicalComment.shape))
+}
+
+// countedSaves saves main's ladders through handler, each save answered 201. With count, each save
+// is one window, from just before the handler's ServeHTTP is called to its return, count answers
+// the instructions it executed, and each ladder is held to growsLinearly's bound; with no count (a
+// race build) each save runs natively and nothing is bounded. The replacement's seed is written
+// and its base read before its window opens. Every window also counts the Postgres server's client
+// backends over it (server). The document ladders of `a_` and `a_b*` and the comment ladder add
+// those to the count their bound holds: main times those saves on the wall clock, which holds the
+// server's work, and fails work there that grows faster than its input. The replacement, which main
+// reads on the request thread's CPU, and the `)_` ladder, whose first rung is mostly the server's
+// fixed work for a save and would then read under its floor, hold the process's count. On every
+// ladder a later rung has a stop: growthAllowance times its growth times the first rung's count,
+// the server's own where the server is not added, with no floor. The replacement's seed of a later
+// rung, which no window counts, has a fixed stop of its own (seedStops). A save or a seed whose
+// server work passes its stop is cancelled by the parent (stopServerWork) and fails the ladder, so
+// work in the server that grows past the bound ends within the counted part's deadline. Each save
+// of a document must make at least one call on a fragment's children that the child-edit recorder
+// reads (pmdoc.RecordChildEditsForTest), as every write of a document reads its fragment's
+// children: a recorder that reads nothing would leave the counts "replacing many blocks" takes
+// empty. A comment writes no document, so its saves make none.
+func countedSaves(t *testing.T, handler http.Handler, issue model.Issue, count func(save func()) uint64,
+	server func(t *testing.T, count func(save func()) uint64) func(save func(), stop uint64) (process, server uint64)) {
+	t.Helper()
+	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	// ladder saves each of sizes through save, which sends the save's own request through send,
+	// adding the server's instructions to each count when serverAdded is set.
+	ladder := func(t *testing.T, what string, sizes []int, serverAdded, writesDocument bool, save func(size int, seed func(stop uint64, write func()), send func(request func(http.Handler)))) {
 		t.Helper()
-		if count == nil {
+		var window func(save func(), stop uint64) (process, server uint64)
+		if count != nil {
+			window = server(t, count)
+		}
+		firstCount, firstServer := uint64(math.MaxUint64), uint64(math.MaxUint64)
+		var silent []string
+		defer func() {
+			if len(silent) > 0 {
+				t.Errorf("%s: the child-edit recorder read no call on a fragment's children in the saves at %s, though every write of a document reads its fragment's children",
+					what, strings.Join(silent, ", "))
+			}
+		}()
+		// counted saves one rung, growth times the first rung's size (0 for the first rung).
+		counted := func(size, growth int) uint64 {
+			var instructions, stop uint64
+			if window != nil && growth > 0 {
+				stop = uint64(growthAllowance*growth) * firstServer
+				if serverAdded {
+					stop = uint64(growthAllowance*growth) * firstCount
+				}
+			}
+			// seed runs a write the rung makes before its window, uncounted, under the seed's own
+			// stop, 0 for none.
+			seed := func(seedStop uint64, write func()) {
+				if window == nil || seedStop == 0 {
+					write()
+					return
+				}
+				_, server := window(write, seedStop)
+				t.Logf("%s: writing the seed of %s, the server's client backends executed %d instructions, against the seed's stop at %d", what, sizeText(size), server, seedStop)
+				if server > seedStop {
+					t.Fatalf("%s: the Postgres server's client backends executed %d instructions writing the seed of %s, over the seed's stop at %d (seedStops): the write was stopped",
+						what, server, sizeText(size), seedStop)
+				}
+			}
+			save(size, seed, func(request func(http.Handler)) {
+				var edits atomic.Int64
+				if writesDocument {
+					restore := pmdoc.RecordChildEditsForTest(func(*pmdoc.Node) bool { return true }, func(pmdoc.ChildEdit) { edits.Add(1) })
+					defer restore()
+				}
+				if window == nil {
+					request(handler)
+				} else {
+					request(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						process, server := window(func() { handler.ServeHTTP(w, r) }, stop)
+						if stop > 0 && server > stop {
+							t.Fatalf("%s: the Postgres server's client backends executed %d instructions at %s, over the stop at %d (%d times the first rung's): the save was stopped",
+								what, server, sizeText(size), stop, growthAllowance*growth)
+						}
+						instructions = process
+						if serverAdded {
+							instructions += server
+						}
+						if growth == 0 {
+							firstCount, firstServer = min(firstCount, instructions), min(firstServer, server)
+						}
+					}))
+				}
+				if writesDocument && edits.Load() == 0 {
+					silent = append(silent, sizeText(size))
+				}
+			})
+			return instructions
+		}
+		if window == nil {
 			for _, size := range sizes {
-				counted(size)
+				counted(size, 0)
 			}
 			return
 		}
 		growsLinearly(t, what, sizes, counted)
 	}
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
 	documents := 0
-	for _, test := range []struct {
-		shape string
-		sizes []int
-	}{
-		{"a_", []int{1 << 10, 64 << 10, 1 << 20}},
-		{"a_b*", []int{2 << 10, 128 << 10, 1 << 20}},
-		{")_", []int{256, 16 << 10, 256 << 10}},
-	} {
-		t.Run("document "+test.shape, func(t *testing.T) {
-			ladder(t, "saving a document of `"+test.shape+"`", test.sizes, func(size int) uint64 {
+	for _, document := range pathologicalDocuments {
+		t.Run("document "+document.shape, func(t *testing.T) {
+			ladder(t, "saving a document of `"+document.shape+"`", document.sizes, document.serverAdded, true, func(size int, _ func(uint64, func()), send func(func(http.Handler))) {
 				documents++
-				const fence = "```\n"
-				body := fence + strings.Repeat(test.shape, (size-2*len(fence)-1)/len(test.shape)) + "\n" + fence
 				fields := map[string]string{"name": fmt.Sprintf("counted-%d.md", documents)}
-				return send(func(handler http.Handler) {
-					response := multipartRequest(t, handler, owner, fields, "body.md", "text/markdown", []byte(body), "alice")
+				body := []byte(pathologicalDocumentBody(document.shape, size))
+				send(func(handler http.Handler) {
+					response := multipartRequest(t, handler, owner, fields, "body.md", "text/markdown", body, "alice")
 					if response.Code != http.StatusCreated {
-						t.Fatalf("upload %s of %q: status=%d body=%.200s", sizeText(size), test.shape, response.Code, response.Body.String())
+						t.Fatalf("upload %s of %q: status=%d body=%.200s", sizeText(size), document.shape, response.Code, response.Body.String())
 					}
 				})
 			})
 		})
 	}
-	t.Run("comment a_", func(t *testing.T) {
-		const shape = "a_"
-		sizes := []int{contracts.DispatchBlockUnits / 32, contracts.DispatchBlockUnits / 4, contracts.DispatchBlockUnits}
-		ladder(t, "writing a comment of `"+shape+"`", sizes, func(size int) uint64 {
-			body := strings.Repeat(shape, size/len(shape))
-			return send(func(handler http.Handler) {
+	t.Run("comment "+pathologicalComment.shape, func(t *testing.T) {
+		ladder(t, "writing a comment of `"+pathologicalComment.shape+"`", pathologicalComment.sizes, true, false, func(size int, _ func(uint64, func()), send func(func(http.Handler))) {
+			body := pathologicalCommentBody(size)
+			send(func(handler http.Handler) {
 				response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": body}, "alice")
 				if response.Code != http.StatusCreated {
-					t.Fatalf("comment of %s of %q: status=%d body=%.200s", sizeText(size), shape, response.Code, response.Body.String())
+					t.Fatalf("comment of %s of %q: status=%d body=%.200s", sizeText(size), pathologicalComment.shape, response.Code, response.Body.String())
 				}
 			})
 		})
 	})
 	t.Run("replacing many blocks", func(t *testing.T) {
 		const from, to = "> #\n", "> ***\n"
-		ladder(t, "replacing a quote of headings with a quote of rules", []int{2_184 * len(to), 10_922 * len(to), 21_844 * len(to)}, func(size int) uint64 {
+		sizes := []int{2_184 * len(to), 10_922 * len(to), 21_844 * len(to)}
+		// seedStops is the stop on the server's client backends writing the seed of each later
+		// rung: four times the most they were measured executing for that seed with no defect
+		// planted, on aarch64, the one machine whose server keeps counts. It is fixed rather than a
+		// multiple of the first rung's count, since work that grows in the server inflates the first
+		// rung too, and with it any stop taken from that rung. The first rung's seed has no measured
+		// count, so it has no stop. A lasting rise in what a seed costs the server means measuring
+		// these again.
+		seedStops := map[int]uint64{sizes[1]: 4 * 235_698_464, sizes[2]: 4 * 493_514_891}
+		ladder(t, "replacing a quote of headings with a quote of rules", sizes, false, true, func(size int, seed func(uint64, func()), send func(func(http.Handler))) {
 			blocks := size / len(to)
 			documents++
 			name := fmt.Sprintf("counted-blocks-%d.md", documents)
-			upload := func(handler http.Handler, fields map[string]string, body string) {
+			// upload answers the status and body; the caller checks them once a stopped seed has
+			// been named.
+			upload := func(handler http.Handler, fields map[string]string, body string) (int, string) {
 				response := multipartRequest(t, handler, owner, fields, "body.md", "text/markdown", []byte(body), "alice")
-				if response.Code != http.StatusCreated {
-					t.Fatalf("upload %d blocks of %q: status=%d body=%.200s", blocks, body[:len(from)], response.Code, response.Body.String())
+				return response.Code, response.Body.String()
+			}
+			check := func(code int, answer string) {
+				if code != http.StatusCreated {
+					t.Fatalf("upload %d blocks: status=%d body=%.200s", blocks, code, answer)
 				}
 			}
-			upload(handler, map[string]string{"name": name}, strings.Repeat(from, blocks))
+			var code int
+			var answer string
+			seed(seedStops[size], func() { code, answer = upload(handler, map[string]string{"name": name}, strings.Repeat(from, blocks)) })
+			check(code, answer)
 			fields := map[string]string{"name": name, "precondition": encodeUploadBase(t, uploadBaseNamed(t, handler, owner, name))}
-			return send(func(handler http.Handler) { upload(handler, fields, strings.Repeat(to, blocks)) })
+			send(func(handler http.Handler) { check(upload(handler, fields, strings.Repeat(to, blocks))) })
 		})
 	})
+}
+
+// serverCountsVariable names the file, under TEST_TMPDIR, where the counted part's Postgres server
+// keeps each of its processes' instructions (bazel/go/services.bzl's postgres_counted, whose
+// server runs under the counter with bazel/qemu's insnproc plugin on aarch64).
+const serverCountsVariable = "LEGION_TEST_SERVER_COUNTS"
+
+// serverInstructions answers a window: count's instructions, and those of the Postgres server's
+// client backends over the same window, each one's count read from the server's count file just
+// before the window opens and just after it closes. The server's other processes (the postmaster,
+// the checkpointer, the writers, the launchers) do no save's work and are left out; a process that
+// ended inside the window, as a backend whose connection closed, is counted. Before the window it
+// writes the window's stop for the parent (writeServerStop). Where the server keeps no count file
+// it fails t, naming the server's instructions not known on this machine: no ladder may pass
+// without its server count or its stop.
+func serverInstructions(t *testing.T, pool *store.Pool, count func(save func()) uint64) func(save func(), stop uint64) (process, server uint64) {
+	t.Helper()
+	path, known := serverCountsPath()
+	if !known {
+		t.Fatalf("server instructions not known on this machine: %s under TEST_TMPDIR names no count file of this run's Postgres server (the counted part's postgres_counted server keeps one on aarch64 alone)", serverCountsVariable)
+	}
+	stopPath := filepath.Join(filepath.Dir(path), serverStopFile)
+	return func(save func(), stop uint64) (uint64, uint64) {
+		before := readServerCounts(t, path)
+		writeServerStop(t, stopPath, before, stop)
+		process := count(save)
+		writeServerStop(t, stopPath, nil, 0)
+		after := readServerCounts(t, path)
+		moved := map[uint64]uint64{}
+		var pids []int64
+		for pid, now := range after {
+			if delta := now - before[pid]; delta > 0 {
+				moved[pid] = delta
+				pids = append(pids, int64(pid))
+			}
+		}
+		// The window has closed, so this query's own work in the server falls outside it.
+		rows, err := pool.Query(context.Background(), `select pid::bigint from pg_stat_activity where pid = any($1) and backend_type <> 'client backend'`, pids)
+		if err != nil {
+			t.Fatalf("read which of the server's processes are no client backend: %v", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pid int64
+			if err := rows.Scan(&pid); err != nil {
+				t.Fatalf("read a server process: %v", err)
+			}
+			delete(moved, uint64(pid))
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the server's processes: %v", err)
+		}
+		var server uint64
+		for _, delta := range moved {
+			server += delta
+		}
+		if server == 0 {
+			t.Fatalf("the Postgres server's count file %s shows no client backend's work over a save: its counts are not those of this test's server", path)
+		}
+		return process, server
+	}
+}
+
+// serverCountsPath is the server's count file and whether it is there.
+func serverCountsPath() (string, bool) {
+	name, tmp := os.Getenv(serverCountsVariable), os.Getenv("TEST_TMPDIR")
+	if name == "" || tmp == "" {
+		return "", false
+	}
+	path := filepath.Join(tmp, name)
+	_, err := os.Stat(path)
+	return path, err == nil
+}
+
+// serverStopFile is the file, beside the server's count file, where the counted child writes each
+// window's stop for the parent: the server's processes' summed count as the window opens and the
+// instructions they may execute in it, 0 for none.
+const serverStopFile = "postgres-server-stop"
+
+// writeServerStop writes a window's stop: before is the server's counts as it opens.
+func writeServerStop(t *testing.T, path string, before map[uint64]uint64, stop uint64) {
+	t.Helper()
+	var opened uint64
+	for _, count := range before {
+		opened += count
+	}
+	if err := os.WriteFile(path, fmt.Appendf(nil, "%d %d\n", opened, stop), 0o644); err != nil {
+		t.Fatalf("write the window's stop for the parent: %v", err)
+	}
+}
+
+// stopServerWork runs in the parent while the counted child runs: every half second it reads the
+// stop the child wrote for its open window and the server's count file, and once the server's
+// processes have executed more than the stop since the window opened, it cancels every active
+// client backend's statement but its own (pg_cancel_backend). The child then fails the ladder by
+// name. The parent runs natively, so this work falls in no window. Where the server keeps no count
+// file it does nothing: the child's ladders then fail, naming the server's instructions not known.
+func stopServerWork(t *testing.T, pool *store.Pool) (stop func()) {
+	path, known := serverCountsPath()
+	if !known {
+		return func() {}
+	}
+	stopPath := filepath.Join(filepath.Dir(path), serverStopFile)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		cancelled := uint64(math.MaxUint64)
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+			data, err := os.ReadFile(stopPath)
+			if err != nil {
+				continue
+			}
+			var opened, limit uint64
+			if _, err := fmt.Sscanf(string(data), "%d %d", &opened, &limit); err != nil || limit == 0 || opened == cancelled {
+				continue
+			}
+			counts, err := serverCounts(path)
+			if err != nil {
+				t.Logf("read the server's counts to stop a save: %v", err)
+				continue
+			}
+			var now uint64
+			for _, count := range counts {
+				now += count
+			}
+			if now <= opened || now-opened <= limit {
+				continue
+			}
+			var statements int
+			if err := pool.QueryRow(context.Background(), `select count(pg_cancel_backend(pid)) from pg_stat_activity where backend_type = 'client backend' and state = 'active' and pid <> pg_backend_pid()`).Scan(&statements); err != nil {
+				t.Logf("cancel the save's statements: %v", err)
+				continue
+			}
+			cancelled = opened
+			t.Logf("the server's processes executed %d instructions since the window opened, over its stop at %d: cancelled %d statements", now-opened, limit, statements)
+		}
+	}()
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
+// readServerCounts is serverCounts, failing t where the file cannot be read.
+func readServerCounts(t *testing.T, path string) map[uint64]uint64 {
+	t.Helper()
+	counts, err := serverCounts(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return counts
+}
+
+// serverCounts reads each process's instructions so far from the count file the insnproc plugin
+// keeps (bazel/qemu/insnproc.c): little-endian words, [0] the next free slot and [1] the number of
+// slots, then from word 8 each slot's pid and count. The slots of one pid, a process id the system
+// gave again, are summed: each slot's count only grows, so a window's difference stays the
+// window's own.
+func serverCounts(path string) (map[uint64]uint64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the Postgres server's count file: %w", err)
+	}
+	const header = 8
+	if len(data) < 8*header {
+		return nil, fmt.Errorf("the Postgres server's count file %s holds %d bytes, less than its header", path, len(data))
+	}
+	word := func(i uint64) uint64 { return binary.LittleEndian.Uint64(data[8*i:]) }
+	used, slots := word(0), word(1)
+	if used > slots || uint64(len(data)) < 8*(header+2*slots) {
+		return nil, fmt.Errorf("the Postgres server's count file %s holds %d processes in %d slots of %d bytes: some process's instructions went uncounted", path, used, slots, len(data))
+	}
+	counts := make(map[uint64]uint64, used)
+	for i := uint64(0); i < used; i++ {
+		if pid := word(header + 2*i); pid != 0 {
+			counts[pid] += word(header + 2*i + 1)
+		}
+	}
+	return counts, nil
 }
 
 // growthAllowance is the permitted variation in instructions per input byte from the first rung,
@@ -375,51 +685,46 @@ func countedSaves(t *testing.T, handler http.Handler, issue model.Issue, count f
 const growthAllowance = 4
 
 // growsLinearly counts a three-rung ladder and compares each later rung with the first, as main's
-// check compares times. The first size, where the request's own work is most of the count, is
-// counted three times before the second size and three times after it, and the least of the six
-// kept, so the first save's one-time work does not count as that work. A rung over the bound is
-// counted again and keeps the lesser count. The largest rung is then held to a floor as well
-// (checkGrowsWithItsInput).
-func growsLinearly(t *testing.T, what string, sizes []int, counted func(size int) uint64) {
+// check compares times. counted takes a rung's size and its growth over the first size, 0 for the
+// first. The first size, where the request's own work is most of the count, is counted three times
+// before the second size and three times after it, and the least of the six kept, so the first
+// save's one-time work does not count as that work. Each later rung is counted once: a second
+// count of a rung over the bound could turn its failure into a pass. The largest rung is then held
+// to a floor as well (checkGrowsWithItsInput).
+func growsLinearly(t *testing.T, what string, sizes []int, counted func(size, growth int) uint64) {
 	t.Helper()
 	firstSize, secondSize, thirdSize := sizes[0], sizes[1], sizes[2]
-	first := func() uint64 { return min(counted(firstSize), counted(firstSize), counted(firstSize)) }
+	first := func() uint64 { return min(counted(firstSize, 0), counted(firstSize, 0), counted(firstSize, 0)) }
 	firstCount := first()
 
-	secondCount := counted(secondSize)
+	secondCount := counted(secondSize, secondSize/firstSize)
 	firstCount = min(firstCount, first())
-	checkLinearGrowth(t, what, firstSize, firstCount, secondSize, secondCount, counted)
+	checkLinearGrowth(t, what, firstSize, firstCount, secondSize, secondCount)
 
-	thirdCount := checkLinearGrowth(t, what, firstSize, firstCount, thirdSize, counted(thirdSize), counted)
+	thirdCount := counted(thirdSize, thirdSize/firstSize)
+	checkLinearGrowth(t, what, firstSize, firstCount, thirdSize, thirdCount)
 	checkGrowsWithItsInput(t, what, firstSize, firstCount, thirdSize, thirdCount)
 }
 
 // checkLinearGrowth holds count, at size, to growthAllowance times the first rung's count per unit
-// of input growth, and answers the count it kept.
-func checkLinearGrowth(t *testing.T, what string, firstSize int, firstCount uint64, size int, count uint64, counted func(size int) uint64) uint64 {
+// of input growth.
+func checkLinearGrowth(t *testing.T, what string, firstSize int, firstCount uint64, size int, count uint64) {
 	t.Helper()
 	growth := size / firstSize
 	bound := uint64(growthAllowance*growth) * firstCount
-	if count > bound {
-		t.Logf("%s: %d instructions at %s against %d at %s is over the bound; counting it again", what, count, sizeText(size), firstCount, sizeText(firstSize))
-		count = min(count, counted(size))
-	}
 	ratio := float64(count) / float64(firstCount)
 	if count > bound {
 		t.Fatalf("%s executed %d instructions at %s, %.0f times the %d it executed at %s: the input grew %d times, and a save linear in it may grow %d times at most (growthAllowance)",
 			what, count, sizeText(size), ratio, firstCount, sizeText(firstSize), growth, growthAllowance*growth)
 	}
 	t.Logf("%s: %d instructions at %s, %d at %s, %.1f times for an input %d times larger (at most %d)", what, firstCount, sizeText(firstSize), count, sizeText(size), ratio, growth, growthAllowance*growth)
-	return count
 }
 
 // checkGrowsWithItsInput holds the largest rung's count above the first rung's times the square
 // root of the input's growth. Under a counter that answers a constant, or counts nothing, every
 // ratio passes growthAllowance's bound, so that bound alone would pass a count that does not
 // follow the save; this floor fails it. The floor is far below linear, so a save that does the
-// work of its input clears it with room: the ladder nearest it, the `)_` document, whose first
-// rung is mostly the request's fixed work, read 78 to 81 times the first rung on arm64 and 99 to
-// 105 on x86_64 for 1,024 times the input, against a floor of 32.
+// work of its input clears it with room.
 func checkGrowsWithItsInput(t *testing.T, what string, firstSize int, firstCount uint64, size int, count uint64) {
 	t.Helper()
 	growth := size / firstSize
@@ -548,10 +853,10 @@ const parserCallsPerSave = 2
 // 17/16 of what it saved, and 64 more. search_text adds a space after each sixteenth
 // underscore-joined segment, and search_vector hands the parser the vector's head, empty here,
 // and the body once each, so every save of this row hands it at most 33/32 of what it saved (1,054
-// characters for the 1,023-character `a_` document, 33,000 for the 32,000-character comment,
-// 2026-11-21). A trigger that hands search_vector the text repeated once for every so many of its
-// characters hands it a count that grows with the square of the text, and fails this at the
-// ladders' larger sizes; one that adds a fixed text passes it, within the 64.
+// characters for the 1,023-character `a_` document, 33,000 for the 32,000-character comment). A
+// trigger that hands search_vector the text repeated once for every so many of its characters
+// hands it a count that grows with the square of the text, and fails this at the ladders' larger
+// sizes; one that adds a fixed text passes it, within the 64.
 func parserCharactersAllowed(saved int64) int64 { return saved*17/16 + 64 }
 
 // parserInput is what Postgres's text-search parser was handed during one save, as
@@ -569,25 +874,13 @@ func (p parserInput) String() string {
 	return fmt.Sprintf("%d texts of %d characters in all, %s", p.calls, p.characters, run)
 }
 
-// parserFunctionNames names the functions of pg_catalog this row treats as the text-search
-// parser's entry points: each takes a text, or a json or jsonb it reads as text, and hands it to
-// the parser. The recorder shadows every form pg_proc lists of each (recordPathologicalParserInput),
-// and the catalog check looks for a stored call of any of those forms and of parserTriggerNames'
-// (assertParserReachedByBareName). Both read the forms from pg_proc, so neither keeps a list of its
-// own. An entry point not named here, such as the C functions of the text @@ operators, which call
-// the parser directly, is in neither.
-var parserFunctionNames = []string{
-	"to_tsvector", "json_to_tsvector", "jsonb_to_tsvector", "ts_parse", "ts_debug", "ts_headline",
-	"to_tsquery", "plainto_tsquery", "phraseto_tsquery", "websearch_to_tsquery",
-}
-
 // parserTriggerNames names the trigger functions of pg_catalog that parse a row's columns. No call
 // names them, so the recorder cannot shadow them; the catalog check fails a trigger that runs one.
 var parserTriggerNames = []string{"tsvector_update_trigger", "tsvector_update_trigger_column"}
 
 // recordPathologicalParserInput answers a store on database whose connections put a schema of
 // recording functions ahead of pg_catalog in search_path, one for each form pg_proc lists of
-// parserFunctionNames, and a function that runs a save and answers what the recorder was handed
+// parserEntryNames, and a function that runs a save and answers what the recorder was handed
 // while it ran (parserInput). Each recording function records its text, json and jsonb arguments,
 // joined by spaces, and then calls pg_catalog's form with every argument. It records a call that
 // names a shadowed function by its bare name and resolves it through the connection's search_path
@@ -624,7 +917,7 @@ func recordPathologicalParserInput(t *testing.T, database *store.Store) (*store.
 		                  where a.type in ('text'::regtype, 'json'::regtype, 'jsonb'::regtype)), '{}')
 		  from pg_proc p
 		 where p.pronamespace = 'pg_catalog'::regnamespace and p.prokind = 'f' and p.proname = any($1)
-		 order by p.proname, p.oid`, parserFunctionNames)
+		 order by p.proname, p.oid`, parserEntryNames)
 	if err != nil {
 		t.Fatalf("read the parser's forms: %v", err)
 	}
@@ -664,8 +957,8 @@ func recordPathologicalParserInput(t *testing.T, database *store.Store) (*store.
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the parser's forms: %v", err)
 	}
-	if forms < len(parserFunctionNames) {
-		t.Fatalf("pg_proc lists %d forms of the %d parser functions this row names: not every one was read", forms, len(parserFunctionNames))
+	if forms < len(parserEntryNames) {
+		t.Fatalf("pg_proc lists %d forms of the %d parser functions this row names: not every one was read", forms, len(parserEntryNames))
 	}
 	for _, statement := range statements {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -718,7 +1011,7 @@ func recordPathologicalParserInput(t *testing.T, database *store.Store) (*store.
 // assertParserReachedByBareName fails t where the catalogs it scans keep a call of the parser: a
 // stored node tree - a column's default or generated value, an index's expression or predicate, a
 // check constraint, the body of a SQL function written BEGIN ATOMIC, a policy, a rule, a trigger's
-// WHEN clause - that calls a form of parserFunctionNames or parserTriggerNames by its id, as a
+// WHEN clause - that calls a form of parserEntryNames or parserTriggerNames by its id, as a
 // function or as an operator's function (`:funcid` or `:opfuncid` and the id); a trigger that runs
 // a form of parserTriggerNames. It scans the objects outside pg_catalog and information_schema. A stored tree
 // elsewhere, such as an argument's default, a type's default or an operator's definition, is not
@@ -759,7 +1052,7 @@ func assertParserReachedByBareName(t *testing.T, database *store.Store) {
 		  from pg_trigger t where t.tgfoid in (select oid from parser)
 		union all
 		select (select count(*) from parser), (select count(*) from stored), ''`,
-		append(slices.Clone(parserFunctionNames), parserTriggerNames...))
+		append(slices.Clone(parserEntryNames), parserTriggerNames...))
 	if err != nil {
 		t.Fatalf("read the calls of the parser the database keeps: %v", err)
 	}
@@ -781,7 +1074,7 @@ func assertParserReachedByBareName(t *testing.T, database *store.Store) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the calls of the parser the database keeps: %v", err)
 	}
-	if parsers < int64(len(parserFunctionNames)+len(parserTriggerNames)) || trees == 0 {
+	if parsers < int64(len(parserEntryNames)+len(parserTriggerNames)) || trees == 0 {
 		t.Fatalf("read %d parser functions and %d stored expressions: not every one was read", parsers, trees)
 	}
 	if len(found) > 0 {

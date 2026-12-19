@@ -67,13 +67,14 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 // changes a `minutes` value to one this build may not write, judged against held, the document the
 // write starts from (refuseUncreatable), and then writes want's children into frag. It is what
 // every writer here does once the tree it writes is validated. The write reports its calls on
-// frag's children to the recorders a test set that select want (childEditsOf), and to none
+// frag's children to the recorder a test set when it selects want (childEditsOf), and to none
 // otherwise.
 func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	return updateChildren(fragmentEdits{txn: txn, frag: frag, record: childEditsOf(want)}, want.Children)
+	var buffers writeBuffers
+	return updateChildren(fragmentEdits{txn: txn, frag: frag, record: childEditsOf(want), buffers: &buffers}, want.Children)
 }
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
@@ -88,13 +89,28 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	})
 }
 
+// writeBuffers holds the attribute entries a write reads for each element it writes. A write
+// consumes an element's entries before it writes the element's children, so one buffer serves the
+// whole write.
+type writeBuffers struct {
+	attrs []attrEntry
+}
+
+func (b *writeBuffers) attributes(node *Node) []attrEntry {
+	b.attrs = node.Attrs.appendEntries(b.attrs[:0], node.Type, true)
+	slices.SortFunc(b.attrs, compareAttrEntries)
+	return b.attrs
+}
+
 type normalizedChild struct {
 	element *Node
 	text    []*Node
 }
 
-func normalizePNodeContent(nodes []*Node) []normalizedChild {
-	out := make([]normalizedChild, 0, len(nodes))
+// appendPNodeContent appends nodes to out as updateChildren reads them: each element alone, and
+// each run of text nodes as one child.
+func appendPNodeContent(out []normalizedChild, nodes []*Node) []normalizedChild {
+	out = slices.Grow(out, len(nodes))
 	for index := 0; index < len(nodes); {
 		node := nodes[index]
 		if node.Type != "text" {
@@ -120,7 +136,8 @@ func (child normalizedChild) isText() bool {
 // can. It records each child read through edits and makes positional changes through it.
 func updateChildren(edits fragmentEdits, want []*Node) error {
 	txn := edits.txn
-	pchildren := normalizePNodeContent(want)
+	var childBuffer [8]normalizedChild
+	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := edits.frag.Children()
 	edits.read(len(ychildren))
 	left, right := 0, 0
@@ -228,14 +245,15 @@ func sameKind(ychild any, pchild normalizedChild) bool {
 }
 
 // updateElement writes want's attributes into element, and want's children into element's, through
-// the fragmentEdits of element's own fragment: edits' transaction and recorder (fragmentEdits.of).
+// the fragmentEdits of element's own fragment: edits' transaction, recorder and buffers
+// (fragmentEdits.of).
 func updateElement(edits fragmentEdits, element *crdt.YXmlElement, want *Node) error {
 	txn := edits.txn
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
 	current := element.GetAttributeValues()
-	for _, attr := range want.Attrs.entries(want.Type, true) {
+	for _, attr := range edits.buffers.attributes(want) {
 		value, exists := current[attr.name]
 		delete(current, attr.name)
 		if attr.value == nil {
@@ -272,35 +290,39 @@ func sameYjsAttribute(value, current any) bool {
 // batch must be to pass to YXmlFragment.Insert. It comes from Children of a detached element,
 // which returns its buffered children, none, without walking any document; Children of the
 // fragment being written would walk every item it holds. The element is never inserted anywhere,
-// so its type name is never read. It is built once, so a batch allocates only its own nodes.
+// so its type name is never read. It is built once, so a batch allocates only its own nodes, and a
+// single child none.
 var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 
 // fragmentEdits records a write's reads of a fragment's children (read) and makes every positional
-// Delete and Insert, each one ygo call. Each adds what pmdoc's own call reaches to the process's
-// count (UpdateWork): the children a Children call lists, and the children removed or inserted.
-// Children walks every item the fragment holds. Delete and Insert find the child at the index they
-// are given from the fragment's nearest search marker (crdt/yxml.go leftChildAt and
-// deleteChildRange, in the pinned fork), a walk no count here sees. Replacing a run of n children
-// is one delete and one insert at the run's first index.
+// Delete and Insert, each one ygo call (InsertElement and InsertText are Insert of one child).
+// Each adds what pmdoc's own call reaches to the process's count (UpdateWork): the children a
+// Children call lists, and the children removed or inserted. Children walks every item the
+// fragment holds. Delete and Insert find the child at the index they are given from the fragment's
+// nearest search marker (crdt/yxml.go leftChildAt and deleteChildRange, in the pinned fork), a walk
+// no count here sees. Replacing a run of n children is one delete and one insert at the run's
+// first index.
 //
-// record reports each call once ygo has received it, to the recorders a test set that select the
-// document the write writes (RecordChildEditsForTest, childEditsOf). Every fragment the write
-// reaches inside that document takes the same record (of), and record is nil for a write no
-// recorder selects. A change inside ygo, a method that makes more than one ygo call, or code that
-// reaches frag around this struct makes no call a test can read. heldInFragment is such code: the
-// read of the whole document (readDocument) that a write makes when it would create an element
-// this build may not create yet walks every child around this struct. A Y text's own edit
-// (updateYText) changes no fragment's children, and reports nothing either.
+// record reports each call once ygo has received it, to the recorder a test set when it selects
+// the document the write writes (RecordChildEditsForTest, childEditsOf), and is nil otherwise.
+// buffers is the write's one buffer of attribute entries (writeBuffers). Every fragment the write
+// reaches inside that document takes the same record and buffers (of). A change inside ygo, a
+// method that makes more than one ygo call, or code that reaches frag around this struct makes no
+// call a test can read. heldInFragment is such code: the read of the whole document
+// (readDocument) that a write makes when it would create an element this build may not create yet
+// walks every child around this struct. A Y text's own edit (updateYText) changes no fragment's
+// children, and reports nothing either.
 type fragmentEdits struct {
-	txn    *crdt.Transaction
-	frag   *crdt.YXmlFragment
-	record func(ChildEdit)
+	txn     *crdt.Transaction
+	frag    *crdt.YXmlFragment
+	record  func(ChildEdit)
+	buffers *writeBuffers
 }
 
-// of is the fragmentEdits of frag, a fragment the write reaches inside e's, in e's transaction and
-// reporting to e's recorder.
+// of is the fragmentEdits of frag, a fragment the write reaches inside e's, in e's transaction,
+// reporting to e's recorder and reading attributes into e's buffers.
 func (e fragmentEdits) of(frag *crdt.YXmlFragment) fragmentEdits {
-	return fragmentEdits{txn: e.txn, frag: frag, record: e.record}
+	return fragmentEdits{txn: e.txn, frag: frag, record: e.record, buffers: e.buffers}
 }
 
 // read counts and reports a Children call after the caller has read count children.
@@ -328,12 +350,17 @@ func (e fragmentEdits) delete(index, length int) {
 // origin the child that stood at index. It is how y-prosemirror writes a fragment's new children
 // (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
 // finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
-// call costs its distance from that marker as well as its children.
+// call costs its distance from that marker as well as its children. A single child is inserted
+// alone, without a batch.
 func (e fragmentEdits) insert(index int, children []normalizedChild) error {
 	if len(children) == 0 {
 		return nil
 	}
-	nodes := slices.Grow(slices.Clip(emptyChildren), len(children))
+	single := len(children) == 1
+	nodes := emptyChildren
+	if !single {
+		nodes = slices.Grow(slices.Clip(nodes), len(children))
+	}
 	updateWork.Add(uint64(len(children)))
 	for _, child := range children {
 		if child.isText() {
@@ -341,16 +368,26 @@ func (e fragmentEdits) insert(index int, children []normalizedChild) error {
 			if err != nil {
 				return err
 			}
-			nodes = append(nodes, text)
+			if single {
+				e.frag.InsertText(e.txn, index, text)
+			} else {
+				nodes = append(nodes, text)
+			}
 			continue
 		}
 		element, err := createTypeFromElementNode(e, child.element)
 		if err != nil {
 			return err
 		}
-		nodes = append(nodes, element)
+		if single {
+			e.frag.InsertElement(e.txn, index, element)
+		} else {
+			nodes = append(nodes, element)
+		}
 	}
-	e.frag.Insert(e.txn, index, nodes...)
+	if !single {
+		e.frag.Insert(e.txn, index, nodes...)
+	}
 	if e.record != nil {
 		e.record(ChildEdit{Kind: ChildInsert, Index: index, Count: len(children)})
 	}
@@ -381,12 +418,13 @@ func createTypeFromElementNode(edits fragmentEdits, node *Node) (*crdt.YXmlEleme
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	for _, attr := range node.Attrs.entries(node.Type, true) {
+	for _, attr := range edits.buffers.attributes(node) {
 		if attr.value != nil && attr.name != "ychange" {
 			element.SetAttributeValue(edits.txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
-	if err := edits.of(&element.YXmlFragment).insert(0, normalizePNodeContent(node.Children)); err != nil {
+	var childBuffer [8]normalizedChild
+	if err := edits.of(&element.YXmlFragment).insert(0, appendPNodeContent(childBuffer[:0], node.Children)); err != nil {
 		return nil, err
 	}
 	return element, nil
@@ -407,7 +445,7 @@ func equalYChildPChild(edits fragmentEdits, ychild any, pchild normalizedChild) 
 
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
-// a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
+// a write leaves alone: it groups node's children into the runs appendPNodeContent would make
 // as it walks them, rather than building that slice at each level of the tree. It compares
 // raw attributes without building a temporary tree's typed fields or carried maps, and reports
 // each element's child read through edits so the write's recorder sees every read.
@@ -598,7 +636,8 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 func computeChildEqualityFactor(edits fragmentEdits, element *crdt.YXmlElement, node *Node) int {
 	children := element.Children()
 	edits.read(len(children))
-	normalized := normalizePNodeContent(node.Children)
+	var childBuffer [8]normalizedChild
+	normalized := appendPNodeContent(childBuffer[:0], node.Children)
 	limit := len(children)
 	if len(normalized) < limit {
 		limit = len(normalized)

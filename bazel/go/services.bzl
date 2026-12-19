@@ -51,6 +51,19 @@ SERVICES = {
         },
         data = [],
     ),
+    # The postgres service's server under the instruction counter (//bazel/postgres:server_counted):
+    # the same three URLs, and LEGION_TEST_SERVER_COUNTS, the name under $TEST_TMPDIR of the file
+    # where it keeps each of its processes' instructions, which it writes on aarch64 alone.
+    "postgres_counted": struct(
+        label = "//bazel/postgres:server_counted",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_counted",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_counted",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_counted",
+            "LEGION_TEST_SERVER_COUNTS": "postgres-server-counts",
+        },
+        data = [],
+    ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
         env = {

@@ -54,3 +54,31 @@ genrule(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The plugin that counts each process of a server run under the counter into a file the test reads
+# (insnproc.c; //bazel/postgres:server_counted), built and load-checked by the same script.
+genrule(
+    name = "insnproc",
+    srcs = [
+        "build-insnwin.sh",
+        "insnproc.c",
+        ":qemu",
+        "@qemu//:files",
+        "@qemu_plugin_header//:qemu-plugin.h",
+    ],
+    outs = ["libinsnproc.so"],
+    cmd = " ".join([
+        "bash $(location build-insnwin.sh)",
+        "--source $(location insnproc.c)",
+        "--header $(location @qemu_plugin_header//:qemu-plugin.h)",
+        "--qemu-root \"$$(dirname \"$$(dirname $(execpath :qemu))\")/root\"",
+        "--cc $(CC)",
+        "--out $@",
+        "-- $(CC_FLAGS)",
+    ]),
+    toolchains = [
+        "@bazel_tools//tools/cpp:cc_flags",
+        "@bazel_tools//tools/cpp:current_cc_toolchain",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -5,22 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"sync/atomic"
 )
 
-// childEditRecorders is every recorder the tests of this process have set and not restored
-// (RecordChildEditsForTest), nil while none stands, and a write then reports nothing. A set and a
-// restore each store a new slice under childEditRecordersMu, so a write reads, without a lock, the
-// recorders that stood when it began.
-var (
-	childEditRecorders   atomic.Pointer[[]*childEditRecorder]
-	childEditRecordersMu sync.Mutex
-)
+// childEditRecorder is the recorder a test set (RecordChildEditsForTest), nil while none stands,
+// and a write then reports nothing.
+var childEditRecorder atomic.Pointer[childEditRecording]
 
-// childEditRecorder is one recorder a test set: which writes it reads, and where it reports their
-// calls.
-type childEditRecorder struct {
+// childEditRecording is which writes the recorder reads, and where it reports their calls.
+type childEditRecording struct {
 	selects func(written *Node) bool
 	record  func(ChildEdit)
 }
@@ -55,69 +48,32 @@ func (e ChildEdit) String() string {
 }
 
 // RecordChildEditsForTest reports to record, until restore is called, every read of a fragment's
-// children and every positional delete and insert that a write selects chooses makes through
-// fragmentEdits, in the order ygo receives them. That includes the inserts into an element the
-// write builds before it inserts the element itself, which ygo receives first; it leaves out what
-// fragmentEdits' doc names as reaching the fragment around it. selects is asked once for each write
-// (Update, UpdateHolding, UpdateDocument) that passes validation, before changing the fragment, with
-// the document the write writes, and a write it answers false for reports nothing to record. So a
-// test whose selects chooses only the documents it writes itself, by a text only they hold, reads
-// its own writes alone, beside tests that write other documents and beside other recorders. Each
-// write reports to every recorder that selects it. While the recorder stands, selects is asked of
-// each such write in the process, on the goroutine that writes, and must neither change the document
-// nor write one; it and record must be safe to call from any goroutine. It is for tests alone, as
-// bus.HoldFirstConnectForTest is, and is exported for the tests of the packages that write
-// documents through this one. restore may be called more than once.
+// children and every positional delete and insert that a write makes through fragmentEdits, for
+// each write selects chooses, in the order ygo receives them. That includes the inserts into an
+// element the write builds before it inserts the element itself, which ygo receives first; it
+// leaves out what fragmentEdits' doc names as reaching the fragment around it. selects is asked
+// once for each write (Update, UpdateHolding, UpdateDocument) that passes validation, before
+// changing the fragment, with the document the write writes, and a write it answers false for
+// reports nothing. One recorder stands at a time: a call replaces the recorder before it until its
+// restore puts that one back, as CreateStagedForTest does. While it stands, selects is asked of
+// each such write in the process, on the goroutine that writes, and must neither change the
+// document nor write one; it and record must be safe to call from any goroutine. It is for tests
+// alone, as bus.HoldFirstConnectForTest is, and is exported for the tests of the packages that
+// write documents through this one. restore may be called more than once.
 func RecordChildEditsForTest(selects func(written *Node) bool, record func(ChildEdit)) (restore func()) {
-	recorder := &childEditRecorder{selects: selects, record: record}
-	childEditRecordersMu.Lock()
-	defer childEditRecordersMu.Unlock()
-	standing := []*childEditRecorder{recorder}
-	if current := childEditRecorders.Load(); current != nil {
-		standing = append(slices.Clone(*current), recorder)
-	}
-	childEditRecorders.Store(&standing)
-	return func() {
-		childEditRecordersMu.Lock()
-		defer childEditRecordersMu.Unlock()
-		current := childEditRecorders.Load()
-		if current == nil || !slices.Contains(*current, recorder) {
-			return
-		}
-		left := slices.DeleteFunc(slices.Clone(*current), func(standing *childEditRecorder) bool { return standing == recorder })
-		if len(left) == 0 {
-			childEditRecorders.Store(nil)
-			return
-		}
-		childEditRecorders.Store(&left)
-	}
+	previous := childEditRecorder.Swap(&childEditRecording{selects: selects, record: record})
+	return func() { childEditRecorder.Store(previous) }
 }
 
 // childEditsOf is where a write of written reports its calls on a fragment's children
-// (fragmentEdits): to each recorder that selects written, or nowhere, nil, when none does. With no
-// recorder standing it reads one atomic pointer and asks nothing.
+// (fragmentEdits): to the recorder when it selects written, or nowhere, nil. With no recorder
+// standing it reads one atomic pointer and asks nothing.
 func childEditsOf(written *Node) func(ChildEdit) {
-	current := childEditRecorders.Load()
-	if current == nil {
+	recorder := childEditRecorder.Load()
+	if recorder == nil || !recorder.selects(written) {
 		return nil
 	}
-	var records []func(ChildEdit)
-	for _, recorder := range *current {
-		if recorder.selects(written) {
-			records = append(records, recorder.record)
-		}
-	}
-	switch len(records) {
-	case 0:
-		return nil
-	case 1:
-		return records[0]
-	}
-	return func(edit ChildEdit) {
-		for _, record := range records {
-			record(edit)
-		}
-	}
+	return recorder.record
 }
 
 // createStaged is whether this process creates the elements its manifest stages for the next

@@ -145,6 +145,15 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# The server of a counted test's saves (bazel/go/services.bzl's postgres_counted): the postgres
+# service's settings, under the instruction counter on aarch64 with each server process's
+# instructions kept for the test, and natively, with none kept, on x86_64 (pg_server.sh).
+postgres_server(
+    name = "server_counted",
+    counted = True,
+    visibility = ["//visibility:public"],
+)
+
 # The server's password authentication: SCRAM over TCP with the verifier stored at one iteration,
 # a wrong password refused and the right one taken (server-auth.test.sh), on //bazel/postgres:server
 # (the postgres service).

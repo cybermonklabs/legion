@@ -33,8 +33,10 @@ type parserEntry struct {
 	retset, strict bool
 }
 
-// parserEntryNames are the entry points of the text-search parser that parserEntries must find:
-// a read that misses one of them has read the wrong catalog.
+// parserEntryNames are the entry points of the text-search parser. parserEntries must find each:
+// a read that misses one of them has read the wrong catalog. The pathological row's recorder
+// shadows every form of each and nothing else (recordPathologicalParserInput), so what it counts
+// leaves out the text-search functions that parse nothing.
 var parserEntryNames = []string{"to_tsvector", "json_to_tsvector", "jsonb_to_tsvector", "to_tsquery", "plainto_tsquery",
 	"phraseto_tsquery", "websearch_to_tsquery", "ts_parse", "ts_debug", "ts_headline"}
 
