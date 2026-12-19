@@ -2959,10 +2959,10 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 				return
 			}
 			read, point, _, readErr = s.readPoint(room, live)
-			// The read's own drain can mark the instance (classifyDrained): the version then reads the store.
-			if readErr == nil && point.cursor.droppedRefusal() {
-				read, point, fromStore = nil, roomPoint{}, true
-			}
+			// CONTROL c-unobserved/capture: no read of the mark after readPoint, as before, so a mark
+			// the read's own drain takes leaves the version on the state the read took. Gate:
+			// TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText, at its assertion
+			// that the version holds no text of the unobserved commit.
 		})
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
