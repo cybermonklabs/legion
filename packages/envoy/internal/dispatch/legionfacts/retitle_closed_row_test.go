@@ -85,7 +85,7 @@ func TestARetitleThatTakesWorkFromAClosedIssueRewritesItsRow(t *testing.T) {
 	if !has {
 		t.Fatalf("%s lost its row", target)
 	}
-	fresh, _, err := computeKeys(t.Context(), run.database.Pool, run.fixture.Project, []string{target}, nil, run.at)
+	fresh, _, err := computeKeys(t.Context(), run.database.Pool, run.fixture.Project, []string{target}, nil, run.at, nil)
 	if err != nil {
 		t.Fatalf("compute %s on its own: %v", target, err)
 	}

@@ -17,10 +17,11 @@
  *    PostgreSQL 18 with `vector`, where there are Postgres binaries and no Docker socket, and it
  *    names that installation's directory. It is also the path of the alone targets
  *    (//packages/dispatch:e2e_chromium_alone, :e2e_chromium_bus, :e2e_firefox_alone and
- *    :e2e_webkit_alone), which run in that container, and of the host browser targets
- *    (//packages/dispatch:e2e_verified_github, :e2e_multiprocess_witness, :e2e_embedder and
- *    :e2e_ask_card); each names the bin/ of the PostgreSQL 18 tree it declares (//bazel/postgres,
- *    with pgvector and pg_textsearch), so their stacks read no image's Postgres and no Docker.
+ *    :e2e_webkit_alone) and the layout target (:e2e_layout), which run in that container, and of
+ *    the host browser targets (//packages/dispatch:e2e_verified_github, :e2e_multiprocess_witness,
+ *    :e2e_embedder and :e2e_ask_card); each names the bin/ of the PostgreSQL 18 tree it declares
+ *    (//bazel/postgres, with pgvector and pg_textsearch), so their stacks read no image's Postgres
+ *    and no Docker.
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's

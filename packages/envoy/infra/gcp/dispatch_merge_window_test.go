@@ -238,7 +238,7 @@ func TestMergeWindowQueueCapsRender(t *testing.T) {
 // mergeBotModes renders DISPATCH_MERGE_BOT_MODES only where it names a mode: each repository's
 // `owner/name=<mode>`, in the order of their names, joined by commas. Each repository is one of
 // mergeWindowRepos, compared as Dispatch compares them, without case, named once, and each mode is
-// off, print, stage or land; anything else is refused, as Dispatch would refuse to start on it.
+// off, print, stage, drain or land; anything else is refused, as Dispatch would refuse to start on it.
 func TestMergeBotModesRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_MODES"
@@ -251,6 +251,7 @@ func TestMergeBotModesRender(t *testing.T) {
 	}{
 		{name: "stage", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "stage"}, wantValue: "owner-a/repo-a=stage"},
 		{name: "land", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "land"}, wantValue: "owner-a/repo-a=land"},
+		{name: "drain", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain"}, wantValue: "owner-a/repo-a=drain"},
 		{name: "unset", repos: []string{"owner-a/repo-a"}},
 		{name: "empty", repos: []string{"owner-a/repo-a"}, modes: map[string]string{}},
 		{
@@ -267,7 +268,7 @@ func TestMergeBotModesRender(t *testing.T) {
 		},
 		{
 			name: "a mode the bot does not have", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "act"},
-			wantError: `mergeBotModes["owner-a/repo-a"] must be off, print, stage or land`,
+			wantError: `mergeBotModes["owner-a/repo-a"] must be off, print, stage, drain or land`,
 		},
 		{
 			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "print", "Owner-A/Repo-A": "off"},
@@ -304,46 +305,60 @@ func TestMergeBotModesRender(t *testing.T) {
 	}
 }
 
-// mergeBotCI renders DISPATCH_MERGE_BOT_CI only when set: `staging` or `dispatch`, the two values
-// Dispatch starts with. Unset, the component omits the variable and Dispatch uses staging CI. Any
-// other value is refused, as Dispatch would refuse to start on it, without echoing the value.
-func TestMergeBotCIRender(t *testing.T) {
+// mergeBotStacks renders DISPATCH_MERGE_BOT_STACKS only where it names a repository: the names in
+// name order, joined by commas. Each is one of mergeWindowRepos, compared as Dispatch compares
+// them, without case, and named once; anything else is refused, as Dispatch would refuse to start
+// on it, and nothing registers.
+func TestMergeBotStacksRender(t *testing.T) {
 	t.Parallel()
-	const variable = "DISPATCH_MERGE_BOT_CI"
+	const variable = "DISPATCH_MERGE_BOT_STACKS"
 	for _, row := range []struct {
-		name, value, wantError string
-		set                    bool
+		name      string
+		repos     []string
+		stacks    []string
+		wantValue string
+		wantError string
 	}{
-		{name: "unset"},
-		{name: "staging", value: "staging", set: true},
-		{name: "dispatch", value: "dispatch", set: true},
-		{name: "empty is unset", value: "", set: true},
-		{name: "another case", value: "STAGING", set: true, wantError: "mergeBotCI must be staging or dispatch"},
-		{name: "another mode", value: "push", set: true, wantError: "mergeBotCI must be staging or dispatch"},
+		{name: "unset", repos: []string{"owner-a/repo-a"}},
+		{name: "empty", repos: []string{"owner-a/repo-a"}, stacks: []string{}},
+		{name: "one of two repositories", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, stacks: []string{"owner-b/repo-b"}, wantValue: "owner-b/repo-b"},
+		{name: "in the order of the names", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, stacks: []string{"owner-b/repo-b", "owner-a/repo-a"}, wantValue: "owner-a/repo-a,owner-b/repo-b"},
+		{name: "a repository named in another case", repos: []string{"Owner-A/Repo-A"}, stacks: []string{"owner-a/repo-a"}, wantValue: "owner-a/repo-a"},
+		{
+			name: "a repository the window does not serve", repos: []string{"owner-a/repo-a"}, stacks: []string{"owner-c/repo-c"},
+			wantError: `mergeBotStacks[0] "owner-c/repo-c": owner-c/repo-c is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "a repository with no merge window", stacks: []string{"owner-a/repo-a"},
+			wantError: `mergeBotStacks[0] "owner-a/repo-a": owner-a/repo-a is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, stacks: []string{"owner-a/repo-a", "Owner-A/Repo-A"},
+			wantError: `mergeBotStacks names owner-a/repo-a twice`,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
 			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
-			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a")
-			if row.set {
-				inputs["mergeBotCI"] = property.New(row.value)
+			if row.repos != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+			}
+			if row.stacks != nil {
+				inputs["mergeBotStacks"] = stringArray(row.stacks...)
 			}
 			m, _, err := constructDispatch(t, inputs, false)
 			if row.wantError != "" {
 				require.ErrorContains(t, err, row.wantError)
-				if row.value != "" {
-					require.NotContains(t, err.Error(), row.value)
-				}
-				require.Empty(t, m.Types(), "no resource registers with an invalid CI mode")
+				require.Empty(t, m.Types(), "no resource registers with an invalid mergeBotStacks")
 				return
 			}
 			require.NoError(t, err)
 			env := appEnv(t, m)
-			if row.value == "" {
+			if row.wantValue == "" {
 				require.NotContains(t, env, variable)
 				return
 			}
-			require.Equal(t, row.value, env[variable])
+			require.Equal(t, row.wantValue, env[variable])
 		})
 	}
 }
