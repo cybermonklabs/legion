@@ -8,6 +8,7 @@ import {
   DOCUMENT_SCROLL_ATTRIBUTE,
   footPassNow,
   MARK_ATTRIBUTE,
+  SCROLL_SETTLE_MS,
   useFootInset,
 } from "./useFootInset";
 
@@ -405,10 +406,10 @@ test("footPassNow runs a foot pass immediately, releases kept room once a box le
     await nextFrame();
     expect(main.style.paddingBottom).toBe("80px");
 
-    // Moving the box off its end asks for a pass at the next frame; `footPassNow` cancels that
-    // frame and takes the kept room away at once in the same task.
+    // Moving the box off its end asks for the scroll's update at the next frame; `footPassNow`
+    // runs the pass in its place, cancels that frame, and takes the kept room away at once in the
+    // same task.
     scrollBox(box, 1300);
-    expect(main.style.paddingBottom).toBe("80px");
     cancel.mockClear();
     expect(footPassNow()).toBe(true);
     expect(cancel).toHaveBeenCalledTimes(1);
@@ -441,10 +442,10 @@ test("footPassNow drops a float whose box is gone before its ResizeObserver runs
 });
 
 // A float's `ResizeObserver` can arrive after the frame that runs the pass: the status corner's
-// box went to 0 as the selection bar went, before its observer ran. The frame's pass reads every
-// held float's box again before it gives any room, so a float that lost its box gets none, and a
-// float whose box stands as it was gets the room it had. The reader stays at the start of the
-// box's scroll, out of any room, so room no float needs goes at that pass.
+// box went to 0 as the selection bar went, before its observer ran. A scroll's update reads every
+// held float's box again before it gives any room, and runs the pass where one changed, so a
+// float that lost its box gets none. The reader stays at the start of the box's scroll, out of
+// any room, so room no float needs goes at that pass.
 
 test("the frame's pass gives no end room for a float whose box went to 0 before its ResizeObserver ran, and the float beside it keeps its room", async () => {
   await withTheTable({ float: true, tall: true }, async (box) => {
@@ -461,17 +462,151 @@ test("the frame's pass gives no end room for a float whose box went to 0 before 
   });
 });
 
-test("the frame's pass gives a float whose box stands as it was the same end room as before", async () => {
+// A scroll asks for no pass in its frames: its update gives the scrollers the last pass found
+// their room again from their boxes, and hit-tests nothing. The pass runs once no scroll has
+// arrived for `SCROLL_SETTLE_MS`, after a scroll that can move what lies under a float: the
+// document's, or a box's that reaches a float. A page element a scroll moves, which publishes
+// again, asks for no pass either while every float stands where it stood.
+
+/** Past the moment a scroll settles (`SCROLL_SETTLE_MS`), and the frame of the pass it asks for. */
+async function afterTheScrollSettles(): Promise<void> {
+  const settled = Promise.withResolvers<void>();
+  setTimeout(settled.resolve, SCROLL_SETTLE_MS + 20);
+  await settled.promise;
+  await nextFrame();
+}
+
+test("a scroll under a float hit-tests nothing in its frames and keeps the end room, and hit-tests the page once it settles", async () => {
   await withTheTable({ float: true }, async (box) => {
     const room = box.getAttribute("style");
     expect(room).toContain("80px");
     const asked = points;
-    scrollBox(box, 0);
-    await nextFrame();
-    expect(points).toBeGreaterThan(asked);
-    expect(box).toHaveAttribute(MARK_ATTRIBUTE);
+    for (const top of [100, 200, 300]) {
+      scrollBox(box, top);
+      await nextFrame();
+      expect(points).toBe(asked);
+      expect(box).toHaveAttribute(MARK_ATTRIBUTE);
+      expect(box.getAttribute("style")).toBe(room);
+    }
+    await afterTheScrollSettles();
+    // One pass: the float's nine points.
+    expect(points).toBe(asked + 9);
     expect(box.getAttribute("style")).toBe(room);
   });
+});
+
+test("a scroll that carries a scroller under a float gives it the room its foot now needs in that frame, with no hit test", async () => {
+  boxes = { "table-box": { bottom: window.innerHeight - 30, top: 100 } };
+  under = "pinned";
+  const view = render(<TableUnderFloats float />);
+  const box = screen.getByTestId("table-box");
+  try {
+    await nextFrame();
+    // The float's band reaches 34px above the box's foot: 50px of room with the 1rem gap.
+    expect(box.getAttribute("style")).toContain("50px");
+    const asked = points;
+    // The document's scroll carries the box down to the foot of the screen.
+    boxes = { "table-box": { bottom: window.innerHeight, top: 130 } };
+    window.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(points).toBe(asked);
+    expect(box.getAttribute("style")).toContain("80px");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a scroll that brings a box of rows under a float gives it the end room once the scroll settles", async () => {
+  boxes = {
+    line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
+    rows: { bottom: window.innerHeight, top: 100 },
+  };
+  under = "line";
+  const view = render(<PageWithReply listed />);
+  const main = screen.getByTestId("main");
+  const rows = screen.getByTestId("rows");
+  try {
+    await nextFrame();
+    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    expect(rows).not.toHaveAttribute(MARK_ATTRIBUTE);
+    // The document's scroll carries the box of rows under the float.
+    under = "row";
+    window.dispatchEvent(new Event("scroll"));
+    await afterTheScrollSettles();
+    expect(rows).toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the scroll of a box that reaches no float hit-tests nothing, even once it settles", async () => {
+  boxes = {
+    side: { bottom: 300, top: 0 },
+    "table-box": { bottom: window.innerHeight, top: 100 },
+  };
+  under = "pinned";
+  const view = render(
+    <>
+      <nav data-testid="side" ref={sized(300, 1200)} style={{ overflowY: "auto" }}>
+        <p>A link of the Navigation.</p>
+      </nav>
+      <TableUnderFloats float />
+    </>
+  );
+  const side = screen.getByTestId("side");
+  try {
+    await nextFrame();
+    expect(screen.getByTestId("table-box")).toHaveAttribute(MARK_ATTRIBUTE);
+    const asked = points;
+    side.scrollTop = 400;
+    side.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    await afterTheScrollSettles();
+    expect(points).toBe(asked);
+    expect(screen.getByTestId("table-box")).toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A page element in the page's flow, not fixed, so a scroll of the document moves it, as one
+ *  moves the Agents page's broadcast composer at the end of its list. */
+function FlowingPageElement() {
+  const ref = useRef<HTMLDivElement>(null);
+  useFootInset(ref, true, "page");
+  return <div data-testid="flowing" ref={ref} />;
+}
+
+test("a scroll that moves a page element and leaves every float where it stood hit-tests nothing in its frames", async () => {
+  boxes = {
+    flowing: { bottom: 260, top: 200 },
+    "table-box": { bottom: window.innerHeight, top: 100 },
+  };
+  under = "pinned";
+  const view = render(
+    <>
+      <FlowingPageElement />
+      <TableUnderFloats float />
+    </>
+  );
+  try {
+    await nextFrame();
+    await nextFrame();
+    expect(screen.getByTestId("table-box")).toHaveAttribute(MARK_ATTRIBUTE);
+    const asked = points;
+    for (const top of [180, 160, 140]) {
+      boxes = { ...boxes, flowing: { bottom: top + 60, top } };
+      // The document's scroll, which holds the page element: its measure runs at the next frame
+      // and publishes, and what that asks for runs at the frame after.
+      document.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await nextFrame();
+      expect(points).toBe(asked);
+    }
+  } finally {
+    view.unmount();
+  }
 });
 
 // What wakes a pass between scrolls: elements that join or leave the page. A reply box whose text
