@@ -18,36 +18,38 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:      requestBody{Kind: bodyJSON, Type: writingRulesInput{}},
 		BodyLimit: routeBodyLimit{writingRulesLimit, errWritingRulesTooLarge},
 		Shape:     routeShape{Status: http.StatusOK, Response: writingRulesResponse{}},
+		// Every refusal the computation can answer, and no other: it makes none of the target
+		// write's own checks, so each of these comes from its own input, from a gate of the target
+		// the computation runs (routeGates), from the writer it finds as the target finds it
+		// (writingRulesActor), or from a row it reads as the target reads it.
 		Refusals: []apicode.Refusal{
+			// Its own request: a query key it declares none of, and an envelope that names no
+			// proposed write. Every refusal a v1 target's body would get is read as this one too,
+			// since the computation decodes that body itself.
 			undeclaredKeyRefusal,
 			{Condition: apicode.WritingRulesInputInvalid, Code: apicode.InvalidBody},
+			// The target's shared gates: its project, session and deployment scopes, its own
+			// scopes, an id prefix that names more than one row, a closed issue's upload, and,
+			// for a v2 target, the decoder's reading of the body that write would send.
 			{Condition: apicode.WritingRulesTargetProjectScope, Code: apicode.ProjectScope},
 			{Condition: apicode.WritingRulesTargetAuthority, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.WritingRulesTargetDeploymentScope, Code: apicode.ProjectScopeDeployment},
 			{Condition: apicode.WritingRulesTargetSessionScope, Code: apicode.SessionScope},
-			{Condition: apicode.WritingRulesTargetActor, Code: apicode.ActorKind},
 			{Condition: apicode.WritingRulesTargetState, Code: apicode.StateInvalid},
-			// The live routes declare these same access and row-state refusals.
-			issueMissingRefusal, projectMissingRefusal, documentMissingRefusal,
-			askMissingRefusal, commentMissingRefusal, messageMissingRefusal, resultMissingRefusal,
-			actingSessionMismatchRefusal, refPrefixAmbiguousRefusal, notAuthorRefusal,
-			postDeletedRefusal, replyNotRecipientRefusal,
-			mentionInvalidRefusal, messageInputRefusal, commentInvalidRefusal, correctionOfDirectRefusal,
-			envoyUnreachableRefusal, documentOfIssueRefusal, documentOfConversationRefusal,
-			priorityInvalidRefusal, labelsInvalidRefusal, parentStatusConflictRefusal,
-			issueStatusInvalidRefusal, valuePastBoundRefusal,
-			{Condition: apicode.ParentInvalid, Code: apicode.ParentInput},
-			{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep},
 			{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
-			{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
-			{Condition: apicode.IssueProjectOutOfReach, Code: apicode.NotFound},
-			{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
-			{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
-			{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
-			{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
-			{Condition: apicode.RetractionByOther, Code: apicode.RetractionForbidden},
-			{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
-			{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
+			{Condition: apicode.NeedsInvalid, Code: apicode.NeedsInput},
+			refPrefixAmbiguousRefusal, issueClosedRefusal,
+			// The writer it finds as the target finds it: a body that names no session writer, a
+			// body or a session parameter naming a session the credential did not prove, and a
+			// delivery reply, which an agent's bearer token alone may send.
+			{Condition: apicode.WritingRulesTargetActor, Code: apicode.ActorKind},
+			{Condition: apicode.WritingRulesTargetBearer, Code: apicode.ReplyForbidden},
+			actingSessionMismatchRefusal,
+			// The rows it reads as the target reads them: the record the path names, and the
+			// document it names, which answers as a missing one where the caller does not read
+			// its project (withinSeenDocument).
+			issueMissingRefusal, projectMissingRefusal, documentMissingRefusal, documentDeletedRefusal,
+			askMissingRefusal, commentMissingRefusal, messageMissingRefusal, resultMissingRefusal,
 		},
 	}
 })

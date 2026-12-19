@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -70,16 +71,28 @@ func TestTheWritingRulesRefusalsMatchTheirContractsAtBothVersions(t *testing.T) 
 			body   map[string]any
 			code   string
 			status int
+			// browser sends the case as a person at a browser, with no bearer token.
+			browser bool
 		}{
-			{"invalid proposed write", map[string]any{"route": "GET /api/v1/projects", "body": map[string]any{}}, "INVALID_BODY", http.StatusBadRequest},
+			{name: "invalid proposed write", body: map[string]any{"route": "GET /api/v1/projects", "body": map[string]any{}},
+				code: "INVALID_BODY", status: http.StatusBadRequest},
 			// The computation finds the writer as the target does, so a bearer's reword that names
 			// no session is refused as the target refuses it.
-			{"a bearer's reword naming no writer", map[string]any{
+			{name: "a bearer's reword naming no writer", body: map[string]any{
 				"route": "PATCH " + versionPrefix(version) + "/asks/" + ask.ID,
 				"body":  map[string]any{"question": "Which region goes last?"},
-			}, "ACTOR_KIND", http.StatusBadRequest},
+			}, code: "ACTOR_KIND", status: http.StatusBadRequest},
+			// A delivery reply is an agent's write, which its route takes from a bearer token
+			// alone: the computation requires that token as the route does.
+			{name: "a browser's delivery reply", body: map[string]any{
+				"route": "POST /api/v1/messages/" + uuid.NewString() + "/reply",
+				"body":  map[string]any{"attempt": 1, "body": "The deployment passed."},
+			}, code: "REPLY_FORBIDDEN", status: http.StatusForbidden, browser: true},
 		} {
 			response := agentRequest(t, handler, http.MethodPost, path, tc.body, "agent-token")
+			if tc.browser {
+				response = dispatchRequest(t, handler, http.MethodPost, path, tc.body, "alice")
+			}
 			requireRefused(t, response, tc.status, tc.code)
 			contract.hold(t, route, response)
 			if version == apiV2 {

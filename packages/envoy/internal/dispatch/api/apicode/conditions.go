@@ -197,6 +197,7 @@ var (
 	WritingRulesTargetDeploymentScope = Condition{"writing rules target requires deployment-wide reach"}
 	WritingRulesTargetSessionScope    = Condition{"writing rules target outside the credential's session"}
 	WritingRulesTargetActor           = Condition{"writing rules target names no session writer"}
+	WritingRulesTargetBearer          = Condition{"writing rules target of a reply presents no agent bearer token"}
 	WritingRulesTargetState           = Condition{"writing rules target names no declared state"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}

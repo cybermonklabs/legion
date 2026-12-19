@@ -162,12 +162,38 @@ func ParseVerdict(value json.RawMessage) (verdict string, words []string, err er
 // word or a short phrase, and a longer string is no word of theirs.
 const MaxWordRunes = 80
 
-// KeptWords is the words of a verdict that occur in the message the model read (Input, its
-// escapes undone), in any case, each at most MaxWordRunes, in the verdict's order. A word the
-// model wrote that the texts do not hold - one an agent text's injection planted - is dropped, so
-// it reaches neither a reader's words nor the written rules.
+// personWords is what the person wrote in the message the model read (Input): their own lines and
+// the part they pointed at, each as they wrote it (the message's tag escapes undone). The message's
+// own tags, their attributes and the agent text are left out, so neither a tag's name nor a word of
+// the agent's text counts as a word of theirs.
+func personWords(input string) string {
+	var said []string
+	for _, tag := range []string{"quoted_part", "person_text"} {
+		rest := input
+		for {
+			opened := strings.Index(rest, "<"+tag)
+			if opened < 0 {
+				break
+			}
+			text := rest[opened:]
+			begins := strings.Index(text, ">")
+			ends := strings.Index(text, "</"+tag+">")
+			if begins < 0 || ends < begins {
+				break
+			}
+			said = append(said, messageTags.Unescape(text[begins+1:ends]))
+			rest = text[ends:]
+		}
+	}
+	return strings.Join(said, "\n")
+}
+
+// KeptWords is the words of a verdict that the person wrote in the message the model read
+// (personWords), in any case, each at most MaxWordRunes, in the verdict's order. A word the model
+// wrote that the person did not - one an agent text's injection planted, or a name of the
+// message's own tags - is dropped, so it reaches neither a reader's words nor the written rules.
 func KeptWords(words []string, input string) []string {
-	read := strings.ToLower(messageTags.Unescape(input))
+	read := strings.ToLower(personWords(input))
 	kept := make([]string, 0, len(words))
 	for _, word := range words {
 		trimmed := strings.TrimSpace(word)

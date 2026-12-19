@@ -213,10 +213,13 @@ func TestTheReadDecisionGuardFindsAReaderRouteWithNoRead(t *testing.T) {
 	}
 }
 
-// TestTheWritingRulesOfANonUUIDReplyAnswerNoReaderOrTheTargetsRefusal: a reply whose path names
-// no message by an id gets no 5xx from the computation: either rules with no reader, since no
-// message names one, or the target's own refusal, byte for byte.
-func TestTheWritingRulesOfANonUUIDReplyAnswerNoReaderOrTheTargetsRefusal(t *testing.T) {
+// TestTheWritingRulesOfANonUUIDReplyAnswerNoReader: a reply whose path names no message by an id
+// gets the rules with no reader. The computation reads the record as the target reads it, and the
+// reply's reader rule reads no message under an id that is no uuid (readAnsweredMessage), so no
+// person reads the text; the reply itself is still refused 404 MESSAGE_NOT_FOUND by its own
+// handler. The computation answers this at /api/v1 and /api/v2 alike, since the target is the
+// same v1 route either way.
+func TestTheWritingRulesOfANonUUIDReplyAnswerNoReader(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	const path = "/api/v1/messages/not-a-uuid/reply"
@@ -224,20 +227,16 @@ func TestTheWritingRulesOfANonUUIDReplyAnswerNoReaderOrTheTargetsRefusal(t *test
 		"attempt": 1, "body": "The deployment passed.",
 		"actor": map[string]any{"kind": "session", "id": "rules-reply-writer"},
 	}
-	target := bearerRequest(t, handler, http.MethodPost, path, body)
-	requireRefused(t, target, http.StatusNotFound, "MESSAGE_NOT_FOUND")
+	requireRefused(t, bearerRequest(t, handler, http.MethodPost, path, body), http.StatusNotFound, "MESSAGE_NOT_FOUND")
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		rules := bearerRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{
 			"route": "POST " + path, "body": body,
 		})
-		if rules.Code == http.StatusOK {
-			if reader := decodeBody[writingRulesResponse](t, rules).Reader; reader != "" {
-				t.Fatalf("%s: the rules name the reader %q of a message no id names", version, reader)
-			}
-			continue
+		if rules.Code != http.StatusOK {
+			t.Fatalf("%s: the rules of a reply to no message answered %d %s, want 200", version, rules.Code, rules.Body.String())
 		}
-		if rules.Code != target.Code || rules.Body.String() != target.Body.String() {
-			t.Fatalf("%s: rules returned %d %s; target returned %d %s", version, rules.Code, rules.Body.String(), target.Code, target.Body.String())
+		if answer := decodeBody[writingRulesResponse](t, rules); answer.Reader != "" || answer.Text != writingRulesBase {
+			t.Fatalf("%s: the rules name the reader %q, or a text past the base rules: %.200s", version, answer.Reader, answer.Text)
 		}
 	}
 }
