@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: hold this process's appends of a document's browser updates for a duration.",
+    "description": "Test hook: hold this process's appends of a document's browser updates for a duration, or release the hold, and every append it keeps, with a zero duration.",
     "operationId": "postApiV1ArtifactsByIdTestHoldPersistence",
     "parameters": [
       {
