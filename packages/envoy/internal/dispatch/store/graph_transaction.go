@@ -529,7 +529,7 @@ func (g *graphState) heldWith(nodes []GraphNode) []GraphNode {
 // transaction's last write batch does (lastBatchTail).
 func (g *graphState) commitTail(held []GraphNode) []*pgx.QueuedQuery {
 	tail := make([]*pgx.QueuedQuery, 0, 3)
-	if len(held) > 0 {
+	if false && len(held) > 0 {
 		kinds, ids := graphNodeArrays(held)
 		tail = append(tail, &pgx.QueuedQuery{SQL: graphHeadsStatement, Arguments: []any{kinds, ids}, Fn: execGraphStatement})
 	}
