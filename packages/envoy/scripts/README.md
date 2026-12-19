@@ -2354,6 +2354,18 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENC
   go test -run '^TestRelatedTermsPickTimingOnTheSeededDatabase$' -v -count=1 -timeout 3h ./internal/dispatch/api
 ```
 
+Two more measurements of `internal/dispatch/api` read the term picker's kept word counts on a seed restored from a `pg_dump` taken before the counts' migration, and need `DISPATCH_BENCH_TIMING` set as well.
+Both send writes of the five searchable kinds through the server's own routes, at ten times the busiest hour of production's write mix of one day (`keptCountsRoutes` says which routes and why).
+`TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase` migrates the database to the checkout's schema, which lists every project for the counts' walk, runs the walk to its end with the search items worker running, and prints the walk's total time, each batch's hold of the search items lock, the lag from each write's commit to the worker's commit of its row, and the projects a statement relisted.
+It reads both ends of a write's lag from commit timestamps, so the server runs with `track_commit_timestamp=on`.
+`TestRelatedTermsPickBacklogOnTheSeededDatabase` stops the worker, lets the queue grow under the same writes, and prints, at backlogs that double, the time of each step of a create, until the gate's pick reaches its 2 s bound at its median.
+Run the walk first, then `TestRelatedTermsPickTimingOnTheSeededDatabase`, then the backlog: each of the two later ones fails while the measured project is still listed.
+
+```bash
+cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<restored database> DISPATCH_BENCH_TIMING=1 \
+  go test -run '^TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase$' -v -count=1 -timeout 4h ./internal/dispatch/api
+```
+
 ### The write routes
 
 `route-timings.sh` times the six write routes against one running server: the median wall time of
