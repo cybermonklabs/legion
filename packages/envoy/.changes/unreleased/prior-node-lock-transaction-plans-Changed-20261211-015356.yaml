@@ -7,8 +7,8 @@ body: |-
   author or an undeclared descendant refuses the complete write and rolls back its identity
   and heads. The recording answer producer reuses its committed interaction-node plan for
   every frame; other callers discover their plans without a lock and revalidate under the
-  run or interaction row. Graph protocol remains 0, with no published position, tuple link
-  or head revision.
+  run or interaction row. Graph protocol remains 0, with no published position or tuple
+  link.
 time: 2026-12-11T01:53:56Z
 custom:
   Issue: prior-node-lock-transaction-plans
