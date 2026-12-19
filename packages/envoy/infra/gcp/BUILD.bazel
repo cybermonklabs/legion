@@ -2,6 +2,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "gcp",
     srcs = [
