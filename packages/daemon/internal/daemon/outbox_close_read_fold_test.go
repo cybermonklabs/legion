@@ -536,8 +536,8 @@ func TestAnUndecodableCloseReadIsFinishedAndTheNextAskQueuesAReadableRow(t *test
 			r.run()
 
 			if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, want) {
-				t.Fatalf("the close_read rows after the drain = %s; want %s: the row that does not decode, %d, is finished, and folds nothing",
-					r.describe(rows), r.describe(want), undecodable)
+				t.Fatalf("the close_read rows after the drain = %s; want the rows %v: the row that does not decode, %d, is finished, and folds nothing",
+					r.describe(rows), want, undecodable)
 			}
 			if beside {
 				if state := rowStateOf(t, r.pool, readable); state.attempts != 0 || !state.nextAt.Equal(readableAt) {

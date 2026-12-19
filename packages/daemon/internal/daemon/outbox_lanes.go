@@ -465,10 +465,11 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // (outboxSettleTimeout) rather than left to run again at the next boot.
 //
 // The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
-// and takes no lease, so a held row that no other runner has leased since the list still waits: a
-// read ask made while it is held finds it (record.Store.OutboxWaiting) and reuses it rather than
-// queue a second read (workflow's askCloseRead). The hold's retry fences on the listed token,
-// empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
+// and takes no lease, and its retry clears the listed token, so a held row that no other runner has
+// claimed since the list waits: a read ask made while it is held finds it
+// (record.Store.OutboxWaiting) and reuses it rather than queue a second read (workflow's
+// askCloseRead). The hold's retry fences on the listed token, empty or a lapsed lease's, so a lease
+// another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
 		now := r.now().UTC()
