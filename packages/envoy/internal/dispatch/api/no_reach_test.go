@@ -746,6 +746,10 @@ var routesNoSeedAnswers = map[string]string{
 
 	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists, which the probe's person is not",
+
+	// Served at both versions by one row.
+	"GET /api/v1/request-keys/{key}/received": "a keyed request whose body this process is still reading",
+	"GET /api/v2/request-keys/{key}/received": "a keyed request whose body this process is still reading",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each

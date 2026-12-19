@@ -1055,20 +1055,20 @@ An attempt that goes 20 s without progress before
 its answer begins (`silenceMs`) is cut off and asked again the same way, so a write Dispatch is
 slow to finish is answered `409 KEY_IN_FLIGHT` and then replayed rather than waited on for the
 whole deadline.
-Progress is a read of the body: a body of a megabyte or more goes out as a stream
-read 64 KiB at a time, with its `Content-Length`, and each read restarts the bound; a smaller body
-leaves in one write.
-The bound counts those reads, not the bytes that leave.
+Progress is a read of the body, or Dispatch reporting that it has read more of it.
+A body of a megabyte or more goes out as a stream read 64 KiB at a time, with its `Content-Length`, and each read restarts the bound; a smaller body leaves in one write.
 Bun's fetch reads the
 next 64 KiB only once the connection's buffers have room for it, and they hold megabytes, so on a
 slow line the reads come seconds apart and the last read comes while megabytes are still to go.
-An attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its
-bytes and Dispatch's answer after its last read take longer together, and either can happen while
-the upload is still going out.
 Measured in build pods
-against a stand-in Dispatch that reads at a fixed rate, with the 20 s bound: at 128 KiB/s an
+against a stand-in Dispatch that reads at a fixed rate, with the 20 s bound counting the reads alone: at 128 KiB/s an
 upload was cut off 20 s after its last read, 0.88 MiB of its 12 MiB short of the stand-in, and at
 64 KiB/s 20 s after a read part way through, 9.88 MiB short.
+So while such an upload waits for its answer and has not moved for a quarter of the bound (5 s), the client asks Dispatch how much of the body it has read (`GET /api/v1/request-keys/{key}/received`, one ask at a time, each given 5 s to answer).
+An increase in the count Dispatch reports restarts the bound, dated at the moment the ask before it went out, since Dispatch read the new bytes after it answered that ask: an upload whose bytes reach Dispatch at least once every 10 s is not cut off for silence, and one whose bytes stop is cut off within 20 s of the last byte Dispatch read.
+Dispatch keeps that count per process, in the memory of the process that reads the body, so an ask that reaches another replica, or a Dispatch older than the route, is answered 404, which tells the client nothing.
+The bound then counts the reads alone: an attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its bytes and Dispatch's answer after its last read take longer together, and either can happen while the upload is still going out.
+The `dispatch` command's client ends every call, an upload's included, at its 60 s deadline (`DISPATCH_TOOL_DEADLINE_MS`), so an upload through the command must finish within 60 s: 5 MiB at 128 KiB/s takes 40 s, and 12 MiB takes 96 s, which no attempt bound can save.
 Once a small write's attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it.
 The client asks every 3 s at most until 55 s after construction (`inFlightPauseMs`, `inFlightWithinMs`), then every 10 s (`runPauseMs`), honoring a longer `Retry-After`.
 It asks until Dispatch's run limit and one lease after the attempt that could have started the run: 10 minutes plus 60 s (`IDEMPOTENCY_RUN_LIMIT_MS`, `IDEMPOTENCY_LEASE_MS` in `@legion/contracts`).

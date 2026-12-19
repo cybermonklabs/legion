@@ -241,6 +241,8 @@ NO_DATABASE = [
     "TestReadDocumentBlocksQuotesLongOpenings",
     "TestReadDocumentBlocksReadsPastCode",
     "TestReadersOfOneListAtOnceAreAnsweredTheSameTrees",
+    "TestReceivingBodiesAnswerTheLatestBodyOfAKeyUntilItStops",
+    "TestReceivingBodiesForgetABodyOnceItEndsOrIsClosedBeforeItsStop",
     "TestRecoveryDependencyCopiesFollowStoredBlockedBy",
     "TestRegisterRefusesANilLifetime",
     "TestRegisterRefusesARouteThatIsNotClassed",

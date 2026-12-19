@@ -522,6 +522,16 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		// The body is counted as this layer reads it, for its client to ask how much has arrived
+		// (getRequestKeyReceived): a repeat's drained body as much as a first request's spooled one.
+		// The count ends at the read that ends the body or at its close, before the handler runs, or
+		// with the request. An answer given before the body is read has the rest of it discarded
+		// past the count (drainBeforeAnswer), so the count starts only once the key's lookup has
+		// answered, and a spool that fails ends it: a count that stood still while the body arrived
+		// would say less than this process has read.
+		counted, stopCounting := s.receiving.start(login, key, r.Body, r.ContentLength)
+		defer stopCounting()
+		r.Body = counted
 		if inFlight {
 			if s.repeatFoundInFlight != nil {
 				s.repeatFoundInFlight()
@@ -538,6 +548,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		case errors.As(err, &spill):
 			// Dispatch's own failure, not the request's: answered as a 5xx under the key, which
 			// nothing has claimed, so the client asks again under it.
+			stopCounting()
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, err, nil)
 			return
