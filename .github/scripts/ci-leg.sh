@@ -184,6 +184,10 @@
 #             client kill its server hard), then waits for the client to exit. A cut run writes its
 #             status as `<Bazel's exit> cut: <why>, and Bazel was interrupted` and fails the step,
 #             so the evidence, upload and verdict steps after it run, except on a cancelled run.
+#             A run that ends with no cut and not 0 is followed by end_left_server: when the
+#             server still holds a command's lock (a client that lost its server, exit 37, leaves
+#             one), it ends the server that the output base the run's BEP names records, so the
+#             steps after this one, which would wait for that lock with no bound, start a new one.
 #             An entry with no step_minutes of at least 2 fails the step by name. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
 #             Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
@@ -209,9 +213,9 @@
 #             complete true overall and for every label of the part, so a FLAKY summary or any
 #             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
 #             The read runs with --noblock_for_lock: nothing else in the step runs Bazel, so a held
-#             lock is a command a client that lost its server left running there (an ordinary run
-#             that ended "Server terminated abruptly", exit 37), and the read fails the leg at once
-#             by name (Bazel's exit 9) where it would wait for that lock with no bound.
+#             lock is the ordinary run's command, whose server end_left_server did not end or whose
+#             client outlived its step, and the read fails the leg at once by name (Bazel's exit 9)
+#             where it would wait for that lock with no bound.
 #             Where a daily pair is owed, it also judges the run from nothing the same way, and
 #             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
 #   failed-targets
@@ -855,6 +859,47 @@ forward_cut() {
   fi
 }
 
+# end_left_server <status>: after an ordinary run that ended with no cut and not 0, ends the leg's
+# Bazel server when it still runs a command no client waits for. A client that lost its server
+# ("Server terminated abruptly", exit 37) can leave the server running the command, and then every
+# later Bazel call on that server, the verdict's, the failed targets' and the graph checks', waits
+# for its lock with no bound. A call with --noblock_for_lock tells a held lock apart (Bazel exits
+# 9). The server's output base is read from the run's BEP (its workspace event's localExecRoot,
+# <output base>/execroot/<name>), since a Bazel call that asked for it would wait for the lock; the
+# server's pid is the one that output base records, and the process is ended only while its
+# command line names that output base. The steps after this one start a new server.
+end_left_server() {
+  local status=$1 probe=0 root base pid cmdline waited=0
+  bazel --bazelrc="$rc" --noblock_for_lock info --config=ci release > /dev/null 2>&1 || probe=$?
+  [ "$probe" -eq 9 ] || return 0
+  # The workspace event comes early, so a BEP the lost client cut short still holds it; jq's error on
+  # a line cut short after it does not drop the line it printed.
+  root=$(jq -r 'select(.workspaceInfo) | .workspaceInfo.localExecRoot // empty' "$legdir/ordinary/bep.json" 2> /dev/null | head -n 1 || true)
+  base=${root%/execroot/*}
+  if [ -z "$root" ] || [ "$base" = "$root" ]; then
+    echo "::warning::ci-leg: $job leg $leg: the ordinary run exited $status and Bazel's server still holds a command's lock, but the run's BEP names no execution root to find that server by; the steps after this one meet the held lock" >&2
+    return 0
+  fi
+  pid=$(cat "$base/server/server.pid.txt" 2> /dev/null) || pid=
+  cmdline=
+  if [[ $pid =~ ^[0-9]+$ ]]; then
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null) || cmdline=
+  fi
+  if [[ $cmdline != *"$base"* ]]; then
+    echo "::warning::ci-leg: $job leg $leg: the ordinary run exited $status and Bazel's server still holds a command's lock, but $base/server/server.pid.txt names no live server of that output base; the steps after this one meet the held lock" >&2
+    return 0
+  fi
+  kill -TERM "$pid" 2> /dev/null || true
+  while kill -0 "$pid" 2> /dev/null && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -0 "$pid" 2> /dev/null; then
+    kill -KILL "$pid" 2> /dev/null || true
+  fi
+  echo "ci-leg: $job leg $leg: the ordinary run exited $status while Bazel's server (pid $pid) still ran a command no client waited for; ended that server, so the steps after this one start a new one"
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -932,6 +977,7 @@ cmd_ordinary() {
   kill "$timer" "$watch" 2> /dev/null || true
   wait "$timer" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
+  [ -n "$cut" ] || [ "$status" -eq 0 ] || end_left_server "$status"
   local why='' named="the leg's deadline"
   case "$cut" in
     '') ;;
@@ -992,7 +1038,7 @@ cmd_daily() {
     targets+=(--target "$label")
   done
   status=0
-  # --noblock_for_lock: as in judge, a lock held here is a command a lost client left on the server.
+  # --noblock_for_lock, as in judge: a lock held on the leg's server here is the ordinary run's command.
   bazel --bazelrc="$rc" --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
     --cached-bep "$legdir/ordinary/bep.json" --fresh-bep "$legdir/fresh/bep.json" \
     --suite "$job-$leg" "${targets[@]}" --artifacts "$legdir/daily" > "$legdir/daily/comparison.txt" || status=$?
@@ -1032,15 +1078,14 @@ judge() {
     return 0
   fi
   local status=0
-  # Nothing else in this step runs Bazel on the leg's server, so a lock held here is a command a
-  # client that lost its server left running there: the ordinary run's client can end with "Server
-  # terminated abruptly" (exit 37) while the server runs on and keeps the command's lock, and a
-  # read that waits for that lock waits with no bound (run 50343562266, test-arm64 leg 7, 2 h 49 min
-  # until the run was cancelled). --noblock_for_lock makes Bazel exit 9 at once instead.
+  # Nothing else in this step runs Bazel on the leg's server, so a lock held here is the ordinary
+  # run's command, whose client lost its server and was not ended by end_left_server, or which a
+  # client that outlived its step still runs. A read that waited for that lock would wait with no
+  # bound, so --noblock_for_lock makes Bazel exit 9 at once (.github/ci-notes/ci-job-test-arm64.md).
   bazel --bazelrc="$rc" --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
     --requested "$requested" "$bep" > "$verdict" || status=$?
   if [ "$status" -eq 9 ]; then
-    problem "the verdict reader did not run: Bazel's server still runs another command (Bazel exited 9 under --noblock_for_lock), as one a client that lost its server leaves; the $run run's BEP is not judged"
+    problem "the verdict reader did not run: the leg's Bazel server still runs another command (Bazel exited 9 under --noblock_for_lock), the ordinary run's, whose client lost its server or outlived its step; the $run run's BEP is not judged"
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
@@ -1116,7 +1161,11 @@ cmd_verdict() {
       if [ -f "$legdir/daily/status" ]; then
         compared=$(< "$legdir/daily/status")
       fi
-      [ "$compared" = 0 ] || problem "the daily comparator's status is $compared, not 0 ($legdir/daily/comparison.txt)"
+      if [ "$compared" = 9 ]; then
+        problem "the daily comparator did not run: the leg's Bazel server still ran another command (Bazel exited 9 under --noblock_for_lock)"
+      elif [ "$compared" != 0 ]; then
+        problem "the daily comparator's status is $compared, not 0 ($legdir/daily/comparison.txt)"
+      fi
     fi
   fi
   if [ "${#problems[@]}" -gt 0 ]; then

@@ -45,9 +45,11 @@
 #     only the pre-execution part for a run that left no BEP, and the fresh run's own;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
-#     SUCCESS), fails it; and the verdict's and the comparator's reads tell Bazel not to wait for a
-#     held lock, so a lock an ordinary run's lost client left on the server (exit 37) fails the
-#     verdict within seconds, by name, where the stand-in's waiting client holds it 30 s;
+#     SUCCESS), fails it; a server that a client which lost it (exit 37) left holding the lock is
+#     ended by the ordinary step, so the verdict judges the BEP on a new server, and a server whose
+#     lock is free is left running; and the verdict's and the comparator's reads tell Bazel not to
+#     wait for a held lock, so a lock still held at the verdict fails it by name, and in neither
+#     case does any Bazel call wait for the lock (the stand-in logs each call that waits);
 #   - validate's change base in the checkout, read and never fetched: origin/main pointed at
 #     base.txt's commit once git finds it under HEAD in a checkout that is not shallow, and a
 #     shallow checkout, a base the checkout does not hold, a base that is no ancestor of HEAD and
@@ -196,23 +198,39 @@ interrupted() {
 [ -z "${STUB_ORDINARY_STALL:-}" ] || trap interrupted INT
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_LOG"
-# With $STUB_LOCK_HELD set, the server still runs another command, as one whose client lost the
-# server leaves it: a command waits for that lock as Bazel's client does, here for $STUB_LOCK_WAIT
-# seconds (60 by default) before it gives up and exits 37, and a command whose startup options say
-# --noblock_for_lock exits 9 at once, with Bazel 8.9.0's line.
-if [ -n "${STUB_LOCK_HELD:-}" ]; then
+# With $STUB_LOCK_HELD naming a file that holds a live process's pid, that process holds the leg's
+# server's command lock, as a server still running a command whose client went away does. A call
+# on that server (any but one on a --output_base of its own, which is another server) waits for
+# the holder to end, as Bazel's client does, and then goes on; Bazel would wait without end, and
+# the stand-in gives up after $STUB_LOCK_WAIT seconds (60 by default) and exits 37, the harness's
+# own bound. A call whose startup options say --noblock_for_lock exits 9 at once with Bazel
+# 8.9.0's line.
+holder=
+if [ -n "${STUB_LOCK_HELD:-}" ] && [ -s "$STUB_LOCK_HELD" ] && [[ "$*" != *--output_base=* ]]; then
+  holder=$(< "$STUB_LOCK_HELD")
+  kill -0 "$holder" 2> /dev/null || holder=
+fi
+if [ -n "$holder" ]; then
   noblock=false
   for option in "$@"; do
     [ "${option#--}" != "$option" ] || break
     [ "$option" != --noblock_for_lock ] || noblock=true
   done
   if [ "$noblock" = true ]; then
-    echo "Another command (pid=4242) is running. Exiting immediately." >&2
+    echo "Another command (pid=$holder) is running. Exiting immediately." >&2
     exit 9
   fi
-  echo "Another command (pid=4242) is running. Waiting for it to complete on the server (server_pid=4243)..." >&2
-  sleep "${STUB_LOCK_WAIT:-60}"
-  exit 37
+  echo "Another command (pid=$holder) is running. Waiting for it to complete on the server (server_pid=$holder)..." >&2
+  printf 'lock-wait %s\n' "$*" >> "$STUB_LOG"
+  waited=0
+  while kill -0 "$holder" 2> /dev/null; do
+    if [ "$waited" -ge "$((${STUB_LOCK_WAIT:-60} * 10))" ]; then
+      echo "stand-in bazel: the harness's own bound on the wait passed" >&2
+      exit 37
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
 fi
 while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
@@ -239,6 +257,7 @@ case "$command" in
       bazel-bin) printf '%s\n' "$RUNNER_TEMP/fake-bazel-bin" ;;
       execution_root) printf '%s\n' "$STUB_EXECROOT" ;;
       output_base) printf '%s\n' "$STUB_OUTPUT_BASE" ;;
+      release) echo "release 8.9.0" ;;
       *) exit 2 ;;
     esac
     ;;
@@ -306,6 +325,16 @@ case "$command" in
       exit 8
     fi
     [ -z "$source" ] || cp "$source" "$bep"
+    if [ -n "${STUB_SERVER_LEFT:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
+      # A client that lost its server: a stand-in server, whose command line names the output base
+      # as Bazel's does, is left holding the leg's lock ($STUB_LOCK_HELD), with its pid recorded
+      # where Bazel records it.
+      mkdir -p "$STUB_OUTPUT_BASE/server"
+      (exec -a "bazel(stand-in server) --output_base=$STUB_OUTPUT_BASE" sleep 300) < /dev/null > /dev/null 2>&1 &
+      echo "$!" > "$STUB_OUTPUT_BASE/server/server.pid.txt"
+      echo "$!" > "$STUB_LOCK_HELD"
+      echo "Server terminated abruptly (error code: 1, error message: 'Server sendMessage() failed with Error')" >&2
+    fi
     exit "$status"
     ;;
   run)
@@ -477,7 +506,8 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by STUB_LOCK_HELD STUB_LOCK_WAIT
+    STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by STUB_LOCK_HELD STUB_LOCK_WAIT \
+    STUB_SERVER_LEFT
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -1213,24 +1243,62 @@ check "runs Bazel once: a failed ordinary run is never started again" \
 # abruptly ... Server sendMessage() failed", exit 37) while the server ran on and kept the command's
 # lock, and the verdict step's Bazel waited on that lock ("Another command (pid=19376) is running.
 # Waiting for it to complete on the server") from 17:34:33Z until the run was cancelled at
-# 20:23:49Z. Nothing else in the verdict step runs Bazel, so a held lock there is such a command:
-# the verdict asks Bazel not to wait (--noblock_for_lock) and fails the leg at once, naming it.
-new_case "a lock a lost client left on the server fails the verdict at once"
+# 20:23:49Z. The ordinary step now ends such a server, so every later step starts a new one and the
+# verdict judges the run's BEP.
+new_case "the ordinary step ends a server its lost client left holding the lock"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_EXIT=37
+# The run's BEP names the leg's execution root under the stand-in's output base, as Bazel's
+# workspace event names the server's.
+jq -c --arg root "$work/output_base/execroot/_main" \
+  'if .workspaceInfo then .workspaceInfo.localExecRoot = $root else . end' "$shapes/cold/bep.json" > "$temp/left-bep.json"
+export STUB_ORDINARY_BEP="$temp/left-bep.json" STUB_ORDINARY_EXIT=37 STUB_SERVER_LEFT=1 \
+  STUB_LOCK_HELD="$temp/lock-holder" STUB_LOCK_WAIT=30
 leg ordinary test-arm64 1
+left=$(cat "$temp/lock-holder")
 check "ordinary records 37" "$(is "$(cat "$temp/leg/ordinary/status")" 37)"
-export STUB_LOCK_HELD=1 STUB_LOCK_WAIT=30
-started=$SECONDS
+check "the server the lost client left is ended" "$(kill -0 "$left" 2> /dev/null && echo false || echo true)"
+check "the step says it ended it" "$(contains "$out" "still ran a command no client waited for; ended that server")"
+check "it asked Bazel whether the lock was held, without waiting" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock info --config=ci release")"
 leg verdict test-arm64 1
-took=$((SECONDS - started))
+check "the verdict then judges the BEP and passes it" "$(is "$status" 0)"
+check "no Bazel call of either step waited for the lock" "$(is "$(count "$calls" "lock-wait ")" 0)"
+kill "$left" 2> /dev/null || true
+
+new_case "a failed ordinary run whose server is free leaves the server running"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+(exec -a "bazel(stand-in server) --output_base=$work/output_base" sleep 300) < /dev/null > /dev/null 2>&1 &
+free=$!
+mkdir -p "$work/output_base/server"
+echo "$free" > "$work/output_base/server/server.pid.txt"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_EXIT=3
+leg ordinary test-arm64 1
+check "ordinary records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
+check "a server whose lock is free is not ended" "$(kill -0 "$free" 2> /dev/null && echo true || echo false)"
+kill "$free" 2> /dev/null || true
+rm -f "$work/output_base/server/server.pid.txt"
+
+# A lock still held when the verdict runs, as by a client that outlived its step: nothing else in
+# the verdict step runs Bazel, so the verdict asks Bazel not to wait (--noblock_for_lock) and fails
+# the leg at once, naming it.
+new_case "a lock still held at the verdict fails it at once"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+(exec -a "bazel client still running" sleep 300) < /dev/null > /dev/null 2>&1 &
+echo "$!" > "$temp/lock-holder"
+export STUB_LOCK_HELD="$temp/lock-holder" STUB_LOCK_WAIT=30
+leg verdict test-arm64 1
 check "verdict fails" "$(is "$status" 1)"
-check "within seconds, not after the lock's wait ($took s)" "$( [ "$took" -lt 10 ] && echo true || echo false)"
+check "no Bazel call waited for the lock" "$(is "$(count "$calls" "lock-wait ")" 0)"
 check "names the command the server still runs" \
-  "$(contains "$err" "the verdict reader did not run: Bazel's server still runs another command")"
+  "$(contains "$err" "the verdict reader did not run: the leg's Bazel server still runs another command")"
 check "the verdict asks Bazel not to wait for the lock" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
+kill "$(cat "$temp/lock-holder")" 2> /dev/null || true
 
 # --------------------------------------- the ordinary step cut at the leg's deadline or its limit
 
