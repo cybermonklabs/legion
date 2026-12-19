@@ -228,6 +228,37 @@ func TestAFoldAfterACrashKeepsTheClimb(t *testing.T) {
 	}
 }
 
+// A read that fails folds a read of its issue due later than the backoff of their greater failed
+// attempts, as a row another daemon left high on its climb during an upgrade (ledger L3): the
+// folded row's due time then pulls nothing in, so the remaining row waits on that backoff, 2^9 s
+// after the folded row's 9 failed attempts, where its own 3 would wait 8 s. Its fold line names the
+// row's failed attempts, the folded 9 and this failure.
+func TestAFoldOfAReadDueLaterWaitsOnTheGreaterClimb(t *testing.T) {
+	t.Parallel()
+	const climb = 512 * time.Second
+	r := newCloseReadLeftRig(t, time.Now)
+	r.seed(r.waiting(closeReadLeftIssue))
+	failing := r.queue(closeReadLeftIssue, time.Now())
+	r.set(failing, 3, time.Now())
+	later := r.queue(closeReadLeftIssue, time.Now().Add(2*time.Hour))
+	r.set(later, 9, time.Now().Add(2*time.Hour))
+	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
+	began := time.Now().Truncate(time.Microsecond)
+	r.run()
+	returned := time.Now()
+
+	if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{failing}) {
+		t.Fatalf("the close_read rows after row %d's read failed = %s; want row %d alone: its failure folds row %d, which waited", failing, r.describe(rows), failing, later)
+	}
+	if state := rowStateOf(t, r.pool, failing); state.attempts != 10 || state.nextAt.Before(began.Add(climb)) || state.nextAt.After(returned.Add(climb)) {
+		t.Fatalf("row %d after its read failed = %d attempts, due %s; want 10 attempts, the folded row's 9 and this failure, due %s after the drain, from %s to %s",
+			failing, state.attempts, state.nextAt.Format(time.RFC3339Nano), climb, began.Add(climb).Format(time.RFC3339Nano), returned.Add(climb).Format(time.RFC3339Nano))
+	}
+	if lines := r.logged(closeReadFoldedLine, closeReadLeftIssue); len(lines) != 1 || lines[0]["folded_row"] != float64(later) || lines[0]["attempts"] != float64(10) {
+		t.Fatalf("the fold lines = %v, want one naming row %d folded, with attempts 10\n%s", lines, later, r.logs.String())
+	}
+}
+
 // failingFold is the record store whose fold fails, as one whose statements the database refuses.
 type failingFold struct{ record.Store }
 
