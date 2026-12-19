@@ -487,6 +487,7 @@ YAML
 # Location. A HEAD is logged and answered the same way as a GET.
 cat > "$work/origin.py" <<'PY'
 import http.server
+import json
 import os
 import socketserver
 import sys
@@ -503,6 +504,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             log.write(self.path + "\n")
         with open(logfile + ".auth", "a") as log:
             log.write(self.path + " " + (self.headers.get("Authorization") or "none") + "\n")
+        headers = [
+            (name, "127.0.0.1:<port>" if name.lower() == "host"
+             and value == f"127.0.0.1:{self.server.server_address[1]}" else value)
+            for name, value in self.headers.raw_items()
+        ]
+        with open(logfile + ".wire", "a") as log:
+            log.write(json.dumps([self.command, self.path, self.request_version, headers]) + "\n")
 
     def redirected(self):
         """Answers the redirect `<file>.redirect` writes, where there is one, and says whether it did."""
@@ -1618,6 +1626,28 @@ origin ar-unset
 ar_ghcr=''
 ar_npm=''
 ar_token_url=''
+curl_home="$work/ar-unset-curl-home"
+mkdir -p "$curl_home"
+# These requests use the base fetch's curl options independently of the helper under test.
+env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null "$base/$ASSET_PATH"
+env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null "$base/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
+env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null -w '%{http_code} %{redirect_url}' \
+  "$base/ghcr/token?service=ghcr.io&scope=repository:$REGISTRY_PATH:pull" >/dev/null
+printf 'Authorization: Bearer fixture-token' |
+  env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null -w '%{http_code} %{redirect_url}' -H @- \
+  "$base/ghcr/v2/$REGISTRY_PATH/blobs/sha256:$JJLIKE" >/dev/null
+cp "$log.wire" "$work/ar-unset-base.wire"
+: > "$log"
+: > "$log.wire"
+: > "$log.auth"
 run ci_tools_fetch tarred "$work/dest/ar-unset-ghcr"
 check "release fetch succeeds" "$(is "$status" 0)"
 check "release requests are unchanged" "$(is "$(cat "$log")" "/$ASSET_PATH")"
@@ -1630,6 +1660,11 @@ run ci_tools_fetch jjlike "$work/dest/ar-unset-blob"
 check "ghcr fetch succeeds" "$(is "$status" 0)"
 check "ghcr requests are unchanged" \
   "$(is "$(cat "$log")" "$(printf '/ghcr/token?service=ghcr.io&scope=repository:%s:pull\n/ghcr/v2/%s/blobs/sha256:%s' "$REGISTRY_PATH" "$REGISTRY_PATH" "$JJLIKE")")"
+check "methods and complete headers match the base requests" \
+  "$(is "$(cmp -s "$work/ar-unset-base.wire" "$log.wire" && echo true || echo false)" true)"
+check "only the ghcr blob request carries a bearer" \
+  "$(is "$(cat "$log.auth")" "$(printf '/%s none\n/npm/@fixture/packaged/-/packaged-3.0.0.tgz none\n/ghcr/token?service=ghcr.io&scope=repository:%s:pull none\n/ghcr/v2/%s/blobs/sha256:%s Bearer fixture-token' "$ASSET_PATH" "$REGISTRY_PATH" "$REGISTRY_PATH" "$JJLIKE")")"
+curl_home=''
 
 echo "case: the repository's own .github/ci-tools.yaml"
 # The default manifest seam, and every row of the real file, read off that file rather than
