@@ -9,16 +9,16 @@ open Daemon.Witness
 
 def stepDoNothing : StepFn := fun _ t _ => (t, [])
 
-/-- The table holding `task`, opened at 1000, whose outage point is 3881000. -/
+/-- The table holding `task`, opened at 1000, whose outage point is 2011000. -/
 def holdingTask : Table := stateAt stepTable defaultLimits [openEvent 1000 (deliver task)] 1
 
 /-- At its outage point event the entry joins no item. -/
 theorem do_nothing_breaks_outage_item_holds : ¬ OutageHolds stepDoNothing := by
   rintro ⟨-, hjoin, -⟩
-  obtain ⟨x', hx', hne, -⟩ := hjoin defaultLimits holdingTask (pointEvent 3881000 task pointOutage)
+  obtain ⟨x', hx', hne, -⟩ := hjoin defaultLimits holdingTask (pointEvent 2011000 task pointOutage)
     (newEntry defaultLimits 1000 121000 (deliver task)) rfl rfl (by decide) (by decide) (by decide)
   have hsame : find? task (stepDoNothing defaultLimits holdingTask
-      (pointEvent 3881000 task pointOutage)).1.entries =
+      (pointEvent 2011000 task pointOutage)).1.entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide
   have hxx : x' = newEntry defaultLimits 1000 121000 (deliver task) :=
     Option.some.inj (hx'.symm.trans hsame)
@@ -28,8 +28,8 @@ theorem do_nothing_breaks_outage_item_holds : ¬ OutageHolds stepDoNothing := by
 /-- The control: at the same event the copy puts the entry in item 1, which it opens. -/
 theorem do_nothing_valid :
     (find? task (stepTable defaultLimits holdingTask
-      (pointEvent 3881000 task pointOutage)).1.entries).map (·.outage) = some 1 ∧
-    (stepTable defaultLimits holdingTask (pointEvent 3881000 task pointOutage)).1.outage = 1 := by
+      (pointEvent 2011000 task pointOutage)).1.entries).map (·.outage) = some 1 ∧
+    (stepTable defaultLimits holdingTask (pointEvent 2011000 task pointOutage)).1.outage = 1 := by
   decide
 
 /-- info: 'Daemon.Faults.do_nothing_breaks_outage_item_holds' depends on axioms: [propext] -/

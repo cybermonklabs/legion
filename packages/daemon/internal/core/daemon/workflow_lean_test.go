@@ -651,8 +651,8 @@ func (g *wfGen) ref() (daemon.ID, *daemon.Entry) {
 // time on to it.
 func (g *wfGen) point() daemon.WorkflowEvent {
 	id, e := g.ref()
-	p := []daemon.Point{daemon.PointWork, daemon.PointWork, daemon.PointWork, daemon.PointController,
-		daemon.PointOutage, "a point no entry has"}[g.r.IntN(6)]
+	p := []daemon.Point{daemon.PointWork, daemon.PointWork, daemon.PointWork, daemon.PointAlert,
+		daemon.PointOutage, "a point no entry has", "controller"}[g.r.IntN(7)]
 	if e != nil {
 		if when := pointTime(g.r, *e, p); when > g.at && when-g.at < 100_000_000 {
 			g.at = when
@@ -744,7 +744,7 @@ var wfRules = []string{
 	"open step makes its entry",
 	"close delivered ends its entry", "close advanced ends its entry", "close of no entry",
 	"moot entry_superseded ends its entry",
-	"table refuse_end", "table ask_point", "table owner_notice", "table controller_notice", "table outage_join",
+	"table refuse_end", "table ask_point", "table owner_notice", "table issue_alert", "table outage_join",
 	"table outage_end",
 	"work point of a step obligation",
 	"work point of another core's obligation", "work point of an issue not held",

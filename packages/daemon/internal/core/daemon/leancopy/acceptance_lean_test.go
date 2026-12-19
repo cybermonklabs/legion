@@ -9,13 +9,13 @@ import (
 )
 
 const (
-	accDoNothing  = "AcceptDaemon.DoNothing."
-	accForgot     = "AcceptDaemon.OutageForgotOnRestart."
-	accState      = "AcceptDaemon.RouteStateForgotten."
-	accIds        = "AcceptDaemon.RouteEffectIds."
-	accReuse      = "AcceptDaemon.RouteReuseItem."
-	accTellAgain  = "AcceptDaemon.RouteTellAgain."
-	accController = "AcceptDaemon.ControllerUnfaulted."
+	accDoNothing = "AcceptDaemon.DoNothing."
+	accForgot    = "AcceptDaemon.OutageForgotOnRestart."
+	accState     = "AcceptDaemon.RouteStateForgotten."
+	accIds       = "AcceptDaemon.RouteEffectIds."
+	accReuse     = "AcceptDaemon.RouteReuseItem."
+	accTellAgain = "AcceptDaemon.RouteTellAgain."
+	accAlert     = "AcceptDaemon.AlertUnfaulted."
 )
 
 var (
@@ -33,8 +33,8 @@ var (
 		accReuse+"table_reuse_control")
 	accRouteTellAgain = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.RouteTellAgain",
 		accTellAgain+"tellAgain_rejected", accTellAgain+"tell_again_control")
-	accControllerUnfaulted = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.ControllerUnfaulted",
-		accController+"drop_rejected_ids")
+	accAlertUnfaulted = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.AlertUnfaulted",
+		accAlert+"drop_rejected_ids")
 	workflowFrame = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowFrame",
 		"Daemon.workflow_state_frame", "Daemon.issueIndex_found_iff",
 		"Daemon.WorkflowWitness.workflow_state_frame_other_issue_coverage",
@@ -83,8 +83,8 @@ func TestLean_Acc_RouteTellAgain_tellAgain_rejected(t *testing.T) {
 func TestLean_Acc_RouteTellAgain_tell_again_control(t *testing.T) {
 	accRouteTellAgain.Check(t, accTellAgain+"tell_again_control")
 }
-func TestLean_Acc_ControllerUnfaulted_drop_rejected_ids(t *testing.T) {
-	accControllerUnfaulted.Check(t, accController+"drop_rejected_ids")
+func TestLean_Acc_AlertUnfaulted_drop_rejected_ids(t *testing.T) {
+	accAlertUnfaulted.Check(t, accAlert+"drop_rejected_ids")
 }
 
 func TestLean_Acc_TableDoNothing_id_not_created(t *testing.T) {

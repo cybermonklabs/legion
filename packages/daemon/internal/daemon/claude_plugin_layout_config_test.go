@@ -105,7 +105,7 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 		DaemonURL: "http://172.18.0.9:18082", EnvoyURL: "http://172.18.0.9:18083", DispatchURL: "http://172.18.0.9:18084",
 		NatsURLs:       []string{"nats://172.18.0.9:4222"},
 		EnvoyTokenFile: envoyToken, OperatorTokenFile: operatorToken,
-		Broker: kindBroker{URL: "https://172.18.0.2:30443", TokenFile: brokerToken},
+		Broker:     kindBroker{URL: "https://172.18.0.2:30443", TokenFile: brokerToken},
 		Kubeconfig: kubeconfig, Context: "kind-claude-plugin-layout",
 		PodEnv: map[string]string{
 			"ANTHROPIC_BASE_URL": "http://172.18.0.9:18085", "ANTHROPIC_MODEL": "claude-model",
