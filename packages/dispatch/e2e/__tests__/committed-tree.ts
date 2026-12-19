@@ -1,8 +1,8 @@
 /** The small repository a row builds and commits: `check-programs.test.ts`,
  *  `census-names.test.ts` and `census-structure.test.ts` each write the few files a row's claim
- *  needs and run their census over it, and `carry-timing.test.ts` lays out c04d7c22's checkout in
- *  one and runs git there itself (`gitIn`). `bun test` collects only files with a `test` or `spec`
- *  token in their names, so this module runs nowhere of its own. */
+ *  needs and run their census over it, and `carry-timing-fixtures.ts` lays out c04d7c22's checkout
+ *  in one for the carry timing rows and runs git there itself (`gitIn`). `bun test` collects only
+ *  files with a `test` or `spec` token in their names, so this module runs nowhere of its own. */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

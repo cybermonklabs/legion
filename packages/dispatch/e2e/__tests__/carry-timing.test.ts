@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -8,7 +6,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   ALIGNMENT_GATE_MS,
   ALIGNMENT_RUNS,
-  type Baseline,
   C04D_COMMIT,
   C04D_E2_MEDIANS,
   CASE_NAMES,
@@ -16,76 +13,44 @@ import {
   type CaseTiming,
   caseRecord,
   E2_GATES,
-  type Host,
   judge,
-  type Measurement,
   PASSES,
   type Pass,
   PLAN_GATE_MS,
   PLAN_RUNS,
   type Pod,
   passMedians,
-  podAndMeasurers,
   run,
   SLOWEST_PER_GATE,
 } from "../tools/carry-timing";
 import { rowLimit, runBounded } from "./bounded-subprocess";
-import { committed, gitIn } from "./committed-tree";
+import {
+  C2D_HIGHMEM_NODE,
+  C2D_NODE,
+  C2D_STANDARD_NODE,
+  CUT_C2D_NODE,
+  checkouts,
+  E2_MEDIUM_NODE,
+  expectTimed,
+  flat,
+  HIGHMEM_NODE,
+  lineOf,
+  measurer,
+  notRun,
+  pass,
+  pod,
+  runOn,
+  runs,
+  STANDARD_NODE,
+  UNKNOWN_NODE,
+} from "./carry-timing-fixtures";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-
-/** Names of an e2-standard-32, an e2-highmem-16, a c2d-highcpu, a c2d-highmem, a c2d-standard and
- *  an e2-medium node, in the form GKE gives a node of a pool it made itself, and one of a pool
- *  whose name holds a hash and no machine type, with placeholders for the cluster name and the
- *  hash. */
-const STANDARD_NODE = "gk3-example-cluster-nap-e2-standard--nodehash-bdhv";
-const HIGHMEM_NODE = "gk3-example-cluster-nap-e2-highmem-1-nodehash-vhnr";
-const C2D_NODE = "gk3-example-cluster-nap-c2d-highcpu--nodehash-wbzj";
-const C2D_HIGHMEM_NODE = "gk3-example-cluster-nap-c2d-highmem--nodehash-z84v";
-const C2D_STANDARD_NODE = "gk3-example-cluster-nap-c2d-standard--nodehash-k3mq";
-const E2_MEDIUM_NODE = "gk3-example-cluster-nap-e2-medium-nodehash-p7rt";
-const UNKNOWN_NODE = "gk3-example-cluster-nap-nodehash-q2wd";
-/** A c2d-highcpu-112 node, whose name GKE cut to `c2d-highcp`. */
-const CUT_C2D_NODE = "gk3-example-cluster-nap-c2d-highcp-1-nodehash-mcfl";
-
-/** A pod on `node` with the CPU request and limit, in millicores, and the architecture of the Job
- *  the e2 gates were measured in, written out so that the rows hold the tool to them, a cgroup
- *  that enforces that limit and a metadata server that does not answer, and `changes` over
- *  them. */
-function pod(node: string, changes: Partial<Omit<Pod, "node">> = {}): Pod {
-  return {
-    arch: "x64",
-    cgroupCpuLimit: () => 8000,
-    cpuLimit: "8000",
-    cpuRequest: "4000",
-    machineType: async () => undefined,
-    node,
-    ...changes,
-  };
-}
 
 /** A page that is nowhere, which a run must refuse as c04d7c22's rather than fail to bundle. */
 const MISSING_PAGE = fileURLToPath(new URL("./no-such-carry-timing-page.ts", import.meta.url));
 
-/** Where c04d7c22's checkout holds the page, written out so that the rows hold the tool to it. */
-const PAGE_IN_CHECKOUT = "packages/proof-editor/tests/carry-timing-page.ts";
-
-const scratch = temporaryDirectories("carry-timing");
-
-/** `count` runs that each take `ms`. */
-function runs(count: number, ms: number): number[] {
-  return Array.from({ length: count }, () => ms);
-}
-
-/** A pass where each case's runs are what `timesOf` gives for its name and gate kind. */
-function pass(timesOf: (name: string, gate: "alignment" | "plan") => readonly number[]): Pass {
-  return new Map(CASES.map(({ gate, name }) => [name, { sizes: {}, times: timesOf(name, gate) }]));
-}
-
-/** A pass where every run of each case takes `ms(name)`, at the case's count of runs. */
-function flat(ms: (name: string) => number): Pass {
-  return pass((name, gate) => runs(gate === "alignment" ? ALIGNMENT_RUNS : PLAN_RUNS, ms(name)));
-}
+const checkout = checkouts(temporaryDirectories("carry-timing"));
 
 /** Every case's gate set to `gate`. */
 function uniform(gate: number): Record<string, number> {
@@ -133,24 +98,6 @@ const KINDS = [
   [PLAN_GATE_MS, PLAN_RUNS, 1_000, 1_500],
 ] as const;
 
-/** A measurer of `passes`, one each call, counting its calls, in a browser that sees `cores`
- *  cores, the e2 gates' 8 unless a row names others. */
-function measurer(passes: (call: number) => Pass, cores = 8) {
-  const calls = { count: 0 };
-  const measure = async (): Promise<Measurement> => ({
-    browser: "chromium 0",
-    machine: { hardwareConcurrency: cores, userAgent: "test" },
-    pass: passes(calls.count++),
-  });
-  return { calls, measure };
-}
-
-/** The line a run printed. */
-function lineOf(stdout: readonly string[]) {
-  expect(stdout).toHaveLength(1);
-  return JSON.parse(stdout[0].replace(/^CARRY-TIMING /, ""));
-}
-
 /** The node as the line records a run on `name`, of `type`, which the metadata server verified
  *  or not, in the pod `pod` makes and a browser that sees 8 cores. */
 function nodeRecord(name: string, type: string, verified = false) {
@@ -169,55 +116,6 @@ function nodeRecord(name: string, type: string, verified = false) {
 const PAIRED_ORDER = [1, 2, 3, 4, 5].flatMap((p) =>
   p % 2 === 1 ? ["c04d7c22", "head"] : ["head", "c04d7c22"]
 );
-
-/** A checkout of its own laid out as c04d7c22's is for the tool: the page at its place, a source
- *  of packages/proof-editor, and a copy of the page outside that package, committed at a commit
- *  no row can choose, which a row expects as the page's. git runs there in `env` (`gitIn`), which
- *  a row hands the tool too. */
-function checkout() {
-  const repo = committed(scratch, {
-    [PAGE_IN_CHECKOUT]: "export const page = 1;\n",
-    "packages/proof-editor/src/carry.ts": "export const carry = 1;\n",
-    "tests/carry-timing-page.ts": "export const page = 1;\n",
-  });
-  const { env, git } = gitIn(repo);
-  return { commit: git("rev-parse", "HEAD"), env, git, page: join(repo, PAGE_IN_CHECKOUT), repo };
-}
-
-/** The run in `on`, c2d-highcpu unless a row names another pod, handed `baseline` as c04d7c22's
- *  page, both pages measured at figures that pass in a browser that sees `cores` cores: what it
- *  answered, and how many passes of either page it timed. */
-async function runOn(baseline: Omit<Baseline, "measure">, on = pod(C2D_NODE), cores = 8) {
-  const head = measurer(() => flat((name) => E2_GATES[name]), cores);
-  const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]), cores);
-  const { commit, env, page } = baseline;
-  const result = await run(on, {
-    baseline: { commit, env, measure: () => c04d.measure, page },
-    head: head.measure,
-  });
-  return { ...result, calls: head.calls.count + c04d.calls.count };
-}
-
-/** Requires `runOn` to time `baseline`'s page: both pages in every pass, exit 0, and the line
- *  naming the page by its real path and the commit expected. */
-async function expectTimed(baseline: Omit<Baseline, "measure">): Promise<void> {
-  const { calls, code, stdout } = await runOn(baseline);
-  expect({ baseline: lineOf(stdout).baseline, calls, code }).toEqual({
-    baseline: { commit: baseline.commit, path: realpathSync(baseline.page) },
-    calls: 2 * PASSES,
-    code: 0,
-  });
-}
-
-/** What `runOn` answers where it refuses for `reason` after timing `calls` passes, exit 2. */
-function notRun(reason: string, calls = 0) {
-  return { calls, code: 2 as const, stderr: [`CARRY-TIMING not run: ${reason}`], stdout: [] };
-}
-
-/** What `runOn` answers where it refuses `baseline`'s page for `why`: nothing timed, exit 2. */
-function refused({ commit, page }: Omit<Baseline, "measure">, why: string) {
-  return notRun(`"${page}" is not the page of ${commit}: ${why}`);
-}
 
 test("the case names are distinct, the e2 gates are Verification's for each case kind, and a table of figures that misses a case, names none or holds one that is not a positive number is refused", () => {
   expect(new Set(CASE_NAMES).size).toBe(CASE_NAMES.length);
@@ -777,148 +675,6 @@ test(
   },
   rowLimit(...REFUSED_BEFORE_HOST.map(() => "short" as const))
 );
-
-test("with the host's readings stubbed, the main block's pod passes every check of the host, and its run takes the file CARRY_TIMING_BASELINE names as c04d7c22's page, checked at C04D_COMMIT in the tool's environment, and takes none where the variable is unset or empty", async () => {
-  const checked = checkout();
-  const timed = measurer(() => flat(() => 1));
-  const pages: string[] = [];
-  const measure = (page: string) => {
-    pages.push(page);
-    return timed.measure;
-  };
-  const host = (variables: Readonly<Record<string, string>>): Host => ({
-    arch: "x64",
-    env: { ...checked.env, ...variables },
-    machineType: async () => undefined,
-    measure,
-    readFile: (path) => (path === "/sys/fs/cgroup/cpu.max" ? "800000 100000\n" : undefined),
-  });
-  const mainRun = async (on: Host) => {
-    const made = podAndMeasurers(on);
-    const result = await run(made.pod, made.measure);
-    return { baseline: made.measure.baseline, ...result, calls: timed.calls.count };
-  };
-  const job = {
-    CARRY_TIMING_CPU_LIMIT: "8000",
-    CARRY_TIMING_CPU_REQUEST: "4000",
-    CARRY_TIMING_NODE: C2D_NODE,
-  };
-  const named = host({ ...job, CARRY_TIMING_BASELINE: checked.page });
-  const handed = { commit: C04D_COMMIT, env: named.env, page: checked.page };
-  expect(await mainRun(named)).toEqual({
-    baseline: { ...handed, measure },
-    ...refused(handed, `its checkout stands at ${checked.commit}`),
-  });
-  for (const variables of [job, { ...job, CARRY_TIMING_BASELINE: "" }]) {
-    expect(await mainRun(host(variables))).toEqual({
-      baseline: undefined,
-      ...notRun(
-        `the gates on node "${C2D_NODE}" of type c2d-highcpu need c04d7c22's page, and none was given`
-      ),
-    });
-  }
-  expect(pages).toEqual([CARRY_TIMING_PAGE, CARRY_TIMING_PAGE, CARRY_TIMING_PAGE]);
-});
-
-test("a baseline that names the head's own page, in the head's tree, is refused as c04d7c22's with exit 2 and nothing timed, where the same checkout at the commit expected is timed", async () => {
-  const checked = checkout();
-  await expectTimed(checked);
-  writeFileSync(checked.page, "export const page = 2;\n");
-  checked.git("commit", "-qam", "the head");
-  const head = checked.git("rev-parse", "HEAD");
-  expect(await runOn(checked)).toEqual(refused(checked, `its checkout stands at ${head}`));
-});
-
-test("a checkout at another commit is refused, though its page is the same file as at the commit expected", async () => {
-  const checked = checkout();
-  await expectTimed(checked);
-  checked.git("commit", "-q", "--allow-empty", "-m", "another");
-  const another = checked.git("rev-parse", "HEAD");
-  expect(await runOn(checked)).toEqual(refused(checked, `its checkout stands at ${another}`));
-});
-
-test("a checkout that changes a file of packages/proof-editor, the page's sources, is refused", async () => {
-  const checked = checkout();
-  await expectTimed(checked);
-  writeFileSync(
-    join(checked.repo, "packages/proof-editor/src/carry.ts"),
-    "export const carry = 2;\n"
-  );
-  expect(await runOn(checked)).toEqual(
-    refused(
-      checked,
-      "its checkout changes packages/proof-editor ( M packages/proof-editor/src/carry.ts)"
-    )
-  );
-});
-
-test("a checkout that marks an entry of packages/proof-editor assume-unchanged or skip-worktree, so that git status reads no edit of it, is refused", async () => {
-  for (const [bit, file, tag] of [
-    ["--assume-unchanged", "packages/proof-editor/src/carry.ts", "h"],
-    ["--skip-worktree", PAGE_IN_CHECKOUT, "S"],
-  ] as const) {
-    const checked = checkout();
-    await expectTimed(checked);
-    checked.git("update-index", bit, file);
-    writeFileSync(join(checked.repo, file), "export const edited = 2;\n");
-    expect(checked.git("status", "--porcelain")).toBe("");
-    expect(await runOn(checked)).toEqual(
-      refused(
-        checked,
-        `its checkout hides entries of packages/proof-editor from git status (${tag} ${file})`
-      )
-    );
-  }
-});
-
-test("a baseline that names no file is refused with exit 2, where the checkout's page is timed", async () => {
-  const checked = checkout();
-  await expectTimed(checked);
-  const missing = { ...checked, page: join(checked.repo, "packages/proof-editor/tests/none.ts") };
-  expect(await runOn(missing)).toEqual(refused(missing, "no file resolves from it (ENOENT)"));
-});
-
-test("a file of the checkout other than packages/proof-editor/tests/carry-timing-page.ts is refused, though it holds the same page", async () => {
-  const checked = checkout();
-  await expectTimed(checked);
-  const other = { ...checked, page: join(checked.repo, "tests/carry-timing-page.ts") };
-  expect(await runOn(other)).toEqual(
-    refused(other, `it is ${realpathSync(other.page)}, not its checkout's ${PAGE_IN_CHECKOUT}`)
-  );
-});
-
-test("c04d7c22's page is timed from the real path the check resolved: a baseline named through a link that is retargeted to another file after the check, before the first build, still times the file checked, and the line names that file", async () => {
-  const checked = checkout();
-  const link = join(dirname(checked.repo), "carry-timing-page.ts");
-  const elsewhere = join(dirname(checked.repo), "elsewhere.ts");
-  symlinkSync(checked.page, link);
-  writeFileSync(elsewhere, "export const page = 2;\n");
-  const head = measurer(() => flat((name) => E2_GATES[name]));
-  const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
-  const built: string[] = [];
-  const { code, stdout } = await run(pod(C2D_NODE), {
-    baseline: {
-      commit: checked.commit,
-      env: checked.env,
-      // The run makes its measurer between the check and the first build, so the link moves here.
-      measure: (path) => {
-        rmSync(link);
-        symlinkSync(elsewhere, link);
-        return () => {
-          built.push(readFileSync(path, "utf8"));
-          return c04d.measure();
-        };
-      },
-      page: link,
-    },
-    head: head.measure,
-  });
-  expect({ baseline: lineOf(stdout).baseline, built, code }).toEqual({
-    baseline: { commit: checked.commit, path: realpathSync(checked.page) },
-    built: Array.from({ length: PASSES }, () => readFileSync(checked.page, "utf8")),
-    code: 0,
-  });
-});
 
 test("c04d7c22's figures on c2d-highcpu are medians: with its runs in each pass and its passes in the run skewed so that their median, mean and slowest differ, each case's gate is the e2 gate times the median of c04d7c22's per-pass medians over its e2 median, and each pass's slowest gate is from that pass's median; the line records its runs as each pass measured them", async () => {
   // Over half of each pass's runs at its median and the rest at twice it, and loads across the
