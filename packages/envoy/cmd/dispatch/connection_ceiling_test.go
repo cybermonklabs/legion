@@ -284,8 +284,8 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 // hands off (listenerConnections); the listener pool holds none of its own, so its Size is no term.
 // This test sums the pools it lists from the declarations of the packages that use them and holds
 // that sum, and the server's own (connectionsPerProcess), to the counts testlimits states for the
-// test suites and envoy-infra, which this binary may not import: the connections one process opens
-// (testlimits.ConnectionsPerProcess), with the test hooks' listener
+// test suites and envoy-infra, which no package of the server may import: the connections one
+// process opens (testlimits.ConnectionsPerProcess), with the test hooks' listener
 // (testlimits.ConnectionsPerTestProcess), and the fewest a connection budget may give it
 // (testlimits.MinBudget, minBudget). Each purpose pool it lists is counted once among the pools
 // connectionsPerProcess sums (budgetedPools), the health probe's aside, so a listed pool that it

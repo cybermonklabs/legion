@@ -15,12 +15,10 @@
 -- and fills that type (asof's TestAHistoryRowCommitsWithItsWrite names it until then). The
 -- function's guard selects the events the shadow reads: an event of a project's own sequence
 -- (last_seq and the settings), and an issue.created whose payload names a project, whichever issue
--- owns it (next_number). It reads `is not true`, because a predicate over the nullable owner
--- columns can be null, which `if not (…)` would let through and the fill's `where` leaves out.
--- The when clause holds the same predicate after its type list, so an event of another owner calls
--- no function: a when clause that is null skips the row, as `is not true` does. The guard stays
--- the rule the fill writes, and asof's TestAHistoryRowCommitsWithItsWrite holds the when clause's
--- predicate to it.
+-- owns it (next_number). It reads `is not true`, the negation of the fill's `where` (`is true`),
+-- so the two select the same events. The when clause holds the same predicate after its type list,
+-- so an event of another owner calls no function. The guard stays the rule the fill writes, and
+-- asof's TestAHistoryRowCommitsWithItsWrite holds the when clause's predicate to it.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,

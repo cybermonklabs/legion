@@ -13,16 +13,14 @@
 -- whose first event of a reply in the ask's thread the hand-back's reply reads. The function's
 -- guard selects an event whose payload names an id, the one name the shadow reads either by, for
 -- an event of any owner: which replies are the thread's is the present comments.ask_id, which the
--- shadow reads at the cut. It reads `is not true`, as every history's guard does, because a
--- predicate can be null, which `if not (…)` would let through and the fill's `where` leaves out.
+-- shadow reads at the cut. It reads `is not true`, as every history's guard does, the negation of
+-- the fill's `where` (`is true`), so the two select the same events.
 --
 -- No payload makes the insert raise: each typed column the shadow casts from payload text casts a
--- CASE that yields the text only where pg_input_is_valid passes, else null. The cast is of the
--- CASE, not of the text, because plpgsql plans the insert with new's values as constants, and the
--- planner folds a cast of a constant before it tests a guard around it; a CASE that holds a stable
--- call it does not fold. A time that names now, today, tomorrow or yesterday is left null too:
--- its cast reads the clock, which here would be the insert's and in the shadow was the read's.
--- item_id stays text, as the shadow compares it.
+-- CASE that yields the text only where pg_input_is_valid passes, else null, so it casts only text
+-- the test passes, under a custom plan and the generic plan alike. A time that names now, today,
+-- tomorrow or yesterday is left null too: its cast reads the clock, which here would be the
+-- insert's and in the shadow was the read's. item_id stays text, as the shadow compares it.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,

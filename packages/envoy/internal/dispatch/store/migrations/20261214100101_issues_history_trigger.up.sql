@@ -10,21 +10,19 @@
 -- contracts.DispatchEventTypes, because the shadow's updated_at and last_seq read each event of
 -- the issue whatever its type, so a type added to the log later needs a migration that replaces
 -- this trigger and fills that type (asof's TestAHistoryRowCommitsWithItsWrite names it until
--- then). The function's guard selects the events of an issue. It reads `is not true`, because a
--- predicate over the nullable owner column is null where it holds none, which `if not (…)` would
--- let through and the fill's `where` leaves out. The when clause holds the same predicate after
--- its type list, so an event of another owner calls no function: a when clause that is null skips
--- the row, as `is not true` does. The guard stays the rule the fill writes, and asof's
--- TestAHistoryRowCommitsWithItsWrite holds the when clause's predicate to it.
+-- then). The function's guard selects the events of an issue. It reads `is not true`, the
+-- negation of the fill's `where` (`is true`), so the two select the same events. The when clause
+-- holds the same predicate after its type list, so an event of another owner calls no function.
+-- The guard stays the rule the fill writes, and asof's TestAHistoryRowCommitsWithItsWrite holds
+-- the when clause's predicate to it.
 --
 -- A whole-issue event's columns are its payload's (state); a whole-issue event's and a claim's
 -- claim columns are their payload's claim (claim); every other type holds null in both. A payload
 -- value that its column's type cannot hold is held as null, so no payload makes the event's write
 -- fail, and so is a time or a date that a cast resolves when it runs (now, today, tomorrow,
 -- yesterday), which the payload shadow resolved at each read. Each cast is of the CASE that tests
--- the value, not of the value: PL/pgSQL plans the insert with the event's values as constants, and
--- the planner folds a cast of a constant before the CASE tests it, while it folds no CASE that
--- calls pg_input_is_valid, a stable function.
+-- the value with pg_input_is_valid, so it casts only a value the test passes, under a custom plan
+-- and the generic plan alike.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,

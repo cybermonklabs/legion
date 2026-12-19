@@ -74,8 +74,8 @@ var lexCandidates = func() (candidates [lexStates][256][]lexCandidate) {
 }()
 
 // begins reports whether m's pattern can match where the text holds c: whether c is a byte of
-// the pattern's first character class, as scan.l defines the pattern beside each case. Only
-// lexCandidates asks it.
+// the pattern's first character class, as scan.l defines the pattern beside each case.
+// lexCandidates asks it, and the driver's tests.
 func (m lexMatcher) begins(c byte) bool {
 	if s := lexLiterals[m]; s != "" {
 		return c == s[0]
@@ -148,7 +148,7 @@ func (m lexMatcher) begins(c byte) bool {
 }
 
 // oneByte reports whether m's pattern can match one byte alone, as scan.l defines the pattern
-// (begins has each definition beside its case). Only lexCandidates asks it.
+// (begins has each definition beside its case). lexCandidates asks it, and the driver's tests.
 func (m lexMatcher) oneByte() bool {
 	switch m {
 	case matcherWhitespace, matcherQuote, matcherDquote, matcherSelf, matcherOperator,
@@ -163,7 +163,7 @@ func (m lexMatcher) oneByte() bool {
 // follows reports whether c can be the second byte of a match of m's pattern that is two bytes
 // or longer, as scan.l defines the pattern beside each case: the bytes the pattern can go on with
 // after any byte it begins with. A pattern that matches one byte at most is followed by none.
-// Only lexFollows asks it, once for each pattern and byte.
+// lexFollows asks it, once for each pattern and byte, and the driver's tests.
 func (m lexMatcher) follows(c byte) bool {
 	if s := lexLiterals[m]; s != "" {
 		return c == s[1]

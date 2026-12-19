@@ -98,8 +98,9 @@ func Listener(t testing.TB, pool *store.Pool) func(ctx context.Context) (*pgx.Co
 }
 
 // Dedicated is Listener for a connection pg_stat_activity names applicationName
-// (store.Dedicated): the dial a document service's room sync sender (docs.Deps.Dedicated) and the
-// server's listener hub take.
+// (store.Dedicated): the dial a document service's room sync sender takes (docs.Deps.Dedicated),
+// and, named for the listener as cmd/dispatch names its own, the dial of a listener hub that room
+// sync registers on; a hub with no room sync takes Listener's.
 func Dedicated(t testing.TB, pool *store.Pool) func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	t.Helper()
 	listen := ListenerPool(t, pool)

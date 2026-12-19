@@ -8,9 +8,8 @@
 --
 -- The selection rule, which the fill writes word for word: the when list is the three whole-issue
 -- types, the one type list the issue_links shadow reads, and the function's guard selects the
--- events of an issue. It reads `is not true`, because a predicate over the nullable owner column
--- is null where it holds none, which `if not (…)` would let through and the fill's `where` leaves
--- out.
+-- events of an issue. It reads `is not true`, the negation of the fill's `where` (`is true`), so
+-- the two select the same events.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,

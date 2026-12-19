@@ -62,12 +62,14 @@ var listenPurpose = store.Purpose{Name: "listener", Size: listenPoolSize}
 // room sync and the woken background loops are registered on, and the NOTIFY sender, which opens at
 // the first send and then stays open - each held for the life of the process, and the delivery
 // hub's and the event stream relay's, each held only while something subscribes to them. A process
-// nobody streams from and no Delivery page is open on holds three of the five; the count is what it
-// may hold at once. The outbox's LISTEN is its own rather than a registration on the hub: the
-// process builds the outbox only with NATS, and the LISTEN starts and stops inside
-// outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks' fan-out holds
-// a sixth (testHooksListenerConnections), which production never sets, so it is not counted here.
-// connectionsPerProcess counts these rather than listenPoolSize, since the pool holds none of them.
+// nobody streams from and no Delivery page is open on holds at most three of the five: the outbox's
+// LISTEN where it runs with NATS, the shared listener hub's, and the sender's once it has sent; the
+// count is what it may hold at once. The outbox's LISTEN is its own rather than a registration on
+// the hub: the process builds the outbox only with NATS, and the LISTEN starts and stops inside
+// outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks' fan-out
+// holds a sixth (testHooksListenerConnections), which production never sets, so it is not counted
+// here. connectionsPerProcess counts these rather than listenPoolSize, since the pool holds none of
+// them.
 const listenerConnections = 5
 
 // testHooksListenerConnections is the listener connection a process holds beyond

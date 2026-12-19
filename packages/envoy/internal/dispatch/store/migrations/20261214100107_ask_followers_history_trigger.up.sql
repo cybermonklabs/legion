@@ -17,8 +17,8 @@
 -- an id or an ask_id, the names the shadow reads an event by: the opening and a reply by the id,
 -- for an event of any owner, and a follow or an unfollow by the ask's id. Which replies are the
 -- ask's thread is the present comments.ask_id, which the shadow reads at the cut. It reads `is not
--- true`, as every history's guard does, because a predicate can be null, which `if not (…)` would
--- let through and the fill's `where` leaves out.
+-- true`, as every history's guard does, the negation of the fill's `where` (`is true`), so the two
+-- select the same events.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
