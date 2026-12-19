@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `register_plan` refuses (`409 PLAN_REFUSED`) every version of a plan that leaves a task with a
+  step of the type implementation and no step that attests its work: a step of the type testing or
+  review after the task's last step of the type implementation (never `acceptance:owner` or a step
+  of the key `owner`), or such a step of a task that needs it and implements nothing. Before, such
+  a task reached done with no attestation recorded. The reason names the task and how to fix the
+  plan: `task <id> has no step that attests its work (R24): add a tester or reviewer step after its
+  last step of the type implementation, <role> at step <n>, or a task that needs <id> with a tester
+  or reviewer step and no step of the type implementation.` So a plan whose task is `implementer`
+  alone, `implementer acceptance:owner` or `implementer planner`, which was taken, is refused, and
+  so is a later version that deletes the one task attesting a running task's work, which leaves the
+  version in force as it was. An issue whose plan in force, taken before this release, holds such a
+  task takes a later version only where that version attests the task; a version that changes a
+  running task's steps is refused as before. A project's `default_steps` are held to the same rule
+  at load, so a `legion.yaml` whose `default_steps` attest nothing, such as `[implementer]`, no
+  longer loads; Legion's own default steps, and `[implementer, reviewer]`, pass it.
+time: 2026-12-19T20:31:38Z
+custom:
+  Issue: INFRA-6532

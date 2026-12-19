@@ -279,6 +279,10 @@ in the order the plan names them, then the merge with the retro beside it, so an
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
 take, a key's 32 bytes, and collisions between effective claim slots and the runtime's volume or GitHub-directory names.
+Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
+Legion refuses each version, the first and every later one, that leaves a task with neither, naming the task and how to attest it (`task <id> has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, …`).
+So `steps="implementer"` alone is refused, and so is `implementer acceptance:owner`; a later version that deletes the one task that attests a running task's work is refused too, and the version in force stays.
+A project's `default_steps` are held to the same rule; Legion's own default steps pass it.
 The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
