@@ -401,7 +401,8 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 }
 
 // A completed read cannot shorten a longer settle, and repository case does not change which
-// answer stands. The caller's clock decides both expiration and which rows the sweep drops.
+// answer stands. A pair two spellings of its repository hold answers the earlier of their moments.
+// The caller's clock decides both expiration and which rows the sweep drops.
 func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -412,14 +413,22 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 			t.Fatal(err)
 		}
 	}
-	answered, err := AnsweredCommitPulls(ctx, pool, []string{"abc"}, later.Add(-time.Nanosecond))
-	if err != nil {
+	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "abc", now.Add(CommitPullReadStaleAfter), now); err != nil {
 		t.Fatal(err)
 	}
-	if !answered[[2]string{"acme/widgets", "abc"}] {
-		t.Error("the shorter recording or repository case lost the still-standing answer")
+	for _, read := range []struct {
+		at, until time.Time
+	}{{now, now.Add(CommitPullReadStaleAfter)}, {later.Add(-time.Nanosecond), later}} {
+		answered, err := AnsweredCommitPulls(ctx, pool, []string{"abc"}, read.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if until, held := answered[[2]string{"acme/widgets", "abc"}]; !held || !until.Equal(read.until) {
+			t.Errorf("at %s the pair is held until %s (held: %v), want until %s: the shorter recording, a second "+
+				"spelling or repository case lost the still-standing answer", read.at, until, held, read.until)
+		}
 	}
-	answered, err = AnsweredCommitPulls(ctx, pool, []string{"abc"}, later)
+	answered, err := AnsweredCommitPulls(ctx, pool, []string{"abc"}, later)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -410,18 +410,25 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 
 // AnsweredCommitPulls is each pair, at one of shas, whose commit_pull_reads row holds a stored
 // answer of GitHub's that still stands at now (RecordCommitPullAnswered), by its repository
-// lowercased and its commit: GitHub compares a repository's name without case, and a process
-// records the pair under the spelling its own read resolved. A results read reads it before it
-// reads any bases, so every store such a row stands for is already in those bases.
-func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
+// lowercased and its commit, with the earliest moment such a row holds it until: GitHub compares
+// a repository's name without case, and a process records the pair under the spelling its own
+// read resolved, so two rows can hold one pair. The moment tells a held answer
+// (CommitPullHeldUntil) from a claim's span and a settle, which end within CommitPullSettledFor.
+// A results read reads it before it reads any bases, so every store such a row stands for is
+// already in those bases.
+func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]time.Time, error) {
 	rows, err := q.Query(ctx, `
-		select repo, sha from commit_pull_reads where answered and not_before > $1 and sha = any($2)
+		select repo, sha, not_before from commit_pull_reads where answered and not_before > $1 and sha = any($2)
 	`, now, shas)
-	answered := map[[2]string]bool{}
+	answered := map[[2]string]time.Time{}
 	var repo, sha string
+	var until time.Time
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&repo, &sha}, func() error {
-			answered[[2]string{strings.ToLower(repo), sha}] = true
+		_, err = pgx.ForEachRow(rows, []any{&repo, &sha, &until}, func() error {
+			pair := [2]string{strings.ToLower(repo), sha}
+			if earliest, found := answered[pair]; !found || until.Before(earliest) {
+				answered[pair] = until
+			}
 			return nil
 		})
 	}

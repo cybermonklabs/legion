@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -71,6 +73,27 @@ func (r heldRig) requireAsks(t *testing.T, handler http.Handler, what string, wa
 		t.Fatalf("%s asked GitHub for the commit's pull requests %d times, want %d", what, asked, want)
 	}
 	return read
+}
+
+// requireReadOnlyAsks is requireAsks for a read by a read-only credential of alice's
+// (readOnlyCredential), which takes no claim and records nothing.
+func (r heldRig) requireReadOnlyAsks(t *testing.T, handler http.Handler, what string, want int) {
+	t.Helper()
+	actor := model.BrowserActor("alice")
+	credential := *actor.Credential
+	credential.ReadOnly = true
+	actor.Credential = &credential
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+r.issue.Key+"/results", nil, "")
+	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: true}))
+	spent := r.standIn.fake.asks("acme/widgets")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+	}
+	if asked := r.standIn.fake.asks("acme/widgets") - spent; asked != want {
+		t.Fatalf("%s asked GitHub for the commit's pull requests %d times, want %d", what, asked, want)
+	}
 }
 
 // writeHeadAt stores a pull request head at sha as every writer does (delivery.UpsertPullRequestHead),
@@ -241,13 +264,39 @@ func TestAForksCommitKeepsTheSpans(t *testing.T) {
 
 // A repository GitHub names otherwise than the name read keeps the short spans: a pull request
 // opened under its current name writes its head under that name, which ends no hold under the old.
+// The shared row holds the pair for the claim's five minutes, not until a backstop.
 func TestARenamedRepositorysCommitKeepsTheSpans(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "RNMD", true)
 	rig.standIn.fake.renamed("acme/widgets", "acme/gizmos")
+	claimed := rig.stamps.Now()
 	rig.requireAsks(t, rig.handler, "the first read of a renamed repository's commit", 1)
+	requireHeldUntil(t, rig.database, headCommit, "after the first read", claimed.Add(delivery.CommitPullReadStaleAfter))
 	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 	rig.requireAsks(t, rig.handler, "the read five minutes later", 1)
+}
+
+// A renamed repository's short answers are shared as every repository's are: another process's
+// settle holds a second process's read-only read and writer's read of the commit off GitHub until
+// it ends. Only a held answer, which stands past the settle's hour, ends at a rename.
+func TestARenamedRepositorysSettleHoldsAnotherProcessOff(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "RNST", true)
+	rig.standIn.fake.renamed("acme/widgets", "acme/gizmos")
+	rig.standIn.fake.answers(behindPullAt(97, rig.issue.Key, newHeadCommit, "acme/gizmos"))
+	otherHandler, otherStamps := rig.other(t)
+	settled := rig.stamps.Now().Add(delivery.CommitPullSettledFor)
+
+	rig.requireAsks(t, rig.handler, "process A's first read", 1)
+	requireHeldUntil(t, rig.database, headCommit, "after process A's read", settled)
+
+	otherStamps.Set(settled.Add(-time.Second))
+	rig.requireReadOnlyAsks(t, otherHandler, "process B's read-only read a second before the settle ends", 0)
+	rig.requireAsks(t, otherHandler, "process B's writer's read a second before the settle ends", 0)
+
+	otherStamps.Set(settled)
+	rig.requireReadOnlyAsks(t, otherHandler, "process B's read-only read once the settle ends", 1)
+	requireHeldUntil(t, rig.database, headCommit, "after process B's read-only read, which records nothing", settled)
 }
 
 // A hold recorded before its repository was renamed ends once a read finds the repository renamed:

@@ -236,8 +236,10 @@ type comparisonReader struct {
 	// answeredElsewhere is each repository-and-commit pair, by its repository lowercased, whose
 	// stored answer from GitHub a writer's read of any process recorded as still standing
 	// (delivery.AnsweredCommitPulls), read once before this read read any bases
-	// (prefetchCommitPulls): such a pair is held off GitHub as a completion at or before
-	// completionMark is, and its store is in this read's bases already (discover).
+	// (prefetchCommitPulls), and whether that record is a held answer: one that stands more than
+	// delivery.CommitPullSettledFor past the read, which only delivery.CommitPullHeldUntil
+	// records. Such a pair is held off GitHub as a completion at or before completionMark is, and
+	// its store is in this read's bases already (answeredElsewhereHolds, discover).
 	answeredElsewhere map[[2]string]bool
 	// eventsArrive is whether the delivery intake applied a GitHub pull_request delivery within the
 	// last delivery.CommitPullHeldMost (delivery.PullRequestEventsArrive), read once where a writer's
@@ -958,26 +960,33 @@ func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 		return
 	}
 	slices.Sort(shas)
-	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
+	now := c.server.resultsNow()
+	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), now)
 	if err != nil {
 		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
 		return
 	}
-	c.answeredElsewhere = answered
+	c.answeredElsewhere = make(map[[2]string]bool, len(answered))
+	for pair, until := range answered {
+		c.answeredElsewhere[pair] = until.After(now.Add(delivery.CommitPullSettledFor))
+	}
 }
 
 // answeredElsewhereHolds is whether a writer's read of any process recorded the pair as answered,
-// still standing before this read read any bases (answeredElsewhere), and the repository this
-// request read keeps its name. A record of a repository GitHub now names otherwise holds nothing:
-// a hold recorded before the rename ends at no head write, since a pull request's events then
-// write its heads under the current name (delivery.UpsertPullRequestHead), which the stored heads
-// under the name read do not show, so the read asks GitHub under that name as before the hold
-// (holdsUntilHeadMoves). Each caller reads the repository first (readThroughRepository).
+// still standing before this read read any bases (answeredElsewhere), in a record this read takes.
+// A claim's span and a settle hold every read, as this process's own would. A held answer holds
+// only while the repository this request read keeps its name: a hold recorded before a rename ends
+// at no head write, since a pull request's events then write its heads under the current name
+// (delivery.UpsertPullRequestHead), which the stored heads under the name read do not show, so the
+// read asks GitHub under that name as before the hold. A renamed repository records no held answer
+// of its own (holdsUntilHeadMoves), so only a hold recorded before the rename is passed over. Each
+// caller reads the repository first (readThroughRepository).
 func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
-	if !c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}] {
+	held, answered := c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
+	if !answered {
 		return false
 	}
-	return !c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
+	return !held || !c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
 }
 
 // branchCarry is where this read's repository reads put what GitHub answered (defaultBranchIn):

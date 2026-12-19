@@ -67,9 +67,9 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if held := answered[[2]string{"acme/widgets", sha}]; held != read.held {
-			t.Fatalf("the shared row holds the pair %s before its end at %s: %v, want %v",
-				end.Sub(read.at), read.at, held, read.held)
+		if until, held := answered[[2]string{"acme/widgets", sha}]; held != read.held || held && !until.Equal(end) {
+			t.Fatalf("the shared row holds the pair %s before its end at %s: %v until %s, want %v until %s",
+				end.Sub(read.at), read.at, held, until, read.held, end)
 		}
 	}
 }
@@ -212,7 +212,7 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !answered[[2]string{"acme/widgets", "answered"}] {
+	if _, held := answered[[2]string{"acme/widgets", "answered"}]; !held {
 		t.Fatal("the record answered, but its pair is not held: want it recorded beside the row it passed over")
 	}
 	var left int
