@@ -50,6 +50,8 @@ const (
 	compareWToB identifierComparisonMode = "w-to-b"
 	compareBToH identifierComparisonMode = "b-to-h"
 	compareWToH identifierComparisonMode = "w-to-h"
+	// compareSameStack compares two answers one stack gave, such as a request and its variant.
+	compareSameStack identifierComparisonMode = "same-stack"
 )
 
 type identifierTimeWindow struct {
@@ -637,6 +639,9 @@ type identifierComparisonConfig struct {
 	// (identifierGroupPartialCompletions), and the delivery_changes rows the completions write by
 	// their content, each pair's seq bound one to one (identifierEffectContext.pairPartialChanges).
 	PartialCompletions []identifierPartialRow
+	// Control marks a comparator control: a corrupted copy the comparison must find different,
+	// which the inventory records apart from the comparisons it counts (recordComparison).
+	Control bool
 }
 
 // identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
@@ -762,6 +767,21 @@ type identifierComparisonResult struct {
 	unexaminedDiffered int
 	privateEffects     [2]*identifierRequestEffectDelta
 	privateAnswers     identifierAnswerSides
+	// refused marks a comparison its configuration stopped before it compared anything (refuse).
+	refused bool
+}
+
+// refuse ends res before it compares anything, for msg, its one difference: every base area is
+// then among its uncompared areas, so its record claims no area it never compared.
+func (res *identifierComparisonResult) refuse(msg string) {
+	res.Differences = append(res.Differences, msg)
+	res.refused, res.Equal = true, false
+	for _, area := range identifierInventoryBaseAreas {
+		if !slices.Contains(res.uncomparedAreas, area) {
+			res.uncomparedAreas = append(res.uncomparedAreas, area)
+		}
+	}
+	slices.Sort(res.uncomparedAreas)
 }
 
 // identifierAnswerSides is what a comparison compared, kept for the private answer store
@@ -771,16 +791,22 @@ type identifierAnswerSides struct {
 	Answers [2]map[string]identifierObservedAnswer
 }
 
-// identifierModeRoles is the two builds each comparison mode compares, left first.
+// identifierModeRoles is the two sides each comparison mode compares, left first: two builds, or
+// one stack's baseline answer and its variant.
 var identifierModeRoles = map[identifierComparisonMode][2]string{
-	compareWToB: {"W", "B"},
-	compareBToH: {"B", "H"},
-	compareWToH: {"W", "H"},
+	compareWToB:      {"W", "B"},
+	compareBToH:      {"B", "H"},
+	compareWToH:      {"W", "H"},
+	compareSameStack: {"baseline", "variant"},
 }
 
 func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
 	res := compareIdentifierAnswersUnrecorded(left, right, cfg)
-	identifierInventoryObserve("answers", &res)
+	label := ""
+	if cfg.WToB != nil {
+		label = cfg.WToB.CaseID
+	}
+	identifierInventoryObserve("answers", label, cfg.Control, &res)
 	identifierUnexaminedDifferences(&res)
 	return res
 }
@@ -832,9 +858,9 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 		res.CompatList = wToBCompatibilityListVersion
 	}
 
-	// B-to-H must never accept W-to-B compatibility-list exclusions.
-	if cfg.Mode == compareBToH && identifierHoldsWToBRules(cfg.CompatRules, cfg.CompatPaths, cfg.CompatTakeOuts, cfg.CompatErrors, cfg.WToB != nil) {
-		res.Differences = append(res.Differences, "b-to-h comparison forbids w-to-b compatibility rules")
+	// Neither B-to-H nor one stack against itself may accept W-to-B compatibility-list exclusions.
+	if (cfg.Mode == compareBToH || cfg.Mode == compareSameStack) && identifierHoldsWToBRules(cfg.CompatRules, cfg.CompatPaths, cfg.CompatTakeOuts, cfg.CompatErrors, cfg.WToB != nil) {
+		res.refuse(fmt.Sprintf("%s comparison forbids w-to-b compatibility rules", cfg.Mode))
 		return res
 	}
 	if cfg.WToB != nil && (cfg.Mode == compareWToB || cfg.Mode == compareWToH) {
@@ -886,13 +912,18 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 // A nil snapshot means the caller did not observe that area. An explicitly supplied empty map
 // observes an empty set, so it can be compared without claiming unobserved effects are absent.
 func identifierAnswerUncomparedAreas(left, right identifierObservedAnswer) []string {
+	var areas []string
+	if !identifierAnswerHoldsHTTP(left) && !identifierAnswerHoldsHTTP(right) {
+		areas = append(areas, identifierHTTPAreas...)
+	}
 	if identifierRequestEffectsObserved(left.RequestEffects) && identifierRequestEffectsObserved(right.RequestEffects) {
-		areas := append([]string{"logs"}, identifierUnexaminedEffectDimensions(left.RequestEffects)...)
+		areas = append(areas, "logs")
+		areas = append(areas, identifierUnexaminedEffectDimensions(left.RequestEffects)...)
 		areas = append(areas, identifierUnexaminedEffectDimensions(right.RequestEffects)...)
 		slices.Sort(areas)
 		return slices.Compact(areas)
 	}
-	areas := []string{"logs", "probes", "tables"}
+	areas = append(areas, "logs", "probes", "tables")
 	if left.Storage == nil || right.Storage == nil {
 		areas = append(areas, "storage")
 	}
@@ -903,6 +934,20 @@ func identifierAnswerUncomparedAreas(left, right identifierObservedAnswer) []str
 	return areas
 }
 
+// identifierHTTPAreas are the areas only an HTTP answer holds.
+var identifierHTTPAreas = []string{"status", "headers", "body"}
+
+// identifierAnswerHoldsHTTP reports whether a holds an HTTP answer. net/http's server refuses a
+// status below 100 (checkWriteHeaderCode), so every answer a stack sent has one, and status 0 marks
+// an answer the harness made to carry a request window alone (r4ObserveWindow).
+func identifierAnswerHoldsHTTP(a identifierObservedAnswer) bool {
+	return a.Status != 0
+}
+
+// identifierR4UncomparedAreas is each area the two observations do not both observe. Status,
+// headers and body are compared only where an answer both sides hold is an HTTP answer on either
+// side. An answer's request effects, observed on both sides, compare its rows, probes and calls,
+// and so cover its storage and effects, as identifierAnswerUncomparedAreas counts them.
 func identifierR4UncomparedAreas(left, right r4Observation) []string {
 	missing := map[string]bool{}
 	if left.Tables == nil || right.Tables == nil {
@@ -916,10 +961,9 @@ func identifierR4UncomparedAreas(left, right r4Observation) []string {
 	}
 	names := sortedMapKeys(left.Answers, right.Answers)
 	if len(names) == 0 {
-		for _, area := range []string{"status", "headers", "body", "storage", "effects"} {
-			missing[area] = true
-		}
+		missing["storage"], missing["effects"] = true, true
 	}
+	holdsHTTP := false
 	for _, name := range names {
 		l, lok := left.Answers[name]
 		r, rok := right.Answers[name]
@@ -929,11 +973,20 @@ func identifierR4UncomparedAreas(left, right r4Observation) []string {
 			}
 			continue
 		}
+		holdsHTTP = holdsHTTP || identifierAnswerHoldsHTTP(l) || identifierAnswerHoldsHTTP(r)
+		if identifierRequestEffectsObserved(l.RequestEffects) && identifierRequestEffectsObserved(r.RequestEffects) {
+			continue
+		}
 		if l.Storage == nil || r.Storage == nil {
 			missing["storage"] = true
 		}
 		if l.Effects == nil || r.Effects == nil {
 			missing["effects"] = true
+		}
+	}
+	if !holdsHTTP {
+		for _, area := range identifierHTTPAreas {
+			missing[area] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(missing))
@@ -5885,7 +5938,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			}) {
 				t.Fatalf("a rule failure without a structured check must still be recorded, naming its rule: %v", recs)
 			}
-			for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryCasesFile, idRefInventorySummaryFile} {
+			for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryComparisonsFile, idRefInventoryCasesFile, idRefInventorySummaryFile} {
 				data, err := os.ReadFile(filepath.Join(dir, name))
 				if err != nil {
 					t.Fatal(err)
@@ -6048,10 +6101,10 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			missingLogs := full
 			missingLogs.Logs = nil
 			wantCases := map[string][]string{
-				"TestIdentifierRefusalsLive/refusal-build/issue-labels-create-v1/ordinary": {"effects", "logs", "probes", "storage", "tables"},
+				"TestIdentifierRefusalsLive/refusal-build/issue-labels-create-v1/ordinary": {},
 				"TestIdentifierRefusalsLive/r4/full":                                       {},
 				"TestIdentifierRefusalsLive/r4/missing-logs":                               {"logs"},
-				"TestIdentifierRefusalsLive/r4/unattributed":                               {"effects", "logs", "probes", "storage", "tables"},
+				"TestIdentifierRefusalsLive/r4/unattributed":                               {"effects", "probes", "storage", "tables"},
 			}
 			refusalCase := &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/issue-labels-create-v1/ordinary"}
 			inv.bind(refusalCase, "request")
@@ -6060,7 +6113,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					t.Fatalf("area metadata must not change the answer verdict: %v", res.Differences)
 				}
 			}
-			// A later complete comparison cannot erase an earlier comparison's skipped areas.
+			// A complete comparison of the same case compares every area its answer comparisons left out.
 			if res := compareR4WToB(full, full, r4ComparisonConfig{}); !res.Equal {
 				t.Fatal(res.Differences)
 			}
@@ -6081,7 +6134,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			unattributed := inv.unattributedCase(1)
 			unattributed.id = "TestIdentifierRefusalsLive/r4/unattributed"
 			result := compareIdentifierAnswersUnrecorded(obs, obs, identifierComparisonConfig{Mode: compareWToB})
-			inv.recordComparison(unattributed, "answers", &result)
+			inv.recordComparison(unattributed, "answers", "", false, &result)
 			if _, err := inv.writeSummary(nil); err != nil {
 				t.Fatal(err)
 			}
@@ -6117,11 +6170,546 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			if err := json.Unmarshal(summaryBytes, &summary); err != nil {
 				t.Fatal(err)
 			}
-			if summary.PartialCases != 3 ||
-				!maps.Equal(summary.Cases, map[string]int{"effects": 2, "logs": 3, "probes": 2, "storage": 2, "tables": 2}) ||
-				!maps.Equal(summary.Comparisons, map[string]int{"effects": 3, "logs": 4, "probes": 3, "storage": 3, "tables": 3}) {
+			if summary.PartialCases != 2 ||
+				!maps.Equal(summary.Cases, map[string]int{"effects": 1, "logs": 1, "probes": 1, "storage": 1, "tables": 1}) ||
+				!maps.Equal(summary.Comparisons, map[string]int{"effects": 3, "logs": 1, "probes": 3, "storage": 3, "tables": 3}) {
 				t.Fatalf("summary must count skipped areas per case and per comparison: %+v", summary)
 			}
+		})
+		t.Run("area-accounting", func(t *testing.T) {
+			stored := answer(leftTime, `{"state":"open"}`+"\n", nil)
+			stored.Storage = map[string]string{"issues": "same-digest"}
+			stored.Effects = map[string]int64{"listener_sends": 0}
+			// An observation leaves nil each part it did not observe.
+			logsOnly := r4Observation{Window: window, Logs: map[string][]r4LogEntry{}}
+			answersOnly := r4Observation{Window: window, Answers: map[string]identifierObservedAnswer{"write": stored}}
+			nothing := r4Observation{Window: window}
+			strs := func(v any) []string {
+				var out []string
+				items, _ := v.([]any)
+				for _, item := range items {
+					out = append(out, item.(string))
+				}
+				return out
+			}
+			modeOf := func(rec map[string]any, mode identifierComparisonMode) map[string]any {
+				modes, _ := rec["modes"].(map[string]any)
+				m, _ := modes[string(mode)].(map[string]any)
+				return m
+			}
+			type inventoryCase struct {
+				name, label string
+				compare     func(t *testing.T, c *identifierInventoryCase)
+			}
+			// run makes each case's comparisons under a test of its own, in order, and reads back the
+			// case records by case, the comparison records, the summary and the directory.
+			run := func(t *testing.T, cases ...inventoryCase) (map[string]map[string]any, []map[string]any, identifierInventorySummary, string) {
+				t.Helper()
+				dir := t.TempDir()
+				inv, err := newIdentifierDifferenceInventory(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range cases {
+					fake := &fakeInventoryT{name: c.name}
+					bound := inv.bind(fake, "comparison")
+					if c.label != "" {
+						inv.addLabel(bound, c.label)
+					}
+					c.compare(t, bound)
+					fake.end()
+				}
+				sum, err := inv.writeSummary(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				byCase := map[string]map[string]any{}
+				for _, rec := range readLines(t, filepath.Join(dir, idRefInventoryCasesFile)) {
+					byCase[rec["case_id"].(string)] = rec
+				}
+				return byCase, readLines(t, filepath.Join(dir, idRefInventoryComparisonsFile)), sum, dir
+			}
+			equal := func(t *testing.T, left, right r4Observation, cfg r4ComparisonConfig) {
+				t.Helper()
+				if res := compareR4WToB(left, right, cfg); !res.Equal {
+					t.Fatalf("an observation compared with itself must be equal: %v", res.Differences)
+				}
+			}
+
+			t.Run("a-split-logs-and-answers-case-lists-neither-status-nor-logs", func(t *testing.T) {
+				const split, answersAlone = "TestIdentifierRefusalsLive/r4/split", "TestIdentifierRefusalsLive/r4/answers-alone"
+				byCase, comparisons, sum, _ := run(t,
+					inventoryCase{name: split, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						equal(t, logsOnly, logsOnly, r4ComparisonConfig{})
+						equal(t, answersOnly, answersOnly, r4ComparisonConfig{})
+					}},
+					inventoryCase{name: answersAlone, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						equal(t, answersOnly, answersOnly, r4ComparisonConfig{})
+					}},
+				)
+				if rec := byCase[split]; rec["status"] != "compared" || !slices.Equal(strs(rec["uncompared_areas"]), []string{"probes", "tables"}) ||
+					!slices.Equal(strs(rec["compared_areas"]), []string{"body", "effects", "headers", "logs", "status", "storage"}) {
+					t.Fatalf("a case whose logs-only and answers-only comparisons each compared what the other left out must list only what neither compared: %v", rec)
+				}
+				if rec := byCase[answersAlone]; !slices.Equal(strs(rec["uncompared_areas"]), []string{"logs", "probes", "tables"}) {
+					t.Fatalf("a case none of whose comparisons compared its logs must still list them: %v", rec)
+				}
+				var splitAreas [][]string
+				for _, rec := range comparisons {
+					if rec["case_id"] == split {
+						splitAreas = append(splitAreas, strs(rec["uncompared_areas"]))
+					}
+				}
+				if len(splitAreas) != 2 || !slices.Contains(splitAreas[0], "status") || slices.Contains(splitAreas[0], "logs") ||
+					!slices.Contains(splitAreas[1], "logs") || slices.Contains(splitAreas[1], "status") {
+					t.Fatalf("each comparison's record must keep the areas it alone left out: %v", splitAreas)
+				}
+				if sum.ComparisonsByUncomparedArea["logs"] != 2 || sum.ComparisonsByUncomparedArea["status"] != 1 ||
+					sum.CasesByUncomparedArea["logs"] != 1 || sum.CasesByUncomparedArea["status"] != 0 ||
+					sum.CasesByAreaCompared["logs"] != 1 || sum.CasesByAreaCompared["status"] != 2 {
+					t.Fatalf("the summary must count uncompared areas per comparison and per case, and compared areas per case: %+v", sum)
+				}
+			})
+
+			t.Run("an-area-every-comparison-of-a-case-lacks-stays-uncompared", func(t *testing.T) {
+				const name = "TestIdentifierRefusalsLive/r4/lacks"
+				byCase, _, sum, _ := run(t, inventoryCase{name: name, compare: func(t *testing.T, c *identifierInventoryCase) {
+					for _, uncompared := range [][]string{{"listener.payload", "logs", "probes", "tables"}, {"probes", "status", "tables"}} {
+						res := identifierComparisonResult{Mode: compareWToB, Equal: true, uncomparedAreas: uncompared}
+						c.inv.recordComparison(c, "r4-observations", "", false, &res)
+					}
+				}})
+				if rec := byCase[name]; rec["status"] != "compared" || !slices.Equal(strs(rec["uncompared_areas"]), []string{"listener.payload", "probes", "tables"}) {
+					t.Fatalf("the areas both comparisons left out and the dimension one left out must stay uncompared, and logs and status, each compared by one, must not: %v", rec)
+				}
+				if sum.CasesByUncomparedArea["probes"] != 1 || sum.CasesByUncomparedArea["listener.payload"] != 1 || sum.CasesByUncomparedArea["logs"] != 0 {
+					t.Fatalf("the summary must count the case under each area it still lists: %+v", sum)
+				}
+			})
+
+			t.Run("a-case-whose-comparisons-compared-nothing-is-not-compared", func(t *testing.T) {
+				const none, some = "TestIdentifierRefusalsLive/r4/compared-nothing", "TestIdentifierRefusalsLive/r4/compared-logs"
+				byCase, _, sum, _ := run(t,
+					inventoryCase{name: none, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						equal(t, nothing, nothing, r4ComparisonConfig{})
+						equal(t, nothing, nothing, r4ComparisonConfig{})
+					}},
+					inventoryCase{name: some, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						equal(t, nothing, nothing, r4ComparisonConfig{})
+						equal(t, logsOnly, logsOnly, r4ComparisonConfig{})
+					}},
+				)
+				if rec := byCase[none]; rec["status"] != "not-compared" || rec["reason"] != idRefInventoryNoAreaReason || rec["w_to_b_comparisons"] != float64(2) ||
+					rec["compared_areas"] != nil || !slices.Equal(strs(rec["uncompared_areas"]), identifierInventoryBaseAreas) {
+					t.Fatalf("a case whose W-to-B comparisons compared no area must be listed as not compared, for that reason: %v", rec)
+				}
+				if rec := byCase[some]; rec["status"] != "compared" || !slices.Equal(strs(rec["compared_areas"]), []string{"logs"}) {
+					t.Fatalf("a case one of whose comparisons compared an area must be compared: %v", rec)
+				}
+				if sum.Comparisons != 4 || sum.CasesCompared != 1 || sum.CasesNotCompared != 1 || sum.NotComparedByReason[idRefInventoryNoAreaReason] != 1 {
+					t.Fatalf("the summary must count the case among those not compared, by its reason: %+v", sum)
+				}
+			})
+
+			t.Run("each-comparison-record-names-its-comparator-and-label", func(t *testing.T) {
+				const labelled, unlabelled = "TestIdentifierRefusalsLive/r4/labelled", "TestIdentifierRefusalsLive/r4/unlabelled"
+				listed := r4ComparisonConfig{WToB: &identifierWToBObservationCase{CaseID: "r4/labels/listed"}}
+				_, comparisons, sum, _ := run(t,
+					inventoryCase{name: labelled, label: "r4/labels/family", compare: func(t *testing.T, _ *identifierInventoryCase) {
+						compareR4WToB(logsOnly, logsOnly, listed)
+						compareR4WToB(logsOnly, logsOnly, r4ComparisonConfig{})
+						compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareWToB})
+						compareR4BToH(logsOnly, logsOnly, r4ComparisonConfig{})
+					}},
+					inventoryCase{name: unlabelled, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareWToB})
+						compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareBToH})
+					}},
+				)
+				type comparisonKey struct {
+					caseID, mode      string
+					comparison        float64
+					comparator, label string
+				}
+				var got []comparisonKey
+				for _, rec := range comparisons {
+					got = append(got, comparisonKey{rec["case_id"].(string), rec["mode"].(string), rec["comparison"].(float64), rec["comparator"].(string), rec["label"].(string)})
+				}
+				want := []comparisonKey{
+					{labelled, "w-to-b", 1, "r4-observations", "r4/labels/listed"},
+					{labelled, "w-to-b", 2, "r4-observations", "r4/labels/family"},
+					{labelled, "w-to-b", 3, "answers", "r4/labels/family"},
+					{labelled, "b-to-h", 1, "r4-observations", "r4/labels/family"},
+					{unlabelled, "w-to-b", 1, "answers", ""},
+					{unlabelled, "b-to-h", 1, "answers", ""},
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("comparison records %v, want %v", got, want)
+				}
+				if sum.ComparisonsWithoutLabel != 1 || sum.Modes[compareBToH].ComparisonsWithoutLabel != 1 {
+					t.Fatalf("the summary must count each comparison no label names, in its mode: %+v", sum)
+				}
+			})
+
+			t.Run("b-to-h-comparisons-are-recorded-apart-from-w-to-b", func(t *testing.T) {
+				const name, bToHAlone = "TestIdentifierRefusalsLive/refusal-build/b-to-h/ordinary", "TestIdentifierRefusalsLive/r4/b-to-h-alone"
+				shut := answer(leftTime, `{"state":"shut"}`+"\n", nil)
+				shut.Storage, shut.Effects = stored.Storage, stored.Effects
+				var differing identifierComparisonResult
+				byCase, comparisons, sum, dir := run(t,
+					inventoryCase{name: name, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						if res := compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareWToB}); !res.Equal {
+							t.Fatal(res.Differences)
+						}
+						differing = compareIdentifierAnswers(stored, shut, identifierComparisonConfig{Mode: compareBToH})
+						if res := compareR4BToH(logsOnly, logsOnly, r4ComparisonConfig{}); !res.Equal {
+							t.Fatal(res.Differences)
+						}
+					}},
+					inventoryCase{name: bToHAlone, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						if res := compareR4BToH(answersOnly, answersOnly, r4ComparisonConfig{}); !res.Equal {
+							t.Fatal(res.Differences)
+						}
+					}},
+				)
+				if differing.Equal || len(differing.Differences) == 0 {
+					t.Fatal("a B-to-H difference must still fail its comparison")
+				}
+				rec := byCase[name]
+				bToH := modeOf(rec, compareBToH)
+				if rec["status"] != "compared" || rec["w_to_b_comparisons"] != float64(1) || rec["unexplained_differences"] != float64(0) ||
+					!slices.Equal(strs(rec["uncompared_areas"]), []string{"probes", "tables"}) ||
+					bToH == nil || bToH["comparisons"] != float64(2) || bToH["differences"] != float64(len(differing.Differences)) ||
+					!slices.Equal(strs(bToH["uncompared_areas"]), []string{"probes", "tables"}) {
+					t.Fatalf("the case must hold its B-to-H comparisons, areas and differences apart from its W-to-B ones: %v", rec)
+				}
+				if rec := byCase[bToHAlone]; rec["status"] != "not-compared" || rec["reason"] != idRefInventoryNoWToBReason || modeOf(rec, compareBToH) == nil {
+					t.Fatalf("a case that made B-to-H comparisons alone must be not compared, and keep them: %v", rec)
+				}
+				if sum.Comparisons != 1 || sum.Differences != 0 || len(sum.Groups) != 0 || sum.CasesCompared != 1 ||
+					!maps.Equal(sum.ComparisonsByUncomparedArea, map[string]int{"probes": 1, "tables": 1}) {
+					t.Fatalf("no B-to-H comparison or difference may count among the W-to-B ones: %+v", sum)
+				}
+				if b := sum.Modes[compareBToH]; b.Comparisons != 3 || b.Differences != len(differing.Differences) || b.Cases != 2 ||
+					b.ComparisonsByUncomparedArea["probes"] != 3 || b.CasesByAreaCompared["logs"] != 1 || b.CasesByAreaCompared["status"] != 2 {
+					t.Fatalf("the summary must count B-to-H comparisons, differences and cases of their own: %+v", b)
+				}
+				if recs := readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile)); len(recs) != 0 {
+					t.Fatalf("no B-to-H difference may be recorded in differences.jsonl: %v", recs)
+				}
+				var numbered []string
+				for _, rec := range comparisons {
+					numbered = append(numbered, fmt.Sprintf("%v/%v", rec["mode"], rec["comparison"]))
+				}
+				if !slices.Equal(numbered, []string{"w-to-b/1", "b-to-h/1", "b-to-h/2", "b-to-h/1"}) {
+					t.Fatalf("each mode's comparisons of a case must be numbered apart: %v", numbered)
+				}
+				if data, err := os.ReadFile(filepath.Join(dir, idRefInventoryComparisonsFile)); err != nil || sum.Files[idRefInventoryComparisonsFile] != sha256HexString(string(data)) {
+					t.Fatalf("the summary must hold the comparisons file's digest (err=%v)", err)
+				}
+			})
+
+			t.Run("an-answer-comparison-is-not-held-to-logs", func(t *testing.T) {
+				const name = "TestIdentifierRefusalsLive/refusal-build/logs/ordinary"
+				byCase, comparisons, sum, _ := run(t, inventoryCase{name: name, compare: func(t *testing.T, _ *identifierInventoryCase) {
+					if res := compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareWToB}); !res.Equal || !slices.Contains(res.uncomparedAreas, "logs") {
+						t.Fatalf("an answer comparison compares no log line, so its result still leaves logs out: %v %v", res.Differences, res.uncomparedAreas)
+					}
+					equal(t, answersOnly, answersOnly, r4ComparisonConfig{})
+				}})
+				if len(comparisons) != 2 {
+					t.Fatalf("want one record per comparison: %v", comparisons)
+				}
+				if answers := comparisons[0]; !slices.Equal(strs(answers["not_required_areas"]), []string{"logs"}) ||
+					slices.Contains(strs(answers["uncompared_areas"]), "logs") || slices.Contains(strs(answers["compared_areas"]), "logs") {
+					t.Fatalf("an answer comparison must hold logs as not required, neither compared nor uncompared: %v", answers)
+				}
+				if r4 := comparisons[1]; len(strs(r4["not_required_areas"])) != 0 || !slices.Contains(strs(r4["uncompared_areas"]), "logs") {
+					t.Fatalf("an R4 comparison that observed no logs must still leave them uncompared: %v", r4)
+				}
+				if rec := byCase[name]; !slices.Equal(strs(rec["uncompared_areas"]), []string{"logs", "probes", "tables"}) || sum.ComparisonsByUncomparedArea["logs"] != 1 {
+					t.Fatalf("the case and the summary must count the R4 comparison's logs alone: %v %+v", rec, sum)
+				}
+			})
+
+			t.Run("r4-answers-count-request-effects-and-windows-by-what-they-hold", func(t *testing.T) {
+				effects := func() *identifierRequestEffectDelta {
+					return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: window}
+				}
+				plain := answer(leftTime, `{"state":"open"}`+"\n", nil)
+				withEffects, withFailed := plain, plain
+				withEffects.RequestEffects = effects()
+				withFailed.RequestEffects = identifierFailedEffects("after-snapshot", fmt.Errorf("snapshot read failed"))
+				windowOnly := identifierObservedAnswer{Window: window, RequestEffects: effects()}
+				observed := func(answers map[string]identifierObservedAnswer) r4Observation {
+					return r4Observation{Window: window, Answers: answers, Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}
+				}
+				one := func(name string, a identifierObservedAnswer) map[string]identifierObservedAnswer {
+					return map[string]identifierObservedAnswer{name: a}
+				}
+				for _, c := range []struct {
+					name        string
+					left, right r4Observation
+					want        []string
+				}{
+					{"request-effects-on-both-sides-cover-storage-and-effects", observed(one("write", withEffects)), observed(one("write", withEffects)), nil},
+					{"request-effects-on-one-side-cover-neither", observed(one("write", withEffects)), observed(one("write", plain)), []string{"effects", "storage"}},
+					{"failed-request-effects-cover-neither", observed(one("write", withEffects)), observed(one("write", withFailed)), []string{"effects", "storage"}},
+					{"a-window-alone-compares-no-status-headers-or-body", observed(one("window:claim", windowOnly)), observed(one("window:claim", windowOnly)), []string{"body", "headers", "status"}},
+					{"a-window-beside-an-answer-leaves-the-answer-compared",
+						observed(map[string]identifierObservedAnswer{"window:claim": windowOnly, "write": withEffects}),
+						observed(map[string]identifierObservedAnswer{"window:claim": windowOnly, "write": withEffects}), nil},
+					{"nil-maps-are-unobserved",
+						r4Observation{Window: window, Answers: one("write", withEffects)},
+						r4Observation{Window: window, Answers: one("write", withEffects)}, []string{"logs", "probes", "tables"}},
+				} {
+					if got := identifierR4UncomparedAreas(c.left, c.right); !slices.Equal(got, c.want) {
+						t.Errorf("%s: uncompared areas %v, want %v", c.name, got, c.want)
+					}
+				}
+				if got := identifierAnswerUncomparedAreas(windowOnly, windowOnly); !slices.Contains(got, "status") || !slices.Contains(got, "headers") || !slices.Contains(got, "body") {
+					t.Errorf("an answer comparison of two windows compares no status, headers or body: %v", got)
+				}
+				if got := identifierAnswerUncomparedAreas(withEffects, withEffects); slices.ContainsFunc(got, func(area string) bool { return slices.Contains(identifierHTTPAreas, area) }) {
+					t.Errorf("an answer comparison of two HTTP answers compares their status, headers and body: %v", got)
+				}
+			})
+
+			t.Run("same-stack-and-w-to-h-comparisons-count-in-modes-of-their-own", func(t *testing.T) {
+				const name = "TestIdentifierRefusalsLive/reads/modes"
+				variant := answer(leftTime, `{"state":"shut"}`+"\n", nil)
+				var sameStack identifierComparisonResult
+				byCase, comparisons, sum, _ := run(t, inventoryCase{name: name, compare: func(t *testing.T, _ *identifierInventoryCase) {
+					sameStack = compareIdentifierAnswers(stored, variant, identifierComparisonConfig{Mode: compareSameStack})
+					if res := compareR4Observations(answersOnly, answersOnly, r4ComparisonConfig{Mode: compareWToH}); !res.Equal {
+						t.Fatal(res.Differences)
+					}
+				}})
+				if sameStack.Equal || sameStack.privateAnswers.Roles != [2]string{"baseline", "variant"} {
+					t.Fatalf("a same-stack comparison must keep its differences and name its two sides: %v %v", sameStack.Differences, sameStack.privateAnswers.Roles)
+				}
+				rec := byCase[name]
+				if rec["status"] != "not-compared" || rec["w_to_b_comparisons"] != float64(0) || modeOf(rec, compareBToH) != nil ||
+					modeOf(rec, compareSameStack)["comparisons"] != float64(1) || modeOf(rec, compareWToH)["comparisons"] != float64(1) {
+					t.Fatalf("each comparison must be held under its own mode, never W-to-B or B-to-H: %v", rec)
+				}
+				if len(comparisons) != 2 || comparisons[0]["mode"] != string(compareSameStack) || comparisons[1]["mode"] != string(compareWToH) {
+					t.Fatalf("each comparison record must name its own mode: %v", comparisons)
+				}
+				if sum.Comparisons != 0 || sum.Modes[compareBToH].Comparisons != 0 || sum.Modes[compareSameStack].Comparisons != 1 ||
+					sum.Modes[compareSameStack].Differences != len(sameStack.Differences) || sum.Modes[compareWToH].Comparisons != 1 || sum.Modes[compareWToH].Cases != 1 {
+					t.Fatalf("the summary must count each mode apart: %+v", sum)
+				}
+				listed := []identifierCompatibilityRule{{ID: "WB-1", Version: wToBCompatibilityListVersion}}
+				if res := compareIdentifierAnswersUnrecorded(stored, stored, identifierComparisonConfig{Mode: compareSameStack, CompatRules: listed}); res.Equal ||
+					!slices.Contains(res.Differences, "same-stack comparison forbids w-to-b compatibility rules") {
+					t.Fatalf("one stack against itself must refuse a W-to-B rule: %v", res.Differences)
+				}
+				if res := compareR4ObservationsUnrecorded(answersOnly, answersOnly, r4ComparisonConfig{Mode: compareSameStack, CompatRules: listed}); res.Equal ||
+					!slices.Contains(res.Differences, "same-stack R4 comparison forbids w-to-b compatibility rules") {
+					t.Fatalf("one stack's R4 observations against each other must refuse a W-to-B rule: %v", res.Differences)
+				}
+			})
+
+			t.Run("each-comparison-record-lists-its-bindings-without-values", func(t *testing.T) {
+				const taken, bound = "TestIdentifierRefusalsLive/r4/take-out", "TestIdentifierRefusalsLive/r4/bindings"
+				line := func(msg string) r4LogEntry { return r4LogEntry{Attrs: map[string]any{"msg": msg}, Window: window} }
+				w := r4Observation{Role: "W", Window: window, Logs: map[string][]r4LogEntry{"loop": {line("a")}}}
+				b := r4Observation{Role: "B", Window: window, Logs: map[string][]r4LogEntry{"loop": {line("a"), line("sweep")}}}
+				takeOut := r4ComparisonConfig{Mode: compareWToB}
+				identifierWToBApplyR4(&takeOut, identifierWToBObservationRules{Observation: identifierWToBRules{TakeOuts: []identifierWToBTakeOut{
+					{Entry: "WB-21", Source: "sweep line", Side: 1, Stream: "loop", Lines: []int{1}},
+				}}}, nil)
+				grant := "GET /app/installations/7/access_tokens counted against the refused mint at [1], before the mint at [2]"
+				_, comparisons, _, dir := run(t,
+					inventoryCase{name: taken, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						equal(t, w, b, takeOut)
+					}},
+					inventoryCase{name: bound, compare: func(t *testing.T, c *identifierInventoryCase) {
+						c.inv.protect(tok.Left, tok.Right)
+						res := identifierComparisonResult{Mode: compareBToH, Equal: true, Bindings: []identifierBindingRecord{
+							{Path: "$.id", Kind: "id-bijection", Source: "issues.id"},
+							{Path: "$.id", Kind: "id-bijection", Source: "issues.id"},
+							{Path: "table:issues[key=K-1]", Kind: "bound-row-key", Source: "key=K-1->key=K-2"},
+							{Path: "table:issues[key=" + protected + "]", Kind: "bound-row-key", Source: "key=" + protected + "->key=" + swapped},
+							{Path: "answer:claim:$.owner", Kind: "embedded-id-bijection", Source: "carries " + tok.Left},
+							{Path: "effect:github-calls(right)[0]", Kind: identifierGrantReadKind, Source: grant},
+						}}
+						c.inv.recordComparison(c, "answers", "", false, &res)
+					}},
+				)
+				bindingsOf := func(caseID string) []identifierInventoryBinding {
+					t.Helper()
+					for _, rec := range comparisons {
+						if rec["case_id"] != caseID {
+							continue
+						}
+						raw, err := json.Marshal(rec["bindings"])
+						if err != nil {
+							t.Fatal(err)
+						}
+						var out []identifierInventoryBinding
+						if err := json.Unmarshal(raw, &out); err != nil {
+							t.Fatal(err)
+						}
+						return out
+					}
+					t.Fatalf("no comparison record of %s", caseID)
+					return nil
+				}
+				if got := bindingsOf(taken); !slices.Contains(got, identifierInventoryBinding{Kind: "compat", Source: "WB-21:sweep line", Path: "log:loop(right)[1]"}) {
+					t.Fatalf("an R4 take-out must be recorded with its entry, source and place: %v", got)
+				}
+				digest := func(s string) string { return "#" + sha256HexString(s)[:12] }
+				want := []identifierInventoryBinding{
+					{Kind: "id-bijection", Source: "issues.id", Path: "$.id"},
+					{Kind: "bound-row-key", Source: digest("key=K-1->key=K-2"), Path: "table:issues[" + digest("key=K-1") + "]"},
+					{Kind: "bound-row-key", Source: digest("key=" + protected + "->key=" + swapped), Path: digest("table:issues[key=" + protected + "]")},
+					{Kind: "embedded-id-bijection", Source: "carries " + digest(tok.Left), Path: "answer:claim:$.owner"},
+					{Kind: identifierGrantReadKind, Source: "GET " + digest("/app/installations/7/access_tokens") + " counted against the refused mint at [1], before the mint at [2]", Path: "effect:github-calls(right)[0]"},
+				}
+				if got := bindingsOf(bound); !slices.Equal(got, want) {
+					t.Fatalf("bindings %v, want each one once, with every row key, request path and protected value as a digest: %v", got, want)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, idRefInventoryComparisonsFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, raw := range []string{tok.Left, tok.Right, "K-1", "installations"} {
+					if bytes.Contains(data, []byte(raw)) {
+						t.Fatalf("comparisons.jsonl holds a value of a binding (sha256=%s)", sha256HexString(raw)[:16])
+					}
+				}
+				if findings := scanDispatchLogLines(strings.Split(string(data), "\n"), identifierLeakScanConfig{CaseID: "inventory/" + idRefInventoryComparisonsFile, Tokens: []identifierSideTokenPair{tok}}); len(findings) != 0 {
+					t.Fatalf("layered scanner found protected side tokens: %s", formatLeakFindingsSummary(findings))
+				}
+			})
+
+			t.Run("a-refused-comparison-compares-no-area", func(t *testing.T) {
+				const refusedAnswers, refusedR4, unrefused = "TestIdentifierRefusalsLive/refusal-build/refused/ordinary", "TestIdentifierRefusalsLive/r4/refused", "TestIdentifierRefusalsLive/refusal-build/unrefused/ordinary"
+				listed := []identifierCompatibilityRule{{ID: "WB-1", Version: wToBCompatibilityListVersion}}
+				permitted := []r4PermittedTransform{{RuleID: "D01", Location: r4JSONLocation("write", "$.state"), Kind: r4TransformLoneCRToLF}}
+				refusals := map[string]identifierComparisonResult{}
+				byCase, comparisons, sum, dir := run(t,
+					inventoryCase{name: refusedAnswers, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						refusals["b-to-h answers"] = compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareBToH, CompatRules: listed})
+						refusals["same-stack answers"] = compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareSameStack, CompatRules: listed})
+					}},
+					inventoryCase{name: refusedR4, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						refusals["w-to-b r4"] = compareR4WToB(answersOnly, answersOnly, r4ComparisonConfig{Permitted: permitted})
+						refusals["b-to-h r4"] = compareR4BToH(answersOnly, answersOnly, r4ComparisonConfig{CompatRules: listed})
+					}},
+					inventoryCase{name: unrefused, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						if res := compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
+							t.Fatal(res.Differences)
+						}
+					}},
+				)
+				for name, res := range refusals {
+					if res.Equal || !res.refused || len(res.Differences) != 1 {
+						t.Errorf("%s: a refused comparison must fail on its one difference: %v", name, res.Differences)
+					}
+				}
+				for _, rec := range comparisons {
+					compared := strs(rec["compared_areas"])
+					if rec["case_id"] == unrefused {
+						if !slices.Equal(compared, []string{"body", "effects", "headers", "status", "storage"}) {
+							t.Errorf("the same comparison unrefused must compare its answer's areas: %v", rec)
+						}
+						continue
+					}
+					want := slices.DeleteFunc(slices.Clone(identifierInventoryBaseAreas), func(area string) bool {
+						return slices.Contains(strs(rec["not_required_areas"]), area)
+					})
+					if len(compared) != 0 || !slices.Equal(strs(rec["uncompared_areas"]), want) {
+						t.Errorf("a refused comparison must record every area it is held to as uncompared and none as compared: %v", rec)
+					}
+				}
+				if rec := byCase[refusedR4]; rec["status"] != "not-compared" || rec["reason"] != idRefInventoryNoAreaReason || rec["unexplained_differences"] != float64(1) {
+					t.Fatalf("a case whose one W-to-B comparison was refused must be not compared, and keep the refusal's difference: %v", rec)
+				}
+				if recs := readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile)); len(recs) != 1 || recs[0]["case_id"] != refusedR4 {
+					t.Fatalf("the W-to-B refusal must be recorded as a difference: %v", recs)
+				}
+				if b := sum.Modes[compareBToH]; b.CasesByAreaCompared["status"] != 1 || b.CasesByAreaCompared["logs"] != 0 {
+					t.Fatalf("only the unrefused B-to-H comparison may count an area compared: %+v", b)
+				}
+				if s := sum.Modes[compareSameStack]; len(s.CasesByAreaCompared) != 0 || s.CasesByUncomparedArea["status"] != 1 {
+					t.Fatalf("a refused same-stack comparison must count its areas uncompared: %+v", s)
+				}
+				whole := r4Observation{Window: window, Answers: map[string]identifierObservedAnswer{"write": stored},
+					Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}
+				if res := compareR4ObservationsUnrecorded(whole, whole, r4ComparisonConfig{Mode: compareBToH}); !res.Equal || len(res.uncomparedAreas) != 0 {
+					t.Fatalf("an observation compared whole leaves no area uncompared: %v %v", res.Differences, res.uncomparedAreas)
+				}
+				nested := r4ComparisonConfig{Mode: compareBToH, AnswerConfigs: map[string]identifierComparisonConfig{"write": {CompatRules: listed}}}
+				if res := compareR4ObservationsUnrecorded(whole, whole, nested); res.Equal || !slices.Equal(res.uncomparedAreas, []string{"body", "effects", "headers", "status", "storage"}) {
+					t.Fatalf("an answer its configuration refused must leave every area an answer holds uncompared: %v %v", res.Differences, res.uncomparedAreas)
+				}
+			})
+
+			t.Run("comparator-controls-are-recorded-apart", func(t *testing.T) {
+				const name, uncontrolled = "TestIdentifierRefusalsLive/r4/controls", "TestIdentifierRefusalsLive/r4/uncontrolled"
+				shut := answer(leftTime, `{"state":"shut"}`+"\n", nil)
+				shut.Storage, shut.Effects = stored.Storage, stored.Effects
+				answersShut := r4Observation{Window: window, Answers: map[string]identifierObservedAnswer{"write": shut}}
+				var controls []identifierComparisonResult
+				var counted identifierComparisonResult
+				byCase, comparisons, sum, dir := run(t,
+					inventoryCase{name: name, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						if res := compareIdentifierAnswers(stored, stored, identifierComparisonConfig{Mode: compareWToB}); !res.Equal {
+							t.Fatal(res.Differences)
+						}
+						controls = append(controls, compareIdentifierAnswers(stored, shut, identifierComparisonConfig{Mode: compareWToB, Control: true}))
+						if res := compareR4BToH(logsOnly, logsOnly, r4ComparisonConfig{}); !res.Equal {
+							t.Fatal(res.Differences)
+						}
+						controls = append(controls, compareR4BToH(answersOnly, answersShut, r4Control(r4ComparisonConfig{})))
+					}},
+					inventoryCase{name: uncontrolled, compare: func(t *testing.T, _ *identifierInventoryCase) {
+						counted = compareIdentifierAnswers(stored, shut, identifierComparisonConfig{Mode: compareWToB})
+					}},
+				)
+				for i, res := range controls {
+					if res.Equal {
+						t.Errorf("control %d: a corrupted copy must still differ", i)
+					}
+				}
+				if counted.Equal {
+					t.Fatal("the same corrupted comparison outside a control must differ")
+				}
+				type key struct {
+					caseID, mode string
+					comparison   float64
+					control      bool
+				}
+				var got []key
+				for _, rec := range comparisons {
+					got = append(got, key{rec["case_id"].(string), rec["mode"].(string), rec["comparison"].(float64), rec["control"].(bool)})
+				}
+				want := []key{{name, "w-to-b", 1, false}, {name, "w-to-b", 1, true}, {name, "b-to-h", 1, false}, {name, "b-to-h", 1, true}, {uncontrolled, "w-to-b", 1, false}}
+				if !slices.Equal(got, want) {
+					t.Fatalf("comparison records %v, want %v: each control marked and numbered among its case's controls", got, want)
+				}
+				rec := byCase[name]
+				bToH := modeOf(rec, compareBToH)
+				controlsByMode, _ := rec["controls_by_mode"].(map[string]any)
+				if rec["w_to_b_comparisons"] != float64(1) || rec["unexplained_differences"] != float64(0) ||
+					bToH == nil || bToH["comparisons"] != float64(1) || bToH["differences"] != float64(0) || !slices.Equal(strs(bToH["compared_areas"]), []string{"logs"}) ||
+					controlsByMode["w-to-b"] != float64(1) || controlsByMode["b-to-h"] != float64(1) {
+					t.Fatalf("a control must add no comparison, area or difference to its case, and be counted apart: %v", rec)
+				}
+				if rec := byCase[uncontrolled]; rec["unexplained_differences"] != float64(len(counted.Differences)) {
+					t.Fatalf("the same corrupted comparison outside a control must count its differences: %v", rec)
+				}
+				if recs := readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile)); len(recs) != len(counted.Differences) || slices.ContainsFunc(recs, func(r map[string]any) bool { return r["case_id"] == name }) {
+					t.Fatalf("no control's difference may be recorded in differences.jsonl: %v", recs)
+				}
+				if sum.Comparisons != 2 || sum.Differences != len(counted.Differences) || sum.Modes[compareBToH].Comparisons != 1 || sum.Modes[compareBToH].Differences != 0 ||
+					sum.Modes[compareBToH].CasesByAreaCompared["status"] != 0 || !maps.Equal(sum.ControlsByMode, map[identifierComparisonMode]int{compareWToB: 1, compareBToH: 1}) {
+					t.Fatalf("the summary must count no control among its mode's comparisons, areas or differences, and count controls apart: %+v", sum)
+				}
+			})
 		})
 		t.Run("request-effect-deltas-record-rows-probes-and-capture-failures", func(t *testing.T) {
 			rawRow := func(id, title string) map[string]json.RawMessage {
@@ -6253,7 +6841,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				string(retained.W.Calls["listener"][0].Payload.Raw) != fmt.Sprintf("{\"text\":%q}\n", protected) {
 				t.Fatal("private evidence must round-trip the exact outbound payload bytes")
 			}
-			for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryCasesFile, idRefInventorySummaryFile} {
+			for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryComparisonsFile, idRefInventoryCasesFile, idRefInventorySummaryFile} {
 				data, err := os.ReadFile(filepath.Join(dir, name))
 				if err != nil {
 					t.Fatal(err)
@@ -7047,6 +7635,14 @@ type r4ComparisonConfig struct {
 	// every later check of the attribute reads with each lone CR written as LF.
 	LogLeftLineFeeds map[string]bool
 	effect           *identifierEffectContext
+	// Control marks a comparator control, as identifierComparisonConfig.Control does.
+	Control bool
+}
+
+// r4Control is cfg as a comparator control's (r4ComparisonConfig.Control).
+func r4Control(cfg r4ComparisonConfig) r4ComparisonConfig {
+	cfg.Control = true
+	return cfg
 }
 
 type r4TripleComparisonResult struct {
@@ -7106,7 +7702,6 @@ func compareR4Triple(w *r4Observation, b, h r4Observation, wToBCfg, bToHCfg r4Co
 
 func logR4ComparisonSummary(t *testing.T, caseID string, result r4TripleComparisonResult) {
 	t.Helper()
-	identifierInventoryLabel(t, caseID)
 	if !result.WObserved {
 		identifierInventoryNoWToB(t, "W was not observed for this R4 case")
 	}
@@ -7137,7 +7732,11 @@ func logR4GrantReads(t *testing.T, caseID, comparison string, res identifierComp
 
 func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
 	res := compareR4ObservationsUnrecorded(left, right, cfg)
-	identifierInventoryObserve("r4-observations", &res)
+	label := ""
+	if cfg.WToB != nil {
+		label = cfg.WToB.CaseID
+	}
+	identifierInventoryObserve("r4-observations", label, cfg.Control, &res)
 	identifierUnexaminedDifferences(&res)
 	return res
 }
@@ -7154,12 +7753,12 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	if cfg.Mode == compareWToB || cfg.Mode == compareWToH {
 		res.CompatList = wToBCompatibilityListVersion
 	}
-	if cfg.Mode == compareBToH && identifierHoldsWToBRules(cfg.CompatRules, cfg.CompatPaths, cfg.CompatTakeOuts, cfg.CompatErrors, cfg.WToB != nil) {
-		res.Differences = append(res.Differences, "b-to-h R4 comparison forbids w-to-b compatibility rules")
+	if (cfg.Mode == compareBToH || cfg.Mode == compareSameStack) && identifierHoldsWToBRules(cfg.CompatRules, cfg.CompatPaths, cfg.CompatTakeOuts, cfg.CompatErrors, cfg.WToB != nil) {
+		res.refuse(fmt.Sprintf("%s R4 comparison forbids w-to-b compatibility rules", cfg.Mode))
 		return res
 	}
 	if cfg.Mode == compareWToB && (len(cfg.Permitted) > 0 || len(cfg.TablePermissions) > 0 || len(cfg.EffectCopies) > 0 || len(cfg.LogLeftLineFeeds) > 0) {
-		res.Differences = append(res.Differences, "w-to-b R4 comparison forbids R4 permitted transformations")
+		res.refuse("w-to-b R4 comparison forbids R4 permitted transformations")
 		return res
 	}
 	if cfg.WToB != nil && (cfg.Mode == compareWToB || cfg.Mode == compareWToH) {
@@ -7416,6 +8015,16 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		}
 		res.absorb(ansRes, "answer:"+name+": ", "answer:"+name+":")
 		res.liftUnexamined(ansRes, "answer:"+name+":")
+		// The observation's areas do not say which answer compared each, so an answer its
+		// configuration refused leaves every area an answer holds uncompared.
+		if ansRes.refused {
+			for _, area := range []string{"status", "headers", "body", "storage", "effects"} {
+				if !slices.Contains(res.uncomparedAreas, area) {
+					res.uncomparedAreas = append(res.uncomparedAreas, area)
+				}
+			}
+			slices.Sort(res.uncomparedAreas)
+		}
 	}
 }
 
@@ -8269,15 +8878,17 @@ const (
 	wbCanonicalWriteHeader = "Dispatch-Canonical-Write-Value"
 )
 
-// identifierDifferenceInventoryEnv names a directory where every W-to-B comparison records each
-// unexplained difference, and every case records whether it was compared: the collect run, whose
-// records are the evidence for amending the W-to-B compatibility list. In that run the refusal-build
+// identifierDifferenceInventoryEnv names a directory where every comparison records the areas it
+// compared and the bindings it applied, every W-to-B comparison records each unexplained
+// difference, and every case records whether it was compared: the collect run, whose records are
+// the evidence for amending the W-to-B compatibility list. In that run the refusal-build
 // comparisons of W with B and with H record their differences in place of failing on them; every
-// other comparison result, assertion and B-to-H comparison is unchanged.
+// other comparison result, assertion and verdict is unchanged.
 const identifierDifferenceInventoryEnv = "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY"
 
 const (
 	idRefInventoryDifferencesFile = "differences.jsonl"
+	idRefInventoryComparisonsFile = "comparisons.jsonl"
 	idRefInventoryCasesFile       = "cases.jsonl"
 	idRefInventorySummaryFile     = "summary.json"
 
@@ -8289,7 +8900,30 @@ const (
 	idRefInventoryClassFixture   = "fixture-bound"
 
 	idRefInventoryNoWToBReason = "no-w-to-b-comparison-in-case"
+	idRefInventoryNoAreaReason = "w-to-b-comparisons-compared-no-area"
 )
+
+// identifierInventoryBaseAreas are the areas a comparison compares unless it names them among its
+// uncompared areas (identifierAnswerUncomparedAreas, identifierR4UncomparedAreas). Any other name
+// it lists there, a field of a request-effect call log or private-effects, is no part of one of
+// them and no comparison names it as compared, so a case lists it wherever a comparison did.
+var identifierInventoryBaseAreas = []string{"body", "effects", "headers", "logs", "probes", "status", "storage", "tables"}
+
+// identifierNotRequiredAreas are, by comparator, the base areas its comparisons are not held to: a
+// comparison compares logs only where it names log lines, as an R4 observation's covered producers'
+// are, and an answer comparison reads general Dispatch log lines only for leak scans and warning
+// counts, so its logs are no gap.
+var identifierNotRequiredAreas = map[string][]string{"answers": {"logs"}}
+
+func identifierComparedAreas(uncompared, notRequired []string) []string {
+	out := make([]string, 0, len(identifierInventoryBaseAreas))
+	for _, area := range identifierInventoryBaseAreas {
+		if !slices.Contains(uncompared, area) && !slices.Contains(notRequired, area) {
+			out = append(out, area)
+		}
+	}
+	return out
+}
 
 // identifierDifferenceFact is the structured form of one entry of
 // identifierComparisonResult.Differences, kept beside the message so the inventory records what
@@ -8369,20 +9003,61 @@ type identifierInventoryT interface {
 }
 
 type identifierInventoryCase struct {
-	inv             *identifierDifferenceInventory
-	id              string
-	t               identifierInventoryT
-	phase           string
-	reason          string
-	detail          string
-	labels          []string
-	comparisons     int
-	differences     int
-	hasChild        bool
-	finished        bool
-	goroutines      []uint64
-	uncomparedAreas []string
-	unexaminedAreas []identifierEffectCaptureFailure
+	inv    *identifierDifferenceInventory
+	id     string
+	t      identifierInventoryT
+	phase  string
+	reason string
+	detail string
+	labels []string
+	// label is the label identifierInventoryLabel last gave the case, which each later comparison
+	// of the case that names no compatibility-list case of its own carries.
+	label string
+	wToB  identifierInventoryTally
+	// modes holds the case's comparisons of each other mode, apart from its W-to-B ones.
+	modes map[identifierComparisonMode]*identifierInventoryTally
+	// controls counts the case's comparator controls by mode, which no tally holds.
+	controls   map[identifierComparisonMode]int
+	hasChild   bool
+	finished   bool
+	goroutines []uint64
+}
+
+// identifierInventoryTally is one mode's comparisons of a case. compared holds each base area one
+// of them compared and uncompared each area one of them left out; in W-to-B, differences also
+// counts the table guard's findings, which are the case's unexplained differences too.
+type identifierInventoryTally struct {
+	comparisons int
+	differences int
+	compared    []string
+	uncompared  []string
+	unexamined  []identifierEffectCaptureFailure
+}
+
+func (t *identifierInventoryTally) add(compared, uncompared []string) {
+	for _, area := range compared {
+		if !slices.Contains(t.compared, area) {
+			t.compared = append(t.compared, area)
+		}
+	}
+	for _, area := range uncompared {
+		if !slices.Contains(t.uncompared, area) {
+			t.uncompared = append(t.uncompared, area)
+		}
+	}
+}
+
+// areas is each base area a comparison of t compared, and each area a comparison of t left out
+// that no comparison of t compared, both sorted.
+func (t *identifierInventoryTally) areas() (compared, uncompared []string) {
+	compared = slices.Sorted(slices.Values(t.compared))
+	for _, area := range t.uncompared {
+		if !slices.Contains(t.compared, area) {
+			uncompared = append(uncompared, area)
+		}
+	}
+	slices.Sort(uncompared)
+	return compared, uncompared
 }
 
 type identifierInventorySide struct {
@@ -8415,19 +9090,60 @@ type identifierDifferenceRecord struct {
 }
 
 type identifierInventoryCaseRecord struct {
-	Record          string                           `json:"record"`
-	CaseID          string                           `json:"case_id"`
-	Status          string                           `json:"status"`
-	Reason          string                           `json:"reason,omitempty"`
-	Detail          string                           `json:"detail,omitempty"`
-	Comparisons     int                              `json:"w_to_b_comparisons"`
-	Differences     int                              `json:"unexplained_differences"`
+	Record          string                                                      `json:"record"`
+	CaseID          string                                                      `json:"case_id"`
+	Status          string                                                      `json:"status"`
+	Reason          string                                                      `json:"reason,omitempty"`
+	Detail          string                                                      `json:"detail,omitempty"`
+	Comparisons     int                                                         `json:"w_to_b_comparisons"`
+	Differences     int                                                         `json:"unexplained_differences"`
+	ComparedAreas   []string                                                    `json:"compared_areas,omitempty"`
+	UncomparedAreas []string                                                    `json:"uncompared_areas,omitempty"`
+	UnexaminedAreas []identifierEffectCaptureFailure                            `json:"unexamined_areas,omitempty"`
+	Modes           map[identifierComparisonMode]*identifierInventoryModeRecord `json:"modes,omitempty"`
+	Controls        map[identifierComparisonMode]int                            `json:"controls_by_mode,omitempty"`
+	Failed          bool                                                        `json:"failed"`
+	Skipped         bool                                                        `json:"skipped"`
+	LastPhase       string                                                      `json:"last_phase,omitempty"`
+	Labels          []string                                                    `json:"labels,omitempty"`
+}
+
+// identifierInventoryModeRecord is a case's comparisons of one mode other than W-to-B, which the
+// case record holds apart from its W-to-B fields. Differences are counted alone: none is recorded
+// in differences.jsonl, and the inventory changes no verdict of theirs.
+type identifierInventoryModeRecord struct {
+	Comparisons     int                              `json:"comparisons"`
+	Differences     int                              `json:"differences"`
+	ComparedAreas   []string                         `json:"compared_areas,omitempty"`
 	UncomparedAreas []string                         `json:"uncompared_areas,omitempty"`
 	UnexaminedAreas []identifierEffectCaptureFailure `json:"unexamined_areas,omitempty"`
-	Failed          bool                             `json:"failed"`
-	Skipped         bool                             `json:"skipped"`
-	LastPhase       string                           `json:"last_phase,omitempty"`
-	Labels          []string                         `json:"labels,omitempty"`
+}
+
+// identifierComparisonRecord is one comparison. Comparison counts the case's comparisons of the
+// mode, so a W-to-B record's case and comparison are those of its differences.jsonl records; a
+// comparator control (Control) counts among the case's controls of the mode instead. Label is the
+// compatibility-list case the comparison asked for, or else the label its case was last given
+// (identifierInventoryLabel), and empty where it has neither. NotRequiredAreas are the base areas
+// its comparator is not held to (identifierNotRequiredAreas), which are neither compared nor
+// uncompared, and Bindings each binding it applied, with no value (bindingsLocked).
+type identifierComparisonRecord struct {
+	Record           string                       `json:"record"`
+	CaseID           string                       `json:"case_id"`
+	Mode             identifierComparisonMode     `json:"mode"`
+	Comparison       int                          `json:"comparison"`
+	Control          bool                         `json:"control"`
+	Comparator       string                       `json:"comparator"`
+	Label            string                       `json:"label"`
+	ComparedAreas    []string                     `json:"compared_areas"`
+	UncomparedAreas  []string                     `json:"uncompared_areas"`
+	NotRequiredAreas []string                     `json:"not_required_areas"`
+	Bindings         []identifierInventoryBinding `json:"bindings"`
+}
+
+type identifierInventoryBinding struct {
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
+	Path   string `json:"path"`
 }
 
 type identifierInventorySideShape struct {
@@ -8454,30 +9170,50 @@ type identifierInventoryGroup struct {
 }
 
 type identifierInventorySummary struct {
-	Record                      string                      `json:"record"`
-	CompatList                  string                      `json:"compat_list"`
-	Run                         map[string]string           `json:"run,omitempty"`
-	Comparisons                 int                         `json:"w_to_b_comparisons"`
-	Differences                 int                         `json:"unexplained_differences"`
-	CasesCompared               int                         `json:"cases_compared"`
-	CasesNotCompared            int                         `json:"cases_not_compared"`
-	NotComparedByReason         map[string]int              `json:"not_compared_by_reason"`
-	CasesWithUncomparedAreas    int                         `json:"cases_with_uncompared_areas"`
-	CasesByUncomparedArea       map[string]int              `json:"cases_by_uncompared_area"`
-	ComparisonsByUncomparedArea map[string]int              `json:"comparisons_by_uncompared_area"`
-	UnattributedCases           int                         `json:"unattributed_cases"`
-	Groups                      []*identifierInventoryGroup `json:"difference_groups"`
-	Files                       map[string]string           `json:"files_sha256"`
-	WriteErrors                 int                         `json:"write_errors"`
+	Record                      string                                                     `json:"record"`
+	CompatList                  string                                                     `json:"compat_list"`
+	Run                         map[string]string                                          `json:"run,omitempty"`
+	Comparisons                 int                                                        `json:"w_to_b_comparisons"`
+	Differences                 int                                                        `json:"unexplained_differences"`
+	CasesCompared               int                                                        `json:"cases_compared"`
+	CasesNotCompared            int                                                        `json:"cases_not_compared"`
+	NotComparedByReason         map[string]int                                             `json:"not_compared_by_reason"`
+	CasesWithUncomparedAreas    int                                                        `json:"cases_with_uncompared_areas"`
+	CasesByUncomparedArea       map[string]int                                             `json:"cases_by_uncompared_area"`
+	ComparisonsByUncomparedArea map[string]int                                             `json:"comparisons_by_uncompared_area"`
+	CasesByAreaCompared         map[string]int                                             `json:"cases_by_area_compared"`
+	ComparisonsWithoutLabel     int                                                        `json:"comparisons_without_label"`
+	Modes                       map[identifierComparisonMode]identifierInventoryModeCounts `json:"modes"`
+	ControlsByMode              map[identifierComparisonMode]int                           `json:"controls_by_mode"`
+	UnattributedCases           int                                                        `json:"unattributed_cases"`
+	Groups                      []*identifierInventoryGroup                                `json:"difference_groups"`
+	Files                       map[string]string                                          `json:"files_sha256"`
+	WriteErrors                 int                                                        `json:"write_errors"`
 }
 
-// identifierDifferenceInventory writes differences.jsonl and cases.jsonl as comparisons and cases
-// end, so a run that stops early keeps every record written before the stop, and summary.json at
-// the end. No record holds a compared value except an exact literal (identifierInventorySide).
+// identifierInventoryModeCounts is the summary's counts of one mode other than W-to-B: each counts
+// that mode's comparisons, or the cases that made one, as the W-to-B count of the same name counts
+// W-to-B ones.
+type identifierInventoryModeCounts struct {
+	Comparisons                 int            `json:"comparisons"`
+	Differences                 int            `json:"differences"`
+	Cases                       int            `json:"cases"`
+	CasesWithUncomparedAreas    int            `json:"cases_with_uncompared_areas"`
+	CasesByUncomparedArea       map[string]int `json:"cases_by_uncompared_area"`
+	ComparisonsByUncomparedArea map[string]int `json:"comparisons_by_uncompared_area"`
+	CasesByAreaCompared         map[string]int `json:"cases_by_area_compared"`
+	ComparisonsWithoutLabel     int            `json:"comparisons_without_label"`
+}
+
+// identifierDifferenceInventory writes differences.jsonl, comparisons.jsonl and cases.jsonl as
+// comparisons and cases end, so a run that stops early keeps every record written before the stop,
+// and summary.json at the end. No record holds a compared value except an exact literal
+// (identifierInventorySide).
 type identifierDifferenceInventory struct {
 	dir                         string
 	mu                          sync.Mutex
 	diffs                       *os.File
+	comparisonRecords           *os.File
 	cases                       *os.File
 	closed                      bool
 	writeErr                    error
@@ -8493,6 +9229,10 @@ type identifierDifferenceInventory struct {
 	casesWithUncomparedAreas    int
 	casesByUncomparedArea       map[string]int
 	comparisonsByUncomparedArea map[string]int
+	casesByAreaCompared         map[string]int
+	unlabeled                   int
+	modes                       map[identifierComparisonMode]*identifierInventoryModeCounts
+	controls                    map[identifierComparisonMode]int
 	unattributed                map[uint64]*identifierInventoryCase
 }
 
@@ -8519,6 +9259,9 @@ var (
 	idRefInventoryETagRe       = regexp.MustCompile(`^(W/)?"[^"]*"$`)
 	idRefInventorySegmentRe    = regexp.MustCompile(`^[A-Za-z0-9_$:/*@+|-]{1,128}$`)
 	idRefInventoryKeyRe        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
+	// idRefInventoryBindingWordRe is a word of a binding's text that is a plain name: it starts with
+	// no digit or slash, so no count, time or request path passes as one.
+	idRefInventoryBindingWordRe = regexp.MustCompile(`^[A-Za-z$.][A-Za-z0-9_.:/*@+|'$-]{0,127}$`)
 )
 
 func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventory, error) {
@@ -8542,15 +9285,22 @@ func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventor
 	if err != nil {
 		return nil, err
 	}
-	cases, err := open(idRefInventoryCasesFile)
+	comparisons, err := open(idRefInventoryComparisonsFile)
 	if err != nil {
 		_ = diffs.Close()
 		return nil, err
 	}
+	cases, err := open(idRefInventoryCasesFile)
+	if err != nil {
+		_ = diffs.Close()
+		_ = comparisons.Close()
+		return nil, err
+	}
 	idRefInventoryState.active.Add(1)
-	return &identifierDifferenceInventory{
+	inv := &identifierDifferenceInventory{
 		dir:                         dir,
 		diffs:                       diffs,
+		comparisonRecords:           comparisons,
 		cases:                       cases,
 		byID:                        map[string]*identifierInventoryCase{},
 		prefixes:                    map[string]bool{},
@@ -8558,9 +9308,31 @@ func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventor
 		notCompared:                 map[string]int{},
 		casesByUncomparedArea:       map[string]int{},
 		comparisonsByUncomparedArea: map[string]int{},
+		casesByAreaCompared:         map[string]int{},
+		modes:                       map[identifierComparisonMode]*identifierInventoryModeCounts{},
+		controls:                    map[identifierComparisonMode]int{},
 		groups:                      map[string]*identifierInventoryGroup{},
 		unattributed:                map[uint64]*identifierInventoryCase{},
-	}, nil
+	}
+	// The summary names each mode other than W-to-B, so a mode no comparison ran in reads as zero.
+	for _, mode := range []identifierComparisonMode{compareBToH, compareWToH, compareSameStack} {
+		inv.modeLocked(mode)
+	}
+	return inv, nil
+}
+
+// modeLocked is the counts of mode, a mode other than W-to-B.
+func (inv *identifierDifferenceInventory) modeLocked(mode identifierComparisonMode) *identifierInventoryModeCounts {
+	counts := inv.modes[mode]
+	if counts == nil {
+		counts = &identifierInventoryModeCounts{
+			CasesByUncomparedArea:       map[string]int{},
+			ComparisonsByUncomparedArea: map[string]int{},
+			CasesByAreaCompared:         map[string]int{},
+		}
+		inv.modes[mode] = counts
+	}
+	return counts
 }
 
 func identifierInventoryGlobal() (*identifierDifferenceInventory, error) {
@@ -8624,8 +9396,14 @@ func identifierInventoryStart(t *testing.T, run map[string]string) {
 		}
 		t.Logf("difference inventory %s: %d W-to-B comparisons, %d unexplained differences in %d groups; %d cases compared, %d not compared %v; summary sha256=%s",
 			inv.dir, sum.Comparisons, sum.Differences, len(sum.Groups), sum.CasesCompared, sum.CasesNotCompared, sum.NotComparedByReason, sum.Files[idRefInventorySummaryFile])
-		t.Logf("difference inventory: %d cases have uncompared areas; cases by area=%v; comparisons by area=%v (not no-difference evidence)",
-			sum.CasesWithUncomparedAreas, sum.CasesByUncomparedArea, sum.ComparisonsByUncomparedArea)
+		t.Logf("difference inventory: %d cases have uncompared areas; cases by area=%v; comparisons by area=%v (not no-difference evidence); cases by area compared=%v; %d W-to-B comparisons without a label",
+			sum.CasesWithUncomparedAreas, sum.CasesByUncomparedArea, sum.ComparisonsByUncomparedArea, sum.CasesByAreaCompared, sum.ComparisonsWithoutLabel)
+		for _, mode := range slices.Sorted(maps.Keys(sum.Modes)) {
+			m := sum.Modes[mode]
+			t.Logf("difference inventory: %d %s comparisons in %d cases, %d differences; %d cases have uncompared areas; cases by area=%v; comparisons by area=%v; cases by area compared=%v; %d without a label",
+				m.Comparisons, mode, m.Cases, m.Differences, m.CasesWithUncomparedAreas, m.CasesByUncomparedArea, m.ComparisonsByUncomparedArea, m.CasesByAreaCompared, m.ComparisonsWithoutLabel)
+		}
+		t.Logf("difference inventory: comparator controls by mode=%v (counted in no mode)", sum.ControlsByMode)
 	})
 	inv.bind(t, "harness")
 }
@@ -9021,7 +9799,9 @@ func identifierInventoryEnabled() bool {
 	return inv != nil
 }
 
-// identifierInventoryLabel adds a family's own case ID to t's case record.
+// identifierInventoryLabel adds a family's own case ID to t's case record and makes it the label of
+// each later comparison of the case that names no compatibility-list case of its own, so a family
+// names its case before comparing it.
 func identifierInventoryLabel(t identifierInventoryT, label string) {
 	identifierPrivateAnswersBind(t)
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
@@ -9048,11 +9828,13 @@ func identifierInventoryProtect(values ...string) {
 }
 
 // identifierInventoryObserve records a finished comparison: its answers in the private answer store
-// for every mode (identifierRetainAnswers), and its differences in the inventory for W-to-B alone.
-// A comparison on an unbound goroutine is kept under an unattributed case, never dropped.
-func identifierInventoryObserve(comparator string, res *identifierComparisonResult) {
+// for every mode (identifierRetainAnswers), and in the inventory, for each mode identifierModeRoles
+// names, its areas and bindings under label, the compatibility-list case it asked for, and for
+// W-to-B alone its differences; a comparator control (control) is recorded apart. A comparison on
+// an unbound goroutine is kept under an unattributed case, never dropped.
+func identifierInventoryObserve(comparator, label string, control bool, res *identifierComparisonResult) {
 	identifierRetainAnswers(comparator, res)
-	if res.Mode != compareWToB {
+	if _, known := identifierModeRoles[res.Mode]; !known {
 		return
 	}
 	if global, _ := identifierInventoryGlobal(); global == nil && idRefInventoryState.active.Load() == 0 {
@@ -9066,7 +9848,7 @@ func identifierInventoryObserve(comparator string, res *identifierComparisonResu
 		}
 		c = inv.unattributedCase(identifierInventoryGoroutineID())
 	}
-	c.inv.recordComparison(c, comparator, res)
+	c.inv.recordComparison(c, comparator, label, control, res)
 }
 
 // identifierPrivateAnswersEnv names the directory the comparator keeps every comparison's answers
@@ -9355,6 +10137,7 @@ func (inv *identifierDifferenceInventory) markNotCompared(c *identifierInventory
 func (inv *identifierDifferenceInventory) addLabel(c *identifierInventoryCase, label string) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
+	c.label = label
 	if !slices.Contains(c.labels, label) {
 		c.labels = append(c.labels, label)
 	}
@@ -9391,20 +10174,45 @@ func (inv *identifierDifferenceInventory) writeLineLocked(f *os.File, v any) {
 	}
 }
 
-func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventoryCase, comparator string, res *identifierComparisonResult) {
+// recordComparison takes res into c's tally of its mode and writes its comparison record; a W-to-B
+// comparison also keeps its private request effects and records each of its differences. A
+// comparator control is written with "control" set and numbered among the case's controls of its
+// mode: it is no comparison of the mode, so it adds to no tally, count or difference.
+func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventoryCase, comparator, label string, control bool, res *identifierComparisonResult) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
-	c.comparisons++
-	inv.comparisons++
-	if res.privateEffects[0] != nil || res.privateEffects[1] != nil {
-		name := fmt.Sprintf("private-request-effects-%s-%d.json", sha256HexString(c.id)[:16], c.comparisons)
+	label = cmp.Or(label, c.label)
+	if control {
+		if c.controls == nil {
+			c.controls = map[identifierComparisonMode]int{}
+		}
+		c.controls[res.Mode]++
+		inv.controls[res.Mode]++
+		rec := inv.comparisonRecordLocked(c, comparator, label, res)
+		rec.Comparison, rec.Control = c.controls[res.Mode], true
+		inv.writeLineLocked(inv.comparisonRecords, rec)
+		return
+	}
+	tally := &c.wToB
+	if res.Mode != compareWToB {
+		if c.modes == nil {
+			c.modes = map[identifierComparisonMode]*identifierInventoryTally{}
+		}
+		if c.modes[res.Mode] == nil {
+			c.modes[res.Mode] = &identifierInventoryTally{}
+		}
+		tally = c.modes[res.Mode]
+	}
+	tally.comparisons++
+	if res.Mode == compareWToB && (res.privateEffects[0] != nil || res.privateEffects[1] != nil) {
+		name := fmt.Sprintf("private-request-effects-%s-%d.json", sha256HexString(c.id)[:16], tally.comparisons)
 		raw, err := json.Marshal(struct {
 			CaseID     string                        `json:"case_id"`
 			Comparison int                           `json:"comparison"`
 			Left       *identifierRequestEffectDelta `json:"W"`
 			Right      *identifierRequestEffectDelta `json:"B"`
 			Bindings   []identifierBindingRecord     `json:"bindings"`
-		}{c.id, c.comparisons, res.privateEffects[0], res.privateEffects[1], res.Bindings})
+		}{c.id, tally.comparisons, res.privateEffects[0], res.privateEffects[1], res.Bindings})
 		if err == nil {
 			err = os.WriteFile(filepath.Join(inv.dir, name), append(raw, '\n'), 0o600)
 		}
@@ -9416,12 +10224,31 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 		}
 	}
 	identifierUnexaminedDifferences(res)
-	c.unexaminedAreas = append(c.unexaminedAreas, res.unexaminedAreas...)
-	for _, area := range res.uncomparedAreas {
-		inv.comparisonsByUncomparedArea[area]++
-		if !slices.Contains(c.uncomparedAreas, area) {
-			c.uncomparedAreas = append(c.uncomparedAreas, area)
+	tally.unexamined = append(tally.unexamined, res.unexaminedAreas...)
+	rec := inv.comparisonRecordLocked(c, comparator, label, res)
+	rec.Comparison = tally.comparisons
+	uncompared := rec.UncomparedAreas
+	tally.add(rec.ComparedAreas, uncompared)
+	inv.writeLineLocked(inv.comparisonRecords, rec)
+	if res.Mode != compareWToB {
+		counts := inv.modeLocked(res.Mode)
+		tally.differences += len(res.Differences)
+		counts.Comparisons++
+		counts.Differences += len(res.Differences)
+		for _, area := range uncompared {
+			counts.ComparisonsByUncomparedArea[area]++
 		}
+		if label == "" {
+			counts.ComparisonsWithoutLabel++
+		}
+		return
+	}
+	inv.comparisons++
+	for _, area := range uncompared {
+		inv.comparisonsByUncomparedArea[area]++
+	}
+	if label == "" {
+		inv.unlabeled++
 	}
 	facts := make(map[int]identifierDifferenceFact, len(res.facts))
 	for _, f := range res.facts {
@@ -9438,7 +10265,7 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 			Mode:          res.Mode,
 			CompatList:    res.CompatList,
 			CaseID:        c.id,
-			Comparison:    c.comparisons,
+			Comparison:    tally.comparisons,
 			Comparator:    comparator,
 			Area:          identifierInventoryArea(fact.Location),
 			Kind:          fact.Kind,
@@ -9451,9 +10278,92 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 		}
 		inv.writeLineLocked(inv.diffs, rec)
 		inv.groupLocked(rec)
-		c.differences++
+		tally.differences++
 		inv.differences++
 	}
+}
+
+// comparisonRecordLocked is res's comparison record under label, with its areas and bindings and no
+// number: each base area its comparator is held to (identifierNotRequiredAreas) is compared or
+// uncompared, and every other area res left out is uncompared.
+func (inv *identifierDifferenceInventory) comparisonRecordLocked(c *identifierInventoryCase, comparator, label string, res *identifierComparisonResult) identifierComparisonRecord {
+	notRequired := append([]string{}, identifierNotRequiredAreas[comparator]...)
+	uncompared := []string{}
+	for _, area := range res.uncomparedAreas {
+		if !slices.Contains(notRequired, area) {
+			uncompared = append(uncompared, area)
+		}
+	}
+	slices.Sort(uncompared)
+	return identifierComparisonRecord{
+		Record: "comparison", CaseID: c.id, Mode: res.Mode, Comparator: comparator, Label: label,
+		ComparedAreas: identifierComparedAreas(uncompared, notRequired), UncomparedAreas: uncompared, NotRequiredAreas: notRequired,
+		Bindings: inv.bindingsLocked(res.Bindings),
+	}
+}
+
+// bindingsLocked is each distinct binding of bindings, with its kind, source and path as
+// bindingTextLocked writes them.
+func (inv *identifierDifferenceInventory) bindingsLocked(bindings []identifierBindingRecord) []identifierInventoryBinding {
+	out := make([]identifierInventoryBinding, 0, len(bindings))
+	seen := make(map[identifierInventoryBinding]bool, len(bindings))
+	for _, b := range bindings {
+		rec := identifierInventoryBinding{Kind: inv.bindingTextLocked(b.Kind), Source: inv.bindingTextLocked(b.Source), Path: inv.bindingTextLocked(b.Path)}
+		if !seen[rec] {
+			seen[rec] = true
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// bindingTextLocked is a binding's kind, source or path with every value taken out, as a location
+// is (locationLocked): a source can name the row keys or the call it binds. Each bracket's content
+// but an index, and each word that is no plain name or holds a protected value, becomes a digest,
+// and a text holding a byte that is not printable ASCII becomes one digest, so a CR splits no value
+// into words.
+func (inv *identifierDifferenceInventory) bindingTextLocked(text string) string {
+	for i := range len(text) {
+		if text[i] < ' ' || text[i] > '~' {
+			return "#" + sha256HexString(text)[:12]
+		}
+	}
+	var out strings.Builder
+	word := func(w string) {
+		switch {
+		case w == "":
+		case idRefInventoryBindingWordRe.MatchString(w) && !idRefInventoryUUIDRe.MatchString(w) && !idRefInventoryHexRe.MatchString(w) && !inv.holdsProtectedLocked(w):
+			out.WriteString(w)
+		default:
+			out.WriteString("#" + sha256HexString(w)[:12])
+		}
+	}
+	start := 0
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; c {
+		case '[':
+			word(text[start:i])
+			end := strings.IndexByte(text[i:], ']')
+			if end < 0 {
+				end = len(text) - i
+			}
+			if content := text[i+1 : i+end]; idRefInventoryDigitsRe.MatchString(content) {
+				out.WriteString("[" + content + "]")
+			} else {
+				out.WriteString("[#" + sha256HexString(content)[:12] + "]")
+			}
+			i += end
+			start = i + 1
+		case ' ', '(', ')', ',', ';', '"':
+			word(text[start:i])
+			out.WriteByte(c)
+			start = i + 1
+		}
+	}
+	if start < len(text) {
+		word(text[start:])
+	}
+	return out.String()
 }
 
 func (inv *identifierDifferenceInventory) groupLocked(rec identifierDifferenceRecord) {
@@ -9490,22 +10400,43 @@ func (inv *identifierDifferenceInventory) finishCase(c *identifierInventoryCase)
 	for _, g := range c.goroutines {
 		idRefInventoryState.bindings.CompareAndDelete(g, c)
 	}
+	if rec, listed := c.record(failed, skipped); listed {
+		inv.writeCaseLocked(rec)
+	}
+}
+
+// record is c's case record: compared where one of its W-to-B comparisons compared an area, and
+// otherwise not compared, for a reason. A test whose subtests are cases is not listed (false)
+// unless it made a comparison itself.
+func (c *identifierInventoryCase) record(failed, skipped bool) (identifierInventoryCaseRecord, bool) {
+	compared, uncompared := c.wToB.areas()
 	rec := identifierInventoryCaseRecord{
-		Record: "case", CaseID: c.id, Comparisons: c.comparisons, Differences: c.differences,
-		Failed: failed, Skipped: skipped, LastPhase: c.phase, Labels: c.labels,
-		UncomparedAreas: c.uncomparedAreas,
-		UnexaminedAreas: c.unexaminedAreas,
+		Record: "case", CaseID: c.id, Comparisons: c.wToB.comparisons, Differences: c.wToB.differences,
+		ComparedAreas: compared, UncomparedAreas: uncompared, UnexaminedAreas: c.wToB.unexamined,
+		Failed: failed, Skipped: skipped, LastPhase: c.phase, Labels: c.labels, Controls: maps.Clone(c.controls),
+	}
+	for mode, tally := range c.modes {
+		if rec.Modes == nil {
+			rec.Modes = map[identifierComparisonMode]*identifierInventoryModeRecord{}
+		}
+		mCompared, mUncompared := tally.areas()
+		rec.Modes[mode] = &identifierInventoryModeRecord{
+			Comparisons: tally.comparisons, Differences: tally.differences,
+			ComparedAreas: mCompared, UncomparedAreas: mUncompared, UnexaminedAreas: tally.unexamined,
+		}
 	}
 	switch {
-	case c.comparisons > 0:
+	case len(compared) > 0:
 		rec.Status = "compared"
-	case c.hasChild:
-		return
+	case c.wToB.comparisons > 0:
+		rec.Status, rec.Reason = "not-compared", idRefInventoryNoAreaReason
+	case c.hasChild && len(c.modes) == 0:
+		return rec, false
 	default:
 		rec.Status = "not-compared"
 		rec.Reason, rec.Detail = c.notComparedReason(failed, skipped)
 	}
-	inv.writeCaseLocked(rec)
+	return rec, true
 }
 
 func (c *identifierInventoryCase) notComparedReason(failed, skipped bool) (string, string) {
@@ -9530,20 +10461,35 @@ func (inv *identifierDifferenceInventory) notComparedCase(caseID, reason, detail
 	inv.writeCaseLocked(identifierInventoryCaseRecord{Record: "case", CaseID: caseID, Status: "not-compared", Reason: reason, Detail: detail})
 }
 
+// writeCaseLocked writes rec and counts it; each mode's area counts are over the cases that made a
+// comparison of that mode.
 func (inv *identifierDifferenceInventory) writeCaseLocked(rec identifierInventoryCaseRecord) {
 	if rec.Status == "compared" {
 		inv.compared++
-		slices.Sort(rec.UncomparedAreas)
-		if len(rec.UncomparedAreas) > 0 {
-			inv.casesWithUncomparedAreas++
-		}
-		for _, area := range rec.UncomparedAreas {
-			inv.casesByUncomparedArea[area]++
-		}
 	} else {
 		inv.notCompared[rec.Reason]++
 	}
+	if rec.Comparisons > 0 {
+		identifierCountCaseAreas(rec.ComparedAreas, rec.UncomparedAreas, &inv.casesWithUncomparedAreas, inv.casesByUncomparedArea, inv.casesByAreaCompared)
+	}
+	for mode, m := range rec.Modes {
+		counts := inv.modeLocked(mode)
+		counts.Cases++
+		identifierCountCaseAreas(m.ComparedAreas, m.UncomparedAreas, &counts.CasesWithUncomparedAreas, counts.CasesByUncomparedArea, counts.CasesByAreaCompared)
+	}
 	inv.writeLineLocked(inv.cases, rec)
+}
+
+func identifierCountCaseAreas(compared, uncompared []string, withUncompared *int, byUncompared, byCompared map[string]int) {
+	if len(uncompared) > 0 {
+		*withUncompared++
+	}
+	for _, area := range uncompared {
+		byUncompared[area]++
+	}
+	for _, area := range compared {
+		byCompared[area]++
+	}
 }
 
 func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (identifierInventorySummary, error) {
@@ -9558,12 +10504,16 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 	}
 	slices.Sort(unattributed)
 	for _, g := range unattributed {
-		c := inv.unattributed[g]
-		inv.writeCaseLocked(identifierInventoryCaseRecord{
-			Record: "case", CaseID: c.id, Status: "compared", Comparisons: c.comparisons, Differences: c.differences,
-			UncomparedAreas: c.uncomparedAreas,
-			UnexaminedAreas: c.unexaminedAreas,
-		})
+		rec, _ := inv.unattributed[g].record(false, false)
+		inv.writeCaseLocked(rec)
+	}
+	modes := make(map[identifierComparisonMode]identifierInventoryModeCounts, len(inv.modes))
+	for mode, counts := range inv.modes {
+		m := *counts
+		m.CasesByUncomparedArea = maps.Clone(counts.CasesByUncomparedArea)
+		m.ComparisonsByUncomparedArea = maps.Clone(counts.ComparisonsByUncomparedArea)
+		m.CasesByAreaCompared = maps.Clone(counts.CasesByAreaCompared)
+		modes[mode] = m
 	}
 	sum := identifierInventorySummary{
 		Record:                      "summary",
@@ -9576,6 +10526,10 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 		CasesWithUncomparedAreas:    inv.casesWithUncomparedAreas,
 		CasesByUncomparedArea:       maps.Clone(inv.casesByUncomparedArea),
 		ComparisonsByUncomparedArea: maps.Clone(inv.comparisonsByUncomparedArea),
+		CasesByAreaCompared:         maps.Clone(inv.casesByAreaCompared),
+		ComparisonsWithoutLabel:     inv.unlabeled,
+		Modes:                       modes,
+		ControlsByMode:              maps.Clone(inv.controls),
 		UnattributedCases:           len(unattributed),
 		Files:                       map[string]string{},
 	}
@@ -9596,14 +10550,14 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 		}
 		return strings.Compare(a.Location+a.Kind+a.Detail, b.Location+b.Kind+b.Detail)
 	})
-	for _, f := range []*os.File{inv.diffs, inv.cases} {
+	for _, f := range []*os.File{inv.diffs, inv.comparisonRecords, inv.cases} {
 		if err := f.Close(); err != nil && inv.writeErr == nil {
 			inv.writeErr = err
 			inv.writeErrs++
 		}
 	}
 	inv.closed = true
-	for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryCasesFile} {
+	for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryComparisonsFile, idRefInventoryCasesFile} {
 		data, err := os.ReadFile(filepath.Join(inv.dir, name))
 		if err != nil {
 			return sum, fmt.Errorf("read %s: %w", name, err)

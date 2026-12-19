@@ -513,6 +513,7 @@ func TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute(t *te
 // compatibility list for the case (r4WToBForCase).
 func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
 	t.Helper()
+	identifierInventoryLabel(t, caseID)
 	wToBCfg = r4WToBForCase(caseID, wToBCfg)
 	restore := identifierMarkCompare()
 	c := r4CompareWithHead(w, b, h, wToBCfg, bToHCfg)
@@ -735,7 +736,6 @@ func (c r4HeadComparison) log(t *testing.T, caseID string) {
 	case c.Triple != nil:
 		logR4ComparisonSummary(t, caseID, *c.Triple)
 	case c.WToHead != nil:
-		identifierInventoryLabel(t, caseID)
 		t.Logf("r4-compare case=%s w_to_%s(equal=%t bindings=%d diffs=%d compat=%s)",
 			caseID, c.head, c.WToHead.Equal, len(c.WToHead.Bindings), len(c.WToHead.Differences), c.WToHead.CompatList)
 		logR4GrantReads(t, caseID, "w_to_"+c.head, *c.WToHead)

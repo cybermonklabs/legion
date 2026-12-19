@@ -343,7 +343,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		warnings: len(parsed.Warnings),
 	}
 	cmp := compareIdentifierAnswers(capture.clean, capture.dirty, identifierComparisonConfig{
-		Mode:           compareBToH,
+		Mode:           compareSameStack,
 		TimestampPaths: clean.TimestampPaths,
 	})
 	if !cmp.Equal {
