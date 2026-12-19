@@ -82,6 +82,7 @@ func (state *startupState) prepareServer() {
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows). A process that does not start the job has nothing to wait for.
 	serving := state.serving
+		// Held duty.
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
@@ -135,6 +136,7 @@ func (state *startupState) prepareServer() {
 	if boot.CoverageFillFailures > 0 {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
+	// Timer that stays.
 	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
@@ -225,6 +227,8 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
+	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
+	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
@@ -323,6 +327,7 @@ func (state *startupState) startEmbeddingQueue() {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
+	// Woken loop with a boot coverage pass, after registry admission.
 	state.runner.startJob(jobEmbeddingQueue, func() {
 		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 	})

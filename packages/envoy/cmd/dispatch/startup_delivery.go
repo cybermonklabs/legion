@@ -46,8 +46,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if boot.DeliveryReconcileInterval > 0 {
 			reconcile.TickEvery(boot.DeliveryReconcileInterval)
 		}
+		// Timer that stays.
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
+	// Woken loop with a recurring missed-notification scan; each batch claims its own work.
 	runner.startJob(jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})
@@ -84,6 +86,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
+		// Held duties with a woken settings cache.
 		stopIntakes := func() {}
 		if runner.allows(jobDeliveryIntakes) {
 			// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
@@ -107,6 +110,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
+		// Held duty with a woken settings worker.
 		stopLegionIntake := func() {}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}

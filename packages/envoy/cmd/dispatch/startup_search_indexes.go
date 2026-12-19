@@ -110,5 +110,6 @@ func (startup *startupState) startSearchIndexBuild() {
 	if startup.boot.SearchIndexRetry > 0 {
 		retry = startup.boot.SearchIndexRetry
 	}
+	// Boot pass with retries.
 	startup.runner.startJob(jobSearchIndexBuild, func() { api.RunSearchIndexBuild(startup.ctx, startup.database, retry) })
 }

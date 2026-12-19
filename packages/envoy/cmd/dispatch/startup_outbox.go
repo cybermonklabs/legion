@@ -62,6 +62,7 @@ func (startup *startupState) startOutbox() {
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
 		outboxPublisher = outbox.New(deps)
+		// Held duty.
 		outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() { outboxPublisher.Run(ctx) })
 	}
 	startup.outboxPublisher = outboxPublisher

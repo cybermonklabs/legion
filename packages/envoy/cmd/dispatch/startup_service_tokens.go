@@ -3,6 +3,7 @@ package main
 import "github.com/sjawhar/envoy/internal/oidc"
 
 func (state *startupState) startServiceTokens() {
+		// Boot pass with retries.
 	runner := &state.runner
 	var serviceTokens *oidc.VerifierSet
 	if runner.allows(jobServiceTokens) {

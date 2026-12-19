@@ -967,17 +967,6 @@ NORACE_COUNTED = [
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
-# The lock-wait guards, module-wide source scans in //go:build !race files
-# (lock_wait_sources_test.go), run in api_source_guards_test. api_test skips these names, so their
-# module-wide data does not reach the database lanes.
-MODULE_SOURCE_GUARDS = [
-    "TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers",
-    "TestTheLockWaitGuardSeesAPlantedLock",
-    "TestTheLockWaitGuardSeesATableLockSpelledWithoutTable",
-    "TestTheLockWaitGuardSeesATableLockWithARuntimeNameASemicolonOrAStatementBeforeIt",
-    "TestTheLockWaitInventoryReadsEachSpellingOfATableLock",
-]
-
 go_test(
     name = "api_test",
     srcs = [
@@ -1498,10 +1487,6 @@ go_test(
         "live_write_lock_order_test.go",
         "live_write_test.go",
         "lock_wait_functions_test.go",
-        "lock_wait_guard_test.go",
-        "lock_wait_scan_test.go",
-        "lock_wait_sources_test.go",
-        "lock_wait_spelling_test.go",
         "lock_waits_test.go",
         "login_check_test.go",
         "lone_cr_actor_writes_test.go",
@@ -2057,7 +2042,7 @@ go_test(
     # its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2281,6 +2266,7 @@ go_test(
         "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
+        "//packages/envoy/internal/lint/lockwaits",
         "//packages/envoy/internal/lint/projectionwrites",
         "//packages/envoy/internal/lint/searchlabel",
         "//packages/envoy/internal/lint/threadwrites",
@@ -2561,9 +2547,8 @@ go_test_part(
 )
 
 # The text guards, in //go:build !race files, so in the plain build: they read the module's
-# migrations, scripts and seeds as text, and the lock-wait guards (MODULE_SOURCE_GUARDS) parse its
-# Go source (moduleRoot, through //packages/envoy:tree), with the contracts' approval inventory,
-# and run no go command. Carrying //packages/envoy:tree here alone
+# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
+# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
 # keeps unrelated edits under packages/envoy/ off the other api_test parts.
 # keep
 go_test_part(
@@ -2576,8 +2561,9 @@ go_test_part(
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
+            "TestTheLockFunctionsAreTheLockWaitsAnalyzersList",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
-        ] + MODULE_SOURCE_GUARDS),
+        ]),
     ],
     data = [
         "//packages/contracts:testdata/approval-readers.json",

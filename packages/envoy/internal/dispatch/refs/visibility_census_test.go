@@ -718,7 +718,10 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 // readsWithoutAViewer must name it with its reason.
 var writerSigned = []string{"PreventionRetractions"}
 
-// recordingQueryer lets this test inspect the statements a read issues.
+// recordingQueryer lets this test inspect the statements a read issues, a pipeline's one by one:
+// a read that bounds its statement sends it in a pipeline between the statements that set its
+// statement_timeout and give it back (store.QueueStatementTimeout), which bind no predicate and
+// test no `visibility`.
 type recordingQueryer struct {
 	inner      BatchQueryer
 	statements []string

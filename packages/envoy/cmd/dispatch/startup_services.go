@@ -37,6 +37,7 @@ func (startup *startupState) prepareServices() {
 	var issuerHealth issuers
 	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+		// Boot pass with retries.
 		runner.startJob(jobSignIn, func() { signIn.Run(ctx) })
 		issuerHealth.signIn = signIn
 	}
@@ -46,6 +47,7 @@ func (startup *startupState) prepareServices() {
 		slog.Error("dispatch: load signing key", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass (unleased).
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
@@ -159,6 +161,7 @@ func (startup *startupState) configureRuntime() {
 	gitHubCalls.SetReceiptStream(receipts)
 	// Every role runs the stream: it writes the receipts of this process's own calls, which any
 	// role's GitHub client can make.
+	// Per-process worker.
 	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
 
 	// The answers reads this process serves, each timed from the moment it enters the route's

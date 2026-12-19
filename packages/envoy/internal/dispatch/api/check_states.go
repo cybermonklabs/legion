@@ -65,6 +65,10 @@ import (
 // the document service, the reader of the CI record and the reader of the heads. The state of a
 // check at a head is the results route's rule for one subject (subjectState, passAndFailCommits),
 // over results placed by stored data alone (checkStatesPlacement).
+// The results route (GET /api/v1/issues/{key}/results, which `dispatch results` reads) reads a
+// check CI proves from GitHub (readCIRuns), where a settle reads the listener's record: so where
+// GitHub and the record differ at a head, `dispatch results` and the stored state can name two
+// states of one check there, and the stored state follows the record.
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration

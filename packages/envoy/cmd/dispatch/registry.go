@@ -75,12 +75,15 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
 		return nil, fmt.Errorf("probe the database: %w", err)
 	}
+	// Per-process heartbeat worker.
 	registration, err := processes.Register(ctx, database.Pool, instance)
 	if err != nil {
 		return nil, err
 	}
 	slog.Info("dispatch: registered this server process", "instance", registration.ID)
+	// Timer that stays.
 	runner.startJob(jobRegistryPrune, func() { processes.RunPrune(ctx, database.Pool, leases, pruneInterval) })
+	// Timer that stays.
 	runner.startJob(jobStartupAnnouncer, func() { announcer.Run(ctx) })
 	return registration, nil
 }

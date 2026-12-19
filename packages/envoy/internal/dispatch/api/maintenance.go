@@ -106,19 +106,18 @@ const maintenanceLease = "suggestion-outcomes"
 // DeliveryResumeLease names the lease held while resuming owed deliveries.
 const DeliveryResumeLease = "delivery-resume"
 
-// RunMaintenanceSweep deletes expired Idempotency-Keys and DPoP proofs, ends overdue answer runs,
-// states gone every run past the hour and removes its rows (sweepGoingRequests), repairs up to 100
-// queued meaning-vector owners (store.RepairMeaningVectorOwners), and deletes the oldest search
-// records past their 90 days with their opened hits. It starts no statement one interval after a
-// pass begins and stops when ctx ends. Each delete removes at most 1,000 rows from its table and
-// commits on its own. Search records have one batch per pass.
+// RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
+// and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
+// expired answer runs with no terminal event, states runs past their TTL gone, and removes
+// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
+// It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
+// with their opened hits (sweepSearchRecords). It starts no statement one interval after a pass
+// begins and stops when ctx ends. Each delete removes at most 1,000 rows from its table and
+// commits on its own.
 //
-// It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
-// took, because no commit announces any of its work: a key and a proof record pass their windows
-// by the clock alone, as do an answer run's ends_at and a search record's 90 days.
-// They share one loop rather than taking one each: a loop of its own would need a lease
-// connection of its own (store.LeasePoolSize, whose headroom is zero) for statements that cost
-// milliseconds.
+// No commit announces the passage of a deadline, so the work needs a timer. The sweeps share one
+// timer and lease connection because a separate leased loop for each would need another
+// connection and store.LeasePoolSize has no spare slots.
 //
 // Each pass runs under maintenanceLease and records the tick's period, so one process sweeps
 // per interval however many serve the database. Another process's tick within that period

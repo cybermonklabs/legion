@@ -12,6 +12,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	eventsWake, checkStatesWake := wakes.events, wakes.checkStates
 	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
 	if wakes.gitHubAuthority != nil {
+		// Woken loop.
 		runner.startJob(jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
@@ -20,9 +21,11 @@ func (state *startupState) startLateBackgroundLoops() {
 	// does, since event ids are not commit order; it takes no lease: each of its pages holds the
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
+	// Woken loop.
 	runner.startJob(jobSuggestionOutcomeSweep, func() {
 		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
 	})
+	// Woken loop.
 	runner.startJob(jobCheckStates, func() {
 		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)
 	})
@@ -36,6 +39,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// transaction, so two processes woken by one commit must not run a pass at once. It reads the
 	// event log up to the safe horizon of the same events.Horizon the suggestion sweep above
 	// reads, for the same reason.
+	// Woken loop.
 	runner.startJob(jobLegionFacts, func() {
 		legionfacts.Run(ctx, legionfacts.Deps{
 			Pool:         database.Pool,
@@ -54,6 +58,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
+	// Timer that stays.
 	runner.startJob(jobMaintenanceSweep, func() {
 		api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
