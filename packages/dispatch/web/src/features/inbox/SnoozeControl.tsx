@@ -7,6 +7,7 @@ import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { RowsLeftContext } from "./rows-left";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
@@ -161,12 +162,15 @@ export function SnoozeControl({
 }): ReactNode {
   const write = useAskSnooze(askId);
   const bulkSnoozing = useContext(BulkSnoozingContext).has(askId);
+  const left = useContext(RowsLeftContext).has(askId);
   // A snooze out over this row: its own pick's write, whose variable is a moment where an
   // un-snooze's is null, or the bar's.
   const snoozing = typeof write.pendingUntil === "string" || bulkSnoozing;
   const held = useHeldThroughAnswer(write.pending || bulkSnoozing);
   const pickHeld = useHeldThroughAnswer(snoozing);
   const unsnoozeHeld = useHeldThroughAnswer(write.pendingUntil === null);
+  // A row the Inbox draws after it left the view is no row of the view's to defer.
+  if (left) return null;
   // `basis-full` inside the header's wrapping row: a refusal is wider than the badge it
   // replaces, so it takes a line of its own rather than drawing over the issue key. Its Retry is
   // held while either write is out, the bar's included, so a Retry cannot race the bar's snooze.

@@ -225,6 +225,7 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
   ROW_SNOOZE_SELECTOR,
@@ -3669,6 +3670,10 @@ function InboxBody({
   // leaving, as it is told of the rows an ask write keeps.
   const replying = new Set<string>();
   let handHeld: PlacedRow | undefined;
+  // The drawer's cards the reader's hand holds after their row left this view, by no write of
+  // theirs: the page says they left, and they draw no control that needs the row listed, as for
+  // a row the reading column keeps (`subjectLeft`).
+  const cardsLeft = new Set<string>();
   for (const placed of presented.current) {
     const id = rowId(placed.row);
     const listed = byId.get(id);
@@ -3705,6 +3710,9 @@ function InboxBody({
       keptBands.add(kept.group);
     }
     if (inHand) handHeld = kept;
+    if (mode === "cards" && inHand && !written && listed === undefined && !inInbox(id)) {
+      cardsLeft.add(id);
+    }
   }
   heldUnder.current =
     handHeld === undefined ? undefined : { id: rowId(handHeld.row), words: typed };
@@ -4358,7 +4366,7 @@ function InboxBody({
   // where the reader is: a Dismiss pressed in the view's head is refused there. The selection bar
   // stands over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze
   // from the view as well.
-  const notices = (subjectLeft: boolean) => (
+  const notices = (rowsLeft: boolean) => (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
@@ -4392,7 +4400,7 @@ function InboxBody({
         data-inbox-row-left=""
         role="status"
       >
-        {rowLeft || subjectLeft ? ROW_LEFT_WORDS[show] : null}
+        {rowLeft || rowsLeft ? ROW_LEFT_WORDS[show] : null}
       </p>
     </>
   );
@@ -4418,9 +4426,13 @@ function InboxBody({
     const readingView = mode === "reading" && subject !== undefined;
     // A thread the column or the reading view keeps for the reader's reply after it left their
     // view has nothing in it that says so - a kept question's card draws its closed state - so
-    // the page says it, and its Dismiss has nothing to take.
+    // the page says it, and draws no control that needs the row listed; so for a card of the
+    // drawer the hand holds after its row left (`cardsLeft`).
     const subjectLeft =
       subject?.kind === "thread" && paneSelection.keptForWriting() && !inInbox(rowId(subject));
+    const left: ReadonlySet<string> = subjectLeft
+      ? new Set([...cardsLeft, rowId(subject)])
+      : cardsLeft;
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
@@ -4442,106 +4454,107 @@ function InboxBody({
       <RowDismissContext
         value={{
           dismiss: (named) => dismissRows([named]),
-          left: subjectLeft ? rowId(subject) : undefined,
           pending: dismissWrite.pending,
           show,
         }}
       >
-        {/* Every Snooze this list draws - a row's, and the column head's - is held while the
+        <RowsLeftContext value={left}>
+          {/* Every Snooze this list draws - a row's, and the column head's - is held while the
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
-        <DoneViewContext value={doneView}>
-          <BulkSnoozingContext value={bulkSnoozing}>
-            {selectionStatus}
-            <div
-              className={
-                mode === "columns" || readingView
-                  ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
-                  : phonePage
-                    ? undefined
-                    : "space-y-4"
-              }
-              ref={regionRef}
-            >
-              {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
+          <DoneViewContext value={doneView}>
+            <BulkSnoozingContext value={bulkSnoozing}>
+              {selectionStatus}
+              <div
+                className={
+                  mode === "columns" || readingView
+                    ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
+                    : phonePage
+                      ? undefined
+                      : "space-y-4"
+                }
+                ref={regionRef}
+              >
+                {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-              <div className="contents">{selectionBar}</div>
-              <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
-              {/* Leave the phone header mounted: its navigation button tells the shell
+                <div className="contents">{selectionBar}</div>
+                <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
+                {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
-              {notices(subjectLeft)}
-              {mode === "columns" ? (
-                // The two columns are a grid of two fractions, so the share the reader dragged the
-                // divider to is exactly the share the pane takes, at any width; the divider is the
-                // column between them and takes its own.
-                //
-                // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
-                // column, so a long document in the pane would make the row - and with it both
-                // columns' boxes - taller than the page, and neither column would scroll in
-                // itself. The page would scroll instead, which is how the pane came to show a
-                // document's top however far down it the reader's section sat.
-                <div
-                  className="grid min-h-0 flex-1"
-                  ref={columnsRef}
-                  style={{
-                    gridTemplateColumns:
-                      subject === undefined
-                        ? "minmax(0, 1fr)"
-                        : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
-                    gridTemplateRows: "minmax(0, 1fr)",
-                  }}
-                >
-                  {listColumn}
-                  {subject === undefined ? null : (
-                    <>
-                      <PaneDivider
-                        columns={columnsRef}
-                        onWidthChange={setPaneWidth}
-                        width={paneWidth}
-                      />
-                      {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                      <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
-                        {readingPane}
-                      </div>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <div hidden={readingView}>{listColumn}</div>
-                  {readingView ? (
-                    phonePage ? (
-                      <PhoneReadingView
-                        itemControlsHost={phoneItemControlsHost}
-                        more={phoneMore}
-                        onBack={paneSelection.close}
-                        row={subject}
-                        selectionShown={bulkBarShown}
-                        steps={{
-                          next:
-                            paneSelection.neighbour(1) === undefined
-                              ? undefined
-                              : (event) => move(1, event),
-                          previous:
-                            paneSelection.neighbour(-1) === undefined
-                              ? undefined
-                              : (event) => move(-1, event),
-                        }}
-                        viewRef={holdPane}
-                      >
-                        {readingPane}
-                      </PhoneReadingView>
-                    ) : (
-                      <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
-                        {readingPane}
-                      </ReadingView>
-                    )
-                  ) : null}
-                </>
-              )}
-            </div>
-          </BulkSnoozingContext>
-        </DoneViewContext>
+                {notices(left.size > 0)}
+                {mode === "columns" ? (
+                  // The two columns are a grid of two fractions, so the share the reader dragged the
+                  // divider to is exactly the share the pane takes, at any width; the divider is the
+                  // column between them and takes its own.
+                  //
+                  // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
+                  // column, so a long document in the pane would make the row - and with it both
+                  // columns' boxes - taller than the page, and neither column would scroll in
+                  // itself. The page would scroll instead, which is how the pane came to show a
+                  // document's top however far down it the reader's section sat.
+                  <div
+                    className="grid min-h-0 flex-1"
+                    ref={columnsRef}
+                    style={{
+                      gridTemplateColumns:
+                        subject === undefined
+                          ? "minmax(0, 1fr)"
+                          : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
+                      gridTemplateRows: "minmax(0, 1fr)",
+                    }}
+                  >
+                    {listColumn}
+                    {subject === undefined ? null : (
+                      <>
+                        <PaneDivider
+                          columns={columnsRef}
+                          onWidthChange={setPaneWidth}
+                          width={paneWidth}
+                        />
+                        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
+                        <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                          {readingPane}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div hidden={readingView}>{listColumn}</div>
+                    {readingView ? (
+                      phonePage ? (
+                        <PhoneReadingView
+                          itemControlsHost={phoneItemControlsHost}
+                          more={phoneMore}
+                          onBack={paneSelection.close}
+                          row={subject}
+                          selectionShown={bulkBarShown}
+                          steps={{
+                            next:
+                              paneSelection.neighbour(1) === undefined
+                                ? undefined
+                                : (event) => move(1, event),
+                            previous:
+                              paneSelection.neighbour(-1) === undefined
+                                ? undefined
+                                : (event) => move(-1, event),
+                          }}
+                          viewRef={holdPane}
+                        >
+                          {readingPane}
+                        </PhoneReadingView>
+                      ) : (
+                        <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
+                          {readingPane}
+                        </ReadingView>
+                      )
+                    ) : null}
+                  </>
+                )}
+              </div>
+            </BulkSnoozingContext>
+          </DoneViewContext>
+        </RowsLeftContext>
       </RowDismissContext>
     );
     return <InboxOwnSendContext value={ownSend.contextFor(subject)}>{content}</InboxOwnSendContext>;
