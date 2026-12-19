@@ -6588,6 +6588,11 @@
       "test": "TestLean_Progress_Close_ActsControl_acts_unoccupied"
     },
     {
+      "name": "Workflow.Progress.Close.ActsControl.acts_release",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_acts_release"
+    },
+    {
       "name": "Workflow.Progress.Close.ActsControl.acts_held_move",
       "module": "Cores.Workflow.ProgressCloseActs",
       "test": "TestLean_Progress_Close_ActsControl_acts_held_move"
@@ -6596,6 +6601,16 @@
       "name": "Workflow.Progress.Close.ActsControl.acts_progress",
       "module": "Cores.Workflow.ProgressCloseActs",
       "test": "TestLean_Progress_Close_ActsControl_acts_progress"
+    },
+    {
+      "name": "Workflow.Progress.Close.ActsControl.regression_ok",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_regression_ok"
+    },
+    {
+      "name": "Workflow.Progress.Close.ActsControl.regression_hold",
+      "module": "Cores.Workflow.ProgressCloseActs",
+      "test": "TestLean_Progress_Close_ActsControl_regression_hold"
     },
     {
       "name": "Workflow.Progress.Close.agentAvailable_frame",

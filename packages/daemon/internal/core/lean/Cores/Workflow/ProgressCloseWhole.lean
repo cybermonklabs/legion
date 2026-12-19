@@ -21,11 +21,12 @@ refutes `FactKeepsProgress step`.
 
 The reading: the close is the settle of the attestations (one pass on #10082's copy, `settleFix`), the run end, the
 release of tasks held for their children, the carried joins, the settle's last pass (`returnLacking`), then the
-engine's acts before the `AgentAvailable` (`mid`), the release of the agents, then the engine's acts after it (`post`:
-that apply's end and the fact's hand-offs; `closeFact_eq`). From an input that keeps the invariant the run end and the
-release keep every task (`release_none`), and the carried joins write only a task's `joinUnqueued`
-(`settleInput_fix`). The last pass returns, rejoins or keeps each task, and writes the rows of the tasks it returns
-alone (`returnLacking_tasks`); each act of the engine inside the close keeps each task or moves a running one to a state
+engine's acts before the `AgentAvailable` (`mid`: the end of the settle's apply and the hand-offs it queued), the
+release of the agents, then the engine's acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`).
+From an input that keeps the invariant the run end and the release keep every task (`release_none`), and the carried
+joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task, and
+writes the rows of the tasks it returns alone (`returnLacking_tasks`); each act of the engine inside the close keeps
+each task or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
 (`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
 task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes the rows
@@ -39,8 +40,10 @@ stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSe
 next move (`progressing_of_settled`).
 
 `ProgressCloseActs.lean` is the control that the acts before the `AgentAvailable` change the release: the same state and
-time give a held start released with no acts (`no_acts_release`), and kept held where the engine's start of a ready task
-holds its agent at the release, its hand-off after the release (`acts_hold`, `acts_held_move`).
+time give a held start released with no acts (`no_acts_release`); with Go's acts (LEGION's fix of the held start, main's
+order) the engine's start of a ready task of the same agent is handed off before the release, queued behind the held
+start, and the release starts the held start (`acts_hold`, `acts_release`, `acts_held_move`); in the order before the
+fix the release runs while the ready task holds the agent, and neither starts in the fact (`regression_hold`).
 -/
 
 namespace Workflow
