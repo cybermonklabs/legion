@@ -71,22 +71,27 @@ follow() {
   until grep -q "^$marker" "$log"; do
     if [ -z "$follower" ] || ! kill -0 "$follower" 2> /dev/null; then
       grep -q "^$marker" "$log" && break
-      phase=$(kubectl --context "$ctx" -n builds get pod "$pod" -o jsonpath='{.status.phase}' 2> /dev/null || echo Gone)
+      # Only NotFound means the pod is gone; any other refused read is asked again.
+      if ! phase=$(kubectl --context "$ctx" -n builds get pod "$pod" -o jsonpath='{.status.phase}' 2> "$log.err"); then
+        if grep -q NotFound "$log.err"; then phase=Gone; else phase=Unread; fi
+      fi
       case $phase in
-        Succeeded | Failed | Gone)
-          cat "$log" >&2
-          die "$job's pod ended ($phase) with no $marker line"
+        Succeeded | Failed | Gone) die "$job's pod ended ($phase) with no $marker line" ;;
+        Unread)
+          sleep 2
+          continue
           ;;
       esac
       kubectl --context "$ctx" -n builds logs -f "pod/$pod" > "$log" 2>&1 &
       follower=$!
+      # Shown as it arrives; tail stops with the follow it reads.
+      tail -n +1 -f --pid="$follower" "$log" >&2 &
     fi
     sleep 2
   done
   [ -z "$follower" ] || kill "$follower" 2> /dev/null || true
-  cat "$log" >&2
   grep -m1 "^$marker" "$log"
-  rm -f "$log"
+  rm -f "$log" "$log.err"
 }
 
 case "${1:-}" in

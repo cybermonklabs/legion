@@ -12,6 +12,7 @@ type Write = {
   path: string;
   body: Record<string, unknown> | undefined;
   cookie: string | null;
+  authorization: string | null;
 };
 
 let dir: string;
@@ -133,6 +134,7 @@ beforeEach(async () => {
         return Response.json(Array.from({ length: issues }, (_, i) => ({ key: `INFRA-${i + 1}` })));
       writes.push({
         body: text ? JSON.parse(text) : undefined,
+        authorization: request.headers.get("authorization"),
         cookie: request.headers.get("cookie"),
         method: request.method,
         path,
@@ -151,8 +153,8 @@ afterEach(async () => {
 
 async function copy(scope: object): Promise<{ code: number; stdout: string; stderr: string }> {
   await writeFile(join(dir, "scope.json"), JSON.stringify(scope));
-  // A deployed run's E2E_AGENT_TOKEN would replace the harness's `e2e-token` in e2e/api.ts.
-  const { E2E_AGENT_TOKEN: _token, ...inherited } = process.env;
+  // A deployed run's E2E_AGENT_TOKEN, which the copy must drop: e2e/api.ts would send it in place
+  // of the harness's `e2e-token`.
   const child = Bun.spawn(
     [
       "bun",
@@ -163,7 +165,11 @@ async function copy(scope: object): Promise<{ code: number; stdout: string; stde
       preview.url.href,
     ],
     {
-      env: { ...inherited, PATH: `${dir}:${process.env.PATH}` },
+      env: {
+        ...process.env,
+        E2E_AGENT_TOKEN: "deployed-token",
+        PATH: `${dir}:${process.env.PATH}`,
+      },
       stderr: "pipe",
       stdout: "pipe",
     }
@@ -207,6 +213,7 @@ test("the copy writes the issue at its key, as its people and sessions, and send
     actor: { id: "s-2", kind: "session", origin: { session_title: "agent" } },
     body: "A message.",
   });
+  expect(message?.authorization).toBe("Bearer e2e-token");
   const last = run.stdout.split("\n").find((line) => line.startsWith("PREVIEW-COPIED "));
   expect(last).toBeDefined();
   const summary = JSON.parse(last?.slice("PREVIEW-COPIED ".length) ?? "{}");
