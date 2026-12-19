@@ -497,9 +497,10 @@ func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 // that does not linger (lingers): an operator's, the controller's, a rule's or its own exit's
 // suspension, which only a resume lifts. The notice is held for that architect (noticeAnswered's
 // errNoticeWaits), behind every earlier notice to it, until it resumes; for a tree root's architect
-// its own exit suspended, of an issue a wake reaches, the notice's own attempt asks that resume
-// (wakeForDelivery). An architect the idle release stopped is woken for the notice instead, and one
-// of a lingering tree has stopped with it (stoppedWithTree).
+// its own exit suspended, the notice's own attempt asks that resume where a wake reaches its issue
+// and neither a pause nor a start already queued holds it (wakeForDelivery). An architect the idle
+// release stopped is woken for the notice instead, and one of a lingering tree has stopped with it
+// (stoppedWithTree).
 func waitsOnSuspendedOwner(lingers bool, held supervise.ClaimView) bool {
 	return !lingers && held.State == supervise.StateSuspended && !held.Released()
 }

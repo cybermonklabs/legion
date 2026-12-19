@@ -513,6 +513,15 @@ func TestAHeldRefreshTellsASuspendedRootByAMessageAndAnAlertWhateverItsWakeDoes(
 				if waiting := r.tellings(); len(waiting) != 1 {
 					t.Fatalf("the owner's telling rows %v, want the one still waiting for the owner", waiting)
 				}
+				if tc.startQueued {
+					var lastError string
+					if err := r.pool.QueryRow(r.ctx, "select last_error from outbox where id = $1", row.ID).Scan(&lastError); err != nil {
+						t.Fatalf("read the last error of telling row %d: %v", row.ID, err)
+					}
+					if want := "waits for the start queued for LEGION-1's architect"; !strings.Contains(lastError, want) {
+						t.Errorf("telling row %d's last error is %q, want the wait for the queued start (%q)", row.ID, lastError, want)
+					}
+				}
 				if taken := r.listener.takenBy(root); len(taken) != 0 {
 					t.Fatalf("the suspended owner took %v, want nothing", taken)
 				}

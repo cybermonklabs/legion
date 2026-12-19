@@ -2736,8 +2736,8 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // notice of the issue pod's disk (tellControllerOfKeptPod). A telling of a held refresh is written
 // on its issue and alerted (writeUnheardTelling) at those endings, at every other ending that
 // finishes it undelivered, and while its architect's claim is suspended by anyone but the idle
-// release (waitsOnSuspendedOwner), its own exit included, whose resume the row's own attempt then
-// asks, where its row keeps waiting for that architect.
+// release (waitsOnSuspendedOwner), its own exit's included, where its row keeps waiting for that
+// architect.
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -3012,9 +3012,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
 	// below), so it is written on its issue and alerted here, before the wake and the fence, while
 	// the row keeps waiting for the architect and reaches it once its claim resumes. A tree root's
-	// architect its own exit suspended is written for too, though the wake below asks its resume: the
-	// rule can refuse that resume, as it can a start queued for the role, and nothing then brings the
-	// architect back, so the telling waits on neither.
+	// architect its own exit suspended is written for too. The wake below can start it again, where
+	// a wake reaches its issue and no pause or queued start holds it, but the rule can refuse that
+	// resume, as it can a queued start, and nothing then brings the architect back, so the telling
+	// waits on neither.
 	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
 			return err

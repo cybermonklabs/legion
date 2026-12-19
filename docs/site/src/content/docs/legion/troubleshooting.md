@@ -1561,8 +1561,9 @@ The architect cannot take the notice in each of these cases:
 
 - The owner's claim is suspended other than by the idle release, in a tree that does not linger.
   The owner's own notice then keeps waiting, and reaches the owner when its claim resumes.
-  A tree root's architect that its own exit suspended is written for too, though the delivery then
-  starts it again and tells it: that start can be refused.
+  A tree root's architect that its own exit suspended is written for too: the delivery can start it
+  again and tell it, where a wake reaches its issue and no pause or queued start holds it, but that
+  start can be refused or not come.
 
 Where the wake reaches the issue, an owner that the idle release stopped is woken and told, with no
 message and no alert.

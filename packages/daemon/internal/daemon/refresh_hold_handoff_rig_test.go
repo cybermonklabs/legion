@@ -20,12 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // unheardSince is the start of the hold every telling of these tests names, and unheardSinceText
@@ -356,14 +353,7 @@ func (r *unheardRig) architectOf(issue string, state supervise.ClaimState, by su
 // leave takes none.
 func (r *unheardRig) leaveUnderOperator() {
 	r.t.Helper()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
-	if err != nil {
-		r.t.Fatalf("open the store: %v", err)
-	}
-	defer st.Close()
-	if _, err := st.OpenTreeLifecycle(r.ctx, "legion", r.root.Key, treelifecycle.AuthorityOperator); err != nil {
-		r.t.Fatalf("open the operator's lifecycle of %s: %v", r.root.Key, err)
-	}
+	openTreeUnderOperator(r.t, r.pool)
 	left := r.root
 	left.Phase, left.Status = phase.Done, "backlog"
 	putOutboxIssue(r.t, r.pool, r.records, left)
@@ -375,10 +365,7 @@ func (r *unheardRig) leaveUnderOperator() {
 // rule refuses at each run, and so stays queued.
 func (r *unheardRig) queueExitWakeStart(owner supervise.Claim) {
 	r.t.Helper()
-	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, owner.Issue, record.SuperviseRequest{
-		Op: "start", Tree: owner.Tree, Role: owner.Role, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(owner.Token),
-		Task: workflow.WakeTask(pods.WakeRoleMessage, string(owner.Token), workflow.StoppedByExit), ExitWake: true,
-	}, r.clock.Add(time.Hour)))
+	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, owner.Issue, exitWakeStart(owner.Tree, owner.Role, owner.Token), r.clock.Add(time.Hour)))
 }
 
 // queue enqueues notice on issue, due at the rig's clock, and answers its row with its id.
