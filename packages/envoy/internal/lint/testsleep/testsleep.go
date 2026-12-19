@@ -21,11 +21,12 @@
 // The sleeps the server's tests and test helpers held when the rule began are listed in sleeps.txt,
 // embedded here, as each file's path relative to packages/envoy and its count of them. The rule
 // reports each sleep of a file the list does not name, and each sleep of a listed file past its
-// count, so a file's count only goes down; a listed file that holds fewer sleeps than its count is
-// not reported. A pull request that removes sleeps lowers or deletes its own lines. The embedded
-// list is part of the tool, so an edit of it changes the tool, and go vet keeps no result computed
-// with another list. The command sleeplist (go run ./internal/lint/testsleep/sleeplist, in
-// packages/envoy) writes the list from the files on disk with Count.
+// count; a listed file that holds fewer sleeps than its count is not reported. A pull request that
+// removes sleeps lowers or deletes its own lines, and none adds a line or raises a count. The
+// embedded list is part of the tool, so an edit of it changes the tool, and go vet keeps no result
+// computed with another list. The command sleeplist (go run ./internal/lint/testsleep/sleeplist, in
+// packages/envoy) writes the list from the files on disk with Count, so it writes any count the
+// files hold: a run of it is held to the same rule as a hand edit.
 //
 // go vet builds no file its build constraints leave out, and no linux tag set of CI selects a
 // //go:build race file, so the rule also parses each file of pass.IgnoredFiles that it reads, and
@@ -93,10 +94,14 @@ func newAnalyzer(census Census) *analysis.Analyzer {
 
 // HelperPackages names each package under internal/dispatch or cmd/dispatch whose non-test files
 // are test helpers although no element of its import path ends in "test", by its directory relative
-// to packages/envoy, with the reason: the rule reads its non-test files as it reads a test file.
+// to packages/envoy, with the reason: the rule reads its non-test files as it reads a test file. A
+// package that a non-test file of a package outside the tests imports stays out, as testlimits
+// (store/cmd/connections), answerswindow (cmd/dispatch-seed) and legionfacts/independent (its cmd,
+// run against production) do.
 var HelperPackages = map[string]string{
-	"internal/dispatch/benchtime":         "the harness that times the server's statements in its tests: a test helper, since only test files import it",
-	"internal/dispatch/pmdoc/heavybodies": "the heavy document bodies that the reader's and the API's tests write: a test helper, since only test files import it",
+	"internal/dispatch/benchtime":             "the harness that times the server's statements in its tests: a test helper, since only test files import it",
+	"internal/dispatch/delivery/deliveryseed": "the delivery history a test writes: a test helper, since only test files and deliverytest import it",
+	"internal/dispatch/pmdoc/heavybodies":     "the heavy document bodies that the reader's and the API's tests write: a test helper, since only test files import it",
 }
 
 const (

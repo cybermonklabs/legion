@@ -2371,7 +2371,8 @@ go_test_part(
 # their result is cached until an input changes. Both database variables name a port nothing
 # listens on, so a test that comes to need a database fails instead of skipping.
 # TestEveryTSGateNameIsDeclared reads each .ts or .tsx file gatenames.TSGateNames names, from the
-# runfiles' root (repositoryRoot): an entry's file goes into this part's data, and none is named.
+# runfiles' root (repositoryRoot): an entry's file goes into api_test's data, which this part
+# inherits (data set here would replace api_test's), and none is named.
 # keep
 go_test_part(
     name = "api_no_database_test",

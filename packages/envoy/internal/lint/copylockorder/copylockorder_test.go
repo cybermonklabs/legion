@@ -33,15 +33,16 @@ func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) 
 
 // The censuses' stale entries: lockProjectCopies renamed (the plant) and Ledger.Commit taking
 // nothing are lock takers the rule finds no more, settleRoomWithin no longer appends the event it
-// is listed as appending, and settleOwedNow, of OwnTransactionFunctions, is gone. Each is reported
-// at the function's declaration, or at the package's clause where it is gone.
+// is listed as appending, and settleOwedNow, of OwnTransactionFunctions, is one the rule finds no
+// more. Each is reported at the function's declaration, or at the package's clause where the rule
+// finds no function of the name.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	gone := "cmd/server: internal/dispatch/docs/docs.go:3: copylockorder: "
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), copylockorder.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/docs/docs.go:28: copylockorder: the rule sees docs.Service.settleRoomWithin take the copy lock, a pending row, and copylockorder.LockTakers says it takes the copy lock, a pending row, an event append",
-		gone+"docs.Service.settleOwedNow, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own, is gone",
 		gone+"the rule finds no function docs.Ledger.Commit, which copylockorder.LockTakers names as taking a pending row",
+		gone+"the rule finds no function docs.Service.settleOwedNow, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own",
 		gone+"the rule finds no function docs.lockProjectCopies, which copylockorder.LockTakers names as taking the copy lock",
 	)
 }

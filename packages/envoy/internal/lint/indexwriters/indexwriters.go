@@ -1,9 +1,9 @@
 // Package indexwriters holds the register of the passes that write a projected table or the
-// node and tuple store: every function of a non-test Go file of internal/dispatch or cmd that
-// writes document_blocks, block_refs, comments, graph_nodes or graph_tuples, by a statement of its
-// own or through one of graphstore's writers (graphstoretest.WriteFunctions), is a key of
-// IndexPasses, with what that pass reads to decide what it writes; and each key still names such a
-// function.
+// node and tuple store: every function or package-level variable of a non-test Go file of
+// internal/dispatch or cmd that writes document_blocks, block_refs, comments, graph_nodes or
+// graph_tuples, by a statement of its own or through one of graphstore's writers
+// (graphstoretest.WriteFunctions), is a key of IndexPasses, with what that pass reads to decide
+// what it writes; and each key still names such a pass.
 //
 // A pass that reads the thing itself - a document's render, a request's body, a batch of events -
 // is a writer; one that reads a projected table or the store to decide what to write into the
@@ -15,20 +15,22 @@
 // whether it is a writer or a repair. A key that names no writer any more is refused too, so the
 // register stays the list it says it is.
 //
-// A statement is read as package sqltext folds it, in any case and over any whitespace; a statement
-// declared outside any function is no pass, and the function that runs it folds it and is found
-// there. A use of the store's writer is a selector, called or passed on as a value, that names one
-// of graphstore's package-level functions graphstoretest.WriteFunctions lists, whatever name the
-// file imports graphstore under; graphstore's own statements are read as statements. A pass is a
-// function or a method, or a package-level variable whose value holds a function literal or names
-// one of the store's writers, its function literals read for statements and its whole value for
-// writers. A key is the file, from internal/dispatch where it lives under it and from the module
-// otherwise, a '#', and the pass's own name (a method's without its receiver, and a declaration's
-// of several names with one value its names joined by ", "). The rule is judged in each package's
-// own pass: an unlisted pass at its statement or selector, a stale key at its pass's declaration,
-// or the file's package clause where the pass is gone, or the package clause of the package's
-// first file where the file is gone. This package's TestEveryEntryNamesAFileOfTheModule reports a
-// key whose file is gone too, so a key of a package that is gone is reported.
+// A statement is read as package sqltext folds it, in any case and over any whitespace. A
+// constant, or a package-level variable whose value is text, is no pass: sqltext folds its
+// statement into the function that names it, which is found there. Any other package-level value
+// that holds a statement, such as a slice or a map literal a function runs through an index or a
+// range, is folded into no function, so the value is the pass. A use of the store's writer is a
+// selector, called or passed on as a value, that names one of graphstore's package-level functions
+// graphstoretest.WriteFunctions lists, whatever name the file imports graphstore under;
+// graphstore's own statements are read as statements. A pass is a function or a method, or a
+// package-level variable whose value holds a statement no function folds or names one of the
+// store's writers. A key is the file, from internal/dispatch where it lives under it and from the
+// module otherwise, a '#', and the pass's own name (a method's without its receiver, and a
+// declaration's of several names with one value its names joined by ", "). The rule is judged in
+// each package's own pass: an unlisted pass at its statement or selector, a stale key at its pass's
+// declaration, or the file's package clause where the pass is gone, or the package clause of the
+// package's first file where the file is gone. This package's TestEveryEntryNamesAFileOfTheModule
+// reports a key whose file is gone too, so a key of a package that is gone is reported.
 package indexwriters
 
 import (
@@ -49,12 +51,12 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each function of a non-test file of internal/dispatch or cmd that writes a
-// projected table or the store and that IndexPasses does not name, and each key of IndexPasses that
-// names none.
+// Analyzer reports each pass of a non-test file of internal/dispatch or cmd, a function or a
+// package-level variable, that writes a projected table or the store and that IndexPasses does not
+// name, and each key of IndexPasses that names none.
 var Analyzer = &analysis.Analyzer{
 	Name:     "indexwriters",
-	Doc:      "reports a function of a non-test file of internal/dispatch or cmd that writes document_blocks, block_refs, comments, graph_nodes or graph_tuples, by a statement or through a writer of graphstore, and that indexwriters.IndexPasses does not name, and a key that names no such function",
+	Doc:      "reports a function or a package-level variable of a non-test file of internal/dispatch or cmd that writes document_blocks, block_refs, comments, graph_nodes or graph_tuples, by a statement or through a writer of graphstore, and that indexwriters.IndexPasses does not name, and a key that names no such function or variable",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -87,10 +89,10 @@ var writeFunctions = graphstoretest.WriteFunctions()
 
 // IndexPasses is every pass that writes document_blocks, block_refs, comments, graph_nodes or
 // graph_tuples, by a statement of its own or through the store's writer (graphstore.Write and the
-// calls beside it), keyed by the file and the function the statement or the use lives in, with what
-// that pass reads to decide what it writes. A pass that reads the thing itself is a writer; one that
-// reads a projected table or the store to decide what to write into the other is a repair, and no
-// such pass exists.
+// calls beside it), keyed by the file and the function or package-level variable the statement or
+// the use lives in, with what that pass reads to decide what it writes. A pass that reads the thing
+// itself is a writer; one that reads a projected table or the store to decide what to write into
+// the other is a repair, and no such pass exists.
 var IndexPasses = map[string]string{
 	"api/comment_actions.go#commentActionAs": "the request naming the action and the comment it acts on",
 	"api/comment_actions.go#reopenCommentAs": "the reopen request",
@@ -446,13 +448,13 @@ type write struct {
 }
 
 // unit is one pass the register may name: a declared function or method, read whole, or a
-// package-level variable or constant whose value holds a function literal or names a writer of the
-// store, read in its function literals for statements and in its whole value for writers.
+// package-level variable or constant, read in its whole value for writers of the store and for the
+// statements no function folds (valueUnit).
 type unit struct {
 	name string
 	at   token.Pos
 	// statements are the statements sqltext reads in the pass: a function's own, or those of a
-	// value's function literals.
+	// value no function folds.
 	statements []sqltext.Statement
 	uses       ast.Node
 }
@@ -546,7 +548,9 @@ func units(folded *sqltext.Result, file sqltext.File) []unit {
 				}
 				if len(values.Names) == len(values.Values) {
 					for index, name := range values.Names {
-						declared = append(declared, valueUnit(folded, name.Name, name.Pos(), values.Values[index]))
+						value := values.Values[index]
+						_, text := folded.Text(value)
+						declared = append(declared, valueUnit(folded, name.Name, name.Pos(), value, declaration.Tok == token.CONST || text))
 					}
 					continue
 				}
@@ -555,7 +559,7 @@ func units(folded *sqltext.Result, file sqltext.File) []unit {
 					names[index] = name.Name
 				}
 				for _, value := range values.Values {
-					declared = append(declared, valueUnit(folded, strings.Join(names, ", "), values.Names[0].Pos(), value))
+					declared = append(declared, valueUnit(folded, strings.Join(names, ", "), values.Names[0].Pos(), value, false))
 				}
 			}
 		}
@@ -563,19 +567,17 @@ func units(folded *sqltext.Result, file sqltext.File) []unit {
 	return declared
 }
 
-// valueUnit is the pass a package-level value is: its function literals are read for statements,
-// and the whole value for writers of the store. A statement the value is itself is no pass of its
-// own, since the function that runs it folds it and is found there.
-func valueUnit(folded *sqltext.Result, name string, at token.Pos, value ast.Expr) unit {
-	var statements []sqltext.Statement
-	ast.Inspect(value, func(node ast.Node) bool {
-		if literal, ok := node.(*ast.FuncLit); ok {
-			statements = append(statements, folded.In(literal)...)
-			return false
-		}
-		return true
-	})
-	return unit{name: name, at: at, statements: statements, uses: value}
+// valueUnit is the pass a package-level value is, read whole for writers of the store. Where
+// foldedWhereNamed - a constant, or a variable declared one name to one value whose value is text -
+// sqltext folds the value into each function that names it, so its statements are found there and
+// the value holds none of its own. Any other value (a function literal, a slice or a map literal, a
+// call, one value of several names) is folded into no function, so every statement in it is its
+// own.
+func valueUnit(folded *sqltext.Result, name string, at token.Pos, value ast.Expr, foldedWhereNamed bool) unit {
+	if foldedWhereNamed {
+		return unit{name: name, at: at, uses: value}
+	}
+	return unit{name: name, at: at, statements: folded.In(value), uses: value}
 }
 
 // importsGraphstore is whether file imports graphstore under a name, which a selector naming one
