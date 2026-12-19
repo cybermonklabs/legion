@@ -137,11 +137,12 @@ type stubEmbedder struct {
 }
 
 // stubEmbedAnswer is one request's outcome: the status and body to write, the batch the request
-// carried, which the log line reports, and the delay drawn for a query call (drawn is false for
-// every other request, and the delay is then 0).
+// carried and the model (deployment) it named, which the log line reports, and the delay drawn for
+// a query call (drawn is false for every other request, and the delay is then 0).
 type stubEmbedAnswer struct {
 	status int
 	body   any
+	model  string
 	texts  int
 	bytes  int
 	delay  time.Duration
@@ -161,7 +162,8 @@ func stubEmbedRefuse(status int, code string) stubEmbedAnswer {
 // its return; a line logged after the write could reach the log after the caller had read it, or
 // after a later request's own line. A query call's drawn delay is waited out before both, or
 // until its caller gives up, as Dispatch does at its search's embedding bound; the line names the
-// delay drawn either way.
+// delay drawn either way, and the model each request named, so that a run whose Dispatch sends two
+// deployments can tell their calls apart.
 func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer := s.answer(r)
 	payload, err := json.Marshal(answer.body)
@@ -177,7 +179,11 @@ func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		drawn = fmt.Sprintf(", query delay %dus", answer.delay.Microseconds())
 	}
-	s.lg.Printf("%s %s: %d texts, %d bytes, HTTP %d%s", r.Method, r.URL.Path, answer.texts, answer.bytes, answer.status, drawn)
+	model := ""
+	if answer.model != "" {
+		model = fmt.Sprintf("model %q, ", answer.model)
+	}
+	s.lg.Printf("%s %s: %s%d texts, %d bytes, HTTP %d%s", r.Method, r.URL.Path, model, answer.texts, answer.bytes, answer.status, drawn)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(answer.status)
 	if _, err := w.Write(payload); err != nil {
@@ -214,10 +220,10 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	for _, text := range request.Input {
 		bytesIn += len(text)
 	}
-	// Every answer from here on names the batch it saw, so one log line reports every request
-	// that carried one, refused or not.
+	// Every answer from here on names the batch it saw and the model it named, so one log line
+	// reports every request that carried one, refused or not.
 	batch := func(answer stubEmbedAnswer) stubEmbedAnswer {
-		answer.texts, answer.bytes = len(request.Input), bytesIn
+		answer.model, answer.texts, answer.bytes = request.Model, len(request.Input), bytesIn
 		return answer
 	}
 	if n := s.batches.Add(1); s.throttleEvery > 0 && n%int64(s.throttleEvery) == 0 {

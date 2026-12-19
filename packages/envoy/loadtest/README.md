@@ -1347,7 +1347,9 @@ its embedder drew come from the stub's log. A batch (`input_type` `document`) is
 queue's, which the pace above bounds, and a refusal is what Azure answers before any model runs:
 both are answered at once, and their lines name no delay. Without `-query-delays` every call is
 answered at once. A line that is not a whole number of microseconds, 0 or more, and a file with no
-time in it are refused naming the file and the line, before the port is taken.
+time in it are refused naming the file and the line, before the port is taken. Each request whose
+body the stub read names its model (deployment) on its line, as `model "<name>"`, so a run whose
+Dispatch sends two deployments, as a hedged embedding call does, can tell their calls apart.
 
 `LOADTEST_DISPATCH_ENV` names a file of `NAME=value` lines that `stack.sh` appends to Dispatch's
 environment when it starts it. It is a file rather than a variable so a key never reaches another
