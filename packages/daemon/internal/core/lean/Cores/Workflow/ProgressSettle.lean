@@ -82,8 +82,8 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
       exact c9 r (hr r hrm) u (by rw [← hu]; exact hum) h1 h2 h3 h4
   · intro t htm
     rw [ht] at htm
-    refine ⟨(hL t htm).1, fun hq => ?_⟩
-    exact carried_of ((hL t htm).2 fun hp => hq (hPQ _ hp)) (heldStart_of hw hg harch htv t).mpr hatt hch
+    refine ⟨(hL t htm).1, fun hr hwa => (heldStart_of hw hg harch htv t).mpr ((hL t htm).2.1 hr hwa), fun hq => ?_⟩
+    exact carried_of ((hL t htm).2.2 fun hp => hq (hPQ _ hp)) (heldStart_of hw hg harch htv t).mpr hatt hch
       (hidle t htm fun _ => hq)
 
 /-! ## The run end -/
@@ -181,7 +181,7 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
   intro t ht hq hidle hic
   have hq' : (t.id, t.«at») ∉ Q := hq rfl
   have hns : ∀ p, starting = some p → (p.task, p.place) ≠ (t.id, t.«at») := fun p hp he => hq' (he ▸ hs p hp)
-  have hc : Carried A.s t := (hi.2.2.1 t ht).2 fun hp => hq' (hPQ _ hp)
+  have hc : Carried A.s t := (hi.2.2.1 t ht).2.2 fun hp => hq' (hPQ _ hp)
   have hgen : (endOverRuns A starting).s.generation = A.s.generation := by rw [hE]
   by_cases hz : t.«at» = 0
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hz))))
