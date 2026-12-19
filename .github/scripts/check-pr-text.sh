@@ -17,9 +17,10 @@
 # run over the tree passes (check-private-names.sh's header says why).
 #
 # It also requires the title to be a conventional commit subject (`type(scope): summary`, the
-# scope and a `!` optional): squash merges use the title as main's commit subject, and the release
-# workflows version from conventional subjects; this repository's squash merges write an empty
-# body, so the title is the only text they read. That failure prints no title text
+# scope and a `!` optional) that holds no CI skip marker: squash merges use the title as main's
+# commit subject, the release workflows version from conventional subjects, and GitHub starts no
+# push run of a commit whose message holds `[skip ci]` or its kin; this repository's squash merges
+# write an empty body, so the title is the only text they read. That failure prints no title text
 # either.
 #
 # It reads the event payload GitHub writes to GITHUB_EVENT_PATH, never the step's environment,
@@ -288,6 +289,14 @@ base_ref=$(jq -r '.baseRefName // "main"' "$live")
 title_status=0
 if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
+  title_status=1
+fi
+# A squash merge into main, by the merge queue or by the merge bot's PUT /pulls/{n}/merge, which
+# sends no commit_title, takes the title as main's commit subject, and GitHub starts no push run of
+# a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
+# push starts.
+if grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
+  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it."
   title_status=1
 fi
 

@@ -14,7 +14,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 ## Steps
 
 1. **Read the record.** The architect gives you the issue's record: each round's findings, the plan, the handoffs and the pull request's state. Read also the issue's other open pull requests and their merge queue entries. Read how long each round and each CI run took.
-2. **Rule out what is not stalled work.** A misread pull request state, such as a conflicting head with no checks read as broken CI, is no entry. Read the state as `skill://legion-pr-state` says. A blocker that is not real is no entry either. Name each such misreading on its own.
+2. **Rule out what is not stalled work.** A misread pull request state, such as a conflicting head with no checks read as broken CI, is no entry. A blocker that is not real is no entry either. Name each such misreading on its own.
 3. **Match the evidence to the advice.** Take each row whose signal the record shows.
 4. **Report.** For each row that applies, give the signal that you saw and the act that it suggests here. Give its evidence: a round, a comment, a run or a time. Name the rows that you checked and that do not apply. Give the architect the choice: you advise, and the architect decides.
 

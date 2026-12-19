@@ -949,7 +949,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if call.gates != nil {
 		// The issue's row is held already (lock above), which is the row design_gates' key
 		// shares, so the set is written against the issue this patch read.
-		if err := writeDesignGates(ctx, tx, key, call.gates); err != nil {
+		if _, _, err := writeDesignGates(ctx, tx, key, call.gates, designGatePublication{by: actor}); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

@@ -156,22 +156,23 @@ func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
 
 // Postgres's tsquery parser holds each dash before a word as a NOT on a stack of 32 operators and
 // refuses a query past it, so search answers 400 INVALID_QUERY exactly where Postgres refuses the
-// query, which a 500 answered before (searchQueryTooComplex): for each spelling and each count of
-// dashes from 28 to 34, the route answers 200 where websearch_to_tsquery reads the query and 400
-// where it refuses it, and both happen in every spelling.
+// query as search gives it (searchWebsearchText), which a 500 answered before
+// (searchQueryTooComplex): for each spelling and each count of dashes from 28 to 34, the route
+// answers 200 where websearch_to_tsquery reads the query and 400 where it refuses it, and both
+// happen in every spelling. An OR in capitals is an operator on that stack too.
 func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	spellings := []func(dashes string) string{
-		func(d string) string { return "x or y z " + d + "w" },
+		func(d string) string { return "x OR y z " + d + "w" },
 		func(d string) string { return d + "w" },
-		func(d string) string { return "x or " + d + `"w v"` },
+		func(d string) string { return "x OR " + d + `"w v"` },
 	}
 	for _, spelling := range spellings {
 		accepted, refused := 0, 0
 		for n := 28; n <= 34; n++ {
 			q := spelling(strings.Repeat("-", n))
-			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', $1)", q)
+			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+searchWebsearchText+")", q)
 			if parseErr == nil {
 				accepted++
 			} else {
@@ -421,7 +422,40 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`spec -the`, `spec -the`, ``, []string{}},
 		{`legion -spec`, `legion`, `'legion' & !'spec'`, []string{"exclude"}},
 		{`signal -"segmentation fault"`, `signal`, `'signal' & !( 'segment' <-> 'fault' )`, []string{"phrase", "exclude"}},
-		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' | 'fat' <-> 'rat'`, []string{"phrase", "or"}},
+		{`"sad cat" OR "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' | 'fat' <-> 'rat'`, []string{"phrase", "or"}},
+		// Only OR in capitals is the operator (searchWebsearchText). An or in any other case is a
+		// word, which the english configuration drops as a stop word, so the query beside it reads
+		// as it would without it: plain words, or the phrases side by side that it requires.
+		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' & 'fat' <-> 'rat'`, []string{"phrase"}},
+		{`in a day or two`, `in a day or two`, ``, []string{}},
+		// Paragraph-length prompts whose prose or, read as OR, made a condition of 35 to 63 nodes no
+		// row met, so the narrow read walked each kind's ordered scan to the statement bound: plain words.
+		{`check the deploy logs or something`, `check the deploy logs or something`, ``, []string{}},
+		{`ask Parth or other GCP folks`, `ask Parth or other GCP folks`, ``, []string{}},
+		{`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`,
+			`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`, ``, []string{}},
+		{`alpha OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
+		{`alpha Or beta`, `alpha Or beta`, ``, []string{}},
+		{`alpha oR beta`, `alpha oR beta`, ``, []string{}},
+		{`alpha (or) beta`, `alpha (or) beta`, ``, []string{}},
+		{`alpha or, beta`, `alpha or, beta`, ``, []string{}},
+		{`alpha or -beta`, `alpha`, `'alpha' & !'beta'`, []string{"exclude"}},
+		{`alpha or OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
+		// Inside double quotes an or is the phrase's own word, as it always was.
+		{`"x or y"`, `x y`, `'x' <2> 'y'`, []string{"phrase"}},
+		{`-or`, `-or`, ``, []string{}},
+		{`or`, `or`, ``, []string{}},
+		// An or inside a word is no or of the query's: a URL or path that holds /or/ stays whole,
+		// one plain word, and the or after it is a word too.
+		{`example.com/or/x or y`, `example.com/or/x or y`, ``, []string{}},
+		// A word that begins with or and goes on past a mark that is not a letter, a digit, a dash
+		// or an underscore is one word too: the rewrite quotes the whole word, not its or, so a
+		// path, an address or a host that begins with or reads as Postgres reads it unquoted.
+		{`or/x or y`, `or/x or y`, ``, []string{}},
+		{`or/x foo`, `or/x foo`, ``, []string{}},
+		{`or@theorem.dev`, `or@theorem.dev`, ``, []string{}},
+		{`or.example.com`, `or.example.com`, ``, []string{}},
+		{`foo OR or.example.com`, `foo or.example.com`, `'foo' | 'or.example.com'`, []string{"or"}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
 		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
 		{`university -spec`, `university`, `'univers' & !'spec'`, []string{"exclude"}},
@@ -434,7 +468,8 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`search_items fill`, `search_items fill`, ``, []string{}},
 		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
 		{`well-known fact`, `well-known fact`, ``, []string{}},
-		{`search.go or bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
+		{`search.go OR bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
+		{`search.go or bm25`, `search.go or bm25`, ``, []string{}},
 		// A full-width space, which a Japanese input method types, is inside a word to
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
@@ -473,16 +508,16 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		refused []string
 	}{
 		{`signal -"segmentation fault"`, []string{"signal lost overnight"}, []string{"signal segmentation fault report"}},
-		{`"sad cat" or "fat rat"`, []string{"the fat rat sleeps"}, nil},
+		{`"sad cat" OR "fat rat"`, []string{"the fat rat sleeps"}, nil},
 		{`spec -the`, []string{"spec review notes"}, nil},
 		{`"how to" deploy`, []string{"how to deploy the relay"}, nil},
 		{`university -spec`, []string{"the university archive"}, []string{"the agreed university spec"}},
 		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the agreed archive plan"}},
 		{`release -beta`, []string{"the release is cut"}, []string{"the beta release slipped"}},
-		{`database or postgres`, []string{"the database restarted"}, nil},
-		{`node.js or deno`, []string{"the node.js runtime"}, nil},
-		{`1.5.1 or ferry`, []string{"pin 1.5.1 everywhere"}, nil},
-		{`search.go or bm25`, []string{"edit search.go first"}, nil},
+		{`database OR postgres`, []string{"the database restarted"}, nil},
+		{`node.js OR deno`, []string{"the node.js runtime"}, nil},
+		{`1.5.1 OR ferry`, []string{"pin 1.5.1 everywhere"}, nil},
+		{`search.go OR bm25`, []string{"edit search.go first"}, nil},
 		// Quoted, a compound word is the phrase Postgres reads it as, not a plain word whose parts
 		// any item may hold.
 		{`"search_items"`, []string{"search_items fill finished"}, []string{"the search ran"}},
@@ -563,6 +598,105 @@ func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
 		if searchResultOf(body, "comment", one) == nil {
 			t.Errorf("q=%q answered %+v; want the comment %s, which holds fill", q, body.Results, one)
 		}
+	}
+}
+
+// Only OR in capitals is an operator (searchWebsearchText): an or in any other case is a word, as
+// in a sentence. websearch_to_tsquery reads an or in any case between two words as OR, so
+// `lantern or harbor ferry` asked for lantern, or harbor and ferry together, which the comment
+// that holds harbor alone does not hold; read as plain words it holds one of them, and the answer
+// names no operator. `lantern OR harbor ferry` keeps that reading. A query of or alone, or of
+// -or, holds no lexeme, so it answers no hit. A word that begins with or - an address, a host or
+// a path - is a word of its own, so a search of it finds the comment that holds it.
+func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RPLAINOR", "Plain or survey", "")
+	harbor := searchComment(t, handler, issue.Key, "alice", "the harbor froze")
+	lantern := searchComment(t, handler, issue.Key, "alice", "the lantern lit")
+	address := searchComment(t, handler, issue.Key, "alice", "write to or@theorem.dev")
+	path := searchComment(t, handler, issue.Key, "alice", "lives at or/x")
+	host := searchComment(t, handler, issue.Key, "alice", "or.example.com is down")
+	for _, c := range []struct {
+		q         string
+		operators []string
+		found     []string
+		missing   []string
+	}{
+		{"lantern or harbor ferry", []string{}, []string{lantern, harbor}, nil},
+		{"lantern Or harbor ferry", []string{}, []string{lantern, harbor}, nil},
+		{"lantern OR harbor ferry", []string{"or"}, []string{lantern}, []string{harbor}},
+		{"the harbor froze in a day or two", []string{}, []string{harbor}, nil},
+		{"or", []string{}, nil, []string{lantern, harbor}},
+		{"-or", []string{}, nil, []string{lantern, harbor}},
+		{"or@theorem.dev", []string{}, []string{address}, nil},
+		{"or/x", []string{}, []string{path}, nil},
+		{"or.example.com", []string{}, []string{host}, nil},
+		{"lantern OR or.example.com", []string{"or"}, []string{lantern, host}, []string{harbor}},
+	} {
+		body := searchResponse(t, handler, url.Values{"q": {c.q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
+		if !slices.Equal(body.Query.Operators, c.operators) {
+			t.Errorf("q=%q names the operators %q; want %q", c.q, body.Query.Operators, c.operators)
+		}
+		for _, id := range c.found {
+			if searchResultOf(body, "comment", id) == nil {
+				t.Errorf("q=%q answered %+v; want the comment %s", c.q, body.Results, id)
+			}
+		}
+		for _, id := range c.missing {
+			if searchResultOf(body, "comment", id) != nil {
+				t.Errorf("q=%q answered the comment %s; want it left out", c.q, id)
+			}
+		}
+	}
+}
+
+// At a past time a lowercase or is a word too. The keyword legs at a cut read the query's tsquery
+// (searchQOpenerIn), which there requires each plain word, so `lantern or harbor` finds the
+// comment that held both words at the cut and not the one that held lantern alone; read as OR, it
+// found both. A query of or alone holds no word, so it answers no hit: runSearch's no-word check
+// at a cut (nodesSQL) finds none. That check answers alike with or without the rewrite, since an
+// or gives no lexeme either way, so the test reads the check's statement itself, which must read
+// the query as search gives it to Postgres (searchWebsearchText): a merge that took the raw text
+// back into it would read an or as OR there alone.
+func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: counter}, "CUTOR", "Plain or at a cut", "The keeper's list.")
+	both := w.comment(t, "The lantern by the harbor wall.")
+	alone := w.comment(t, "The lantern on the hill.")
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	answer := w.searchAt(t, keywords("lantern or harbor"), cut)
+	if answer.hit("comment", both) == nil {
+		t.Errorf("at the cut, q=%q answered %+v; want the comment %s, which held both words", "lantern or harbor", answer.Results, both)
+	}
+	if answer.hit("comment", alone) != nil {
+		t.Errorf("at the cut, q=%q answered the comment %s, which held lantern alone; want it left out", "lantern or harbor", alone)
+	}
+
+	counter.take()
+	response := countedGet(t, w.handler, withAsOf(t, "/api/v1/search/results?"+keywords("or").Encode(), cut))
+	if response.Code != http.StatusOK {
+		t.Fatalf("at the cut, q=or: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if body := decodeBody[displaymodel.SearchResponse](t, response); len(body.Results) != 0 || body.Total != 0 {
+		t.Errorf("at the cut, q=or answered %d results and total %d; want none, as a query of no word", len(body.Results), body.Total)
+	}
+	want := "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
+	checks := 0
+	for _, statement := range counter.take() {
+		if !strings.HasPrefix(strings.TrimSpace(statement), "select numnode(") {
+			continue
+		}
+		checks++
+		if !strings.HasPrefix(statement, want) {
+			t.Errorf("at the cut, q=or's no-word check sent %q; want it to begin %q", statement, want)
+		}
+	}
+	if checks != 1 {
+		t.Fatalf("at the cut, q=or sent %d no-word checks; want 1", checks)
 	}
 }
 
@@ -900,7 +1034,7 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 // under searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and over
 // pgx's simple protocol with its values written into its text, the name query among them where the
 // path's reads bind it (searchBM25ReadArguments, searchStatements.bm25ReadNames), so the plan is the
-// one a search's read takes. It is read under settings as well, set before the read's own, in a
+// one a search's read takes. It is read under settings as well, set after the read's own, in a
 // transaction of its own, after search_items_queue is drained (drainSearchItems).
 func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
 	parameters searchParameters, settings ...string) json.RawMessage {
@@ -915,7 +1049,7 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
+	for _, setting := range append([]string{searchBM25ReadPlanSettings}, settings...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
@@ -941,21 +1075,26 @@ func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters
 
 // searchItemsPlanNode is what the bm25 plan assertions read of one plan node: the relation it
 // reads and the name the statement gives it, the index it reads it through and under which
-// condition, the ordering an ordered index scan carries, and the filter it tests each row by.
+// condition, the ordering an ordered index scan carries, the filter it tests each row by, the name
+// of the subplan it begins (a CTE's plan is `CTE <name>`), and, set by searchItemsReads, the CTE it
+// runs in.
 type searchItemsPlanNode struct {
-	NodeType  string                `json:"Node Type"`
-	Relation  string                `json:"Relation Name"`
-	Alias     string                `json:"Alias"`
-	Index     string                `json:"Index Name"`
-	IndexCond string                `json:"Index Cond"`
-	OrderBy   string                `json:"Order By"`
-	Filter    string                `json:"Filter"`
-	Plans     []searchItemsPlanNode `json:"Plans"`
+	NodeType    string                `json:"Node Type"`
+	Relation    string                `json:"Relation Name"`
+	Alias       string                `json:"Alias"`
+	Index       string                `json:"Index Name"`
+	IndexCond   string                `json:"Index Cond"`
+	OrderBy     string                `json:"Order By"`
+	Filter      string                `json:"Filter"`
+	SubplanName string                `json:"Subplan Name"`
+	Plans       []searchItemsPlanNode `json:"Plans"`
+	cte         string
 }
 
 // searchItemsReads is every node of plan that reads search_items, each with the index it reads
 // it through: a scan of the table names its own index, and a bitmap heap scan the indexes its
-// bitmap index scans read (empty for a scan that reads the table through none).
+// bitmap index scans read (empty for a scan that reads the table through none). Each carries the
+// name of the CTE it runs in (`CTE condition_comment`), empty outside every CTE.
 func searchItemsReads(t testing.TB, plan json.RawMessage) []searchItemsPlanNode {
 	t.Helper()
 	var root searchItemsPlanNode
@@ -963,10 +1102,14 @@ func searchItemsReads(t testing.TB, plan json.RawMessage) []searchItemsPlanNode 
 		t.Fatalf("decode the plan tree: %v", err)
 	}
 	var reads []searchItemsPlanNode
-	var walk func(node searchItemsPlanNode)
-	walk = func(node searchItemsPlanNode) {
+	var walk func(node searchItemsPlanNode, cte string)
+	walk = func(node searchItemsPlanNode, cte string) {
+		if strings.HasPrefix(node.SubplanName, "CTE ") {
+			cte = node.SubplanName
+		}
 		if node.Relation == "search_items" {
 			read := node
+			read.cte = cte
 			if node.NodeType == "Bitmap Heap Scan" {
 				var indexes []string
 				var bitmaps func(searchItemsPlanNode)
@@ -996,10 +1139,10 @@ func searchItemsReads(t testing.TB, plan json.RawMessage) []searchItemsPlanNode 
 			reads = append(reads, read)
 		}
 		for _, child := range node.Plans {
-			walk(child)
+			walk(child, cte)
 		}
 	}
-	walk(root)
+	walk(root, "")
 	return reads
 }
 
@@ -1031,17 +1174,25 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // of the name index over every kind that find the few names holding every word
 // (searchBM25EveryWordNames), each through its index condition, and the one read of those rows by
 // ctid (searchBM25FewTitlesScan). Beside them is one read of a candidate's text by its ctid (aliased
-// candidate_text), which a candidate no wide body scan scored is scored from. There is no other read
-// of the table: on the narrow path the index over every kind's text lends its statistics to the
-// read's order and is scanned by none, and the newest items a query of conditions alone reads are
-// no read of a query with words.
+// candidate_text), which a candidate no wide body scan scored is scored from. On the narrow path a
+// query that writes a condition reads the rows that hold the condition's words through the words
+// function (searchConditionWordsFunction), which no node of the read's own plan reads search_items
+// for, and each kind its own of them by ctid, at most one Tid Scan in that kind's CTE
+// (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading nothing. There is
+// no other read of the table: on the narrow path the index over every kind's text lends its
+// statistics to the read's order and is scanned by none, and the newest items a query of conditions
+// alone reads are no read of a query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
+	conditionFirst := map[string]int{}
 	var want []string
 	named := false
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
+		}
+		if path == searchBM25Narrow {
+			conditionFirst[kind] = 0
 		}
 		body := searchBM25KindIndex(kind)
 		if path == searchBM25Wide {
@@ -1057,7 +1208,11 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	var got []string
 	everyWord, byCtid, texts := 0, 0, 0
 	for _, read := range searchItemsReads(t, plan) {
+		kind, inCondition := strings.CutPrefix(read.cte, "CTE condition_")
+		_, asked := conditionFirst[kind]
 		switch {
+		case inCondition && asked && read.NodeType == "Tid Scan":
+			conditionFirst[kind]++
 		case read.NodeType == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
 			got = append(got, read.Index)
 		case named && read.NodeType == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
@@ -1067,9 +1222,15 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 		case named && read.NodeType == "Tid Scan":
 			byCtid++
 		default:
-			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q, want an Index Scan ordered by its BM25 score, "+
-				"for the title list a Boolean scan of %s or a read by ctid, or a read of a candidate's text by ctid:\n%s",
-				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, searchBM25NameIndex, explaintest.Outline(t, plan))
+			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q in %q, want an Index Scan ordered by its BM25 score, "+
+				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path a "+
+				"kind's condition-first rows by ctid:\n%s",
+				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, read.cte, searchBM25NameIndex, explaintest.Outline(t, plan))
+		}
+	}
+	for kind, reads := range conditionFirst {
+		if reads > 1 {
+			t.Errorf("%s's bm25 read reads the condition-first rows of %s %d times, want at most once:\n%s", name, kind, reads, explaintest.Outline(t, plan))
 		}
 	}
 	slices.Sort(got)

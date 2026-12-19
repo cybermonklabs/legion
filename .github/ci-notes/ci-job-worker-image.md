@@ -20,7 +20,7 @@ ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build
 `release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
 neither ci.yaml route pushes or attests an image.
 Its image target, `//packages/daemon:worker_image`, is tagged `merge-group-placement`, so the graph
-runs it on every route but a pull request: a merge group, a merge-bot staging dispatch and the daily
+runs it on every route but a pull request: a merge group, the merge bot's staging push and the daily
 full run.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.

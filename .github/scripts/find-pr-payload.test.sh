@@ -306,70 +306,38 @@ check "the lines are #2846's commit, the entry ahead, then #2847's" "$(is "$out"
 check "it found main's tip as the range's base" \
   "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $behind with main $main: ")"
 
-echo "case: staging lists all entries from its named base"
-BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
+staging_ref=refs/heads/automation/merge-bot/019404f0-0000-7000-8000-000000000001/1
+echo "case: a staging push lists every entry from main's commit under it, a chained group's included"
+GITHUB_REF=$staging_ref entries_of push "$behind" "$behind" --staging
 check "it answers" "$(is "$status" 0)"
 check "it lists both entries in order" "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
 
-echo "control: a staging ref still takes the base it names, group 1's head among them"
-BOT_STAGING=true MIGRATION_BASE="$ahead" GITHUB_REF=refs/heads/staging \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
-check "it answers" "$(is "$status" 0)"
-check "it lists the entry above the named base" "$(is "$out" "$behind 2847")"
-
-echo "case: a dispatch of the later merge group checks every queued entry"
-BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
-check "it answers" "$(is "$status" 0)"
-check "it lists both entries in order" "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
-
-echo "case: a dispatch cannot narrow its history to the parent merge group"
-BOT_STAGING=true MIGRATION_BASE="$ahead" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
-check "it refuses the parent group's head as a narrowed base" "$(is "$status" 1)"
-check "it prints no entries" "$(is "$out" "")"
-
-echo "case: a dispatch cannot narrow its history to the head itself"
-BOT_STAGING=true MIGRATION_BASE="$behind" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
-check "it refuses the head as a narrowed base" "$(is "$status" 1)"
-check "it prints no entries" "$(is "$out" "")"
-
-echo "case: a dispatch given an older commit of main still checks every queued entry"
-BOT_STAGING=true MIGRATION_BASE="$main_first" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
-check "it answers" "$(is "$status" 0)"
-check "it lists both entries in order, from main's merge base" "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
-
-# The bot read main's tip as the base; then #2846's group merged, so main is #2846's head when the
-# run reads it. A native merge_group run would check from the new tip too.
-echo "case: after main moved onto the entry ahead, a dispatch keeps the base it was given and checks the entry left"
+# Main moves onto the entry ahead for this run alone: the staging's base is then that entry.
+echo "case: after main moved onto the entry ahead, a staging push checks the entry left"
 git_fixture -C "$fixture" push -q -f "$origin" "$ahead:refs/heads/main"
-BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
+GITHUB_REF=$staging_ref entries_of push "$behind" "$behind" --staging
 git_fixture -C "$fixture" push -q -f "$origin" "$main:refs/heads/main"
 check "it answers" "$(is "$status" 0)"
 check "it lists #2847 alone, the entry not yet on main" "$(is "$out" "$behind 2847")"
 
 echo "case: staging refuses an unnamed commit"
-BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
-  entries_of workflow_dispatch "$unnamed" "$unnamed" --staging
+GITHUB_REF=$staging_ref entries_of push "$unnamed" "$unnamed" --staging
 check "it refuses" "$(is "$status" 1)"
 check "it names the commit" "$(contains "$err" "^::error::commit $unnamed of the merge bot staging .* names no pull request: ")"
 check "it prints no line" "$(is "$out" "")"
 
 echo "case: staging refuses an empty range"
-BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
-  entries_of workflow_dispatch "$main" "$main" --staging
+GITHUB_REF=$staging_ref entries_of push "$main" "$main" --staging
 check "it refuses" "$(is "$status" 1)"
 check "it prints no line" "$(is "$out" "")"
 
-echo "case: an ordinary dispatch cannot use the staging reader"
-BOT_STAGING=false MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
-  entries_of workflow_dispatch "$behind" "$behind" --staging
-check "it refuses" "$(is "$status" 1)"
-check "it prints no line" "$(is "$out" "")"
+echo "case: a push of another branch, and a dispatch, cannot use the staging reader"
+GITHUB_REF=refs/heads/staging entries_of push "$behind" "$behind" --staging
+check "a push of another branch is refused" "$(is "$status" 1)"
+check "  and prints no line" "$(is "$out" "")"
+GITHUB_REF=$staging_ref entries_of workflow_dispatch "$behind" "$behind" --staging
+check "a dispatch is refused" "$(is "$status" 1)"
+check "  and prints no line" "$(is "$out" "")"
 
 echo "case: the reader refuses a commit that names no pull request, naming the commit and not its subject"
 entries_of merge_group "$unnamed" "$unnamed" 2849

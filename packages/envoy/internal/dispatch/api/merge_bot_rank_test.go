@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,7 +26,9 @@ import (
 func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.T) {
 	t.Parallel()
 	priority := 2
-	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
+	own := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", Private: true}
+	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
+		Ranked: deliveryrank.Ranked{Own: own, Effective: own}}
 	group := mergebot.Group{
 		Repo: "cybermonklabs/legion", ID: uuid.Must(uuid.NewV7()), PassAt: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC), BaseSHA: "base-1",
 		Members: []mergebot.Member{
