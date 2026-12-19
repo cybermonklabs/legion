@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // caughtUpAsk is the ask an event of the catch-up's read names, aliased e: a follower event names
@@ -281,6 +282,11 @@ type caughtUpEvent struct {
 // asks.Settle writes the event's own state, answer and resolution, under the event, by its actor at
 // its time; a follower event is stated as the row stands (asks.CatchUpFollower). It answers how
 // many events it applied.
+//
+// The transaction is a graph transaction of the decisions step (DecisionStepActor). Every node its
+// events may write - the ask's, each follower's session, each answer's person - is of no document,
+// so no later batch may lock one: once it holds every event it applies, its first graph batch
+// declares them all (catchUpPlan), before the first event's write.
 // kept for one release: catch-up
 func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []caughtUpEvent) (int, []caughtUpEvent, error) {
 	if askID == "" {
@@ -338,6 +344,22 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 		// their sequences, which is the order of their ids.
 		unstated = append(slices.Clip(unstated), later...)
 	}
+	plan, err := catchUpPlan(askID, unstated)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(DecisionStepActor)); err != nil {
+		return 0, nil, err
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, node := range plan {
+			b.RegisterGraphNode(node.Kind, node.ID)
+		}
+		b.Queue("open the catch-up of ask "+askID+" with every node its events write", `select 1`)
+		return nil
+	}); err != nil {
+		return 0, nil, fmt.Errorf("open the catch-up of ask %s: %w", askID, err)
+	}
 	applied := 0
 	for _, event := range unstated {
 		done, err := applyCaughtUpEvent(ctx, tx, askID, event)
@@ -352,6 +374,39 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 		return 0, nil, fmt.Errorf("commit the catch-up of ask %s: %w", askID, err)
 	}
 	return applied, later, nil
+}
+
+// catchUpPlan is every node the events of askID may write once catchUpAsk applies them: the ask's
+// node, which every fact goes out of, the session of each follower event the store can key
+// (asks.CatchUpFollower), and the person of each answer event's answer (asks.AnswerFacts' nodes,
+// which asks.Settle writes).
+// kept for one release: catch-up
+func catchUpPlan(askID string, events []caughtUpEvent) ([]store.GraphNode, error) {
+	plan := []store.GraphNode{{Kind: graphstore.KindAsk, ID: askID}}
+	for _, event := range events {
+		if event.eventType == "ask.follower_added" || event.eventType == "ask.follower_removed" {
+			var payload model.AskFollowerEventPayload
+			if err := json.Unmarshal(event.payload, &payload); err != nil {
+				return nil, fmt.Errorf("plan event %d (%s): %w", event.id, event.eventType, err)
+			}
+			if graphstore.AddressFits(payload.SessionID) {
+				plan = append(plan, store.GraphNode{Kind: graphstore.KindSession, ID: payload.SessionID})
+			}
+			continue
+		}
+		var recorded model.Ask
+		if err := json.Unmarshal(event.payload, &recorded); err != nil {
+			return nil, fmt.Errorf("plan event %d (%s): %w", event.id, event.eventType, err)
+		}
+		nodes, _, err := asks.AnswerFacts(askID, recorded.State, recorded.Answer, recorded.Resolution, event.actor, event.at, event.id)
+		if err != nil {
+			return nil, fmt.Errorf("plan event %d (%s): %w", event.id, event.eventType, err)
+		}
+		for _, node := range nodes {
+			plan = append(plan, store.GraphNode{Kind: node.Kind, ID: node.ID})
+		}
+	}
+	return plan, nil
 }
 
 // applyCaughtUpEvent applies one event a pass read, in catchUpAsk's transaction, and reports

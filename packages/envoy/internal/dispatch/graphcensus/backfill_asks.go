@@ -193,6 +193,11 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 		return 0, 0, 0, fmt.Errorf("begin an ask batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// The batch writes the authors' and answerers' nodes and the asks' facts, so its transaction
+	// is a graph transaction of the census's actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		return 0, 0, 0, err
+	}
 	if err := lockAskOwners(ctx, tx, batch); err != nil {
 		return 0, 0, 0, err
 	}
@@ -369,6 +374,11 @@ func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []a
 		return 0, 0, 0, fmt.Errorf("begin an ask follower batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// The batch writes the followers' nodes and each followed_by, so its transaction is a graph
+	// transaction of the census's actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		return 0, 0, 0, err
+	}
 	if err := lockAskOwners(ctx, tx, batch); err != nil {
 		return 0, 0, 0, err
 	}
