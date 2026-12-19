@@ -45,21 +45,18 @@ type serverSearchState struct {
 	// route's own meaning statement answered, which the routed answer no longer shows once it is
 	// stamped, decorated and has fields left out.
 	searchScanned func(displaymodel.SearchResponse)
-	// forceMeaningVectorWalk, meaningVectorExactBound and meaningSharedGraphsControl are tests'
-	// seams, zero on every server the deployment builds. forceMeaningVectorWalk makes every vector
-	// arm walk each graph the database records as read into shared buffers, whatever the
-	// partition's size and whatever this process's pass has published (meaningVectorExact,
-	// meaningVectorWalkable), and prices the sorts a small partition would be read by off
-	// (beginMeaningRead's forcedWalkSettings), so a small fixture's walk runs through its graph
-	// under production's walk settings (hnsw.ef_search, hnsw.iterative_scan, hnsw.max_scan_tuples,
-	// searchMeaningScan). meaningVectorExactBound, where it is not 0, replaces
-	// store.MeaningVectorExactWindows as the most copies an arm reads exactly; negative reads none
-	// exactly, so a small fixture's project is a large one. meaningSharedGraphsControl runs the
-	// document and comment arms over embeddings_cosine, one graph of every project's vectors
-	// (meaningArmsSharedGraphs), the control a test of R5 flips to see its check fail.
-	forceMeaningVectorWalk     bool
-	meaningVectorExactBound    int64
-	meaningSharedGraphsControl bool
+	// forceMeaningVectorWalk and meaningVectorExactBound are tests' seams, zero on every server the
+	// deployment builds. forceMeaningVectorWalk makes every vector arm walk each graph the database
+	// records as read into shared buffers, whatever the partition's size and whatever this
+	// process's pass has published (meaningVectorExact, meaningVectorWalkable), and prices the
+	// sorts a small partition would be read by off (beginMeaningRead's forcedWalkSettings), so a
+	// small fixture's walk runs through its graph under production's walk settings
+	// (hnsw.ef_search, hnsw.iterative_scan, hnsw.max_scan_tuples, searchMeaningScan).
+	// meaningVectorExactBound, where it is not 0, replaces store.MeaningVectorExactWindows as the
+	// most copies an arm reads exactly; negative reads none exactly, so a small fixture's project
+	// is a large one.
+	forceMeaningVectorWalk  bool
+	meaningVectorExactBound int64
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

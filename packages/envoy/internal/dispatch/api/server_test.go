@@ -157,13 +157,11 @@ type testServerOptions struct {
 	// meaningVectors is Deps.MeaningVectors: nil, every test but the vector arms' own, walks no
 	// meaning vector graph, and a test that prewarms one passes the residency it prewarms.
 	meaningVectors *MeaningVectorResidency
-	// forceMeaningVectorWalk, meaningVectorExactBound and meaningSharedGraphsControl are the
-	// server's vector arm seams (server.forceMeaningVectorWalk, server.meaningVectorExactBound,
-	// server.meaningSharedGraphsControl): zero, as every test but the vector arms' own leaves them,
-	// is the deployment's behaviour.
-	forceMeaningVectorWalk     bool
-	meaningVectorExactBound    int64
-	meaningSharedGraphsControl bool
+	// forceMeaningVectorWalk and meaningVectorExactBound are the server's vector arm seams
+	// (server.forceMeaningVectorWalk, server.meaningVectorExactBound): zero, as every test but the
+	// vector arms' own leaves them, is the deployment's behaviour.
+	forceMeaningVectorWalk  bool
+	meaningVectorExactBound int64
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
@@ -737,7 +735,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.processLiveWindow = options.processLiveWindow
 	served.forceMeaningVectorWalk = options.forceMeaningVectorWalk
 	served.meaningVectorExactBound = options.meaningVectorExactBound
-	served.meaningSharedGraphsControl = options.meaningSharedGraphsControl
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache

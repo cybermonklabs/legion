@@ -1120,64 +1120,38 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
 	pair.bm25CountUntil = count(searchOneProject, searchUntil)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
-	writeSearchMeaningForms(&pair.searchMeaningForms, k, exclude, missing, meaningArmsOwnWindows)
+	writeSearchMeaningForms(&pair.searchMeaningForms, k, exclude, missing, false)
 	pair.vectors = &pair.searchMeaningForms
 	if k.hasVectorArm() {
 		pair.vectors = &searchMeaningForms{}
-		writeSearchMeaningForms(pair.vectors, k, exclude, missing, meaningArmsVectors)
+		writeSearchMeaningForms(pair.vectors, k, exclude, missing, true)
 	}
 }
 
-// searchMeaningArmsMode is how a set's meaning statements of the present rank documents and
-// comments (writeSearchMeaningForms).
-type searchMeaningArmsMode int
-
-const (
-	// meaningArmsOwnWindows leaves their arms out, as searchMeaningUnindexedKinds says: each
-	// keyword candidate takes the meaning of its own windows (searchOwnWindowLegs).
-	meaningArmsOwnWindows searchMeaningArmsMode = iota
-	// meaningArmsVectors reads them from meaning_vectors (searchMeaningVectorArms), over what the
-	// statement binds after the bm25 read's four arrays and the capped count's answer
-	// (searchBM25Params.vectors, meaningVectorParams); the page's meaning lists take the set's own
-	// kinds, the vector arms' among them.
-	meaningArmsVectors
-	// meaningArmsSharedGraphs is a test's control, never a search's statement: the document and
-	// comment arms over embeddings (searchMeaningArms), which walk embeddings_cosine, one graph of
-	// every project's vectors of every kind, the shape R5 rules out (server.meaningSharedGraphsControl).
-	// Its own-window legs still read every candidate, so a candidate can take two meaning rows.
-	meaningArmsSharedGraphs
-)
-
 // writeSearchMeaningForms writes each of texts' statements for the candidate kinds k, the exclusion
-// exclude and the search indexes missing, ranking documents and comments as mode says.
-func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, mode searchMeaningArmsMode) {
+// exclude and the search indexes missing. Without vectors the statements leave the document and
+// comment arms out, as searchMeaningUnindexedKinds says: each keyword candidate takes the meaning of
+// its own windows (searchOwnWindowLegs). With vectors they read those arms from meaning_vectors
+// (searchMeaningVectorArms), over what the statement binds after the bm25 read's four arrays and the
+// capped count's answer (searchBM25Params.vectors, meaningVectorParams); the page's meaning lists
+// take the set's own kinds, the vector arms' among them.
+func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, vectors bool) {
 	for _, form := range texts.forms() {
 		seen := searchMeaningSeenParam
 		if form.window == searchUntil {
 			seen = searchMeaningSeenParamUntil
 		}
 		meaningKinds := k | searchMeaningUnindexedKinds
-		if mode == meaningArmsSharedGraphs {
-			meaningKinds = k
-		}
 		p := searchBM25ParamsFor(12, seen, form.window)
 		arms := searchQOpenerIn(12, form.window, true, form.projects) + searchMeaningArms(seen, form.scope, form.window, meaningKinds)
 		pageKinds := meaningKinds
-		if mode == meaningArmsVectors {
+		if vectors {
 			p = p.withVectors(missing)
 			arms += searchMeaningVectorArms(form.window, seen, meaningVectorParamsFrom(p.vectors), k)
 			pageKinds = k
 		}
 		*form.text = arms + searchBM25MeaningPage(form.projects, form.window, k, pageKinds, exclude, p, missing)
 	}
-}
-
-// sharedGraphForms is this set's meaning statements in meaningArmsSharedGraphs' shape, read around
-// the search indexes missing, built on each call: a test's control alone reads it.
-func (k searchKinds) sharedGraphForms(missing store.SearchIndexSet) *searchMeaningForms {
-	forms := &searchMeaningForms{}
-	writeSearchMeaningForms(forms, k.candidateKinds(), k.exclusion(), missing, meaningArmsSharedGraphs)
-	return forms
 }
 
 // searchParam is the placeholder of a numbered parameter, as the query bodies name theirs.
@@ -3517,10 +3491,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		statements := &set.searchMeaningForms
 		if reach, reached = s.meaningVectorReachIn(ctx, tx, parameters); reach.runs() {
 			statements = set.vectors
-		}
-		if s.meaningSharedGraphsControl {
-			statements = parameters.kinds.sharedGraphForms(parameters.missingIndexes)
-			reach = meaningVectorReach{}
 		}
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := !filtered && parameters.namesProjects() && s.embeddingProjectKeysFilled(ctx, tx)
