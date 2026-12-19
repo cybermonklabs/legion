@@ -550,6 +550,8 @@ go_test(
         "uncounted_runs_test.go",
         "unfinished_handover_test.go",
         "unknown_hold_origin_test.go",
+        "unstood_implementing_glue_test.go",
+        "unstood_implementing_test.go",
         "verifying_hold_end_test.go",
         "verifying_set_test.go",
         "verifying_tree_test.go",
