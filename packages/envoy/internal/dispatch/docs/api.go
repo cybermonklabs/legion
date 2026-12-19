@@ -4,6 +4,13 @@
 // API calls write rows and the marks projection, while agent quote anchors are
 // marked by Go. Markdown is canonically rendered from the tree for reads and
 // versions.
+//
+// No write of the server carries a room's document past the decode cap, the
+// 1,048,576 structs ygo decodes in one update (maxUpdateItems): an API write is
+// weighed against the room it publishes into (refuseUndecodable), and the
+// block-id stamp, the sweep of unrecorded marks and settlement's write of an
+// answered ask's state ask the same question before they write and leave a
+// document they would carry past it as it was (leavesPastDecodeCap, growth.go).
 package docs
 
 import (

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -73,6 +74,12 @@ type liveWrite struct {
 	// rebuilt fork authors under a new one (rebuildFork), which replaces it.
 	clientID crdt.ClientID
 	fork     *crdt.Doc
+	// forkStructs is how many structs fork held when it was built, before any of the
+	// transaction's own writes were applied to it (structCeiling): what the transaction has
+	// added to the fork since is the difference, which is what a write near the decode cap is
+	// weighed by (updatesAdd). A fork built again after an operation abandoned it records it
+	// again, before the transaction's updates go back on (rebuildFork).
+	forkStructs uint64
 	// point is the room the transaction's read of the document found, at an exact commit position
 	// (Service.readPoint): its cursor, the durable version the fork's basis stands at, which
 	// gates each append of the write (heldThrough), and seq, the room's updates the fork holds,
@@ -83,11 +90,15 @@ type liveWrite struct {
 	// is for a change the fork holds. forkHold is which durable updates that room instance held
 	// (roomHold). A version of the write takes out the credits through forkSeq (captureAuthors),
 	// an upload's both (uploadCapture). cold says fork was built from the stored document
-	// (coldFork).
-	point    roomPoint
-	forkSeq  uint64
-	forkHold *roomHold
-	cold     bool
+	// (coldFork). forkedFrom is the room document that read found, held weakly: a write open
+	// across a room's eviction must not be what keeps its document resident past it, and the
+	// decode cap is asked of that room, which the write publishes into (leavesRoomPastDecodeCap).
+	// A cold fork's is the zero pointer.
+	point      roomPoint
+	forkedFrom weak.Pointer[crdt.Doc]
+	forkSeq    uint64
+	forkHold   *roomHold
+	cold       bool
 	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
 	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
 	// transaction reads still holds the replaced history until it commits, so a fork built again
@@ -472,10 +483,11 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 			return nil, err
 		}
 	}
-	for _, update := range updates {
-		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
-			return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
-		}
+	// What the fork holds before the transaction's own writes go back on, for the decode cap's
+	// count of what they add (updatesAdd).
+	write.forkStructs = structCeiling(fork)
+	if err := applyTransactionWrites(fork, updates); err != nil {
+		return nil, err
 	}
 	// Those updates are the write's own, so applying them - not a local transaction - advances the
 	// fork's own client clock, and ygo gives a document whose own clock a non-local transaction
@@ -660,8 +672,9 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 	if instance := s.instanceOf(live); instance != nil {
 		hold, point.cursor = &instance.hold, &instance.cursor
 	}
+	write.forkStructs = structCeiling(fork)
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkRead, write.forkMarkdown = read.mark, read.markdown
+	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Make(live), read.mark, read.markdown
 	return fork, nil
 }
 
@@ -718,6 +731,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	write.clientID = fork.ClientID()
+	write.forkStructs = structCeiling(fork)
 	// The zero point: no cursor, so no gate. The gate is about a room (gateAppend), and
 	// this write holds none. Its update is a Yjs update, which commutes with whatever its room
 	// takes before the publish, and the room that loads after its publish reads the store, which
@@ -728,8 +742,8 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true
 	// A cold fork was read from the store, with no room behind it, so nothing vouches for its
 	// rendering and no room's state went into it: its operations' renderings are never taken
-	// (publishedRendering).
-	write.forkRead, write.forkMarkdown = forkReadMark{}, nil
+	// (publishedRendering), and the decode cap is asked of the fork itself (leavesRoomPastDecodeCap).
+	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
 	return fork, nil
 }
@@ -749,8 +763,9 @@ func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
 		return nil, fmt.Errorf("decode rebuilt document: %w", err)
 	}
 	w.clientID = fork.ClientID()
+	w.forkStructs = structCeiling(fork)
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
+	w.forkedFrom, w.forkRead, w.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	return fork, nil
 }
@@ -777,6 +792,18 @@ func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 		return nil, err
 	}
 	return fork, nil
+}
+
+// applyTransactionWrites applies updates, the writes a transaction has made so far, to fork, a
+// copy of the document built without them: a fork built again (rebuildFork), or the copy of the
+// room the decode cap counts the transaction on (leavesRoomPastDecodeCap).
+func applyTransactionWrites(fork *crdt.Doc, updates [][]byte) error {
+	for _, update := range updates {
+		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
+			return fmt.Errorf("fork live document with transaction writes: %w", err)
+		}
+	}
+	return nil
 }
 
 // heldThrough is the durable version the document this write's operations run on holds every

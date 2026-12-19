@@ -1,0 +1,425 @@
+//go:build !race
+
+// This file holds the decode-cap tests whose fixtures stand at the cap, which the race build does
+// not compile. Each fixture is built by about a million ygo writes, each of which the race detector
+// instruments and whose items it shadows: measured on two processors, such tests took 50 of the
+// 121 minutes a -race run of every test in the package took, and the decode-cap ones among them
+// carried its resident memory from 0.8 GB to 9.5 GB. Each drives one goroutine over its fixture
+// and then checks a figure or a refusal; what the detector could catch in the writes they drive -
+// the room's settlement, its sweep, its stamp - the tests of decode_cap_test.go drive over a small
+// document. docs_norace_test, a plain build (BUILD.bazel), runs them.
+
+package docs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"runtime"
+	"strings"
+	"testing"
+	"weak"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// typeAndDelete has browser type n characters one at a time at the front of text, in one edit,
+// and delete them all in another, and delivers both to room. Each character is a struct of its
+// own, in the browser and in the room, since ygo merges a struct only into the one on its left
+// with the clock before it (tryMergeWithLeft, crdt/transaction.go:793 in cybermonklabs/ygo
+// v1.55.1-legion.18), and the deletion leaves each where it is, so the room's struct total grows
+// by n and its rendering is as it was. Each insert at the front walks past the deleted characters
+// already there, so a second call on one text walks the first call's n characters for each of its
+// own.
+func typeAndDelete(t *testing.T, room, browser *crdt.Doc, text *crdt.YXmlText, n int) {
+	t.Helper()
+	synced := browser.StateVector()
+	browser.Transact(func(txn *crdt.Transaction) {
+		for range n {
+			text.Insert(txn, 0, "x", nil)
+		}
+	})
+	browser.Transact(func(txn *crdt.Transaction) { text.Delete(txn, 0, n) })
+	deliver(t, room, browser, synced)
+}
+
+// pushUndecodable carries artifactID's live document past the decode cap in fact: its whole state
+// holds more structs than ygo decodes in one update. A browser types maxUpdateItems/2+1 characters
+// one at a time at the front of the first text, in each of two edits, and deletes them all in a
+// third, each delivered as its own update, short of the cap, so the room takes every one, as it
+// takes a long history arriving edit by edit (typeAndDelete gives why each character stays a
+// struct). The document renders as it did. It returns the room's document.
+func pushUndecodable(t *testing.T, service *Service, artifactID string) *crdt.Doc {
+	t.Helper()
+	room := roomDocument(t, service, artifactID)
+	browser, text := peerDocument(t, room)
+	typed := 0
+	for range 2 {
+		synced := browser.StateVector()
+		browser.Transact(func(txn *crdt.Transaction) {
+			for range maxUpdateItems/2 + 1 {
+				text.Insert(txn, 0, "x", nil)
+				typed++
+			}
+		})
+		deliver(t, room, browser, synced)
+	}
+	synced := browser.StateVector()
+	browser.Transact(func(txn *crdt.Transaction) { text.Delete(txn, 0, typed) })
+	deliver(t, room, browser, synced)
+	if clocks, structs := clockSum(room), structCount(t, room); clocks <= maxUpdateItems || structs <= maxUpdateItems {
+		t.Fatalf("the room's document sums to %d clocks and holds %d structs, want both past the %d cap", clocks, structs, maxUpdateItems)
+	}
+	return room
+}
+
+// pushToTheCap carries artifactID's live document to the decode cap exactly: a browser types and
+// deletes characters at the front of the first text (typeAndDelete) until the room's struct total
+// (countRoomStructs) is maxUpdateItems, the most a document can hold and still decode. Every write
+// that adds a struct to it would carry it past. It returns the room's document.
+func pushToTheCap(t *testing.T, service *Service, artifactID string) *crdt.Doc {
+	t.Helper()
+	room := roomDocument(t, service, artifactID)
+	browser, text := peerDocument(t, room)
+	for structs := countRoomStructs(room); structs < maxUpdateItems; structs = countRoomStructs(room) {
+		typeAndDelete(t, room, browser, text, int(maxUpdateItems-structs))
+	}
+	if structs, decoded := countRoomStructs(room), structCount(t, room); structs != maxUpdateItems || decoded != maxUpdateItems {
+		t.Fatalf("the room's struct total is %d and its state %d structs, want both at the %d cap", structs, decoded, maxUpdateItems)
+	}
+	return room
+}
+
+// structCount is how many structs doc's whole state holds, as ygo's decoder counts them against
+// maxUpdateItems: each client's structs encoded alone, whose update declares their count in its
+// header (updateItems).
+func structCount(tb testing.TB, doc *crdt.Doc) uint64 {
+	tb.Helper()
+	full := doc.StateVector()
+	var structs uint64
+	for client := range full {
+		others := maps.Clone(full)
+		delete(others, client)
+		items, ok := updateItems(crdt.EncodeStateAsUpdateV1(doc, others))
+		if !ok {
+			tb.Fatalf("client %d's structs encode to an update of more than one client", client)
+		}
+		structs += items
+	}
+	return structs
+}
+
+// splitRuns is seed with the mark's text "brown" split into two runs, "br" and a bold "own", so
+// the mark covers two runs and taking it off writes new format items: one to restore it after the
+// first run and one to end it again where the second begins. A mark that is all its runs'
+// formatting comes off by deleting the format items around it, which adds no struct.
+func splitRuns(seed string) string {
+	return strings.Replace(seed, "brown", "br**own**", 1)
+}
+
+// The sweep of unrecorded marks unmarks every expired mark in one transaction on the room, which
+// cannot be rolled back once begun, and a mark covering more than one run writes new format items
+// into the document as it comes off. On a document at the decode cap, or past it, it writes
+// nothing: the mark stays, the document is left byte for byte as it was, the settlement it ends
+// counts no failure, and every later settlement's pass finds the mark expired again without
+// logging it again. A document past the cap is refused on its own count, which no
+// copy of it could be made from; one at it, on what the sweep added to a copy.
+func TestTheMarkSweepLeavesADocumentAtOrPastTheDecodeCapAsItWas(t *testing.T) {
+	// Not parallel: each row holds a document of a million structs in its room and a browser's
+	// copy of it.
+	for _, test := range []struct {
+		name string
+		push func(t *testing.T, service *Service, artifactID string) *crdt.Doc
+	}{
+		{"at the cap", pushToTheCap},
+		{"past the cap", pushUndecodable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs, logger := testLogger(slog.LevelInfo)
+			service, artifactID := sweepableDocument(t, logger, splitRuns)
+			room := test.push(t, service, artifactID)
+			before := crdt.EncodeStateAsUpdateV1(room, nil)
+
+			for range 2 {
+				settleCurrentGeneration(t, service, artifactID)
+			}
+			requireLeftAsItWas(t, service, artifactID, room, before)
+			requireMarked(t, service, artifactID, true)
+			requireRoomNotFailed(t, service, artifactID)
+			requireLoggedOnce(t, service, artifactID, "unrecorded-mark sweep", logs)
+		})
+	}
+}
+
+// A mark that is all its run's formatting comes off by deleting the format items around it, which
+// adds no struct, so the sweep takes it off a document at the decode cap: the copy it counted shows
+// the sweep adding nothing, and the document it leaves is still within the cap.
+func TestTheMarkSweepStillSweepsADocumentAtTheDecodeCapWhereItAddsNoStruct(t *testing.T) {
+	logs, logger := testLogger(slog.LevelInfo)
+	service, artifactID := sweepableDocument(t, logger, func(seed string) string { return seed })
+	room := pushToTheCap(t, service, artifactID)
+	before := crdt.EncodeStateAsUpdateV1(room, nil)
+
+	settleCurrentGeneration(t, service, artifactID)
+	requireWrittenTo(t, service, artifactID, room, before)
+	requireMarked(t, service, artifactID, false)
+	if structs := countRoomStructs(room); structs > maxUpdateItems {
+		t.Fatalf("the sweep left the document's struct total at %d, past the %d cap", structs, maxUpdateItems)
+	}
+	requireRoomNotFailed(t, service, artifactID)
+	requireNeverLogged(t, service, artifactID, "unrecorded-mark sweep", logs)
+}
+
+// The block-id stamp mints an id, a new attribute item, for every block a browser edit left without
+// one or with another's. On a document at the decode cap, or past it, it writes nothing, whether
+// settlement or the backfill runs it, and the document is left byte for byte as it was: settlement
+// carries on with the ids unrepaired and counts no failure, and the backfill reports the document
+// skipped.
+func TestTheBlockIDStampLeavesADocumentAtOrPastTheDecodeCapAsItWas(t *testing.T) {
+	for _, document := range []struct {
+		name string
+		push func(t *testing.T, service *Service, artifactID string) *crdt.Doc
+	}{
+		{"at the cap", pushToTheCap},
+		{"past the cap", pushUndecodable},
+	} {
+		for _, test := range stampWrites {
+			t.Run(document.name+", "+test.name, func(t *testing.T) {
+				logs, logger := testLogger(slog.LevelInfo)
+				service, artifactID := unstampedDocument(t, logger, func(seed string) string { return seed })
+				room := document.push(t, service, artifactID)
+				before := crdt.EncodeStateAsUpdateV1(room, nil)
+
+				if report := test.stamp(t, service, artifactID); report != nil &&
+					(report.Err != nil || report.Stamped != 0 || report.Skipped != "the stamp would carry the document past the decode cap") {
+					t.Fatalf("the backfill reports %+v, want the document skipped at the decode cap", *report)
+				}
+				requireLeftAsItWas(t, service, artifactID, room, before)
+				if pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)) == 0 {
+					t.Fatal("a block of a document at the decode cap was stamped")
+				}
+				requireLoggedOnce(t, service, artifactID, test.write, logs)
+			})
+		}
+	}
+}
+
+// An answer is stored on its ask, and while another build serves, whose pages read it from the
+// block, settlement writes it back into a block that holds the rest of its ask's state without it
+// - a returning block, or one whose answer a full document left out - which adds the answer to the
+// document as a new item. On a document at the decode cap, or past it, settlement withholds it, as
+// it withholds an answer a full document has no room for: the ask keeps the answer, the document is
+// left byte for byte as it was, settlement logs that it withheld the answer and why, and the
+// settlement counts no failure, so the room it runs on does not fail.
+func TestSettlementWithholdsAnAnswerFromADocumentAtOrPastTheDecodeCapAndCountsNoFailure(t *testing.T) {
+	for _, document := range []struct {
+		name string
+		push func(t *testing.T, service *Service, artifactID string) *crdt.Doc
+	}{
+		{"at the cap", pushToTheCap},
+		{"past the cap", pushUndecodable},
+	} {
+		t.Run(document.name, func(t *testing.T) {
+			logs, logger := testLogger(slog.LevelInfo)
+			text := "Ship it on Friday."
+			service, artifactID := answeredDocument(t, logger, func(seed string) string { return seed + "\n" }, text)
+			room := document.push(t, service, artifactID)
+			before := crdt.EncodeStateAsUpdateV1(room, nil)
+
+			settleAnswered(t, service, artifactID)
+			requireLeftAsItWas(t, service, artifactID, room, before)
+			if lines := withheldAnswerLines(logs); !strings.Contains(lines, "withheld=1") || !strings.Contains(lines, fmt.Sprintf("holding more than the %d items", maxUpdateItems)) {
+				t.Fatalf("settlement logged, of withholding answers:\n%s\nwant the one answer withheld at the decode cap", lines)
+			}
+			var stored []byte
+			if err := service.store.Pool.QueryRow(context.Background(), `
+				select answer from asks where block_artifact_id = $1
+			`, artifactID).Scan(&stored); err != nil {
+				t.Fatalf("read the ask's answer: %v", err)
+			}
+			if !strings.Contains(string(stored), text) {
+				t.Fatalf("the ask whose answer settlement withheld holds %s, want its answer", stored)
+			}
+		})
+	}
+}
+
+// parkedFork is a stand-in for a write's fork, decoded with no pending cap of a room's
+// (newDocumentCopy): parked structs of a browser's keystrokes, every one waiting for a first edit
+// that never arrived, and a delete range of another browser's, waiting for the insert it deletes,
+// none of which is in its state vector.
+func parkedFork(t *testing.T, parked int) *crdt.Doc {
+	t.Helper()
+	writer := crdt.New(crdt.WithClientID(7))
+	text := writer.GetText("t")
+	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
+	fork := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(fork, crdt.EncodeStateAsUpdateV1(writer, nil), nil); err != nil {
+		t.Fatalf("open the fork: %v", err)
+	}
+	other := crdt.New(crdt.WithClientID(8))
+	if err := crdt.ApplyUpdateV1(other, crdt.EncodeStateAsUpdateV1(writer, nil), nil); err != nil {
+		t.Fatalf("open the second writer: %v", err)
+	}
+	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "lost", nil) })
+	afterLost := writer.StateVector()
+	writer.Transact(func(txn *crdt.Transaction) {
+		for range parked {
+			text.Insert(txn, 0, "x", nil)
+		}
+	})
+	otherText := other.GetText("t")
+	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone ", nil) })
+	afterGone := other.StateVector()
+	other.Transact(func(txn *crdt.Transaction) { otherText.Delete(txn, 0, 5) })
+	for _, update := range [][]byte{crdt.EncodeStateAsUpdateV1(writer, afterLost), crdt.EncodeStateAsUpdateV1(other, afterGone)} {
+		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
+			t.Fatalf("park an update in the fork: %v", err)
+		}
+	}
+	if stats := fork.PendingStats(); stats.Items != parked || stats.DeleteRanges == 0 {
+		t.Fatalf("the fork parks %d structs and %d delete ranges, want %d and some", stats.Items, stats.DeleteRanges, parked)
+	}
+	return fork
+}
+
+// A write's fork whose parked structs take its ceiling past the decode cap is refused, though its
+// clocks sum to a handful: the parked structs and the skips before them are in the state a load
+// decodes, and each can still split two structs once what it waits for arrives, but the state
+// vector counts none of them. The clock sum alone, the filter refuseUndecodable answered on
+// before, let such a fork through. The ceiling it answers on now (structCeiling) counts what the
+// fork parks beside what it has integrated, and one fork short of the cap is still let through.
+// The forks here have no room behind them, as a cold write's has not (coldFork), so the fork's
+// own ceiling is what answers for the room its publish will load. The service here is a bare one:
+// the decode cap reads nothing of a service but where it logs.
+func TestAWriteLeavingParkedStructsPastTheDecodeCapIsRefusedAsUndecodable(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	cold := &liveWrite{cold: true}
+	past := parkedFork(t, maxUpdateItems/2+1)
+	if clocks := clockSum(past); clocks > 16 {
+		t.Fatalf("the fork's clocks sum to %d, want the handful its integrated text takes", clocks)
+	}
+	// The fork has integrated a handful of structs, and what takes it past the cap is what it
+	// parks: the ceiling counts those, each twice over for the split its arrival can cause, and
+	// crdt.Doc.StructCount (countRoomStructs) counts none of them.
+	integrated, ceiling := countRoomStructs(past), structCeiling(past)
+	if integrated > 16 || ceiling <= maxUpdateItems {
+		t.Fatalf("the fork holds %d integrated structs with a ceiling of %d, want a handful integrated and the ceiling past the %d cap", integrated, ceiling, maxUpdateItems)
+	}
+	err := service.refuseUndecodable(cold, past, nil)
+	if !errors.Is(err, ErrDocumentTooLarge) || !errors.Is(err, errPastDecodeCap) || !strings.Contains(err.Error(), "this change would leave the document's live state past the 1048576 items ygo decodes in one update") {
+		t.Fatalf("refuseUndecodable of a fork past the cap with parked structs: %v, want ErrDocumentTooLarge naming the cap", err)
+	}
+
+	short := parkedFork(t, 1000)
+	if ceiling := structCeiling(short); ceiling > maxUpdateItems {
+		t.Fatalf("the short fork's ceiling is %d, want it short of the %d cap", ceiling, maxUpdateItems)
+	}
+	if err := service.refuseUndecodable(cold, short, nil); err != nil {
+		t.Fatalf("refuseUndecodable of a fork far short of the cap: %v, want nil", err)
+	}
+}
+
+// typedRoom is a room's live document whose state holds about structs structs, of which runs come
+// to a few hundred structs in a decoded copy of it: a browser's text typed at the front of a text
+// one character at a time in one edit, each character a struct of its own in any copy
+// (typeAndDelete gives why), and then runs keystrokes typed one after another, each in a
+// transaction of its own, as keystrokes reach a room, a hundred into each of a run of texts so no
+// keystroke walks far to its place. The room keeps each keystroke a struct; a decode of its state
+// merges each text's hundred into one (squashRuns, crdt/transaction.go:424 in cybermonklabs/ygo
+// v1.55.1-legion.18).
+func typedRoom(t *testing.T, structs, runs int) *crdt.Doc {
+	t.Helper()
+	const keystrokes = 100
+	live := newDocumentCopy()
+	text := live.GetText("t")
+	live.Transact(func(txn *crdt.Transaction) {
+		for range structs - runs {
+			text.Insert(txn, 0, "x", nil)
+		}
+	})
+	for i := range runs {
+		typed := live.GetText(fmt.Sprintf("typed-%d", i/keystrokes))
+		live.Transact(func(txn *crdt.Transaction) { typed.Insert(txn, i%keystrokes, "y", nil) })
+	}
+	return live
+}
+
+// liveWriteOn is a write whose fork was read from live, as warmFork reads one from its room: a
+// decode of live's state with the write's own client id. It returns the fork, and the updates an
+// operation writing write on the fork records there, as applyLive records them.
+func liveWriteOn(t *testing.T, live *crdt.Doc, write func(fork *crdt.Doc)) (*liveWrite, *crdt.Doc, [][]byte) {
+	t.Helper()
+	lw := &liveWrite{clientID: crdt.NewClientID(), forkedFrom: weak.Make(live)}
+	fork := newDocumentCopy(crdt.WithClientID(lw.clientID))
+	if err := crdt.ApplyUpdateV1(fork, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
+		t.Fatalf("fork the room: %v", err)
+	}
+	lw.forkStructs = structCeiling(fork)
+	var updates [][]byte
+	unsubscribe := fork.OnUpdate(func(update []byte, _ any) { updates = append(updates, append([]byte(nil), update...)) })
+	write(fork)
+	unsubscribe()
+	return lw, fork, updates
+}
+
+// An operation's write is weighed against the room it will be published into, not the fork it
+// ran on: a room whose keystrokes each stay a struct counts far more than its decoded fork, and a
+// write the fork's count clears can still carry the room past the decode cap. The room's count
+// refuses it, on what the write adds to a copy of the room. A write well short of the cap passes
+// on the ceiling alone, with no count of anything.
+func TestAWriteIsRefusedAsUndecodableByTheRoomItsForkUndercounts(t *testing.T) {
+	t.Run("past the cap on the room, within it on the fork", func(t *testing.T) {
+		const runs, inserted = 30_000, 100_000
+		live := typedRoom(t, maxUpdateItems-120_000+runs, runs)
+		var forkedBefore uint64
+		write, fork, updates := liveWriteOn(t, live, func(fork *crdt.Doc) {
+			forkedBefore = countRoomStructs(fork)
+			text := fork.GetText("t")
+			fork.Transact(func(txn *crdt.Transaction) {
+				for range inserted {
+					text.Insert(txn, 0, "w", nil)
+				}
+			})
+		})
+		// What refuseUndecodable answered on before: the written fork's own total, within the cap.
+		// The fork holds one struct for each text's hundred keystrokes, the room one for each.
+		roomCount, forked := countRoomStructs(live), countRoomStructs(fork)
+		if forked > maxUpdateItems || roomCount < forkedBefore+runs*99/100 {
+			t.Fatalf("the room counts %d structs, its fork %d before the write and %d after, want the written fork within the %d cap and the room %d past the fork before it",
+				roomCount, forkedBefore, forked, maxUpdateItems, runs*99/100)
+		}
+		service := &Service{}
+		err := service.refuseUndecodable(write, fork, updates)
+		if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), "this change would leave the document's live state past the 1048576 items ygo decodes in one update") {
+			t.Fatalf("refuseUndecodable of a write the room cannot take: %v, want ErrDocumentTooLarge naming the cap", err)
+		}
+		// Published, the write would have carried the room past the cap.
+		for _, update := range updates {
+			if err := crdt.ApplyUpdateV1(live, update, "publish"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if after := countRoomStructs(live); after <= maxUpdateItems {
+			t.Fatalf("the room counts %d structs once the write is published, want past the %d cap", after, maxUpdateItems)
+		}
+	})
+
+	t.Run("well short of the cap", func(t *testing.T) {
+		live := typedRoom(t, 2_000, 1_000)
+		write, fork, updates := liveWriteOn(t, live, func(fork *crdt.Doc) {
+			text := fork.GetText("t")
+			fork.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "a short write", nil) })
+		})
+		service := &Service{}
+		if err := service.refuseUndecodable(write, fork, updates); err != nil {
+			t.Fatalf("refuseUndecodable of a short write to a short room: %v, want nil", err)
+		}
+		runtime.KeepAlive(live)
+	})
+}

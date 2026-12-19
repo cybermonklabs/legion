@@ -1547,7 +1547,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "settlement's id stamping", exercises: append([]string{"settlement.applyStamp", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "settlement's id stamping", exercises: append([]string{"settlement.applyStamp", "Service.stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse+"\n"+
 				":::ask{#dup urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n\n"+
 				":::ask{#twin urgency=\"med\" multiple=\"false\"}\nWhich zone?\n:::\n")
@@ -1638,7 +1638,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "Service.stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			// The one block of the row's fixture with no id: the backfill stamps it.
 			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}
@@ -2316,8 +2316,8 @@ var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", 
 var nonRoomCommitSites = map[string]string{
 	"storedHistoryHolds":         "a document of the stored history it folds",
 	"stateTree":                  "a fresh copy of a read point's encoded state",
-	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
-	"Service.rebuildFork":        "the write's fork it rebuilds",
+	"Service.structsAfter":       "a fresh copy of a room's document, which a server write's decode-cap count writes on",
+	"applyTransactionWrites":     "the write's fork it rebuilds, or the decode-cap count's copy of its room",
 	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
 	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
 	"Service.applyLiveOperation": "the write's fork",
