@@ -380,6 +380,7 @@ go_test(
         "peer_parked_error_test.go",
         "peer_test.go",
         "pending_authors_test.go",
+        "pending_question_blocks_test.go",
         "persist_never_waits_test.go",
         "persistence_test.go",
         "plan_task_size_test.go",

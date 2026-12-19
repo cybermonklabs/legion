@@ -85,11 +85,9 @@ type TypedFacts struct {
 	bare     bool
 	unread   []model.ArtifactBlock
 	document IndexedVersion
-	// nodes and fits are the version's blocks as PlanBlocks reads them (uniqueBlocks) and
-	// whether each one's address fits the store's key, which the pass places and pairs above the
-	// deferral bound.
+	// nodes is the version's blocks as PlanBlocks reads them (uniqueBlocks), which the pass places
+	// and pairs above the deferral bound.
 	nodes []model.ArtifactBlock
-	fits  []bool
 	// supertags is each block of the version that is a node of its own type's supertag, by id:
 	// every decision, and every reading but one standing in an ask a person has not answered,
 	// which settlement flags (docs' flagReadingsWithoutAnswers) and which is a node of the
@@ -214,10 +212,9 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 	if !HoldsTypedBlocks(blocks) {
 		return TypedFacts{bare: true, unread: blocks, document: record}, nil
 	}
-	nodes, _, _ := uniqueBlocks(blocks)
-	fits, _ := blockFits(record.RefKey, nodes)
+	nodes := uniqueBlocks(blocks)
 	facts := TypedFacts{
-		read: true, document: record, nodes: nodes, fits: fits,
+		read: true, document: record, nodes: nodes,
 		supertags: map[string]string{}, askBlocks: map[string]string{},
 	}
 	types := make(map[string]string, len(nodes))
@@ -511,7 +508,7 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 		authors, values := facts.typedValues(versionAt)
 		nodes, tuples = slices.Concat(nodes, unheld, authors), values
 	case facts.bare:
-		blocks, _, _ := uniqueBlocks(facts.unread)
+		blocks := uniqueBlocks(facts.unread)
 		unheld, err := unheldTypedNodes(ctx, q, artifactID, facts.document, versionAt, blocks, nil)
 		if err != nil {
 			return DecisionIndexing{}, err
@@ -547,7 +544,8 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	for _, id := range facts.typed {
 		only[id] = struct{}{}
 	}
-	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, facts.nodes, facts.fits, facts.askParents, only, writer)
+	nodes := versionNodes{blocks: facts.nodes, refKey: facts.document.RefKey}
+	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, nodes, facts.askParents, only, writer)
 	if err != nil {
 		return err
 	}
@@ -568,7 +566,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 			}
 		}
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed}
+	d.held = index.heldAfter(d.blocks.refKey, blocks, held, placed)
 	return nil
 }
 
@@ -765,7 +763,7 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 		return OpenedAskTies{}, err
 	}
 	plan.stated = graphstore.Uncaused{Tuples: tuples}
-	plan.held = BlockIndex{blocks: index.blocks, respellable: index.respellable, links: held, stand: index.stand, placed: index.placed}
+	plan.held = index.heldAfter(plan.blocks.refKey, index.blocks, held, index.placed)
 	reached := make(map[Target]struct{}, len(plan.blocks.moved))
 	for _, target := range plan.blocks.moved {
 		reached[target] = struct{}{}
