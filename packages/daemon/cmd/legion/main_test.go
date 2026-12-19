@@ -2654,9 +2654,11 @@ func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 // An operator reading plain `legion state` is told which agents are in a tool call right now:
 // each by issue and role with the call its stream named and when that call started, read from
 // each claim view's `step`. A call whose end the daemon received is over, so the claim that made
-// it is in none; with no agent in a call the line says so. Only a working claim's agent is in a
-// turn: a retired or queued claim keeps the step it was last in on its record, on purpose, so
-// a call open there is no agent in a call, and the line names only the working claims.
+// it is in none; with no agent in a call the line says so. Only a claim in a turn (`inTurn`) has an
+// agent in a turn: a queued claim, and a running one between turns, keep the step they were last in
+// on their record, on purpose, so a call open there is no agent in a call, and the line names only
+// the claims in a turn. The daemon serves `legion state` at its own contract: each claim's word,
+// with `inTurn` beside it.
 func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the claims alone, and an issue at implementing holds a
@@ -2671,9 +2673,10 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 		`"callId":"toolu_arch_2","argsBytes":74,"argsHash":"3f7c1a9d62b40e58","startedAt":"2026-09-23T01:11:00Z","endedAt":"2026-09-23T01:12:00Z"}`
 	// claim is one claim view in a state with a step; issue is LEGION-208 with its architect's
 	// claim and, unless implementer is empty, an implementer's claim on its first round. Each row
-	// below names only its claims' states and steps.
-	claim := func(session, state, step string) string {
-		return `{"session":"` + session + `","state":"` + state + `","pluginContract":0,` + step + `}`
+	// below names only its claims' words, whether each is in a turn, and their steps.
+	claim := func(session, state string, inTurn bool, step string) string {
+		return `{"session":"` + session + `","state":"` + state + `","inTurn":` + strconv.FormatBool(inTurn) +
+			`,"pluginContract":0,` + step + `}`
 	}
 	issue := func(architect, implementer string) string {
 		workers := `{}`
@@ -2683,14 +2686,14 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 		return `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress",` +
 			`"architect":` + architect + `,"workers":` + workers + `}}`
 	}
-	stepping := issue(claim("ses_a", "working", ended), claim("ses_i", "working", open))
-	idle := issue(claim("ses_a", "working", ended), "")
-	// The architect's claim is retired and the implementer's working, each with a call that has a
-	// start and no end: the retired claim's call is the one its record kept, not an agent in one.
+	stepping := issue(claim("ses_a", "running", true, ended), claim("ses_i", "running", true, open))
+	idle := issue(claim("ses_a", "running", true, ended), "")
+	// The architect's claim is queued and the implementer's in a turn, each with a call that has a
+	// start and no end: the queued claim's call is the one its record kept, not an agent in one.
 	openArchitect := `"step":{"at":"2026-09-22T18:40:00Z","turnStartedAt":"2026-09-22T18:30:00Z","tool":"edit",` +
 		`"callId":"toolu_arch_7","argsBytes":96,"argsHash":"5d0e8a1c7b3f2946","startedAt":"2026-09-22T18:40:00Z"}`
-	retiredBeside := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "working", open))
-	noneWorking := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "queued", open))
+	queuedBeside := issue(claim("ses_a", "queued", false, openArchitect), claim("ses_i", "running", true, open))
+	noneInTurn := issue(claim("ses_a", "queued", false, openArchitect), claim("ses_i", "running", false, open))
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2700,13 +2703,13 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 			want:   "agents in a tool call: 1 — LEGION-208 implementer \"bash toolu_impl_3 since 2026-09-23T01:14:00Z\"\n",
 		},
 		{
-			name:   "a working claim in a call beside a retired claim whose record keeps one",
-			issues: retiredBeside,
+			name:   "a claim in a call in a turn beside a queued claim whose record keeps one",
+			issues: queuedBeside,
 			want:   "agents in a tool call: 1 — LEGION-208 implementer \"bash toolu_impl_3 since 2026-09-23T01:14:00Z\"\n",
 		},
 		{
-			name:   "open calls only on retired and queued claims",
-			issues: noneWorking,
+			name:   "open calls only on a queued claim and a running claim between turns",
+			issues: noneInTurn,
 			want:   "agents in a tool call: none\n",
 		},
 		{name: "every call ended", issues: idle, want: "agents in a tool call: none\n"},

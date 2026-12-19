@@ -16,12 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// pagedClaims is the operator list the paging tests serve: three claims in token order, the two
-// failed ones on the first page and on the second, and the sweep's record.
+// pagedClaims is the operator list the paging tests serve: three claims in token order, each in its
+// claim word as the daemon's operator list serves it, the two that failed to start on the first
+// page and on the second, and the sweep's record.
 var pagedClaims = []api.OperatorClaim{
-	{Token: "legion-legion-legion-208-architect", Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect", State: "ready", Generation: 1},
-	{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209", Role: "implementer", State: "failed", Generation: 1},
-	{Token: "legion-legion-legion-210-tester", Tree: "LEGION-208", Issue: "LEGION-210", Role: "tester", State: "failed", Generation: 1},
+	{Token: "legion-legion-legion-208-architect", Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect", State: string(api.ClaimRunning), Generation: 1},
+	{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209", Role: "implementer", State: string(api.ClaimFailedToStart), Generation: 1},
+	{Token: "legion-legion-legion-210-tester", Tree: "LEGION-208", Issue: "LEGION-210", Role: "tester", State: string(api.ClaimFailedToStart), Generation: 1},
 }
 
 // listDaemon serves the operator list of claims: in pages of two with next where paged, else, as a

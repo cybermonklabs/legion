@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -1423,19 +1422,19 @@ type claimCall struct {
 	step  api.StepView
 }
 
-// openCalls is every working claim of the state whose agent is in a tool call the daemon has seen
-// the start of and no end of, by issue and then role: a working claim whose openCallWord is
+// openCalls is every claim of the state in a turn whose agent is in a tool call the daemon has
+// seen the start of and no end of, by issue and then role: a claim in a turn whose openCallWord is
 // non-empty. openCallsSummary names each of these rows with that word. That is the shape a stalled
 // turn leaves behind: the daemon reads the same record to decide a turn has stopped moving, and
-// this is where an operator reads it. Only a claim in state `working` has a turn in flight
-// (supervise.StateWorking): a queued claim keeps the step it was last in on its
-// record, on purpose, so a call open there is no agent in a call. A controller's claim is in none
-// of these — internal/projection puts it on no issue — and is read with `legion claims list`
-// instead.
+// this is where an operator reads it. Only a claim in a turn has a turn in flight (the claim
+// view's `inTurn`, which `legion state` reads at the daemon's own contract): a queued claim keeps
+// the step it was last in on its record, on purpose, so a call open there is no agent in a call. A
+// controller's claim is in none of these — internal/projection puts it on no issue — and is read
+// with `legion claims list` instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
 	open := func(issue, role string, view api.ClaimView) {
-		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
+		if view.InTurn == nil || !*view.InTurn || openCallWord(view.Step) == "" {
 			return
 		}
 		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})

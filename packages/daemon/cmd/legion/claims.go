@@ -20,7 +20,6 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // newClaimsCommand is the operator's hand on the daemon's claims, one command per operator route
@@ -597,15 +596,16 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	if !failed {
 		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(token)+"/retry", retry, printClaim)
 	}
-	// Every failed claim of every page is retried: the tool reads the list to its end
-	// (everyClaim), as a daemon that pages its list serves it.
+	// Every claim that failed to start, of every page, is retried: the tool reads the list to its
+	// end (everyClaim), as a daemon that pages its list serves it. The operator's list serves each
+	// claim's word (api.ClaimWordOf).
 	list, ok := c.everyClaim(ctx, op)
 	if !ok {
 		return 1
 	}
 	code := 0
 	for _, held := range list.Claims {
-		if supervise.ClaimState(held.State) != supervise.StateFailed {
+		if held.State != string(api.ClaimFailedToStart) {
 			continue
 		}
 		if c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(string(held.Token))+"/retry", retry, printClaim) != 0 {
@@ -619,7 +619,7 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 // claimsList prints the claims the daemon's operator list shows, in token order.
 // Under --json it joins the pages into one answer for `legion sessions import --claims`.
 func claimsList(c *claimsCall) action {
-	issue := c.flags.String("issue", "", "read every claim of this issue, including retired claims")
+	issue := c.flags.String("issue", "", "read every claim of this issue, including those of its closed tree, which the list leaves out")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
 			return code
