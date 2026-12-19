@@ -108,12 +108,15 @@ func (l *loopTracer) count() int {
 // explainOn runs statement under `explain (analyze, buffers, format json)` on conn, with the
 // arguments it is about to be sent with, inside a savepoint it rolls back where conn is in a
 // transaction, or in a transaction it rolls back where conn is in none, so the statement runs as it
-// is about to and nothing of it stays.
+// is about to and nothing of it stays. The explain runs with no statement_timeout: the loop's bound
+// is for the loop's statements, and a server slower than it for the explain alone would fail the
+// test on the tracer. The rollback restores the transaction's own statement_timeout for the
+// statement the loop then sends (TestTheTracersExplainIsNotBoundByTheLoopsStatementTimeout).
 func explainOn(ctx context.Context, conn *pgx.Conn, statement loopStatement) (explainedPlan, error) {
-	open, undo := "savepoint loop_explain", "rollback to savepoint loop_explain; release savepoint loop_explain"
+	open, undo := "savepoint loop_explain; set local statement_timeout = 0", "rollback to savepoint loop_explain; release savepoint loop_explain"
 	switch conn.PgConn().TxStatus() {
 	case 'I':
-		open, undo = "begin", "rollback"
+		open, undo = "begin; set local statement_timeout = 0", "rollback"
 	case 'T':
 	default:
 		return explainedPlan{}, errors.New("the connection's transaction has failed")
@@ -483,5 +486,41 @@ func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *test
 					mode, index+1, plan.text)
 			}
 		}
+	}
+}
+
+// The tracer explains a loop statement inside the loop's own transaction, whose statement_timeout
+// is the loop's, taskProgressStatementTimeout. An explain that ran under that bound failed whenever
+// the server took longer than it for the explain alone, though the statement the loop sent after it
+// ran within it, so a test that read the plans failed on the tracer and not on the loop. Here the
+// loop's transaction is one with a 100 ms statement_timeout and the explained statement runs for
+// 300 ms: the explain answers its plan, and afterwards the transaction's statement_timeout is its
+// own 100 ms again, so the loop's next statement keeps the loop's bound.
+//
+// Control: with the explain left under the transaction's statement_timeout, it fails with SQLSTATE
+// 57014 and the test fails there.
+func TestTheTracersExplainIsNotBoundByTheLoopsStatementTimeout(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	defer connection.Release()
+	conn := connection.Conn()
+	if _, err := conn.Exec(ctx, "begin; set local statement_timeout = 100", pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("begin a transaction with a 100 ms statement_timeout: %v", err)
+	}
+	defer func() { _, _ = conn.Exec(context.WithoutCancel(ctx), "rollback", pgx.QueryExecModeSimpleProtocol) }()
+	if _, err := explainOn(ctx, conn, loopStatement{sql: "select pg_sleep(0.3)"}); err != nil {
+		t.Fatalf("the explain of a statement that runs for 300 ms, in a transaction whose statement_timeout is 100 ms, failed: %v; want its plan", err)
+	}
+	var timeout string
+	if err := conn.QueryRow(ctx, "show statement_timeout", pgx.QueryExecModeSimpleProtocol).Scan(&timeout); err != nil {
+		t.Fatalf("read the transaction's statement_timeout after the explain: %v", err)
+	}
+	if timeout != "100ms" {
+		t.Fatalf("after the explain the transaction's statement_timeout is %s, want its own 100ms", timeout)
 	}
 }
