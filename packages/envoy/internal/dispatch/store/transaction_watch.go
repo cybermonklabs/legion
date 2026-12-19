@@ -952,6 +952,12 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		defer c.evidenceRead(view, sent, answered, readErr)
 	}
 	if readErr != nil {
+		if c.retired {
+			c.endSpan(answered, longtx.SpanTransportError, spanBackendGone)
+			c.ended(answered, longtx.Unknown, longtx.SeenClosed, true, time.Time{})
+			c.finish()
+			return
+		}
 		c.setIncomplete(longtx.ReasonFailed, backendView{})
 		if !c.cand.failed {
 			c.cand.failed = true
