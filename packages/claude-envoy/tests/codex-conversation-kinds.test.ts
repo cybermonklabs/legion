@@ -3729,6 +3729,28 @@ test("reads a task's command whose output says its process runs on as running in
   }
 })
 
+// Codex can write a command's record before its output (`TASK_ROLLOUT` lines 5 and 6), so an output
+// after that record which says the process runs on starts no work: the record has ended the call.
+test("reads a task's command whose record came before an output that says its process runs on as its record ended it, in the task's rows and card", async () => {
+  const [call, record, output] = TASK_ROLLOUT.slice(3, 6).map((raw) => JSON.parse(raw))
+  const child = writeChildRollout([
+    ...TASK_ROLLOUT.slice(0, 3),
+    call,
+    record,
+    { ...output, payload: { ...output.payload, output: RUNNING_OUTPUT } },
+  ])
+  const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
+  try {
+    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.recorded-first")).toEqual({
+      card: "completed",
+      page: "completed",
+    })
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
 /** The error a turn completed with when its model was at capacity, as Codex writes it in its
  *  `task_complete` (protocol/src/protocol.rs:2474-2501, :2364-2367; the message,
  *  protocol/src/error.rs:203 at rust-v0.171.0). */
@@ -4541,6 +4563,61 @@ test("reads a subagent no record of which was written since this process began t
     await host.nats.close()
   }
 })
+
+/** Rows of `CHILD_THREAD`'s own rollout at `at` that are no turn's start: a call, and its words. */
+const childRows = [
+  [
+    "a call",
+    (at: number): string =>
+      JSON.stringify({
+        timestamp: new Date(at).toISOString(),
+        type: "response_item",
+        payload: {
+          arguments: JSON.stringify({ cmd: "date" }),
+          call_id: "call_child_date",
+          id: "fc_child_date",
+          name: "exec_command",
+          type: "function_call",
+        },
+      }),
+  ],
+  [
+    "its words",
+    (at: number): string =>
+      JSON.stringify({
+        timestamp: new Date(at).toISOString(),
+        type: "response_item",
+        payload: {
+          content: [{ text: "Still counting.", type: "output_text" }],
+          id: "msg_child_words",
+          role: "assistant",
+          type: "message",
+        },
+      }),
+  ],
+] as const
+
+// This server can start again while Codex runs on, so a subagent whose turn began before the
+// server's start runs on where a row of its own is written after it.
+test.each(childRows)(
+  "reads a subagent whose turn began before this process followed the session as running once its own rollout writes %s since",
+  async (_label, row) => {
+    const T = 1_794_614_400_000
+    const host = await viewer(T + 1_000)
+    try {
+      await host.watch()
+      const read = transcriptReader(NO_DELIVERIES)
+      for (const event of read(JSON.stringify(spawnRecord(T)))) host.stream.event(event)
+      for (const raw of [childTurn(T + 100, "task_started"), row(T + 2_000)]) {
+        for (const event of read(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+      }
+      expect(stateRuns(subagentLists(host.frames()))).toEqual(["incomplete", "running"])
+    } finally {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  },
+)
 
 // Codex records a collaboration call interrupted where its wait or close stopped short
 // (protocol/src/items.rs:361-366 at rust-v0.171.0).

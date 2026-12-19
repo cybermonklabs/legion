@@ -54,6 +54,9 @@ interface Child {
   recentCalls: RecentCall[]
   /** The tools the child's own calls name, by call id. */
   readonly calls: Map<string, string>
+  /** The ids of its own calls whose record Codex completed, which can come before the call's
+   *  output: such an output starts no work, since its record has ended the call. */
+  readonly recorded: Set<string>
 }
 
 /** What a multi-agent record's state (`AgentStatus`) says of a child: it runs, or how it ended;
@@ -131,12 +134,14 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  *
  * A job is an `exec_command` of the session or of a child whose output says its process runs on,
  * in a rollout that keeps every command's record (`command`): it runs under its call until that
- * record ends it.
+ * record ends it. A record Codex wrote before the output leaves no job to start.
  *
  * The server stops with the Codex process it follows, so no record of that process's end is
  * read. Records written before this process began to follow the session (`since`) are an earlier
  * process's, which ended by then (`processGone`), so work they start ends with it, as incomplete,
- * and only a record of how it ended, or one written since that says it runs, changes that.
+ * and only a record of how it ended, or one written since that says it runs, changes that: a
+ * turn's start, a running report, or a call or words of the child's own, since the server can
+ * start again while Codex runs on.
  *
  * A call's result lists, as its children, the threads its record started and those a
  * `send_message_to_thread` or `wait_threads` record names, only where the session started them
@@ -318,8 +323,9 @@ export class CodexSubagents implements CodexCallWork {
       case "turn-ended":
         return this.#ended(thread, turnEnd(event), dated(event.at), event.failure) || touched
       case "assistant": {
+        const ran = this.#ranSince(thread, dated(event.at))
         const said = agentStreamFirstLine(event.text)
-        if (said === "") return touched
+        if (said === "") return ran || touched
         child.activity = capAgentStreamText(said, AGENT_STREAM_TOOL_LIMITS.activityChars)
         return true
       }
@@ -330,6 +336,7 @@ export class CodexSubagents implements CodexCallWork {
         } catch {
           // Arguments that are not JSON are the text they are.
         }
+        this.#ranSince(thread, dated(event.at))
         child.calls.set(event.callId, event.name)
         this.#called(
           child,
@@ -346,6 +353,7 @@ export class CodexSubagents implements CodexCallWork {
         const { item } = event
         if (child.calls.has(event.id)) {
           const end = codexItemEnd(item)
+          child.recorded.add(event.id)
           this.#work.ended(event.id, { state: end, ...when(dated(item.endedAt ?? event.at)) })
           return this.#settled(child, event.id, end, true) || touched
         }
@@ -361,7 +369,9 @@ export class CodexSubagents implements CodexCallWork {
         return true
       }
       case "tool-result": {
-        this.command(event, child.calls.get(event.callId), child.paginated)
+        if (!child.recorded.has(event.callId)) {
+          this.command(event, child.calls.get(event.callId), child.paginated)
+        }
         const status = this.#work.callStatus(event.callId) ?? "completed"
         return (
           ((status === "completed" || status === "failed" || status === "incomplete") &&
@@ -427,6 +437,7 @@ export class CodexSubagents implements CodexCallWork {
         paginated: false,
         path: undefined,
         recentCalls: [],
+        recorded: new Set(),
         title: codexTaskTitle(task() ?? thread),
         toolCount: 0,
       }),
@@ -438,6 +449,14 @@ export class CodexSubagents implements CodexCallWork {
   /** A record written at `at` says the child `thread` runs; whether its state changed. */
   #runs(thread: string, at: number | undefined): boolean {
     return this.#work.facts(thread) !== undefined && this.#work.running(thread, at)
+  }
+
+  /** A row of the child `thread`'s own, a call or its words, written at `at`, says it runs where
+   *  this process followed the session when it was written: this server can start again while
+   *  Codex runs on, so a turn that began before `since` still runs where its rows go on after it.
+   *  Whether its state changed. */
+  #ranSince(thread: string, at: number | undefined): boolean {
+    return at !== undefined && at >= this.#since && this.#work.running(thread, at)
   }
 
   /** A record written at `at` says the child `thread` ended as `end`, with the words `message`;
