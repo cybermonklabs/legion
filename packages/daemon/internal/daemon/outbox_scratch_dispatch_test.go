@@ -559,6 +559,9 @@ type scratchDispatchOptions struct {
 	root string
 	// binary is an archived executable; empty takes testbuild.EnvoyBinary's.
 	binary string
+	// database is a database another Dispatch binary migrated, which the server migrates forward
+	// at its first start, as a deployment's roll does; empty gives the server a database of its own.
+	database string
 	// log, when set, receives the server's output as well.
 	log io.Writer
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
@@ -621,7 +624,8 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
 // binary. With no options.binary, it takes a file copy of the database this process's build first
 // migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
-// empty database (testdb.PlainDatabase) and migrates it at its first start.
+// empty database (testdb.PlainDatabase) and migrates it at its first start. With
+// options.database, the server takes that database instead, and owns no database of its own.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
@@ -635,10 +639,15 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	binary, database := options.binary, ""
-	if binary == "" {
+	binary, database := options.binary, options.database
+	switch {
+	case database != "":
+		if binary == "" {
+			binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+		}
+	case binary == "":
 		binary, database = scratchDispatchClone(t, root)
-	} else {
+	default:
 		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
