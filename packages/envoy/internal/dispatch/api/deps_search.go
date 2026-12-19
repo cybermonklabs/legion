@@ -8,8 +8,8 @@ import (
 
 // searchDeps holds the search module's part of Deps.
 type searchDeps struct {
-	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
-	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
+	// Embedder embeds a search request's query for meaning search, and its Identity
+	// is the only one search compares queries with; nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
 	// SearchResponse.Degraded.
 	Embedder embed.Embedder
@@ -30,7 +30,7 @@ type searchDeps struct {
 
 // SearchDepsInput holds the search module's part of DepsInput.
 type SearchDepsInput struct {
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
+	// Embedder embeds a search request's query for meaning search; nil turns it off.
 	Embedder embed.Embedder
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration

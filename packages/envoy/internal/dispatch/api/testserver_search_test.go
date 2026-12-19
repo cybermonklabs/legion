@@ -12,7 +12,7 @@ type searchTestOptions struct {
 	// not drain search_items_queue first, as production's, for a test that holds a search to the
 	// reads alone. False, the default, drains it, so a search reads every write the test made.
 	searchItemsWorkerRuns bool
-	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
+	// embedder wires meaning search; nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
 	// searchHedgeAfter is the server's Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how
