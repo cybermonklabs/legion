@@ -4,7 +4,7 @@
 -- 20261209152803 serving: every writer of such a release stamps a count here in the statement
 -- that writes it, and fails while the table is missing. The release before reads and writes none
 -- of the table, so rolling back past 20261209152803 needs only an image rollback
--- (cmd/dispatch/README.md); this script takes the table away as well.
+-- (internal/dispatch/store/README.md, "Rolling releases"); this script takes the table away as well.
 --
 -- It refuses, changing nothing, while schema_migrations records 20261217042206, 20261217042207 or
 -- 20261217042208, and while the function task_progress_owe(), which 20261217042206 makes, exists

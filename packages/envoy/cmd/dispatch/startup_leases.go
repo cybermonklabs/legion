@@ -12,53 +12,9 @@ import (
 
 func (startup *startupState) openLeasePool() {
 	database := startup.database
-	// Two or more envoy-dispatch processes serve one Postgres and one NATS, so each background
-	// loop the later startup stages start either runs once overall or is deliberately
-	// per-process. The ones that must run once overall take a named lease on this pool for the
-	// length of their pass (duty.Exclusive): a lease is a session-level advisory lock on a
-	// connection of its own, so it needs a pool the shared one's request connections are not spent
-	// on. A boot that cannot open it is a boot whose loops would each run everywhere, so it ends
-	// here. Which callers hold a connection of this pool, and why each needs one, is
-	// store.LeasePoolSize's comment; when each loop runs, and on what change, is its own package's.
-	//
-	// Two take a hold rather than a lease: the events outbox publishes under duty.Hold
-	// "dispatch-outbox" (outbox.Outbox), so one process publishes at a time and another takes over
-	// from a holder that stops, dies or loses NATS; and the keyword fill writes
-	// search_text_versions under a hold of its own (textversions.Run), while the other processes
-	// stand by for it.
-	//
-	// The search coverage counts loop (embedqueue.RunCounts) takes no lease either: each of its
-	// transactions takes one transaction-scoped advisory lock, so two processes' loops, as during a
-	// roll, run one of them at a time, and each is exact beside the other's.
-	//
-	// Deliberately NOT leased, in three classes:
-	//   - already claims its own work, so two processes never write one unit of it at once: the
-	//     embedding queue (embedqueue, `for update skip locked`), the task progress
-	//     reconciliation (store.TryLockOwners, which skips an issue another writer holds), the
-	//     check states settler (each settle takes its issue's own lease, check-states:<issue>),
-	//     the search items worker (each batch takes the advisory lock every writer of search_items
-	//     takes), the suggestion outcomes (each page holds the suggestion_outcome_cursor row for
-	//     update), the delivery intakes (each delivers from its durable only while it holds that
-	//     durable's duty.Hold, which delivery.StartIntakes takes) and the Legion state intake
-	//     (likewise under its own durable's hold, legion.StartIntake).
-	//   - per-process by design, because each serves this process's own connections or memory:
-	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
-	//     purpose), the event stream relay, the document rooms' timers, the document compaction
-	//     queue (docs.New starts it; it compacts the documents this process's own appends and
-	//     loads noted, and the compaction sweep startStoreLoops starts is the leased pass over the
-	//     documents doc_compaction_owed names, those with rows to fold), the process's shared
-	//     listener hub (its connection is this process's membership and every woken loop waits on
-	//     a wake of this process's own, so it has to run in every process), the room sync
-	//     registered on it (it serves the rooms resident in this process: it catches them up with
-	//     the other processes' writes and answers their room queries), the document sockets'
-	//     schema re-check (it closes this process's own sockets) and the GitHub rate reading
-	//     (runRateReading: the own calls it reports are this process's, and its lines name the
-	//     process).
-	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
-	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens and restoreDecidedWordings
-	//     before this stage, repairIssueAsks after the parent status fix in buildAppContext, and
-	//     the embedding coverage pass (two processes' passes at once leave what one leaves).
+	// A leased pass takes a named session advisory lock (duty.Exclusive) on its own
+	// connection, not a request connection. If the lease pool cannot open, boot stops.
+	// main.go defines the classes; each start in this command names its own class.
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
@@ -67,8 +23,8 @@ func (startup *startupState) openLeasePool() {
 	startup.leaseCallers = leaseCallers
 }
 
-// reserveLeases reserves a lease-pool connection for every caller by name at boot, before any
-// loop starts, whether or not this configuration runs its loop. The inventory is in the
+// reserveLeases reserves a lease-pool connection for every caller by name at boot, before the
+// pool's first use, whether or not this configuration runs its loop. The inventory is in the
 // store.LeasePoolSize comment (internal/dispatch/store/pool.go). The reserve helper ends the
 // process if a name has reserved one already, and store.LeaseCallers.Complete refuses to serve
 // unless the reservations are exactly the pool's size.
@@ -89,8 +45,8 @@ func (startup *startupState) reserveLeases() {
 		return leases
 	}
 
-	// Every caller's connection, taken here, before a later stage starts the first loop. Each
-	// reservation goes to the one consumer named after it, by the field that names it.
+	// Every caller's connection, reserved before a stage starts the first lease-using loop.
+	// Each reservation goes to the one consumer named after it, by the field that names it.
 	var leases startupLeases
 	leases.settlementResumption = reserve("settlement resumption")
 	leases.searchTermStats = reserve("search term statistics")
@@ -173,8 +129,8 @@ func (startup *startupState) reserveLeases() {
 	// process's real one: a caller short of a connection would wait for one for as long as the
 	// longest pass - minutes, for the compaction - with an intake's hold reported lost
 	// meanwhile, and a connection short of a caller is one the process opens and nothing uses.
-	// Either is a wiring mistake, so the process refuses to serve rather than run short. Nothing
-	// has started yet - no loop, no intake, no listener - so this exit has nothing to stop.
+	// Either is a wiring mistake, so the process refuses to serve rather than run short.
+	// No lease-using loop or intake has started yet.
 	if err := leaseCallers.Complete(); err != nil {
 		slog.Error("dispatch: the lease pool's callers are not its connections", "error", err)
 		os.Exit(1)
