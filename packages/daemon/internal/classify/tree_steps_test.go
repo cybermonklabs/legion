@@ -116,7 +116,7 @@ func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 	}
 }
 
-// stepsOf is the steps rows holds, in the order a gate runs them.
+// stepsOf is the steps rows holds, in DesignSteps' order.
 func stepsOf(rows map[record.DesignStep]record.DesignGate) []record.DesignStep {
 	var steps []record.DesignStep
 	for _, step := range record.DesignSteps() {
