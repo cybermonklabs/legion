@@ -56,15 +56,19 @@ func microVMChanged(edit func(*MicroVM)) func(*Options) {
 // the block's metadata endpoint, runtime class or guest memory replaces a microVM controller's pod.
 //
 // A launch that installs a stale-plugin pair into such a pod (spec.Plugins, LEGION-164) reads the
-// image of its shape alone (podImageDrift). A pod built on another image is replaced: the install
-// reaches neither the legion launcher that runs as the pod's process 1 nor its Oh My Pi, so the
-// launch's agent is started plain in a fresh pod on the configured image, whose own plugins are
-// already current, and nothing is installed. A pod whose reservation alone moved is kept, as it
-// always was, and the pair is installed into it: the install, not a fresh pod, is what brings that
-// agent onto the current plugin. So is a gVisor pod after the project moved to microvm on the same
-// image, and on another image that launch replaces it with a microVM pod. And a daemon restarted
-// on the configuration its pod was built from replaces nothing — the failure that would matter
-// most here, since it would rebuild the controller's pod at every launch of it.
+// image and the config_digest of its shape alone (podImageDrift, configDigestDrift). A pod built on
+// another image is replaced: the install reaches neither the legion launcher that runs as the
+// pod's process 1 nor its Oh My Pi, so the launch's agent is started plain in a fresh pod on the
+// configured image, whose own plugins are already current, and nothing is installed. A pod built
+// under another config_digest is replaced the same way: its role reads through sub_path mounts the
+// startup data the deployment replaced, which no install reaches either. A pod whose reservation
+// alone moved is kept, as it always was, and the pair is installed into it: the install, not a
+// fresh pod, is what brings that agent onto the current plugin. So is a gVisor pod after the
+// project moved to microvm on the same image, and on another image that launch replaces it with a
+// microVM pod. And a daemon restarted on the configuration its pod was built from replaces nothing
+// — the failure that would matter most here, since it would rebuild the controller's pod at every
+// launch of it — and nor does one restarted on the same config_digest, or on none where the pod
+// was built under one.
 func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 	t.Parallel()
 	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
@@ -97,6 +101,24 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 		},
 		"an installing launch into a pod whose reservation alone moved": {
 			now: movedControllerReservation, plugins: plugins, key: controllerInGVisor,
+		},
+		"another config_digest": {
+			was: withConfigDigest(testConfigDigest), now: withConfigDigest(nextConfigDigest), replaced: true, key: controllerInGVisor,
+		},
+		"a config_digest supplied over a pod built under none": {
+			now: withConfigDigest(testConfigDigest), replaced: true, key: controllerInGVisor,
+		},
+		"the same config_digest": {
+			was: withConfigDigest(testConfigDigest), now: withConfigDigest(testConfigDigest), key: controllerInGVisor,
+		},
+		"no config_digest supplied over a pod built under one": {
+			was: withConfigDigest(testConfigDigest), now: func(*Options) {}, key: controllerInGVisor,
+		},
+		"an installing launch into a pod under another config_digest": {
+			was: withConfigDigest(testConfigDigest), now: withConfigDigest(nextConfigDigest), plugins: plugins, replaced: true, key: controllerInGVisor,
+		},
+		"an installing launch into a pod under the same config_digest": {
+			was: withConfigDigest(testConfigDigest), now: withConfigDigest(testConfigDigest), plugins: plugins, key: controllerInGVisor,
 		},
 		"the project moved from gvisor to microvm": {now: sandboxBlock(SandboxMicroVM), replaced: true, key: controllerInMicroVM},
 		"the project moved from microvm back to gvisor": {
@@ -224,14 +246,16 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 	}
 }
 
-// The same five keys over a pod a round does cover: an issue pod whose shape has moved is kept by
-// every launch into it, whatever moved, and keeps working until a release of it, since every key
-// of the shape drains. This is the direction that must never break — replacing an issue pod where
-// it stands ends every role's turn in it and deletes the disk they work on, with everything
-// unpushed (INFRA-484) — and the four keys beside the image reach a launch through nothing but
-// shapeDrift, which a pod a round covers is never read by (relaunch, roundCovers). A launch
-// installing a stale-plugin pair into an issue pod on another image keeps it too, and installs the
-// pair into it, where the same launch into the controller's pod replaces that pod (podImageDrift,
+// The same keys over a pod a round does cover: an issue pod whose shape has moved is kept by every
+// launch into it, whatever moved. Every key of the shape but the config_digest drains, so such a
+// pod keeps working until a release of it; the config_digest breaks, so the pod's update round
+// replaces it, after asking its roles to push, never a launch. This is the direction that must
+// never break — replacing an issue pod where it stands ends every role's turn in it and deletes
+// the disk they work on, with everything unpushed (INFRA-484) — and the keys beside the image
+// reach a launch through nothing but shapeDrift, which a pod a round covers is never read by
+// (relaunch, roundCovers). A launch installing a stale-plugin pair into an issue pod on another
+// image, or under another config_digest, keeps it too, and installs the pair into it, where the
+// same launch into the controller's pod replaces that pod (podImageDrift, configDigestDrift,
 // TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted).
 func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 	t.Parallel()
@@ -245,7 +269,9 @@ func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 		"an operator volume added":                         {withOperatorVolume, nil},
 		"an operator mount added":                          {withOperatorMount, nil},
 		"another disk size":                                {func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, nil},
+		"a config_digest supplied":                         {withConfigDigest(testConfigDigest), nil},
 		"an installing launch into a pod on another image": {func(o *Options) { o.Image = nextImage }, plugins},
+		"an installing launch under another config_digest": {withConfigDigest(testConfigDigest), plugins},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -266,7 +292,7 @@ func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 				t.Fatalf("Resume the tester: %v", err)
 			}
 			if next.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Errorf("Resume replaced the issue pod %s with %s, want it kept: drift of its shape drains",
+				t.Errorf("Resume replaced the issue pod %s with %s, want it kept: a release or the pod's update round, never a launch, answers the drift of its shape",
 					loc.Sandbox.PodUID, next.Sandbox.PodUID)
 			}
 			if tc.plugins != nil {
@@ -334,6 +360,63 @@ func TestPodImageDriftReadsTheImageAPodWasBuiltFrom(t *testing.T) {
 			}
 			if got := len(podShapeDrift(tc.s, want)) > 0; got != tc.shape {
 				t.Errorf("podShapeDrift names a drift: %t, want %t, so the case is not the one its name says", got, tc.shape)
+			}
+		})
+	}
+}
+
+// The two readers of the controller's pod that do not take its whole shape — its observation
+// (movedConfigDigest) and a launch installing a stale-plugin pair (relaunch) — read the
+// config_digest that pod was built under as podShapeDrift reads it (configDigestDrift), so the
+// observation that relaunches the controller and the launch that replaces its pod never disagree.
+// A recorded digest other than the runtime's has drifted, and so has a recorded shape with no
+// digest under a runtime that holds one. A runtime that holds none reads no drift whatever the
+// pod records, and neither does a template that records no shape or one this daemon cannot read:
+// podShapeDrift names no config_digest for either.
+func TestConfigDigestDriftReadsTheDigestAPodWasBuiltFrom(t *testing.T) {
+	t.Parallel()
+	shapeUnder := func(digest string) string {
+		t.Helper()
+		encoded, err := json.Marshal(podShapeRecord{Image: testImage, Disk: "20Gi", ConfigDigest: digest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	recorded := func(held string) *sandbox {
+		return &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{
+			Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: held}},
+		}}}
+	}
+	unrecorded := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Spec: corev1.PodSpec{
+		Containers: []corev1.Container{{Name: podContainer(claim.RoleController), Image: testImage}},
+	}}}}
+	for name, tc := range map[string]struct {
+		s       *sandbox
+		now     string
+		held    string
+		drifted bool
+	}{
+		"the digest the runtime holds":             {recorded(shapeUnder(testConfigDigest)), testConfigDigest, testConfigDigest, false},
+		"another digest":                           {recorded(shapeUnder(testConfigDigest)), nextConfigDigest, testConfigDigest, true},
+		"a recorded shape with no digest":          {recorded(shapeUnder("")), testConfigDigest, "", true},
+		"a runtime that holds no digest":           {recorded(shapeUnder(testConfigDigest)), "", "", false},
+		"no digest on either side":                 {recorded(shapeUnder("")), "", "", false},
+		"no recorded shape":                        {unrecorded, testConfigDigest, "", false},
+		"a recorded shape this daemon cannot read": {recorded("{not json"), testConfigDigest, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			held, drifted := configDigestDrift(tc.s, tc.now)
+			if held != tc.held || drifted != tc.drifted {
+				t.Errorf("configDigestDrift = %q, %t, want %q, %t", held, drifted, tc.held, tc.drifted)
+			}
+			// podShapeDrift against the shape the runtime builds now, which holds tc.now, names a
+			// config_digest exactly where configDigestDrift reads one.
+			named := slices.ContainsFunc(podShapeDrift(tc.s, shapeUnder(tc.now)), func(r runtime.DriftReason) bool {
+				return r.Kind == runtime.DriftConfigDigest
+			})
+			if named != tc.drifted {
+				t.Errorf("podShapeDrift names a config_digest drift: %t, want %t, as configDigestDrift reads it", named, tc.drifted)
 			}
 		})
 	}

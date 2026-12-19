@@ -15,6 +15,7 @@ var (
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
 		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository, DriftMergedHeads,
+		DriftConfigDigest,
 	}
 	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
 	// they break.
@@ -29,13 +30,14 @@ var (
 // the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
 // the pod is refused
 // for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor,
-// a repository the issue's record has left and a pod made below the workspace-merged-heads entry
-// whose issue's record names a merged head break. The roles a pod was built without (a role of
-// the deployment defined since cannot start in the pod, nor can a start on a task's own branch in
-// a pod that lacks task-branch adoption, whose reason is of this kind too) are the kind a start
-// waits on, so they open a round (DriftReasons.OpensRound) though they drain, and that round's read
-// keeps a pod that holds work. A kind no declaration names breaks, and no start waits on it, since
-// nothing shows its roles can keep working under it.
+// a repository the issue's record has left, a pod made below the workspace-merged-heads entry
+// whose issue's record names a merged head, and a config_digest other than the deployment's (its
+// roles read through sub_path mounts the startup data the deployment replaced) break. The roles a
+// pod was built without (a role of the deployment defined since cannot start in the pod, nor can a
+// start on a task's own branch in a pod that lacks task-branch adoption, whose reason is of this
+// kind too) are the kind a start waits on, so they open a round (DriftReasons.OpensRound) though
+// they drain, and that round's read keeps a pod that holds work. A kind no declaration names
+// breaks, and no start waits on it, since nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

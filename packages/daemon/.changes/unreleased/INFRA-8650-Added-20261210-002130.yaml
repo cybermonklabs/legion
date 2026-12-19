@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `runtime.kubernetes.pod.config_digest`, the deployment's identity of the nonsecret ConfigMap
+  data its issue pods and daemon-launched controller's pod read at startup, 64 lowercase hex
+  digits. Each issue pod and controller pod records it in its shape, and a daemon restarted
+  under another digest replaces the running pods built under the old one automatically: each
+  issue pod through an update round, which opens at once since the drift breaks the pod and keeps
+  every hold a round keeps, and the controller's pod through its relaunch, which its observation
+  asks for at once. A matching digest replaces nothing, and a deployment that sets none keeps its
+  pods' shapes and behaviour as before.
+time: 2026-12-10T00:21:30Z
+custom:
+    Issue: INFRA-8650
