@@ -330,7 +330,8 @@ start of it, M9). The merge cases read the task's own pull request, as the move 
 def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
     (phaseAt t = Merging ∧ t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true) ∨
-    (phaseAt t = Merging ∧ t.pullState = PullRequestOpen) ∨
+    (phaseAt t = Merging ∧ (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed ∨
+      onMainByOwnPullRequest t = true ∧ s.closeHeld = true)) ∨
     t.«at» = 0
 
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
