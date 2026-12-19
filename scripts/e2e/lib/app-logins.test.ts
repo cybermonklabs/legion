@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type AppCredentialSource, appLogin, firstInstallationToken } from "./app-logins";
@@ -14,14 +14,6 @@ import {
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
-
-// Each row and hook waits on its own processes' exits and on the stand-in GitHub's answers, and on
-// no clock of its own. The limit below is a hang guard, not a budget: the slowest row without a
-// limit of its own took 3.41 s, and 30 s is about nine times that, so it fires only if a child
-// never exits or the stand-in never answers. It is set before `standInGitHub` registers its hooks
-// below: in Bun 1.4.4 a hook takes the default timeout of the moment it is registered, so a hook
-// registered first keeps 5 s.
-setDefaultTimeout(30_000);
 
 // lib/app-logins.ts run as the stage proofs run it, against the stand-in GitHub of
 // stand-in-github-fixtures.ts, which answers GraphQL's viewer and GET /apps/<slug> under an
