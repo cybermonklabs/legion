@@ -851,7 +851,7 @@ var indexPasses = map[string]string{
 	// stored rows only to drop those the render does not hold, as queueBlockRefs' own delete did
 	// before the statement moved to the store, never a side mended. First it takes the locks of the
 	// render's targets, which read no projected row.
-	"store/block_refs_drop.go#": "the version's render, as its block_refs pairs, and the document's block_refs rows the render no longer holds",
+	// CONTROL: the store/block_refs_drop.go# entry removed.
 	// The move of each surviving block_refs row whose pair the version's render hangs on another
 	// node now - a block retyped between an ask and a decision keeps its id and its tie, which
 	// hangs on the ask's node or on the block's own - to that node, beside its tuple's move
