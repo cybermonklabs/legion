@@ -137,7 +137,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted, false)
 		return nil
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
@@ -251,14 +251,14 @@ func otherAgent(held, agent plan.AgentID) bool {
 // run and is not repeated by that retry. A launching write the window holds back needs nothing of
 // this: its launch is tried again at the probe interval from that try (writeTry, relaunchAtProbe),
 // which is past the window's end already.
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func(), admissionLanded bool) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
 		err := m.settle(ctx)
-		admittedThisTry := false
+		// admissionLanded belongs to this whole retry chain, not just this attempt.
 		if err == nil {
 			switch held := m.startHolds(ctx, start); {
 			case errors.Is(held, ErrStartLeft):
@@ -268,13 +268,13 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 			case held != nil:
 				m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 					"state", found, "error", held)
-				m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+				m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted, admissionLanded)
 				return nil
 			}
 			// Admission can land before the launch's lifecycle check fails. Apply the
 			// request's admission effects only once across the retries of this revive.
 			onceAdmitted := func() {
-				admittedThisTry = true
+				admissionLanded = true
 				if admitted != nil {
 					f := admitted
 					admitted = nil
@@ -288,15 +288,12 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 		}
 		m.log.Warn("supervise: the store did not answer the launch made at the window's end; trying it again at the probe interval",
 			"request", request, "state", found, "error", err)
-		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
-		if admittedThisTry {
-			// The admission wrote the requested agent and session. A later claim write may
-			// now record the launch instead of preserving the pre-admission state.
-			m.relaunch.beforeAdmission = ""
-		}
+		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted, admissionLanded)
 		return nil
 	})
-	m.relaunch.beforeAdmission = found
+	if !admissionLanded {
+		m.relaunch.beforeAdmission = found
+	}
 }
 
 // endBootRelaunch ends a decision of the boot's relaunch of a launch it released

@@ -2335,6 +2335,10 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	// The store's projection can differ from the live state while admission waits. Keep the
+	// live launch and timer, but record the state the retirement actually wrote.
+	storedState := retired.State
+	retired.State = m.claim.State
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
 		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
@@ -2360,7 +2364,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.recorded(ctx, err)
 		return storeUnanswered{err}
 	}
-	m.retirementLanded(ctx, retired.State)
+	m.retirementLanded(ctx, storedState)
 	return nil
 }
 

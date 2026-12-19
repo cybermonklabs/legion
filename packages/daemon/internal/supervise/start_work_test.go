@@ -1361,14 +1361,24 @@ func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T)
 	c.State, c.Generation = StateFailed, 1
 	c.Budgets.LaunchFailures = testLimits().LaunchFailures
 	c.Failure, c.FailureCause = "launch failures ran out", CauseNeverRegistered
-	h, s := refusingHarness(t, c)
+	readFails := false
+	c.Session, c.SessionFile, c.SessionAgent = session, sessionFile, "agent-a"
+	h, s := refusingHarness(t, c, func(h *harness) {
+		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
+			if readFails {
+				return false, context.DeadlineExceeded
+			}
+			return true, nil
+		}
+	})
 	until := h.clock.Now().Add(testProbe)
 	s.refuseCalls("PutClaim")
 	if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
 		t.Fatalf("opening the window: %v", err)
 	}
 	s.refuseWhere(nil)
-	if err := h.handle(RequestRetry{Claim: testToken, OneAttemptLeft: true}); err != nil {
+	start := StartWork{Phase: phase.Testing, Generation: 1, Agent: "agent-b"}
+	if err := h.handle(RequestRetry{Claim: testToken, OneAttemptLeft: true, Start: start}); err != nil {
 		t.Fatalf("retry in window: %v", err)
 	}
 	h.store.fail("CheckLaunch", context.DeadlineExceeded)
@@ -1377,6 +1387,10 @@ func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T)
 	if got := h.claim().Budgets.LaunchFailures; got != testLimits().LaunchFailures-1 {
 		t.Fatalf("after admission the launch failure count is %d, want one short of the limit", got)
 	}
+	// A later unanswered read must not make the admitted retry unadmitted again.
+	readFails = true
+	h.advance(testProbe)
+	h.wantStarts(testToken, 0)
 	// A later claim write after admission must not restore the pre-admission failed state.
 	h.m.mu.Lock()
 	err := h.m.persist(h.ctx)
@@ -1387,6 +1401,12 @@ func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T)
 	if stored := h.store.load(testToken); stored.State != StateLaunching {
 		t.Fatalf("the admitted retry is stored %s, want its launching state", stored.State)
 	}
+	restarted, quiet := h.rowMachine()
+	defer quiet()
+	if got := restarted.Claim(); got.State != StateLaunching || got.SessionAgent != "agent-b" {
+		t.Fatalf("after restart the admitted retry is %s with agent %q, want launching for agent-b", got.State, got.SessionAgent)
+	}
+	readFails = false
 	h.store.fail("CheckLaunch", nil)
 	h.advance(testProbe)
 	h.wantStarts(testToken, 1)
@@ -1481,6 +1501,91 @@ func TestWindowRetirementRepairDoesNotPersistAnUnadmittedLaunch(t *testing.T) {
 		t.Fatalf("after retirement repair and restart claim is %s, unfinished=%t, session agent=%q; want queued with no unfinished launch before admission", restarted.State, restarted.UnfinishedLaunch(), restarted.SessionAgent)
 	}
 	h.wantStarts(testToken, 0)
+}
+
+// Retiring a task while a deferred admission waits keeps the live launch and its timer.
+func TestWindowRetirementKeepsTheDeferredLaunch(t *testing.T) {
+	t.Parallel()
+	for _, boot := range []bool{false, true} {
+		for _, look := range []bool{false, true} {
+			t.Run(fmt.Sprintf("boot=%t/look=%t", boot, look), func(t *testing.T) {
+				lookHolds := true
+				c := queuedClaim()
+				c.Generation = 1
+				if boot {
+					c.State = StateLaunching
+				} else {
+					c.State = StateFailed
+					c.Failure, c.FailureCause = "launch failures ran out", CauseNeverRegistered
+				}
+				c.Pending = &Delivery{ID: "outbox:58", Task: "old task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
+				if look {
+					c.Pending.CheckLook = CheckLook{Look: 1, OpenedAt: epoch}
+					c.Pending.LookID = "look-1"
+				}
+				h, s := refusingHarness(t, c, func(h *harness) {
+					h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+						return lookHolds, nil
+					}
+				})
+				if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
+					t.Fatal(err)
+				}
+				if boot {
+					if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !ok || err != nil {
+						t.Fatalf("release unfinished launch: %t, %v", ok, err)
+					}
+					h.store.fail("AdmitClaim", context.DeadlineExceeded)
+					if err := h.handle(spawnUnfinished); err == nil {
+						t.Fatal("boot relaunch with unanswered admission returned no error")
+					}
+				} else {
+					until := h.clock.Now().Add(testProbe)
+					s.refuseCalls("PutClaim")
+					if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
+						t.Fatalf("opening the window: %v", err)
+					}
+					s.refuseWhere(nil)
+					if err := h.handle(RequestRetry{Claim: testToken}); err != nil {
+						t.Fatalf("request inside window: %v", err)
+					}
+					h.store.fail("AdmitClaim", context.DeadlineExceeded)
+					h.advance(until.Sub(h.clock.Now()))
+				}
+				h.store.fail("AdmitClaim", nil)
+				lookHolds = false
+				var retired bool
+				var err error
+				if look {
+					retired, err = h.m.RetireLookTask(h.ctx, c.Pending.CheckLook, false)
+				} else {
+					retired, err = h.m.RetireStoppedTask(h.ctx, phase.Testing, 1, 0)
+				}
+				if !retired || err != nil {
+					t.Fatalf("retiring task: %t, %v", retired, err)
+				}
+				stored := h.store.load(testToken)
+				wantStored := StateFailed
+				if boot {
+					wantStored = StateQueued
+				}
+				if stored.State != wantStored || stored.Pending != nil {
+					t.Fatalf("stored claim after retirement = %s, task %+v; want %s and no task", stored.State, stored.Pending, wantStored)
+				}
+				if got := h.claim(); got.State != StateLaunching || got.Locator != nil {
+					t.Fatalf("live claim after retirement = %s, process %+v; want launching with no process", got.State, got.Locator)
+				}
+				h.m.mu.Lock()
+				waiting := h.m.relaunch
+				h.m.mu.Unlock()
+				if waiting == nil || waiting.boot != boot {
+					t.Fatalf("waiting launch = %+v, want boot ownership %t", waiting, boot)
+				}
+				h.advance(testProbe)
+				h.wantStarts(testToken, 1)
+			})
+		}
+	}
 }
 
 // A claim that records its process carries no start's work (Claim.Start), so the start a row
