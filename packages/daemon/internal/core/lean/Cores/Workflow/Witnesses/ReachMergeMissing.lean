@@ -1,105 +1,81 @@
-import Cores.Workflow.ProgressClose
+import Cores.Workflow.ProgressStalls
 
 /-!
-# Reach `MergeMissingAttestationHead` (INFRA-6532, over the copy at `infra-6532/progress-g2` b74c59b0)
+# Reach `MergeMissingAttestationHead` (INFRA-6532, over #10082's core)
 
-Lines of `ProgressClose.lean` are of the workspace's file (CloseG2's port, `Close.Excluded` of seven fields); the rest at
-b74c59b0. The exclusion (`ProgressClose.lean:157-169`): an open attesting task that merges and implements nothing, whose
-joins lack the head a tester that does not read it read its input at (`containsAttestationHeads s t = false`,
-`Attest.lean:733-753`). The copy's read answer now meets the engine's guard (`EngineWrite.readAnswer`, `Fact.lean:222-226`,
-premise `PullHeadRules.ReadAnswerOK`, `PullHeadRules.lean:219-223`): each input of the answer is the task's own head at
-its joined head, or a head the join expects (`readExpected`, `PullHeadRules.lean:203-204`, which holds the
-`attestation:` heads, `neededAttestationHeads`, `:189-199`). The guard bounds the answer from above. It asks no input of
-it: an answer that holds the own head alone meets it.
+Lines are of this tree: `infra-6532/g1-plants`, the copy of cybermonklabs/legion #10082's workflow core. The stall
+(`ProgressClose.lean:216-221`, `Close.MergeMissingAttestationHead`): an open attesting task that merges and implements
+nothing, whose joins lack the head a tester that does not read it read its input at (`containsAttestationHeads s t =
+false`, `Attest.lean:733-744`). The finish and the merge's gate wait for that fence (`finishPass`,
+`Attest.lean:857-858`; `mergeAttested`, `:892-900`), and `returnLacking` returns only a task that implements
+(`readLacksInput`, `Attest.lean:802-804`; `returnsLacking`, `Step.lean:961-964`) and rejoins one that implements
+nothing only where no read of it can be asked (`rejoinsUnread`, `Step.lean:974-977`).
 
-**Answer: REACHED, by two facts the engine can apply, from a state that keeps `Inv` where every open task has a next
-move.**
+The read's answer is main's E1 (`EngineWrite.readAnswer`, `Fact.lean:262-264`). Its guard `ReadAnswerOK`
+(`Fact.lean:200-204`) takes an answer each input of which is the task's own head at its joined head, or a head its read
+compares (`readInputs`, `Attest.lean:765-772`: the inputs its join takes and the `attestation:` heads,
+`neededAttestationHeads`, `:750-760`). The engine writes the answer in place of the task's joined inputs, with the digest
+of the inputs the read compared (`answeredTask`, `Fact.lean:213-215`), so the read then stands (`readStands`,
+`Attest.lean:781-782`: `readComparedKnown`, and `readCompared` the inputs the task needs now). The guard bounds the
+answer from above. It asks for no input.
+
+**Answer: REACHED, by two facts the engine can apply, from a state that keeps `Inv` and `Kept` where every open task has
+a next move** (`route_stalls`, in `ProgressStalls.Stalls`'s form, from `r1` by fact 2).
 
 Fixture `r0` (three tasks, the plan's one sink `t`): `w` implements, done at `hw`; `v` tests `w` and then has an
 auditor's step (`[testV, xStep]`), done at `hv`, its tester's pass of `w` read at `r` (`vPassW`); `t` is the merge task
-(`[testT, mergeStep]`), implements nothing, needs `w` and `v`, joined at `h` (`v` at `hv`, `w` at `hw`), stands at its
-test with its tester's run open and the report owed (M3). `v` does not read `t`, so `t`'s fence asks
-`attestation:w:v:1` at `r`.
+(`[testT, mergeStep]`), implements nothing, needs `w` and `v`, joined at `h` (`v` at `hv`, `w` at `hw`), its own pull
+request open at `h`, and stands at its test with its tester's run open and the report owed (M3). `v` does not read `t`,
+so `t`'s fence asks for `attestation:w:v:1` at `r`.
 
-* Fact 1 (`acts1`): `t`'s tester passes `w` at `t`'s joined head `h`. `passAttested` (`Attest.lean:884-913`) records
-  `h` (the test is `t`'s last step place: `isStepPlace` excludes the merge, `Stepping.lean:144-146`) and reads the
-  merge's gate (`mergeAttested`, `Attest.lean:855-865`): no read of `h` stands (`passedHeadCurrent`), so `t` waits for
-  its attestation and the read of `h` is due (M4).
-* Fact 2 (`acts2`): the read's answer holds `head:t` at `h` and not `attestation:w:v:1`. It meets `ReadAnswerOK`
-  (`acts2_ok`). The close's gate now finds every term true but the fence: `containsAttestationHeads` is false, since `t`'s
-  joined head `h` is not `r` and its joins hold no `attestation:w:v:1`. `readLacksInput` returns only a task that
-  implements (`Attest.lean:760-762`); the settle's rejoin needs a stale join or stale own evidence (`Step.lean:509-511`),
-  both current here; the read of `h` stands, so no read is due. `t` has no next move (`r2_stuck`); the state is a
-  fixpoint of the close and is `MergeMissingAttestationHead`.
+* Fact 1 (`acts1`): `t`'s tester passes `w` at `t`'s joined head `h`. `passAttested` (`Attest.lean:919-950`) records
+  `h` (the test is `t`'s last step place: `isStepPlace` excludes the merge) and reads the merge's gate (`mergeAttested`):
+  no read of `h` stands, so `t` waits for its attestation and the read of `h` is due (M4).
+* Fact 2 (`acts2`): the read's answer holds `head:t` at `h`, `v` at `hv` and `w` at `hw`, and not `attestation:w:v:1` at
+  `r`. It meets `ReadAnswerOK` (`guard_takes`). The read stands, and the close's gate finds every term true but the fence:
+  `containsAttestationHeads` is false, since `t`'s joined head `h` is not `r` and its joins hold no `attestation:w:v:1`.
+  `returnLacking` neither returns `t` (it implements nothing) nor rejoins it (its read stands); the settle's rejoin of a
+  waiting task needs a failed row or a stale join (`Step.lean:495-498`), and the join is current. No read is due. `t` has
+  no next move; the state is a fixpoint of the close and is `MergeMissingAttestationHead`.
+
+**Fact 2 re-chosen on this core.** b66's answer held `head:t` alone, which b66's `PullHeadRules.answered` added to the
+joined inputs. E1 writes the answer in place of them, so that answer drops `v` and `w`: the join is stale and the settle
+rejoins `t` (`Step.lean:496-498`), which then waits for its join (M5, `control_own_head_only`). Go's outbox puts in the
+answer each input the head holds (below), so the answer here holds `v` and `w` too.
 
 Control (`control_full`): the same read answered with `attestation:w:v:1` at `r` too, which the guard also takes, opens
-the gate: `t` moves to its merge and has a next move (M8). So the one input the answer omits decides the state.
+the gate: `t` moves to its merge, its own pull request open (M8). So the one input the answer omits decides the state.
 
 ## Go's side: no contract on the answer excludes it
 
-At daemon-cutover 1f57adef46e55 (`daemon/outbox_task_attestations.go`, `record/attestations.go` and
-`workflow/attestation.go` are the same at 3e5132c7):
+At #10082's head 0d2156a2 (`packages/daemon/internal/`):
 
-* The outbox (`daemon/outbox_task_attestations.go:71`, `:85-106`) compares each expected input (`ReadInputs`:
-  `JoinInputs` and `NeededAttestationHeads`, `record/attestations.go:169-176`, `:211-225`) with the task's head and puts
-  it in the answer only where GitHub answers `ahead` or `identical`; `behind` and `diverged` leave it out (`:101`). It
-  writes the answer (`:130-133`) and then waits (`:140-142`, "the engine keeps this answer").
-* The engine (`workflow/attestation.go:531-542`) refuses an answer whose inputs are not expected heads; it refuses none
-  for an expected head it lacks, and writes the answer over the joined inputs (`:551-556`). `ReadAnswerOK` is this guard.
-* The core (`core/workflow/attest.go:1187-1214`) keeps the fence for the merge task and returns only a task that
-  implements (`readLacksInput`).
+* The outbox (`daemon/outbox_task_attestations.go`) asks GitHub, for each input the read compares (`stored.ReadInputs`,
+  `:71`: the join's inputs and the needed attestation heads), how it stands to the task's head. It puts the input in the
+  answer where the input is the head itself, or GitHub answers `ahead` or `identical`; `behind` and `diverged` leave it
+  out (`:89-105`). It adds the task's own head (`:106`), writes the answer (`:130-133`), and then waits: "the engine
+  keeps this answer" (`:140-143`).
+* The engine's guard (`workflow/attestation.go:634-690`, `attestationJoined`, as `ReadAnswerOK` reads it) refuses an
+  answer whose inputs are not heads the read expects. It refuses none for an expected head it lacks, and writes the
+  answer in place of the joined inputs (`:677-687`, `answeredTask`).
+* The core keeps the fence for the merge task and returns only a task that implements (`readLacksInput`, above).
 
-So Go leaves `attestation:w:v:1` out exactly when `r` is not an ancestor of `t`'s head `h`, and Go keeps no contract
-that it is one. A tester's commit is held only to contain its completion inputs (`api/attestation.go:55-104`,
-`ATTESTATION_OLD_HEAD`), not to be its branch's head (`api/handoff.go:42-48` holds only the implementer to its pushed
-head); the copy's `attestationOf` takes such a commit with the API's read as proof (`Attest.lean:487-495`). The merge
-task joins `v` at `v`'s joined head (`daemon/outbox_task_branch.go:125-141`), `hv` here, the auditor's head. So with
-`v`'s tester naming a commit `r` that `v`'s later branch does not hold (a commit pushed elsewhere, or `v`'s branch
-rewritten after the test), Go's answer is this route's partial answer. The Prop a Go contract would have to keep to
-close the case, for the merge task `t` at the read of its head `h`: every `attestation:` head of
-`neededAttestationHeads s t` is an ancestor of `h`, equivalently the answer holds all of `readExpected s t`
-(`answer_closes`: under it the gate opens on this route). Nothing in Go keeps it; the ordinary case (a tester naming
-its branch's head, its branch only moving forward) satisfies it without a check.
+So Go leaves `attestation:w:v:1` out exactly when `r` is not an ancestor of `t`'s head `h`, and Go has no contract that
+it is one. At daemon-cutover 1f57adef46e55, a tester's commit is held only to contain its completion inputs
+(`api/attestation.go:55-104`, `ATTESTATION_OLD_HEAD`), not to be its branch's head (`api/handoff.go:42-48` holds only the
+implementer to its pushed head); the copy's `attestationOf` takes such a commit with the API's read as proof
+(`Attest.lean:513-521`). The merge task joins `v` at `v`'s joined head (`daemon/outbox_task_branch.go:125-141` at
+1f57adef46e55), `hv` here, the auditor's head. So with `v`'s tester naming a commit `r` that `v`'s later branch does not
+hold (a commit pushed elsewhere, or `v`'s branch rewritten after the test), Go's answer is this route's answer. The Prop
+a Go contract would have to keep to close the case, for the merge task `t` at the read of its head `h`: every
+`attestation:` head of `neededAttestationHeads s t` is an ancestor of `h`, which means the answer holds all of
+`readInputs s t` (`answer_closes`: under it the gate opens on this route). Nothing in Go keeps it; the ordinary case (a
+tester naming its branch's head, its branch only moving forward) satisfies it without a check.
 -/
 
 open Workflow Workflow.Progress Workflow.Progress.Close
 
 namespace Workflow.Witnesses.ReachMergeMissing
-
-/-! Decidable instances, as `ProgressCloseCx2.lean:41-60`. -/
-instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
-  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
-    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
-instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
-instance (s : State) : Decidable (Rows.Contract s) := by unfold Rows.Contract; infer_instance
-instance (s : State) : Decidable (OneMerge s) := by unfold OneMerge; infer_instance
-instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_instance
-instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
-instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
-instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
-instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
-instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
-instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
-instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
-instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
-instance (s : State) (t : Task) : Decidable (OpenTask s t) := by unfold OpenTask; infer_instance
-instance (s : State) (t : Task) : Decidable (OpenAttesting s t) := by unfold OpenAttesting; infer_instance
-
-syntax "contract_dec " term : tactic
-macro_rules
-  | `(tactic| contract_dec $r) =>
-    `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel))
-
-syntax "inv_dec " term : tactic
-macro_rules
-  | `(tactic| inv_dec $r) =>
-    `(tactic| (unfold Workflow.Progress.Inv; exact ⟨by contract_dec $r, by decide +kernel, by decide +kernel, by decide +kernel⟩))
-
-theorem not_progressing_at {reaches : Notice → Prop} {s : State} {t : Task} (hout : s.outOfWorkflow = false)
-    (ho : OpenTask s t) (h : ¬ NextMove reaches s t) : ¬ Progressing reaches s :=
-  fun hp => h (hp hout t ho)
 
 /-- A state of three tasks: each task of it is one of the three. -/
 theorem three_tasks {s : State} {P : Task → Prop}
@@ -123,21 +99,24 @@ def testT : LineStep :=
   { (default : LineStep) with phase := Testing, role := Tester, claim := "qt", attests := true, type := TypeTesting }
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
 
-/-- `w`: implements, done at `hw`, its own head read. -/
+/-- `w`: implements, done at `hw`, the read of its own head standing. -/
 def wTask : Task :=
   { (default : Task) with
     id := "w", line := [implStep], «at» := 1, state := TaskDone, passedHead := "hw", joinedHead := "hw",
-    joinedInputs := [{ key := "head:w", head := "hw" }] }
-/-- `v`: tests `w`, then an auditor's step; done at `hv`, the auditor's head, its own head read. -/
+    joinedInputs := [{ key := "head:w", head := "hw" }], readComparedKnown := true }
+/-- `v`: tests `w`, then an auditor's step; done at `hv`, the auditor's head, the read of its own head standing. -/
 def vTask : Task :=
   { (default : Task) with
     id := "v", line := [testV, xStep], «at» := 2, state := TaskDone, needs := ["w"], passedHead := "hv",
-    joinedHead := "hv", joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
-/-- `t`: the merge task, the plan's one sink; implements nothing, needs `w` and `v`, joined at `h`; at its test. -/
+    joinedHead := "hv", joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }],
+    readCompared := [{ key := "w", head := "hw" }], readComparedKnown := true }
+/-- `t`: the merge task, the plan's one sink; implements nothing, needs `w` and `v`, joined at `h`, its own pull request
+open at `h`; at its test. -/
 def tTask : Task :=
   { (default : Task) with
     id := "t", line := [testT, mergeStep], «at» := 1, state := TaskRunning, needs := ["w", "v"], joinedHead := "h",
-    joinedInputs := [{ key := "v", head := "hv" }, { key := "w", head := "hw" }], joinAttempt := 1 }
+    joinedInputs := [{ key := "v", head := "hv" }, { key := "w", head := "hw" }], joinAttempt := 1,
+    pullState := PullRequestOpen, pullHead := "h", pullRepo := "o/r", pullNumber := 13 }
 
 /-- `v`'s tester's pass of `w` at `hw`, read at `r`. -/
 def vPassW : Attestation :=
@@ -164,12 +143,12 @@ def r0 : State :=
 /-- The plan's needs: `w` below `v`, both below `t`. -/
 def rank (id : String) : Nat := if id == "t" then 2 else if id == "v" then 1 else 0
 
-theorem r0_inv : Workflow.Progress.Inv r0 := by inv_dec rank
+theorem r0_inv : Inv r0 ∧ Progress.Kept r0 := ⟨by inv_dec rank, by decide +kernel⟩
 
 /-- `w` and `v` are finished; `t`'s tester's report is owed (M3). -/
 theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := by
   intro _ x ⟨hx, hF⟩
-  refine three_tasks (P := fun x => Finished x = false → NextMove reaches r0 x) (by decide +kernel)
+  exact three_tasks (P := fun x => Finished x = false → NextMove reaches r0 x) (by decide +kernel)
     (fun h => absurd h (by decide +kernel)) (fun h => absurd h (by decide +kernel))
     (fun _ => .report (by decide +kernel) (by decide +kernel)) x hx hF
 
@@ -199,40 +178,49 @@ theorem fact1_route :
     (r1.tasks.getD 2 default).state = TaskRunning ∧ (r1.tasks.getD 2 default).wait = WaitAttestation ∧
       (r1.tasks.getD 2 default).«at» = 1 ∧ (r1.tasks.getD 2 default).passedHead = "h" ∧
       (r1.tasks.getD 2 default).joinedHead = "h" ∧ r1.evidence = [tPassW, vPassW] ∧
-      ownHeadCovered (r1.tasks.getD 2 default) = false := by
+      readStands r1 (r1.tasks.getD 2 default) = false := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-theorem r1_inv : Workflow.Progress.Inv r1 := by inv_dec rank
+theorem r1_inv : Inv r1 ∧ Progress.Kept r1 := ⟨by inv_dec rank, by decide +kernel⟩
 
 /-- `t`'s read is due (M4). -/
 theorem r1_progressing (reaches : Notice → Prop) : Progressing reaches r1 := by
   intro _ x ⟨hx, hF⟩
-  refine three_tasks (P := fun x => Finished x = false → NextMove reaches r1 x) (by decide +kernel)
+  exact three_tasks (P := fun x => Finished x = false → NextMove reaches r1 x) (by decide +kernel)
     (fun h => absurd h (by decide +kernel)) (fun h => absurd h (by decide +kernel))
     (fun _ => .read (by decide +kernel) (by decide +kernel)) x hx hF
 
-/-! ## Fact 2: the read of `h` answers with `t`'s own head and no `attestation:w:v:1` -/
+/-! ## Fact 2: the read of `h` answers without `attestation:w:v:1` -/
 
-/-- The answer of Go's outbox where `r` is not an ancestor of `h` (`outbox_task_attestations.go:88-106`): `v@hv` and
-`w@hw` are already `t`'s joined inputs, so `answered` adds `head:t` alone. -/
-def answer : List Input := [{ key := "head:t", head := "h" }]
-def readOf (s : State) : State :=
-  withTask s 2 { (s.tasks.getD 2 default) with joinedInputs := PullHeadRules.answered (s.tasks.getD 2 default) answer }
+/-- The answer of Go's outbox where `r` is not an ancestor of `h` (`outbox_task_attestations.go:89-106` at 0d2156a2):
+`v@hv` and `w@hw` are `t`'s joined inputs, which `h` holds, and `head:t` is `t`'s own head. -/
+def answer : List Input := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }]
 
-def acts2 (s : State) : List Act := [.write (readOf s)]
+/-- The engine's write of the answer `inputs` (E1, `EngineWrite.readAnswer`), its digest `d-t`. -/
+def readOf (s : State) (inputs : List Input) : State :=
+  withTask s 2 (answeredTask s (s.tasks.getD 2 default) inputs "d-t")
+
+def acts2 (s : State) : List Act := [.write (readOf s answer)]
 def r2 : State := factOf step r1 (acts2 r1) 300 []
 
-/-- The guard: the join expects `attestation:w:v:1` at `r`; the guard takes the answer without it and the answer with
-it. -/
+/-- The answer that also holds `attestation:w:v:1` at `r`: every input `t`'s read compares. -/
+def full : List Input :=
+  [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" }, { key := "v", head := "hv" },
+   { key := "w", head := "hw" }]
+
+/-- The answer that holds `t`'s own head alone (b66's answer). -/
+def ownOnly : List Input := [{ key := "head:t", head := "h" }]
+
+/-- The guard: `t`'s read compares `attestation:w:v:1` at `r`, `v` at `hv` and `w` at `hw`; the guard takes the answer
+without the attestation head, the answer with it, and the answer of `t`'s own head alone. -/
 theorem guard_takes :
-    PullHeadRules.readExpected r1 (r1.tasks.getD 2 default) =
+    (readInputs r1 (r1.tasks.getD 2 default)).1 =
         [{ key := "attestation:w:v:1", head := "r" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }] ∧
-      PullHeadRules.ReadAnswerOK r1 2 answer ∧
-      PullHeadRules.ReadAnswerOK r1 2 [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" }] := by
-  refine ⟨?_, ?_, ?_⟩ <;> decide +kernel
+      ReadAnswerOK r1 2 answer ∧ ReadAnswerOK r1 2 full ∧ ReadAnswerOK r1 2 ownOnly := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
-  refine ⟨trivial, [], [], .readAnswer r1 2 answer (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r1 2 answer "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
 
@@ -242,52 +230,62 @@ pass of `w` covers it). -/
 theorem t_no_move (reaches : Notice → Prop) : ¬ NextMove reaches r2 (r2.tasks.getD 2 default) :=
   not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
-/-- **The route reaches `MergeMissingAttestationHead`.** `r2` keeps `Inv` and is a fixpoint of the close; `t` waits for
-its attestation at the merge's gate, its own head read, its joins without `attestation:w:v:1`, so the fence is false;
-`t` has no next move. -/
-theorem r2_stuck :
-    Workflow.Progress.Inv r2 ∧ closeFact step r2 400 [] = r2 ∧ MergeMissingAttestationHead r2 ∧
-      (r2.tasks.getD 2 default).wait = WaitAttestation ∧ ownHeadCovered (r2.tasks.getD 2 default) = true ∧
+/-- **The route reaches `MergeMissingAttestationHead`** (a reachability witness for the close's case split on
+`Close.MergeMissingAttestationHead`). From `r1`, which keeps `Inv` and `Kept` (and is reached from `r0` by fact 1), fact
+2 meets its contract and leaves `t` open with no next move (`Stalls`). Its result `r2` keeps `Inv` and `Kept` and is a
+fixpoint of the close; `t` waits for its attestation at the merge's gate, its read standing, its joins without
+`attestation:w:v:1`, so the fence is false while every other term of the gate holds. -/
+theorem route_stalls :
+    Stalls.Stalls r1 (acts2 r1) 300 [] (r2.tasks.getD 2 default) ∧ Inv r2 ∧ Progress.Kept r2 ∧
+      closeFact step r2 400 [] = r2 ∧
+      MergeMissingAttestationHead r2 ∧ (r2.tasks.getD 2 default).wait = WaitAttestation ∧
+      readStands r2 (r2.tasks.getD 2 default) = true ∧
       headOf (r2.tasks.getD 2 default).joinedInputs "attestation:w:v:1" = "" ∧
       containsAttestationHeads r2 (r2.tasks.getD 2 default) = false ∧
-      passedHeadCurrent (r2.tasks.getD 2 default) = true ∧ joinedCurrent r2.tasks (r2.tasks.getD 2 default) = true ∧
-      taskAttested r2 "t" = true ∧ attesterCovered r2 (r2.tasks.getD 2 default) = true ∧
-      ¬ Progressing (fun _ => True) r2 :=
-  ⟨by inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    not_progressing_at (t := r2.tasks.getD 2 default) (by decide +kernel) (by decide +kernel) (t_no_move _)⟩
+      passedHeadCurrent r2 (r2.tasks.getD 2 default) = true ∧ joinedCurrent r2.tasks (r2.tasks.getD 2 default) = true ∧
+      taskAttested r2 "t" = true ∧ attesterCovered r2 (r2.tasks.getD 2 default) = true :=
+  ⟨⟨r1_inv.1, r1_inv.2, acts2_ok, by decide +kernel, by decide +kernel, by decide +kernel, t_no_move⟩,
+    by inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
-/-! ## Control: the answer with `attestation:w:v:1` opens the gate -/
+/-! ## Controls -/
 
-def full : List Input := [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" }]
-def readFull (s : State) : State :=
-  withTask s 2 { (s.tasks.getD 2 default) with joinedInputs := PullHeadRules.answered (s.tasks.getD 2 default) full }
-def r2full : State := factOf step r1 [.write (readFull r1)] 300 []
+def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 []
 
-theorem full_ok : FactActs step 300 [] r1 [] [.write (readFull r1)] := by
-  refine ⟨trivial, [], [], .readAnswer r1 2 full (by decide +kernel) (by decide +kernel) (by decide +kernel)
+theorem full_ok : FactActs step 300 [] r1 [] [.write (readOf r1 full)] := by
+  refine ⟨trivial, [], [], .readAnswer r1 2 full "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
 
-/-- The answer that holds every expected head (the Prop a Go contract would keep) opens the gate: `t` moves to its
-merge, its merge queued on the issue's open pull request (M8), and every open task has a next move. -/
+/-- The answer that holds every input the read compares (the Prop a Go contract would keep) opens the gate: `t` moves
+to its merge, its own pull request open (M8), and every open task has a next move. -/
 theorem control_full :
     (r2full.tasks.getD 2 default).«at» = 2 ∧ (r2full.tasks.getD 2 default).wait = "" ∧
       containsAttestationHeads r2full (r2full.tasks.getD 2 default) = true ∧ Progressing (fun _ => True) r2full := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   intro _ x ⟨hx, hF⟩
-  refine three_tasks (P := fun x => Finished x = false → NextMove (fun _ => True) r2full x) (by decide +kernel)
+  exact three_tasks (P := fun x => Finished x = false → NextMove (fun _ => True) r2full x) (by decide +kernel)
     (fun h => absurd h (by decide +kernel)) (fun h => absurd h (by decide +kernel))
     (fun _ => .mergeQueued (by decide +kernel)) x hx hF
 
-/-- The Prop that closes the case on this route: an answer holding each head the join expects. -/
+/-- The Prop that closes the case on this route: an answer holding each input `t`'s read compares. -/
 theorem answer_closes :
-    ∀ x ∈ PullHeadRules.readExpected r1 (r1.tasks.getD 2 default),
-      headOf (PullHeadRules.answered (r1.tasks.getD 2 default) full) x.key = x.head := by
+    ∀ x ∈ (readInputs r1 (r1.tasks.getD 2 default)).1,
+      headOf (answeredTask r1 (r1.tasks.getD 2 default) full "d-t").joinedInputs x.key = x.head := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.r2_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms r2_stuck
+def r2own : State := factOf step r1 [.write (readOf r1 ownOnly)] 300 []
+
+/-- **Why fact 2's answer holds `v` and `w`.** b66's answer, `t`'s own head alone, which the guard takes, is written in
+place of `t`'s joined inputs (E1, `answeredTask`): its join no longer holds `v` and `w`, so the close's settle rejoins `t`
+(`Step.lean:496-498`), which waits for its join (M5). -/
+theorem control_own_head_only :
+    (r2own.tasks.getD 2 default).wait = WaitJoin ∧ (r2own.tasks.getD 2 default).«at» = 1 ∧
+      NextMove (fun _ => True) r2own (r2own.tasks.getD 2 default) :=
+  ⟨by decide +kernel, by decide +kernel, .join (by decide +kernel) (by decide +kernel)⟩
+
+/-- info: 'Workflow.Witnesses.ReachMergeMissing.route_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_stalls
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.acts1_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms acts1_ok
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.acts2_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -298,5 +296,7 @@ theorem answer_closes :
 #guard_msgs in #print axioms guard_takes
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.answer_closes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms answer_closes
+/-- info: 'Workflow.Witnesses.ReachMergeMissing.control_own_head_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control_own_head_only
 
 end Workflow.Witnesses.ReachMergeMissing
