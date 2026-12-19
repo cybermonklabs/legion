@@ -551,7 +551,11 @@ session, and nothing is sent or queued for it. An answer to an ask is sent to no
 session that holds one, that its text names and the answerer may not reach: the answer is taken,
 and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
 the issue being the post: a route to such a role or session is refused `400 ROUTE_INVALID`, as a
-route that does not parse is, so the outbox sends no event of the issue to that agent.
+route that does not parse is, so the outbox sends no event of the issue to that agent. A read of
+whether the writer may reach the role that fails is no answer about the route: a send fails with
+`dispatch: could not read whether this post may reach <route>` and nothing is read, sent or
+published for the route, an answer leaves the party out, and a route write is refused
+`500 INTERNAL_ERROR` and stores nothing.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,

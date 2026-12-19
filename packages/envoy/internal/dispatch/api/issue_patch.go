@@ -336,7 +336,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		// A route the writer may not reach - a Legion role of a project it does not see, or a
 		// session that holds one (routeReached), the issue being the post - is refused as a route
 		// that names nobody is, so the writer learns nothing of that project's agents, and the
-		// outbox sends no event of this issue to them.
+		// outbox sends no event of this issue to them. A read of that reach that fails is the
+		// server's fault, not the route's: the write is refused with that error, and stores nothing.
 		route, err := model.ParseRoute(*input.Route)
 		if err != nil {
 			return issueWriteResult{}, errorf(apicode.RouteInvalid, "invalid route")

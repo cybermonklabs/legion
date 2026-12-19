@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -631,5 +632,58 @@ func TestARestrictedMembersSubscriberListsLeaveOutAPrivateProjectsAgent(t *testi
 		if got := subscribers(path, restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
 			t.Errorf("carol reads %s as %v, want test-held-session alone", path, got)
 		}
+	}
+}
+
+// heldProjectRead is the statement roleReach reads a workflow role's project by (projectOfRole):
+// whether Dispatch holds the project its issue key names.
+const heldProjectRead = "select exists (select 1 from projects where key = $1)"
+
+// A read of whether a writer may reach a route that fails reads as that failure, never as a route
+// that names nobody: the write is refused as a server fault, which a client may try again, and a
+// send fails saying the read failed, and nothing is stored, sent or published for the route. Bob,
+// PRIV's owner, who reaches PRIV's roles, routes TEST-1 to the reviewer of PRIV-1 and to
+// priv-held-session, the live session that holds that role, and messages each, while every read of
+// whether Dispatch holds a role's project fails. Each route write is answered 500 INTERNAL_ERROR,
+// not 400 ROUTE_INVALID, and TEST-1 keeps no route; each message fails with the text that says the
+// read failed, naming the route, not with the listener's no-holder or no-live-session text, and the
+// listener takes no send. The read failed for each write and each message, so the fault the test
+// injects is the one each answer reports.
+func TestAFailedReadOfAWritersReachIsNoInvalidRoute(t *testing.T) {
+	t.Parallel()
+	failing := &failingStatement{marker: heldProjectRead}
+	listener := newQueueingListener(t, privateAndPublicHolders())
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url, tracer: failing})
+	seedRestrictedCarol(t, handler, database, deps)
+	for _, target := range []string{"role:legion-priv-priv-1-reviewer", "session:priv-held-session"} {
+		before := failing.failed.Load()
+		patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", map[string]any{"route": target}, "bob")
+		if code, _ := refusalOf(t, patched); patched.Code != http.StatusInternalServerError || code != apicode.InternalError.Name() {
+			t.Errorf("bob's route write %s while the read fails: status=%d body=%s, want 500 %s", target, patched.Code, patched.Body.String(), apicode.InternalError.Name())
+		}
+		if route := issueRoute(t, handler, "TEST-1"); route != nil {
+			t.Errorf("after bob's route write %s while the read fails TEST-1's route is %q, want none", target, *route)
+		}
+		if failing.failed.Load() == before {
+			t.Fatalf("setup: bob's route write %s read whether Dispatch holds the role's project with no failure", target)
+		}
+
+		before = failing.failed.Load()
+		message := createIssueMessage(t, handler, "TEST-1", map[string]any{"body": "Read this.", "target": target, "delivery": "aside"}, "bob")
+		if len(message.Deliveries) != 1 {
+			t.Fatalf("bob's message to %s has attempts %#v, want one", target, message.Deliveries)
+		}
+		attempt := message.Deliveries[0]
+		unread := "dispatch: could not read whether this post may reach " + target
+		if attempt.State != model.DeliveryStateFailed || attempt.SessionID != "" || deref(attempt.Error) != unread || attempt.EnvelopeID != nil {
+			t.Errorf("bob's message to %s while the read fails is %s (session %q, error %q, envelope %q), want it failed %q with no session and nothing kept",
+				target, attempt.State, attempt.SessionID, deref(attempt.Error), deref(attempt.EnvelopeID), unread)
+		}
+		if failing.failed.Load() == before {
+			t.Fatalf("setup: bob's message to %s read whether Dispatch holds the role's project with no failure", target)
+		}
+	}
+	if sent := listener.sentTo("priv-held-session"); len(sent) != 0 {
+		t.Errorf("the listener took sends %v, want none while the read fails", sent)
 	}
 }

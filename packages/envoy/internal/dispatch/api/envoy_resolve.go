@@ -188,7 +188,9 @@ func resolveThenLock[R, T any](
 // roles its record says it holds (sessionReach): a session that holds a Legion role of a project
 // the writer may not reach gets "no live session <id>", the text of a session the listener holds
 // no record of, with no session, so Dispatch's own queueing for an unknown session, which takes an
-// attempt that names the session alone, publishes nothing to it either, and no title.
+// attempt that names the session alone, publishes nothing to it either, and no title. A read of
+// the writer's reach that fails is no answer about the route: the target is reachUnread's, which
+// says the read failed, and nothing of the route is read, sent or published either.
 //
 // A session 404 that does not say the send is handed off - a project whose daemon runs without
 // `answers` or that never stated anything, an edge listener, which hands nothing off, a listener
@@ -214,7 +216,10 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, r
 	var known bool
 	if route.Kind == "role" {
 		var reached bool
-		role, known, reached = s.roleReach(ctx, writer, route.ID)
+		role, known, reached, err = s.roleReach(ctx, writer, route.ID)
+		if err != nil {
+			return reachUnread(route, err)
+		}
 		if !reached {
 			return deliveryTarget{resolveError: listenerwire.NoRoleHolderError(route.ID)}
 		}
@@ -227,8 +232,14 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, r
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
 			return unknownSessionTarget(route.ID, err)
 		}
-		if err == nil && !s.sessionReach(ctx, writer, target.Roles) {
-			return deliveryTarget{resolveError: contracts.NoLiveSession + " " + route.ID}
+		if err == nil {
+			reached, reachErr := s.sessionReach(ctx, writer, target.Roles)
+			if reachErr != nil {
+				return reachUnread(route, reachErr)
+			}
+			if !reached {
+				return deliveryTarget{resolveError: contracts.NoLiveSession + " " + route.ID}
+			}
 		}
 	}
 	if err != nil {
@@ -297,6 +308,23 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 	return deliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[deliveryTarget]{listenerAnswer: answer}}
 }
 
+// reachUnreadPrefix begins the failure a delivery records when Dispatch could not read whether the
+// post's writer may reach its route (roleReach, sessionReach): a read of the database failed, and
+// nothing of the route was read, sent or published. It says that read failed, never that the role
+// has no holder or that the session has no record, and it names the route as the writer wrote it
+// and nothing Dispatch read. retryableDeliveryFailure does not take it, since a take-over's wait is
+// the listener's; a person's Retry resolves the route again.
+const reachUnreadPrefix = "dispatch: could not read whether this post may reach "
+
+// reachUnread is the target of route when the read of whether the post's writer may reach it failed
+// with err: no session, and reachUnreadPrefix with the route as its failure. err is logged, as the
+// attempt carries none of it.
+func reachUnread(route model.Route, err error) deliveryTarget {
+	named := route.Kind + ":" + route.ID
+	slog.Warn("dispatch: read whether the writer of a post may reach its route", "route", named, "error", err)
+	return deliveryTarget{resolveError: reachUnreadPrefix + named}
+}
+
 // unheldRoleTarget is the target of a role route no live session holds - the listener answered it
 // with no live holder, or named a holder it calls gone (answer) - by its token cut once and known,
 // both as roleReach answered them, and by answers, whether the listener's no-holder 404 said that
@@ -337,36 +365,38 @@ func (s *server) unheldRoleTarget(ctx context.Context, role legionRole, known bo
 // Legion role's shape, and a Legion role of a project Dispatch does not hold, name no project of
 // Dispatch's, so nothing private stands behind them: writer reaches them, and the listener answers
 // them. A Legion role of a project Dispatch holds is reached only where writerSeesProject says so.
-// A read that fails reaches nothing, so a failure never lets a send through to a role the writer
-// may not reach.
-func (s *server) roleReach(ctx context.Context, writer postWriter, token string) (role legionRole, known, reached bool) {
+// A read that fails is err, with reached false: the caller reaches nothing for it, so a failure
+// never lets a send through to a role the writer may not reach, and the caller says the read failed
+// rather than that the role reaches nobody (reachUnread, a route write's 500).
+func (s *server) roleReach(ctx context.Context, writer postWriter, token string) (role legionRole, known, reached bool, err error) {
 	role, ok := cutLegionRole(token)
 	if !ok {
-		return legionRole{}, false, true
+		return legionRole{}, false, true, nil
 	}
 	project, held, err := s.projectOfRole(ctx, role)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a Legion role a delivery names", "role", token, "error", err)
-		return role, false, false
+		return role, false, false, err
 	}
 	known = held || role.issue != ""
 	if !held {
-		return role, known, true
+		return role, known, true, nil
 	}
-	return role, known, s.writerSeesProject(ctx, writer, token, project)
+	reached, err = s.writerSeesProject(ctx, writer, project)
+	return role, known, reached, err
 }
 
 // sessionReach reports whether writer may reach a session that holds roles, the roles the
 // listener's record of the session names: every one of them that is a Legion role it may reach
 // (roleReach). A session that holds a Legion role of a project writer may not reach is that
-// project's agent, so a send to it by its id would reach the agent a send to the role may not.
-func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []string) bool {
+// project's agent, so a send to it by its id would reach the agent a send to the role may not. A
+// read that fails is err, as roleReach answers it.
+func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []string) (bool, error) {
 	for _, token := range roles {
-		if _, _, reached := s.roleReach(ctx, writer, token); !reached {
-			return false
+		if _, _, reached, err := s.roleReach(ctx, writer, token); err != nil || !reached {
+			return false, err
 		}
 	}
-	return true
+	return true, nil
 }
 
 // routeReached reports whether writer may reach route, a route a write stores rather than sends
@@ -374,11 +404,11 @@ func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []st
 // role it may reach (roleReach), and a session whose listener record holds no role it may not
 // reach (sessionReach). A writer that sees every project (seesEveryProject) reaches every route,
 // and no read is made for it. A session the listener holds no record of names no role, and is
-// reached; a listener read that fails is err, which the caller refuses.
+// reached; a read that fails, the listener's or the database's, is err, which the caller refuses.
 func (s *server) routeReached(ctx context.Context, writer postWriter, route model.Route) (bool, error) {
 	if route.Kind == "role" {
-		_, _, reached := s.roleReach(ctx, writer, route.ID)
-		return reached, nil
+		_, _, reached, err := s.roleReach(ctx, writer, route.ID)
+		return reached, err
 	}
 	if route.Kind != "session" || s.deps.Envoy == nil {
 		return true, nil
@@ -397,7 +427,7 @@ func (s *server) routeReached(ctx context.Context, writer postWriter, route mode
 	if err != nil {
 		return false, err
 	}
-	return s.sessionReach(ctx, writer, session.Roles), nil
+	return s.sessionReach(ctx, writer, session.Roles)
 }
 
 // seesEveryProject is whether viewer reads every project Dispatch holds: the server's own read, and
@@ -533,28 +563,24 @@ func (s *server) projectOfRole(ctx context.Context, role legionRole) (string, bo
 // another caller asks for among them, answer alike. The post's own project is reached whoever the
 // author is, since the write's own check let the author write there: an author that records no
 // person, such as a job's session, sees only the public projects, and still reaches the roles of the
-// private project it writes in (postProject). A read that fails is logged and reads as not
-// reached, so nothing is read or published for the role.
+// private project it writes in (postProject). A read that fails is err, and roleReach's caller
+// reaches nothing for it.
 //
 // It is part of the resolve half and runs with nothing held: each read is one statement on the
 // pool, in no transaction of the caller's.
-func (s *server) writerSeesProject(ctx context.Context, writer postWriter, roleToken, project string) bool {
+func (s *server) writerSeesProject(ctx context.Context, writer postWriter, project string) (bool, error) {
 	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
 	if err != nil {
-		slog.Warn("dispatch: read what the writer of a post to a Legion role sees",
-			"role", roleToken, "writer", writer.author.ID, "error", err)
-		return false
+		return false, fmt.Errorf("read what the writer of a post to a Legion role sees: %w", err)
 	}
 	if viewer.All || slices.Contains(viewer.Sees, project) {
-		return true
+		return true, nil
 	}
 	posted, err := s.postProject(ctx, writer)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a post to a Legion role",
-			"role", roleToken, "writer", writer.author.ID, "error", err)
-		return false
+		return false, fmt.Errorf("read the project of a post to a Legion role: %w", err)
 	}
-	return posted == project
+	return posted == project, nil
 }
 
 // postProject is the project writer's post is in: its issue's (contracts.IssueProject) or its
