@@ -260,9 +260,10 @@ type IndexDrop struct {
 	Schema, Index string
 	// Before, when set, runs on the drop's session once its settings are pinned and its lock_timeout
 	// is the drop's bound, just before the drop is sent, so a caller's last check of the catalog
-	// comes after every other step of the call. Its error is ExecIndexDrop's answer as it is, and the
-	// drop is not sent; the session's settings are given back either way. Only one round trip, the
-	// drop's own, comes between it and the drop.
+	// comes after every other step of the call. Its error is ExecIndexDrop's answer, which errors.Is
+	// and errors.As find, joined to any error of the settings' restore, and the drop is not sent; the
+	// session's settings are given back either way. Only one round trip, the drop's own, comes
+	// between it and the drop.
 	Before func(ctx context.Context, conn *pgx.Conn) error
 }
 

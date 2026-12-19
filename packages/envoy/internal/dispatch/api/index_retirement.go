@@ -21,8 +21,9 @@ const IndexRetirementRetry = time.Minute
 // serves, which serving's close says, and never before, so the retirement holds neither the boot
 // nor the process's readiness. It tries until a try drops what is owed or finds nothing owed,
 // whichever process dropped it, or ctx ends. A try another process held off is logged at INFO, one
-// it deferred, past a lock bound or behind an index build of the table, at WARN, and one that
-// failed at ERROR; each is tried again retry later. The removal it completed is logged at INFO with
+// it deferred (store.ErrIndexRetirementDeferred: past a lock bound, behind an index build of the
+// table, or with an index that stands again after its drop) at WARN, and one that failed at ERROR;
+// each is tried again retry later. The removal it completed is logged at INFO with
 // the indexes it dropped. ctx ending is no failure: it is how the server stops the task, and a drop
 // its end cuts short (pgx sends the backend a cancel) leaves its index standing, not valid, for the
 // next try, this process's or the next boot's, to finish. A process killed outright sends no cancel,

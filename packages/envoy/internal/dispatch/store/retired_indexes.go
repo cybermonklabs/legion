@@ -107,9 +107,15 @@ var ErrIndexRetirementHeld = errors.New("another session holds the index retirem
 // ErrIndexRetirementDeferred is what RetireIndexes answers, joined to the reason, where it left a
 // retired index or a leftover of one standing for a later try: one of its drops waited past
 // pgmigrate.IndexBuildLockTimeout for a lock another session holds (a *pgmigrate.LockTimeoutError,
-// which errors.As finds in the answer), or an index build of the retired index's table is in
-// progress, which may own a leftover the catalog reads as not valid.
+// which errors.As finds in the answer); an index build of the retired index's table is in
+// progress, which may own a leftover the catalog reads as not valid; or an index stands again
+// after its drop, being made again by some session.
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
+
+// errRetirementNoLongerOwed is what a drop's last check answers, having sent no drop, where the
+// index the loop's read owed a drop is owed none by the time the drop's session is set up: a
+// rebuild finished it, or another session dropped it. retireIndex reads the catalog again.
+var errRetirementNoLongerOwed = errors.New("no longer owed a drop by its last check")
 
 // RetireIndexes drops each index this release retires (retiredIndexes) and each verified leftover of
 // one, and answers the schema-qualified name of each index it dropped. The server runs it in the
@@ -240,7 +246,12 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			return dropped, fmt.Errorf("%w: %s stands again after its drop, so a session is making it again", ErrIndexRetirementDeferred, index.qualified(next.name))
 		}
 		done[next.name] = true
-		if err := dropRetiredIndex(ctx, conn, locking, index, next, hooks.beforeCheck); err != nil {
+		err = dropRetiredIndex(ctx, conn, locking, index, next, hooks.beforeCheck)
+		if errors.Is(err, errRetirementNoLongerOwed) {
+			// done now holds next, so a read that owes it again defers it.
+			continue
+		}
+		if err != nil {
 			return dropped, err
 		}
 		dropped = append(dropped, index.qualified(next.name))
@@ -332,13 +343,13 @@ func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex
 // *pgmigrate.LockTimeoutError.
 //
 // Its last check of the catalog runs on the drop's own session once ExecIndexDrop has set it up,
-// just before the drop is sent (the IndexDrop's Before): where an index build of the table is then
-// in progress, or next is no longer owed (a rebuild finished it, or another session dropped it), it
-// sends no drop and answers ErrIndexRetirementDeferred, naming why, for a later try. One round trip,
-// the drop's own, is left between that check and the drop's snapshot; a build that starts in it,
-// or one that waits for the table's lock behind another session, which
-// pg_stat_progress_create_index lists only once it holds that lock, can still meet the drop.
-// beforeCheck, when a test sets it, runs at the start of that check.
+// just before the drop is sent (the IndexDrop's Before), and sends no drop where it fails: while
+// an index build of the table is in progress it answers ErrIndexRetirementDeferred, naming the
+// builds, and where next is no longer owed a drop (a rebuild finished it, or another session
+// dropped it) it answers errRetirementNoLongerOwed. One round trip, the drop's own, is left between
+// that check and the drop's snapshot; a build that starts in it, or one that waits for the table's
+// lock behind another session, which pg_stat_progress_create_index lists only once it holds that
+// lock, can still meet the drop. beforeCheck, when a test sets it, runs at the start of that check.
 func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, next retirementDrop, beforeCheck func(context.Context, string)) error {
 	qualified := index.qualified(next.name)
 	var started time.Time
@@ -349,15 +360,14 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 			}
 			state, err := readRetirementState(ctx, session, index)
 			if err != nil {
-				return err
+				return fmt.Errorf("its last check before the drop, which sent no drop: %w", err)
 			}
 			if len(state.builds) != 0 {
 				return fmt.Errorf("%w: %s waits while an index build of %s is in progress (%s)",
 					ErrIndexRetirementDeferred, qualified, index.qualifiedTable(), strings.Join(state.builds, "; "))
 			}
 			if !slices.ContainsFunc(state.owed(index), func(owed retirementDrop) bool { return owed.name == next.name }) {
-				return fmt.Errorf("%w: %s is no longer owed a drop by the last check before it (a rebuild finished it, or another session dropped it)",
-					ErrIndexRetirementDeferred, qualified)
+				return fmt.Errorf("%s is %w (a rebuild finished it, or another session dropped it)", qualified, errRetirementNoLongerOwed)
 			}
 			started = time.Now()
 			slog.Info(indexRetirementDropLine, "index", qualified, "as", next.what)
@@ -368,7 +378,7 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 		if errors.As(err, &timedOut) {
 			return deferredRetirementError(err)
 		}
-		if errors.Is(err, ErrIndexRetirementDeferred) {
+		if errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, errRetirementNoLongerOwed) {
 			return err
 		}
 		return fmt.Errorf("drop the retired index %s: %w", qualified, err)
