@@ -24,8 +24,9 @@
 -- (DayGroups).
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations").
+-- neither reads nor writes it, so it rolls beside this one
+-- (packages/envoy/internal/dispatch/store/README.md, "Rolling releases").
+-- replaces: 20261207200400_merge_bot_groups.up.sql sha256:3ea509909908eec6ed6bf2ed6faf536f7395b0fb6eee34c9168de20422f5f4a7
 create table merge_bot_groups (
     repo text not null,
     id uuid not null,
