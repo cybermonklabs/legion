@@ -98,6 +98,7 @@ import {
   type Fields,
   fields,
   Journal,
+  readObject,
   type TranscriptRow,
   text,
   watchPaneInputs,
@@ -2233,6 +2234,126 @@ test("The older Codex host's step reads Dispatch's log only once the page's docu
   expect(
     await settledOldPluginRefusals(async () => both.join("\n"), true, abandoned.view, 0, signal)
   ).toEqual({ refused: both, owed: [] });
+});
+
+/**
+ * A `ConversationPage` for `session` on a Playwright page whose thread holds an enabled "Load
+ * earlier turns" and the routes the view adds. A press of it reads the history page before
+ * `cursor` as Chromium did in a run where the page's own response kept no body: a route the view
+ * added answers it from `fetched`, the driver's own fetch of it, and the page's `Response` then
+ * fails to read. Each fulfilled answer joins `fulfilled`, and the thread draws one row per frame
+ * it holds.
+ */
+function pagedView(
+  session: string,
+  cursor: string,
+  fetched: { body: () => Promise<Buffer>; headers: Record<string, string> }
+) {
+  const origin = "http://127.0.0.1:41867";
+  const address = `${origin}/api/v1/agents/${session}/stream/history?before=${encodeURIComponent(cursor)}`;
+  const events = new EventEmitter();
+  const routes: [(url: URL) => boolean, (route: unknown) => Promise<void>][] = [];
+  const fulfilled: { body: Buffer; headers: Record<string, string>; status: number }[] = [];
+  let rows = 3;
+  const route = {
+    request: () => ({ url: () => address }),
+    fetch: async () => ({ status: () => 200, headers: () => fetched.headers, body: fetched.body }),
+    fulfill: async (answer: { body: Buffer; headers: Record<string, string>; status: number }) => {
+      fulfilled.push(answer);
+      rows += blocks(readObject(answer.body.toString("utf8")).frames).length;
+    },
+    abort: async () => {},
+  };
+  const button = {
+    isVisible: async () => true,
+    isEnabled: async () => true,
+    click: async () => {
+      for (const [matches, answer] of routes) if (matches(new URL(address))) await answer(route);
+      events.emit("response", {
+        url: () => address,
+        status: () => 200,
+        request: () => route.request(),
+        json: () => Promise.reject(new Error("No data found for resource with given identifier")),
+      });
+    },
+  };
+  const thread = { getByRole: () => button, locator: () => ({ count: async () => rows }) };
+  const page = Object.assign(events, {
+    mainFrame: () => ({}),
+    getByTestId: () => thread,
+    route: async (matches: (url: URL) => boolean, answer: (route: unknown) => Promise<void>) => {
+      routes.push([matches, answer]);
+    },
+  });
+  const view = new ConversationPage(page as unknown as Page, origin, new AbortController().signal);
+  view.session = session;
+  return { view, fulfilled, origin, routes };
+}
+
+test("A history page whose body the driver cannot read fails the press of Load earlier turns rather than reading as the session's start", async () => {
+  const session = "1754ef89-94c2-43ff-a478-bb923d50baa1";
+  const lost = pagedView(session, "1797712199929:tie.sig", {
+    body: () => Promise.reject(new Error("the fetch's body is gone")),
+    headers: { "content-type": "application/json" },
+  });
+  await lost.view.routeHistoryPages();
+  await expect(lost.view.loadEarlier()).rejects.toThrow(
+    "Load earlier turns: the page's body could not be read"
+  );
+  const garbled = pagedView(session, "1797712199929:tie.sig", {
+    body: async () => Buffer.from("<html>"),
+    headers: { "content-type": "text/html" },
+  });
+  await garbled.view.routeHistoryPages();
+  await expect(garbled.view.loadEarlier()).rejects.toThrow(
+    "Load earlier turns: the page's body could not be read"
+  );
+  expect(garbled.view.pages).toEqual([{ bodyRead: false, earlier: false, frames: 0, status: 200 }]);
+});
+
+test("The driver captures each history page from the bytes Dispatch sent before the thread gets them, though the page's own response keeps no body, and routes no other request", async () => {
+  const session = "1754ef89-94c2-43ff-a478-bb923d50baa1";
+  const frames = [
+    { kind: "message", message: { at: 1, id: "u:first", parts: [], role: "user" } },
+    { kind: "message", message: { at: 2, id: "e:second", parts: [], role: "event" } },
+  ];
+  const body = Buffer.from(
+    JSON.stringify({
+      earlier: "1797712170162:tie.sig",
+      frames,
+      kind: "history",
+      session_id: session,
+      v: 1,
+    })
+  );
+  const { view, fulfilled, origin, routes } = pagedView(session, "1797712199929:tie.sig", {
+    body: async () => body,
+    headers: {
+      "content-encoding": "gzip",
+      "content-type": "application/json",
+      "transfer-encoding": "chunked",
+      vary: "Accept-Encoding",
+    },
+  });
+  await view.routeHistoryPages();
+  expect(await view.loadEarlier()).toBe(true);
+  expect(view.pages).toEqual([{ bodyRead: true, earlier: true, frames: 2, status: 200 }]);
+  expect(view.frames).toEqual(frames.map((frame) => ({ frame, mode: "page" })));
+  // The thread gets the bytes the driver read, without the encoding its fetch already undid.
+  expect(fulfilled).toEqual([
+    { body, headers: { "content-type": "application/json", vary: "Accept-Encoding" }, status: 200 },
+  ]);
+  const [matches] = routes[0] ?? [];
+  const history = `${origin}/api/v1/agents/${session}/stream/history`;
+  expect(
+    [
+      `${history}?before=probe`,
+      `${history}`,
+      `http://127.0.0.1:9/api/v1/agents/${session}/stream/history?before=1%3Atie.sig`,
+      `${origin}/api/v1/agents/${session}/messages?before=1%3Atie.sig`,
+      `${history}?before=1%3Atie.sig`,
+    ].map((address) => matches?.(new URL(address)))
+  ).toEqual([false, false, false, false, true]);
 });
 
 /** happy-dom, the DOM Dispatch's web tests draw on, from that package's own install. */

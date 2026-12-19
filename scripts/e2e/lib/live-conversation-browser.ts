@@ -30,11 +30,32 @@ const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 /** How long a turn the thread's window holds undrawn may take to draw once it is scrolled into
  *  view: the window draws it on the scroll's next frame. */
 const WINDOWED_TURN_DRAW_MS = 5000;
+/** The headers of Dispatch's answer to a history page that no longer hold once the driver's own
+ *  fetch has decoded the body (`answerHistoryPage`). */
+const REENCODED_HEADERS: Readonly<Record<string, true>> = {
+  "content-encoding": true,
+  "content-length": true,
+  "transfer-encoding": true,
+};
+
+/** The session, as the path names it, whose history page `url` reads on the Dispatch at `origin`
+ *  (`/stream/history?before=<cursor>`, not the support probe); undefined for any other address. */
+function historyPageSession(url: URL, origin: string): string | undefined {
+  const before = url.searchParams.get("before");
+  if (url.origin !== origin || before === null || before === AGENT_STREAM_HISTORY_PROBE) {
+    return undefined;
+  }
+  return /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
+}
 
 /** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
-/** A history page the thread read: its HTTP status, its frames, and whether it names an older one. */
-export type HistoryRead = { status: number; frames: number; earlier: boolean };
+/**
+ * A history page the thread read: its HTTP status, its frames, and whether it names an older one.
+ * `bodyRead` is false where the driver could not read the page's body as JSON, which then names
+ * no frame and no older page.
+ */
+export type HistoryRead = { status: number; frames: number; earlier: boolean; bodyRead: boolean };
 /**
  * An answer to the page's history support probe: its address, its HTTP status, and whether the
  * probe's request sent `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as exactly `true`, the header that
@@ -318,39 +339,19 @@ export class ConversationPage {
     page.on("request", (request) => {
       if (this.isHistoryProbe(request.url())) this.probesInFlight.add(request);
     });
-    // A history page the thread read (`/stream/history?before=<cursor>`): its frames join the
-    // capture, so a row drawn from a page is checked against the frame that drew it. The support
-    // probe reads no frames: its answer's status, and whether its request sent the probe header,
-    // join `historyProbeResponses`, and none of the request's other headers is kept.
+    // The support probe reads no frames: its answer's status, and whether its request sent the
+    // probe header, join `historyProbeResponses`, and none of the request's other headers is kept.
     page.on("response", (response) => {
-      if (this.isHistoryProbe(response.url())) {
-        const answer = {
-          probeHeader: response.request().headers()[probeHeader] === "true",
-          status: response.status(),
-          url: response.url(),
-        };
-        this.historyProbeResponses.push(answer);
-        if (this.probesInFlight.delete(response.request())) {
-          this.documentProbes.historyProbeResponses.push(answer);
-        }
-        return;
+      if (!this.isHistoryProbe(response.url())) return;
+      const answer = {
+        probeHeader: response.request().headers()[probeHeader] === "true",
+        status: response.status(),
+        url: response.url(),
+      };
+      this.historyProbeResponses.push(answer);
+      if (this.probesInFlight.delete(response.request())) {
+        this.documentProbes.historyProbeResponses.push(answer);
       }
-      const url = new URL(response.url());
-      const before = url.searchParams.get("before");
-      const session = /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
-      if (
-        url.origin !== this.url ||
-        session === undefined ||
-        before === null ||
-        before === AGENT_STREAM_HISTORY_PROBE
-      ) {
-        return;
-      }
-      const document = this.document;
-      void response.json().then(
-        (body: unknown) => this.capturePage(document, session, response.status(), fields(body)),
-        () => this.capturePage(document, session, response.status(), {})
-      );
     });
     page.on("requestfailed", (request) => {
       if (!this.isHistoryProbe(request.url())) return;
@@ -383,11 +384,69 @@ export class ConversationPage {
     );
   }
 
-  private capturePage(document: number, session: string, status: number, body: Fields): void {
+  /**
+   * Answers each history page the thread reads (`/stream/history?before=<cursor>`, not the probe)
+   * from the driver's own fetch of it, and captures the page from those bytes before the thread
+   * gets them: its frames join the capture, so a row drawn from a page is checked against the
+   * frame that drew it. Chromium can report a fetch the thread read to its end as aborted and then
+   * keep no body for the page's `Response`, so a capture read from that response can lose a page
+   * the thread drew.
+   */
+  async routeHistoryPages(): Promise<void> {
+    await this.page.route(
+      (url) => historyPageSession(url, this.url) !== undefined,
+      (route) => this.answerHistoryPage(route)
+    );
+  }
+
+  /** Captures the history page `route` reads (`capturePage`) and answers the thread with it. The
+   *  thread may have dropped its read meanwhile (a reload, or its own abort), which leaves the
+   *  route nothing to answer. */
+  private async answerHistoryPage(route: Route): Promise<void> {
+    const document = this.document;
+    const session = historyPageSession(new URL(route.request().url()), this.url);
+    const response = await route.fetch().catch(() => undefined);
+    if (response === undefined) {
+      await route.abort().catch(() => {});
+      return;
+    }
+    const body = await response.body().catch(() => undefined);
+    let page: Fields | undefined;
+    try {
+      page = body === undefined ? undefined : fields(JSON.parse(body.toString("utf8")));
+    } catch {
+      page = undefined;
+    }
+    if (session !== undefined) this.capturePage(document, session, response.status(), page);
+    if (body === undefined) {
+      await route.abort().catch(() => {});
+      return;
+    }
+    const headers = Object.fromEntries(
+      Object.entries(response.headers()).filter(
+        ([name]) => REENCODED_HEADERS[name.toLowerCase()] !== true
+      )
+    );
+    await route.fulfill({ body, headers, status: response.status() }).catch(() => {});
+  }
+
+  /** Records a history page of `session` that `document` read, its body `body`, or undefined
+   *  where the driver could not read that as JSON. */
+  private capturePage(
+    document: number,
+    session: string,
+    status: number,
+    body: Fields | undefined
+  ): void {
     if (document !== this.document || decodeURIComponent(session) !== this.session) return;
-    const frames = blocks(body.frames);
+    const frames = blocks(body?.frames);
     for (const frame of frames) this.frames.push({ frame, mode: "page" });
-    this.pages.push({ earlier: typeof body.earlier === "string", frames: frames.length, status });
+    this.pages.push({
+      bodyRead: body !== undefined,
+      earlier: typeof body?.earlier === "string",
+      frames: frames.length,
+      status,
+    });
   }
 
   async open(session: string, responding = true): Promise<void> {
@@ -462,6 +521,7 @@ export class ConversationPage {
       this.signal
     );
     if (page.status !== 200) throw new Error(`Load earlier turns: HTTP ${page.status}`);
+    if (!page.bodyRead) throw new Error("Load earlier turns: the page's body could not be read");
     if (page.frames > 0) {
       // A page whose turns the thread already holds draws no new row: the wait then just ends.
       await waitFor(
@@ -1593,7 +1653,9 @@ export async function withBrowser<T>(
     signal.addEventListener("abort", stop, { once: true });
     try {
       signal.throwIfAborted();
-      return await run(new ConversationPage(page, url, signal));
+      const view = new ConversationPage(page, url, signal);
+      await view.routeHistoryPages();
+      return await run(view);
     } finally {
       signal.removeEventListener("abort", stop);
       await context.tracing.stop({ path: trace });
