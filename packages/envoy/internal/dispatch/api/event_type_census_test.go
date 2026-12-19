@@ -46,11 +46,12 @@ const eventModelPackage = "github.com/sjawhar/envoy/internal/dispatch/model"
 //
 // A value of any other shape - a call of a function of another module, a read of a map, an element
 // of a slice the source builds at run time, a parameter of a function literal or of a function the
-// source also uses as a value - is a fault the census names by its place, so no writer passes
-// unseen: follow the new shape here, or set the type from a constant. The census does not see a
-// value written through a pointer (a row's Scan into &v), which is no store, nor an element of a
-// slice literal written without its keys and without its type (`[]T{{"a.b"}}`), which names no
-// field; no writer on this tree sets a type either way.
+// source also uses as a value, a parameter of a function no call in the source reaches (one only
+// another module calls, through an interface it implements) - is a fault the census names by its
+// place, so no writer passes unseen: follow the new shape here, or set the type from a constant.
+// The census does not see a value written through a pointer (a row's Scan into &v), which is no
+// store, nor an element of a slice literal written without its keys and without its type
+// (`[]T{{"a.b"}}`), which names no field; no writer on this tree sets a type either way.
 //
 // The empty string is no type: a writer that only takes an event owner's lock may build an event
 // with none (owner.event("", ...) before events.Broker.LockOwners), and never appends it.
@@ -635,6 +636,11 @@ func (tr *typeTracer) followArguments(place paramPlace, at string, into *traced)
 				calls = append(calls, call)
 			}
 		}
+	}
+	// No call reaching the parameter is no value: a function only another module calls holds
+	// arguments the census cannot see.
+	if len(calls) == 0 && !tr.asValues[fn] {
+		into.fault(at, "a parameter of "+functionName(fn)+", which no call in the server's source reaches")
 	}
 	for _, call := range calls {
 		index := place.index + call.shift
