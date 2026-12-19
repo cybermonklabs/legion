@@ -285,7 +285,7 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 		record.Issue{Key: "LEGION-211", Phase: phase.Reviewing, Status: "needs_review"})
 	assertWaitNotice(t, rig.pool, "LEGION-209, LEGION-210, LEGION-211")
 
-	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-210", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-210", Parent: "LEGION-208", Rank: "V2"})
+	rig.apply("child-backlog", intake.DispatchIssue{Key: "LEGION-210", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-210", Parent: "LEGION-208", Rank: "V2"})
 	assertPhase(t, rig.pool, phase.Verifying)
 	assertWaitNotice(t, rig.pool, "LEGION-209, LEGION-210, LEGION-211")
 
@@ -296,7 +296,7 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 
 // A merged root closes once its last open child left the workflow and the read after that leave
 // finds nothing else holding it, however the child leaves: that child's own merge and its own close
-// on its checks, or the architect parking it to backlog (a Dispatch status event no session wrote).
+// on its checks, or the architect moving it to backlog (a Dispatch status event no session wrote).
 // The close is the one a merge made before the wait: done written to Dispatch over testing, the
 // linger armed, and every claim of the tree suspended.
 func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
@@ -312,8 +312,8 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			rig.apply("child-read", intake.CloseChecksRead{Issue: "LEGION-209", Generation: 3, ReadAt: mergeCloseRead,
 				Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-209"}}})
 		}},
-		{name: "the architect parks the child", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"}, leave: func(t *testing.T, rig mergedRootRig) {
-			rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+		{name: "the architect moves the child to backlog", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"}, leave: func(t *testing.T, rig mergedRootRig) {
+			rig.apply("child-backlog", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -332,7 +332,7 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 				t.Fatalf("the root's done status writes = %d, %v; want one over testing", statusWrites, err)
 			}
 			assertOutboxCount(t, rig.pool, "linger_close", 1)
-			// The linger suspends every claim of the tree; a child the architect parked was suspended
+			// The linger suspends every claim of the tree; a child the architect moved to backlog was suspended
 			// by its own departure first, so only the root's count is exactly one.
 			suspended := superviseRequests(t, rig.pool, "suspend")
 			for _, issue := range []string{"LEGION-208", "LEGION-209"} {
@@ -389,7 +389,7 @@ func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 		child record.Issue
 		waits bool
 	}{
-		{name: "parked in backlog", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "backlog"}},
+		{name: "moved to backlog", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "backlog"}},
 		{name: "already done", child: record.Issue{Key: "LEGION-209", Phase: phase.Done, Status: "done"}},
 		{name: "released, no phase started", child: record.Issue{Key: "LEGION-209", Phase: phase.Admitted, Status: "todo"}, waits: true},
 		{name: "held out of launches", child: record.Issue{Key: "LEGION-209", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Status: "in_progress"}, waits: true},
@@ -459,7 +459,7 @@ func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing
 		UpdatedAt: time.Date(2026, 10, 20, 4, 0, 0, 0, time.UTC)})
 	assertPhase(t, rig.pool, phase.Verifying)
 
-	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+	rig.apply("child-backlog", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
 	readPassing(t, rig.apply, "LEGION-208")
 	assertPhase(t, rig.pool, phase.Done)
 	var number, snapshot int

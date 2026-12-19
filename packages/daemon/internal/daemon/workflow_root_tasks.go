@@ -21,8 +21,8 @@ import (
 // rootTask answers supervise's Deps.RootTask: what a root architect's held task of a run says now,
 // at the moment it is about to be sent. Such a task names the decisions a person made while nobody
 // in the root's tree could hear them, and holds those rows on its own delivery until the turn that
-// takes it confirms (the claim store's putDelivery, 20261101163106_parked_decisions). An issue it names can
-// have left this tree while the task waited — a child a linger handed to Legion, a parked child a
+// takes it confirms (the claim store's putDelivery, migration 20261101163106). An issue it names can
+// have left this tree while the task waited — a child a linger handed to Legion, a child out of the workflow a
 // person's todo orphaned, a grandchild handed over beside its parent — and the tree it stands in
 // now is the one that owes the person an answer, not this one.
 //
@@ -80,7 +80,7 @@ import (
 // owes its digest) is dropped from the task as well, and nothing has ended its row: no later
 // decision superseded it, and workflow.ForgetSuperseded forgot nothing. So the same write clears
 // this delivery's hold on that row (record.Store.ReleaseHeldApproval), which leaves it KEPT, as a
-// start or a ready that composes in that window leaves it (workflow.ParkedDecisionTask). The
+// start or a ready that composes in that window leaves it (workflow.UnclaimedKeptTask). The
 // delivery's confirmation deletes every row the delivery holds, so it then deletes no row whose
 // approval this task did not name, and once the owed digest reports the approval not current and
 // the step is told closed, the next start or ready names it at the version the gate records

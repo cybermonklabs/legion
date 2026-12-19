@@ -109,7 +109,7 @@ func (by clearIssueBy) relatedRows() string {
 // row's issue's, which for the root's copy of a basis-changes-requested notice is the root and not
 // the ancestor whose document the person reviewed, so that copy stands (workflow.RefSuperseded).
 // Every other issue keeps its gates. The set carries decisions alone: it is read from the
-// decisions kept (ParkedDecisions), and the approval a re-admission keeps for its root
+// decisions kept (KeptDecisionsOf), and the approval a re-admission keeps for its root
 // (KeepReadmittedApproval) is a row of another table, which this read leaves out, so this forget
 // deletes no kept approval. That approval is owed to the root's next architect start, which asks
 // it of the gates as they stand then, and with no gate row it stands (workflow.KeptDecisionsTask).
@@ -119,7 +119,7 @@ func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string
 	if forget == nil {
 		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
 	}
-	decisions, err := s.ParkedDecisions(ctx, tx, tree)
+	decisions, err := s.KeptDecisionsOf(ctx, tx, tree)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -145,7 +145,7 @@ func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string
 
 // ChangesRequest is the person's changes request payload holds, read as the Notice it is, and
 // whether it holds one: a notice whose kind reports a changes request (changesRequestKind), or the
-// parked-decision controller notice that relays one. It is the one rule for which queued rows a
+// kept-decision controller notice that relays one. It is the one rule for which queued rows a
 // reader of the outbox asks again whether the person's approval followed (workflow's
 // NoticeSuperseded): the daemon's delivery of a notice and its publish of a relay (its stillOwed),
 // and the clear of a generation (queuedChanges, whose select names the same rows by the fields
@@ -158,7 +158,7 @@ func ChangesRequest(payload OutboxPayload) (Notice, bool) {
 			return payload, true
 		}
 	case ControllerNotice:
-		if payload.Kind == ParkedDecisionNotice && payload.Decision == DecisionDesignChangesRequested {
+		if payload.Kind == KeptDecisionNotice && payload.Decision == DecisionDesignChangesRequested {
 			return Notice(payload), true
 		}
 	}
@@ -195,7 +195,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 		and ((kind = $2 and payload->>'kind' in ($3, $4))
 			or (kind = $5 and payload->>'kind' = $6 and payload->>'decision' = $7))
 		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested",
-		string(OutboxKindControllerNotice), string(ParkedDecisionNotice),
+		string(OutboxKindControllerNotice), string(KeptDecisionNotice),
 		string(DecisionDesignChangesRequested))
 	if err != nil {
 		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)

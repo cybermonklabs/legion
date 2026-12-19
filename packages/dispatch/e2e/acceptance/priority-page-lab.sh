@@ -44,7 +44,7 @@
 #      table again. It counts the whole reads held for each load. Without READS_WHOLE a load that
 #      held none cannot be measured, unless an earlier line already missed, which keeps exit 1.
 #   4. The callers outside the first rows, 20 runs each. The in-flight fault list sends its first
-#      page and one whole read together, as the web app does; the parked list stays whole. listAll
+#      page and one whole read together, as the web app does; the backlog/icebox list stays whole. listAll
 #      is timed where the app calls it (`listall_spans` in lib.sh): the checkout's own client sends
 #      each read through a fetch that passes it on to the server, and a read's span runs from its
 #      first request to the end of its last answer, on that one process's clock. Each run first
@@ -69,7 +69,7 @@
 #            or `... does not show the whole result once the whole read is in (...)`, or `... not
 #            measured; held no whole read and an earlier check failed`)
 #   the in-flight fault list: p90 N ms over M reads, at most 75 ms       (or `, over 75 ms`)
-#   the parked fault list: p90 N ms over M reads, at most 75 ms          (or `, over 75 ms`)
+#   the backlog/icebox fault list: p90 N ms over M reads, at most 75 ms  (or `, over 75 ms`)
 #   listAll: the table actions send only the whole read timed here
 #            (or `... send other reads than the whole read timed here (...)`; not printed under
 #            READS_WHOLE=1)
@@ -228,7 +228,7 @@ browsed=$?
 # app reads it: in the paged form its first page and one whole read sent together. The access log
 # supplies each request's server time. listAll is timed after them, where the app calls it.
 in_flight="/api/v1/issues?advances=none&status=in_progress&status=testing&status=needs_review&status=retro&open=true"
-parked="/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true&open=true"
+in_backlog="/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true&open=true"
 declare -A failed_reads=()
 # read_as FORM PATH N: one read of a listing in the checkout's form. The whole read goes under the
 # user agent `<prefix>/FORM/N`, the first page under `<prefix>/FORM/N/first`.
@@ -258,8 +258,8 @@ read_as() {
 }
 for ((i = 1; i <= reads; i++)); do
   read_as in-flight "$in_flight" "$i"
-  get "$work/body" "$parked" "$agent_prefix/parked/$i"
-  [[ "$code" == 200 ]] || failed_reads[parked]+="$code "
+  get "$work/body" "$in_backlog" "$agent_prefix/in-backlog/$i"
+  [[ "$code" == 200 ]] || failed_reads[in-backlog]+="$code "
 done
 # listAll, timed where the app calls it: the checkout's own client and listAll (`listall_spans`).
 if ((reads_whole)); then
@@ -373,12 +373,12 @@ fi
 held_whole_read_line "$work/browser.json" "$reads_whole" "$highest" "$assigned" "$failed"
 
 # The reads outside the page's first rows. A listing read in pages counts both its requests.
-for form in in-flight parked listall; do
+for form in in-flight in-backlog listall; do
   awk -v p="$agent_prefix/$form/" 'index($1, p) == 1 { print $3 }' "$work/reads" >"$work/elapsed-$form"
   [[ -s "$work/elapsed-$form" ]] || cannot_measure "the access log holds no read of $agent_prefix/$form"
 done
-declare -A name=([in-flight]='the in-flight fault list' [parked]='the parked fault list' [listall]=listAll [listall-single]='listAll single read')
-for form in in-flight parked; do
+declare -A name=([in-flight]='the in-flight fault list' [in-backlog]='the backlog and icebox fault list' [listall]=listAll [listall-single]='listAll single read')
+for form in in-flight in-backlog; do
   verdict "${name[$form]}" "$work/elapsed-$form" "$(wc -l <"$work/elapsed-$form")" reads
 done
 # listAll: the verdict is `listall_check`, whether the table actions send exactly main's single
@@ -435,7 +435,7 @@ else
     "$(p90 "$work/listall-first-span")" "$(p90 "$work/split-first-server")" \
     "$(p90 "$work/split-first-overhead")"
 fi
-for form in in-flight parked listall listall-single; do
+for form in in-flight in-backlog listall listall-single; do
   if [[ -n "${failed_reads[$form]:-}" ]]; then
     printf '%s: reads answered %s\n' "${name[$form]}" "${failed_reads[$form]% }"
     failed=1

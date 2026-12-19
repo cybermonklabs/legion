@@ -444,7 +444,7 @@ news_base() {
 #   - workflow.Engine's OpenFact and SettleFact: approved-version-news-control-fact.go.txt
 #     opens no fact and settles nothing, since the base applies each start as it runs;
 #   - workflow.Engine's StartArchitect: approved-version-news-control-architect.go.txt
-#     starts a root's architect as the base's admission does, with the decisions parked for its
+#     starts a root's architect as the base's admission does, with the decisions kept for its
 #     tree as its task, but, as the head does, tells a fresh root's architect its first act and
 #     raises its entry on it, since the seed waits for each start's task at an entry of 1 or more;
 #   - the shim's serve and serving: approved-version-news-control-serve.go.txt runs and

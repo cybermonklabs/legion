@@ -6560,12 +6560,12 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 // infra-3135-i-h7-b6rbn (the build as shipped) and infra-3135-i-h2-lh6c2, in Chromium and WebKit at
 // 1024x768 and 390x664, three runs each: with two Inbox threads marked and the pointer travelling
 // over the list, so the Inbox's motion hold keeps the rows the bar's Dismiss took drawn after the
-// bar goes, the hand-off parks the focus on the checkbox of the row marked last, `j` moves it into
+// bar goes, the hand-off puts the focus on the checkbox of the row marked last, `j` moves it into
 // the other row the press took, and when that row goes the focus falls to the page body, 12 of 12.
 // At 53f87411 the focus stood on the next row's checkbox before the rows went and `j` took it to the
-// row after, where it stayed, 12 of 12 (infra-3135-i-b7-7t2sw). The park
+// row after, where it stayed, 12 of 12 (infra-3135-i-b7-7t2sw). Putting the focus there
 // (components/SelectionBar.tsx:363-372) puts the reader's `j` inside the rows being taken, and the
-// act's own check (:199) answers only a focus left on the parked checkbox itself. The bar's Snooze
+// act's own check (:199) answers only a focus left resting on that checkbox itself. The bar's Snooze
 // is the second case, one bar and one rule on both (the architect, 14:10Z); it ends on the body at
 // both heads.
 // Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The

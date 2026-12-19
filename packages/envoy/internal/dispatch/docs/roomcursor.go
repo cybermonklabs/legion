@@ -51,8 +51,8 @@ type roomInstance struct {
 
 	// issueCloseStarted is taken by the first refusal of this instance's updates the gate made
 	// because the document's issue is closed - the room's own append of one, an append of a
-	// commit's parked bytes (storeParked), or a settlement's store write of the room's updates
-	// (settlement.endOnRefusedUpdate) - and that refusal alone closes the room
+	// commit's pending bytes (storePendingBytes), or a settlement's store write of the room's
+	// updates (settlement.endOnRefusedUpdate) - and that refusal alone closes the room
 	// (Service.refuseClosedIssueAppend); every later refusal of this instance
 	// takes nothing and closes nothing. A settlement that finds the mark taken saves nothing of
 	// this instance (settlement.roomRefusedUpdate). It is kept here rather than on the room's
@@ -320,22 +320,22 @@ type roomCursor struct {
 	// dropRefused). The instance holds that update and the store never will, and every later
 	// update of the instance can build on it, so from then on nothing of the instance is stored:
 	// the gate refuses every run of it (gateAppend, errRoomDroppedRefusal), whichever path stores
-	// the run - its persistence's batch, the bytes it parks, a writer's flush, the update a
+	// the run - its persistence's batch, the bytes it holds pending, a writer's flush, the update a
 	// write derives, a repair - since each reaches the gate with this cursor. A read of it that
 	// comes before the gate only spares the gate its connection and lock (StoreUpdateStored,
-	// storeParked), or chooses what a writer renders from, which the gate does not judge
+	// storePendingBytes), or chooses what a writer renders from, which the gate does not judge
 	// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate). The call whose append
 	// set it starts the instance's close once it returns, not before (refuseDeletedDocumentAppend,
 	// refuseClosedIssueAppend), and so does the writer that set it for an instance it found
 	// outlived a delete (dropOutlivedInstance); a room that loads after it is a new instance, read
 	// from the store. It sits on the cursor, which is the instance's, because every path that
 	// stores the instance's updates carries the cursor, where some carry nothing else of it (a
-	// flush, a parked append).
+	// flush, a pending append).
 	//
 	// It is set where the update is dropped, not where it is refused, and that is what keeps the
 	// rule to updates that build on the dropped one. The closed issue's other refusals drop nothing
 	// of the room's tree: a settlement's own flush that the gate refused rolls back and leaves the
-	// update queued, and a commit's parked bytes are in no tree (storeParked). After either the
+	// update queued, and a commit's pending bytes are in no tree (storePendingBytes). After either the
 	// room's persistence still stores what the room took inside the close margin, as the close's
 	// own flush does (issueCloseStarted, which they take, says only that the close has started).
 	// The append that drops the update sets it, under the document's advisory lock and before it

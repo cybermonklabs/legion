@@ -22,7 +22,7 @@ body: |-
     idle read `idle` while its relaunch was queued. The moment a launch was queued stands while the
     launch waits in the wake pacing and through each step of its start until the agent is ready.
     A daemon restart keeps that time only for a start under way or a relaunch of an end the claim
-    records. A parked replacement over a process with no recorded end is forgotten at restart,
+    records. A delayed replacement over a process with no recorded end is forgotten at restart,
     with its queue time: a later death or launch is dated by its own raise. A replacement queued
     over a process that still runs reads by that process: its turn, or `idle`. A launch that the
     tree's lifecycle refuses, or that ends with nothing started, is no longer on its way, and its

@@ -6,7 +6,7 @@
 # The first sweep is literal and covers production code alone. It reads the checkout
 # (`git grep`, tracked and untracked files alike, ignored ones left out) for `decisions.md`, the
 # `decisions-md` slug, ArtifactRoleDecisions, GatedStepDecisions and DesignStepDecisions, a
-# `decisions.md` preceded by `parked-` or `past-` being no hit, and prints each hit as one of:
+# `decisions.md` preceded by `kept-` or `past-` being no hit, and prints each hit as one of:
 #     kept <class> <path>              a place listed as kept rather than swept: the catalog-only
 #                                      migration that creates decisions_documents(), a changelog,
 #                                      test material that must still exercise the old document, or
@@ -33,7 +33,7 @@
 # keep. The sweep tells them by that directory alone, edits none, and neither counts their lines
 # among its own nor fails on them. It prints each one that spells a string, never its text, as
 #     research <path>: hit count <n>, research evidence the production sweep leaves out
-# where <n> is how many of its lines spell one, a `decisions.md` preceded by `parked-` or `past-`
+# where <n> is how many of its lines spell one, a `decisions.md` preceded by `kept-` or `past-`
 # being no hit there either.
 # The step's Go code calls decisions_documents() and spells no slug, so no line under the id
 # `decisions-step` is admitted. Before it reads the checkout, the sweep reads a planted instance
@@ -266,7 +266,7 @@ literal_sweep() {
     rest="${hit#*:}"
     number="${rest%%:*}"
     text="${rest#*:}"
-    stripped="${text//parked-decisions.md/}"
+    stripped="${text//kept-decisions.md/}"
     stripped="${stripped//past-decisions.md/}"
     [[ "$stripped" =~ $literal ]] || continue
     if [[ "$path" == "$research_dir"* ]]; then

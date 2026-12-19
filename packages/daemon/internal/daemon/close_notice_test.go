@@ -400,7 +400,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			r.run(ofKind(record.OutboxKindRoleMessage))
 			r.retroQueuedBehind(turn)
 			mark := r.markFor(turn.token)
-			_, moved := r.personMoves(pathChild, status, "park-"+pathChild)
+			_, moved := r.personMoves(pathChild, status, "person-move-"+pathChild)
 			r.toldTurnStops(mark, turn.token, pathChild, status, moved, true)
 		})
 	}
@@ -411,7 +411,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r.markRunStarted(pathChild)
 		turn := r.implementingTurn(pathChild)
 		mark := r.markFor(turn.token)
-		r.personMoves(pathChild, "backlog", "park-"+pathChild)
+		r.personMoves(pathChild, "backlog", "person-move-"+pathChild)
 		var suspended bool
 		for _, row := range r.seenSince(mark.row, addressedTo(pathChild, claim.RoleImplementer, turn.token)) {
 			if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "suspend" {
@@ -419,10 +419,10 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			}
 		}
 		if !suspended {
-			t.Fatalf("the rows addressed to the implementer since the park = %+v, want its suspend: a park of a run with no open retro keeps no claim",
+			t.Fatalf("the rows addressed to the implementer since the move to backlog = %+v, want its suspend: a move to backlog of a run with no open retro keeps no claim",
 				r.seenSince(mark.row, addressedTo(pathChild, claim.RoleImplementer, turn.token)))
 		}
-		r.toldNothing(mark, turn.token, "the park kept no claim")
+		r.toldNothing(mark, turn.token, "the move to backlog kept no claim")
 	})
 
 	t.Run("2b the agent of a retro open beside the merge, in a phase turn at a later done, is told once", func(t *testing.T) {

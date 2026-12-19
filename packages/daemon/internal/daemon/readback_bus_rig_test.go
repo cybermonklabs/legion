@@ -56,11 +56,11 @@ type busRig struct {
 }
 
 // newBusRig readies the daemon's configuration over the package's broker, with the fake Dispatch
-// answering its parked listing, for the test to seed and then boot.
+// answering its listing of issues in backlog or icebox, for the test to seed and then boot.
 func newBusRig(t *testing.T) *busRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	proof.board.parkedListing = true
+	proof.board.backlogListing = true
 	rt := fake.NewRuntime()
 	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
 	// the daemon cloning acme/widgets, which does not exist.

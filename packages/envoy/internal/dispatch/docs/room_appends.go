@@ -39,8 +39,8 @@ import (
 //
 // The report. StoreUpdateStored reports whether a committed transaction holds its update once the
 // call returns, and ygo answers a browser's edit 1 only once what the room integrated of it is
-// reported stored (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo
-// hands the room's persistence only what a commit integrated, and storeParked stores the parked
+// reported stored (Server.AnswerOnceStored). The bytes a frame leaves pending are outside the report: ygo
+// hands the room's persistence only what a commit integrated, and storePendingBytes stores the pending
 // bytes on their own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo
 // answers such a frame on the room's integrated commits alone. StoreUpdateStored reports stored
 // when its own append committed, and when another writer's committed transaction holds the
@@ -71,7 +71,7 @@ const (
 // document's rendered content, its browser edit's in-flight credit (nil for none), and Observed,
 // when the room's observer took it, which gateAppend judges against the document's issue close in
 // a browser's append (appendBrowser, observedBeforeClose). Observed is zero for an update that
-// carries no observed time, such as the parked bytes AppendParkedUpdate stores; once the issue has
+// carries no observed time, such as the pending bytes AppendPendingBytes stores; once the issue has
 // closed, gateAppend does not admit such an update to a browser's append. Its fields are exported
 // so a test store in another package can hand a batch on.
 type BrowserUpdate struct {
@@ -110,7 +110,7 @@ func (p *PgVersioned) AppendUpdatesWithCredit(ctx context.Context, room string, 
 }
 
 // appendUpdates is AppendUpdatesWithCredit with owes, whether the transaction marks the document
-// owing a settlement; AppendParkedUpdate calls it with owes false.
+// owing a settlement; AppendPendingBytes calls it with owes false.
 func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []BrowserUpdate, owes bool) (persistence.Version, error) {
 	if len(updates) == 0 {
 		return 0, fmt.Errorf("append document updates: no update to append")
@@ -161,12 +161,12 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // the instance's close: the call of the update the instance dropped, when it returns
 // (StoreUpdateStored, appendFailed), or the writer that found the instance outlived, at once. A
 // run of an instance that has dropped an update the gate refused - a flush's, or the bytes a
-// commit parked (storeParked), which are given with the instance's cursor - is refused by the gate
+// commit left pending (storePendingBytes), which are given with the instance's cursor - is refused by the gate
 // (errRoomDroppedRefusal) and dropped here: nothing is stored and no error is returned, since
 // the call of the update the instance dropped is dropping it already. That close does not begin
 // before that call returns, so a run of the marked instance can reach the gate, and a writer can
 // take the lock, before the close has begun. The reads of the mark that come
-// before this append (StoreUpdateStored, storeParked) only spare it the connection and the
+// before this append (StoreUpdateStored, storePendingBytes) only spare it the connection and the
 // lock; this one decides.
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.

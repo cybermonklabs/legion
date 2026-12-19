@@ -152,7 +152,7 @@ func TestAWriteBackToTheDaemonOfTheStoreASettingNamedBeforeAppliesItsMessages(t 
 // The read is good and gives the cursor the daemon's store, and the daemon's next event, at 13, is
 // applied. No message of the daemon is dropped as one of the daemon the setting named before.
 //
-// The message's hand-back is armed on the rig's clock (park), due once the read is due at the
+// The message's hand-back is armed on the rig's clock (held), due once the read is due at the
 // earliest, and nothing moves that clock while the test checks that the message made no read and
 // applied nothing; the test then moves the clock on by left, and the redelivery makes the read.
 func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *testing.T) {
@@ -212,9 +212,9 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 
 	// The message waits out its hand-back on the rig's clock, until the read is due at the earliest.
 	// Its redelivery, once the test moves the clock on to the read's due time, makes the owed read.
-	back, parked := rig.parked()[holder]
-	if !parked {
-		t.Fatalf("control: the daemon's message is not parked on the rig's clock while it holds the owed read: %v", rig.parked())
+	back, onHold := rig.onHold()[holder]
+	if !onHold {
+		t.Fatalf("control: the daemon's message is not held on the rig's clock while it holds the owed read: %v", rig.onHold())
 	}
 	if due := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter); back.Before(due) {
 		t.Errorf("the daemon's message went back to the stream until %s on the intake's clock, want until the owed read is due, ReadRetryAfter after the failed read began, at %s",
@@ -739,7 +739,7 @@ func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoi
 // one it had before the delete, or a later one where the holder's redelivery read in the second
 // before the delete. At cdc5fd84 the delete deleted the cursor row, and that start with it.
 //
-// The message's hand-back is armed on the rig's clock (park), which nothing moves before the delete
+// The message's hand-back is armed on the rig's clock (held), which nothing moves before the delete
 // has committed, so the message is out at the delete; runUntil then moves the clock on to the end
 // of the hand-back once the rig is quiet. The message is the stream's only one, so each delivery of
 // the durable is one of its: the durable delivers once after the delete, the delivery that is

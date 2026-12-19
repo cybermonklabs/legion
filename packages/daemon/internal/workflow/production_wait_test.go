@@ -446,7 +446,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, "waits since " + waitMergedAt.Add(time.Minute).Format("2006-01-02")},
-		{"a reason in a parked tree", "", func(t *testing.T, rig *waitRig) {
+		{"a reason in a lingering tree", "", func(t *testing.T, rig *waitRig) {
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))

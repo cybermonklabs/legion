@@ -198,8 +198,8 @@ const SURFACE_PRIORITY_WORK = { title: "Audit the books", word: "audit" } as con
 /** The issue in flight under no priority, and a word of its title its fault tab is narrowed by. */
 const SURFACE_LOOSE_WORK = { title: "Ledger cleanup", word: "Ledger" } as const;
 
-/** The priority's work parked in backlog, and a word of its title its fault tab is narrowed by. */
-const SURFACE_PARKED_WORK = { title: "File the audit notes", word: "audit" } as const;
+/** The priority's work moved to backlog, and a word of its title its fault tab is narrowed by. */
+const SURFACE_BACKLOG_WORK = { title: "File the audit notes", word: "audit" } as const;
 
 /**
  * One project of six issues, every one of them holding an open ask and a label, and three
@@ -264,8 +264,8 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
   // And one in flight under no priority, so the priorities page's issues table has a row to mark.
   const loose = await createIssue({ project: "BOOKS", title: SURFACE_LOOSE_WORK.title });
   await patchIssue(loose.key, { status: "in_progress" });
-  const parked = await createIssue({ project: "BOOKS", title: SURFACE_PARKED_WORK.title });
-  await patchIssue(parked.key, { advances: [priority.id], status: "backlog" });
+  const inBacklog = await createIssue({ project: "BOOKS", title: SURFACE_BACKLOG_WORK.title });
+  await patchIssue(inBacklog.key, { advances: [priority.id], status: "backlog" });
   return { issue, priority: priority.id, project: "CORE" };
 }
 
@@ -1345,7 +1345,7 @@ const PRIORITY_FAULTS = [
     status: "backlog",
     word: "Backlog",
     key: "k",
-    title: SURFACE_PARKED_WORK.word,
+    title: SURFACE_BACKLOG_WORK.word,
   },
 ] as const;
 

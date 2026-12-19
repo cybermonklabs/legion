@@ -168,8 +168,8 @@ def fixture_faults($postmove):
        "the history of \($deleted) holds no state gone, so the delete of a priority is lost"),
      fault($f.histories[$first] | any(.[]; .issue == $f.ids.retracted and .field == "advances" and .asserted == false);
        "the history of \($first) holds no retracted advances of \($f.ids.retracted)"),
-     fault($f.priorities.work_under_no_priority.count > 0 and $f.priorities.priority_work_parked.count > 0;
-       "a fault list of the priorities is empty: work_under_no_priority \($f.priorities.work_under_no_priority.count | tojson), priority_work_parked \($f.priorities.priority_work_parked.count | tojson)"),
+     fault($f.priorities.work_under_no_priority.count > 0 and $f.priorities.priority_work_in_backlog_or_icebox.count > 0;
+       "a fault list of the priorities is empty: work_under_no_priority \($f.priorities.work_under_no_priority.count | tojson), priority_work_in_backlog_or_icebox \($f.priorities.priority_work_in_backlog_or_icebox.count | tojson)"),
      fault(($f.issue_states | {ran: .ran.status, retracted: .retracted.status, never_ran: .never_ran.status,
            unprioritized: .unprioritized.status, parked: .parked.status})
          == {ran: "done", retracted: "todo", never_ran: "done", unprioritized: "in_progress", parked: "backlog"};

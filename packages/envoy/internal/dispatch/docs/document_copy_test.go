@@ -165,8 +165,8 @@ const browserUpdateBlocks = 75_000
 // A browser sends, in one update, paragraphs written ahead of one the document already holds, each
 // with its block id. The room holds that paragraph and applies the update. The room's own append
 // decodes the update alone, where the first paragraph's neighbour is missing, so ygo defers it and
-// parks every later item of the update behind it; at ygo's default queue that check refused the
-// update once 100,000 were parked, which failed the room and dropped the edit. The store takes it,
+// keeps pending every later item of the update behind it; at ygo's default queue that check refused the
+// update once 100,000 were pending, which failed the room and dropped the edit. The store takes it,
 // the room keeps it, and so does the room loaded again from the store. A transaction's append takes
 // the same update and reads its item count from the update's own header, deciding it without a
 // decode at all where one client wrote it (`refuseUpdateItemCap`, sjawhar/legion#2519).
@@ -268,15 +268,15 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 }
 
 // A browser's two edits reach the room out of order: the one that leans on the other lands first
-// and parks, waiting for it, and the one it waits for lands next. Read points and forks read the
+// and stays pending, waiting for it, and the one it waits for lands next. Read points and forks read the
 // live room directly (crdt.Doc.View), so both hold what the room holds, the structs and deletions
-// that commit parked included: caught up with the edit that fills the gap, as the room is, they
-// show the room's text with the parked edit integrated.
-func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
+// that commit left pending included: caught up with the edit that fills the gap, as the room is, they
+// show the room's text with the pending edit integrated.
+func TestAReadPointAndForkHoldWhatACommitLeftPending(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	// Settlement is not under test, and its stamp of the browser's blocks would commit into the
-	// room while the edit is parked.
+	// room while the edit is pending.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -299,34 +299,34 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	filler := crdt.EncodeStateAsUpdateV1(browser, synced)
 	gap := browser.StateVector()
 	peerAppend(t, browser, "Third.\n")
-	parking := crdt.EncodeStateAsUpdateV1(browser, gap)
+	afterGap := crdt.EncodeStateAsUpdateV1(browser, gap)
 	want, err := renderDocument(browser)
 	if err != nil {
 		t.Fatalf("render the browser's document: %v", err)
 	}
 
-	if err := crdt.ApplyUpdateV1(room, parking, "peer"); err != nil {
+	if err := crdt.ApplyUpdateV1(room, afterGap, "peer"); err != nil {
 		t.Fatalf("apply the browser's second edit to the room: %v", err)
 	}
-	if parked := room.PendingStats(); parked.Items == 0 {
-		t.Fatal("the room integrated the browser's second edit whole; without the first it must park it")
+	if pending := room.PendingStats(); pending.Items == 0 {
+		t.Fatal("the room integrated the browser's second edit whole; without the first it must keep it pending")
 	}
-	parkedState, _, _, err := service.readPoint(artifactID, room)
+	pendingState, _, _, err := service.readPoint(artifactID, room)
 	if err != nil {
-		t.Fatalf("readPoint while the edit is parked: %v", err)
+		t.Fatalf("readPoint while the edit is pending: %v", err)
 	}
-	if got := renderedWith(t, parkedState, filler); got != want {
-		t.Errorf("a read point taken while the edit was parked, caught up, renders %q, want %q", got, want)
+	if got := renderedWith(t, pendingState, filler); got != want {
+		t.Errorf("a read point taken while the edit was pending, caught up, renders %q, want %q", got, want)
 	}
-	parkedFork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
+	pendingFork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
 	if err != nil {
-		t.Fatalf("forkPoint while the edit is parked: %v", err)
+		t.Fatalf("forkPoint while the edit is pending: %v", err)
 	}
-	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(parkedFork, nil), filler); got != want {
-		t.Errorf("a fork taken while the edit was parked, caught up, renders %q, want %q", got, want)
+	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(pendingFork, nil), filler); got != want {
+		t.Errorf("a fork taken while the edit was pending, caught up, renders %q, want %q", got, want)
 	}
 	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(room, nil), filler); got != want {
-		t.Errorf("a copy of the room taken while the edit was parked, caught up, renders %q, want %q", got, want)
+		t.Errorf("a copy of the room taken while the edit was pending, caught up, renders %q, want %q", got, want)
 	}
 
 	if err := crdt.ApplyUpdateV1(room, filler, "peer"); err != nil {

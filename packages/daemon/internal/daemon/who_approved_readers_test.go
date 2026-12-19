@@ -24,12 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The gated root and the parked root of the readers table, and their documents.
+// The gated root and the root in backlog of the readers table, and their documents.
 const (
-	whoRoot      = "LEGION-900"
-	whoDoc       = "artifact-900"
-	whoParked    = "LEGION-901"
-	whoParkedDoc = "artifact-901"
+	whoRoot              = "LEGION-900"
+	whoDoc               = "artifact-900"
+	whoInBacklog         = "LEGION-901"
+	whoMovedToBacklogDoc = "artifact-901"
 )
 
 // whoMaker is one column of the readers table: who made a review, as Dispatch records it (its
@@ -150,7 +150,7 @@ type whoSite struct {
 // one naming the review for a maker that is no person, none for a person's approval or its carry.
 // The rows: the live artifact.approved of a gated root's spec, applied by the workflow
 // (dispatchArtifact); the gate seed's read of the document's approval (intake.ReadApproval); a
-// person's handover of a parked labelled root, prepared (prepareArtifact, which reads the parked
+// person's handover of a labelled root in backlog, prepared (prepareArtifact, which reads the backlog
 // listing for a person's own approval alone) and applied (personHandover), whose one line is the
 // live fact's; the pending-basis seed's read of the ancestor's approval of the basis version
 // (judgeBasisRead), the ancestor at work; the re-parent seed's read of the new parent's approval of
@@ -196,7 +196,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				return whoGate(t, pool, records, whoRoot), whoLines(t, logs)
 			}},
-		{name: "a person's handover of a parked labelled root", version: 2,
+		{name: "a person's handover of a labelled root in backlog", version: 2,
 			want: func(m whoMaker) string {
 				if m.person && m.carries == nil {
 					return "queued=true listings=1"
@@ -206,10 +206,10 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, "", "")
 				client := &eventLogDispatch{}
-				client.issues = map[string]dispatch.Issue{whoParked: {Key: whoParked, Status: "backlog", Title: whoParked, Rank: "A", HandedOver: true,
-					Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: whoParkedDoc, LastSeq: 8}}
+				client.issues = map[string]dispatch.Issue{whoInBacklog: {Key: whoInBacklog, Status: "backlog", Title: whoInBacklog, Rank: "A", HandedOver: true,
+					Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: whoMovedToBacklogDoc, LastSeq: 8}}
 				w := &workflowRuntime{dispatch: client, log: log}
-				prepared, err := w.prepareArtifact(context.Background(), m.fact(whoParked, whoParkedDoc, 2))
+				prepared, err := w.prepareArtifact(context.Background(), m.fact(whoInBacklog, whoMovedToBacklogDoc, 2))
 				if err != nil {
 					t.Fatalf("prepare the approval: %v", err)
 				}
@@ -218,12 +218,12 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				var pending bool
 				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-					pending, err = records.PersonHandoverPending(ctx, tx, whoParked)
+					pending, err = records.PersonHandoverPending(ctx, tx, whoInBacklog)
 					return err
 				}); err != nil {
-					t.Fatalf("read the handover of %s: %v", whoParked, err)
+					t.Fatalf("read the handover of %s: %v", whoInBacklog, err)
 				}
-				return fmt.Sprintf("queued=%t listings=%d", pending, client.parkedReads["LEGION"]), whoLines(t, logs)
+				return fmt.Sprintf("queued=%t listings=%d", pending, client.listingReads["LEGION"]), whoLines(t, logs)
 			}},
 		{name: "the pending-basis seed's read of the ancestor's approval", version: 2, want: opensFor("open", "pending"),
 			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {

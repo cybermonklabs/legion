@@ -1249,7 +1249,7 @@ function issueWriteTargets(
  *   (`advances` lists both): an issue read (`["issue", key]`; an issue's references or its
  *   collaborators under that prefix carry no `advances`), and a list of issue rows (every
  *   `["issues", ...]` listing, its whole read and the first page read beside it, and the Agents
- *   page's issue picker). That is the parked fault list (`advances=any`), whose rows under this
+ *   page's issue picker). That is the fault list in backlog or icebox (`advances=any`), whose rows under this
  *   priority alone leave it and whose other rows drop it, every other issue listing that draws
  *   the row, another priority's work on its page among them, and above all each open issue read,
  *   whose header would otherwise keep naming the priority and send it back in the next whole-set

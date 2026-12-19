@@ -642,13 +642,13 @@ describe("envoy OMP extension", () => {
    * Moves the test's clock (`onPassClock`) through the own resubscribe delay of the relay or of
    * the agent stream's control subject, 10 ms here (`ENVOY_RESUBSCRIBE_DELAY_MS`), 10 ms at a
    * time, until that subject's redial has begun: the stand-in records its connect as it begins,
-   * and parks it. That redial waits under its dial's bound (`boundedDial`, 10 s), and for the
+   * and holds it. That redial waits under its dial's bound (`boundedDial`, 10 s), and for the
    * relay the close stays the reason a registration names until the redial gives up, once its
    * bounds have spent its budget (`NATS_DIAL_PLAN`, 25 s). Both are this process's own, and the
    * clock moves no further once the redial has begun, so neither ends inside the row. At most 1 s
    * of the clock passes, and a redial not begun by then fails the row here.
    */
-  async function redialParked(clock: PassClock): Promise<void> {
+  async function redialWaiting(clock: PassClock): Promise<void> {
     await stepUntil(clock, () => natsState.connectedNames.length >= 2, "no redial began");
   }
 
@@ -665,7 +665,7 @@ describe("envoy OMP extension", () => {
       const id = "ses_relay_closed";
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
         const session = await relayLossSession(id, "relay-closed-reason");
-        const parked = Promise.withResolvers<void>();
+        const held = Promise.withResolvers<void>();
         try {
           expect(natsState.controls.get(deliverSubject(id))?.active()).toBe(true);
           const reason =
@@ -673,16 +673,16 @@ describe("envoy OMP extension", () => {
           // Every dial from now on waits on the stand-in, under the redial's bound (`boundedDial`,
           // 10 s) and its budget (`NATS_DIAL_PLAN`, 25 s): on the real clock a host slow enough
           // between the redial and the follow had the follow name the dial's failure, not the
-          // close. So the row runs on the test's clock from the park on, which moves only through
-          // the relay's resubscribe delay, until the redial begins (`redialParked`). No other timer
+          // close. So the row runs on the test's clock from the pause on, which moves only through
+          // the relay's resubscribe delay, until the redial begins (`redialWaiting`). No other timer
           // matters: the context's `setInterval` runs no heartbeat, no pass runs, so no pass
           // deadline is armed, and the follow's listener call is answered at once, in process. The
           // boot runs before, on the real clock: its dial answers at once, in process.
           await onPassClock(async (clock) => {
-            natsState.heldConnect = parked.promise;
+            natsState.heldConnect = held.promise;
             await natsState.connections[0]?.close();
             natsState.controls.get(deliverSubject(id))?.end();
-            await redialParked(clock);
+            await redialWaiting(clock);
             expect(await clock.run("the follow", session.follow("team.relay-closed"))).toContain(
               reason
             );
@@ -692,18 +692,18 @@ describe("envoy OMP extension", () => {
             }
           });
         } finally {
-          // Only while the row runs: released after it, the parked dial would go on inside the row
+          // Only while the row runs: released after it, the paused dial would go on inside the row
           // after it.
           if (ownRow()) {
             natsState.heldConnect = undefined;
-            parked.resolve();
+            held.resolve();
           }
           await session.stop();
         }
       });
       // What can hang is the boot or the shutdown, each awaited on the real clock with no bound of
       // its own; every wait on the test's clock ends by its own count of turns or steps
-      // (`onPassClock`, `redialParked`).
+      // (`onPassClock`, `redialWaiting`).
     })
   );
 
@@ -743,38 +743,38 @@ describe("envoy OMP extension", () => {
       const closeError = NatsError.errorForCode(ErrorCode.AuthenticationExpired);
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
         const session = await relayLossSession(id, "relay-closed-error");
-        const parked = Promise.withResolvers<void>();
+        const paused = Promise.withResolvers<void>();
         try {
           const reason = `because its relay subject could not be opened: ${natsFailureReason(closeError)}`;
           expect(natsFailureReason(closeError)).not.toBe("the NATS connection closed");
-          // As in the row before: from the park on, the test's clock, which moves only through the
-          // relay's resubscribe delay (`redialParked`), so neither the redial's bound
+          // As in the row before: from the pause on, the test's clock, which moves only through the
+          // relay's resubscribe delay (`redialWaiting`), so neither the redial's bound
           // (`boundedDial`, 10 s) nor its budget (`NATS_DIAL_PLAN`, 25 s) ends inside the row, and
           // the follow names the close's own error, not the dial's failure. The close's error
           // replaces the plugin's words in process, as `closed()` settles.
           await onPassClock(async (clock) => {
-            natsState.heldConnect = parked.promise;
+            natsState.heldConnect = paused.promise;
             natsState.closeError = closeError;
             await natsState.connections[0]?.close();
             natsState.controls.get(deliverSubject(id))?.end();
-            await redialParked(clock);
+            await redialWaiting(clock);
             expect(
               await clock.run("the follow", session.follow("team.relay-closed-error"))
             ).toContain(reason);
           });
         } finally {
-          // Only while the row runs: released after it, the parked dial would go on inside the row
+          // Only while the row runs: released after it, the paused dial would go on inside the row
           // after it.
           if (ownRow()) {
             natsState.heldConnect = undefined;
-            parked.resolve();
+            paused.resolve();
           }
           await session.stop();
         }
       });
       // What can hang is the boot or the shutdown, each awaited on the real clock with no bound of
       // its own; every wait on the test's clock ends by its own count of turns or steps
-      // (`onPassClock`, `redialParked`).
+      // (`onPassClock`, `redialWaiting`).
     })
   );
 
@@ -854,27 +854,27 @@ describe("envoy OMP extension", () => {
       const control = `agentstream.${id}.control`;
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
         const session = await relayLossSession(id, "control-open-race");
-        const parked = Promise.withResolvers<void>();
+        const paused = Promise.withResolvers<void>();
         try {
           // Every dial from now on waits on the stand-in, under its bound (`boundedDial`, 10 s) and
           // its budget (`NATS_DIAL_PLAN`, 25 s), both this process's timers: on the real clock a
-          // host slow enough between the park and the release could have a parked dial give up
-          // before the release. So the row runs on the test's clock from the park on
+          // host slow enough between the pause and the release could have a paused dial give up
+          // before the release. So the row runs on the test's clock from the pause on
           // (`onPassClock`), which moves only through the control subject's own resubscribe delay,
-          // until its redial begins (`redialParked`). No other timer matters: the heartbeat's pass
+          // until its redial begins (`redialWaiting`). No other timer matters: the heartbeat's pass
           // ends at its 45 s deadline only once the clock moves, and its listener calls are
           // answered at once, in process. The boot runs before, on the real clock: its dial and its
           // registration are answered at once, in process.
           await onPassClock(async (clock) => {
-            natsState.heldConnect = parked.promise;
+            natsState.heldConnect = paused.promise;
             await natsState.connections[0]?.close();
             natsState.controls.get(control)?.end();
-            await redialParked(clock);
+            await redialWaiting(clock);
             session.heartbeat();
             const raced = () => natsState.connectedNames.length === 3;
-            await clock.hold("the heartbeat's dial beside the parked redial", raced);
+            await clock.hold("the heartbeat's dial beside the paused redial", raced);
             natsState.heldConnect = undefined;
-            parked.resolve();
+            paused.resolve();
             await clock.hold("a live subscription of the control subject after its first", () =>
               (natsState.controlsByTopic.get(control) ?? []).some((c, i) => i > 0 && c.active())
             );
@@ -887,18 +887,18 @@ describe("envoy OMP extension", () => {
             expect(live).toHaveLength(1);
           });
         } finally {
-          // Only while the row runs: released after it, the parked dial would go on inside the row
+          // Only while the row runs: released after it, the paused dial would go on inside the row
           // after it.
           if (ownRow()) {
             natsState.heldConnect = undefined;
-            parked.resolve();
+            paused.resolve();
           }
           await session.stop();
         }
       });
       // What can hang is the boot or the shutdown, each awaited on the real clock with no bound of
       // its own; every wait on the test's clock ends by its own count of turns or steps
-      // (`onPassClock`, `redialParked`).
+      // (`onPassClock`, `redialWaiting`).
     })
   );
 

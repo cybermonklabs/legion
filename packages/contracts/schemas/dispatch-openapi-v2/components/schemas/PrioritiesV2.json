@@ -19,8 +19,11 @@
     "offset": {
       "type": "integer"
     },
+    "priority_work_in_backlog_or_icebox": {
+      "$ref": "#/components/schemas/PriorityWorkInBacklogOrIceboxV2"
+    },
     "priority_work_parked": {
-      "$ref": "#/components/schemas/PriorityWorkParkedV2"
+      "$ref": "#/components/schemas/PriorityWorkInBacklogOrIceboxV2"
     },
     "total": {
       "type": "integer"
@@ -35,7 +38,7 @@
     "limit",
     "offset",
     "work_under_no_priority",
-    "priority_work_parked"
+    "priority_work_in_backlog_or_icebox"
   ],
   "type": "object"
 }

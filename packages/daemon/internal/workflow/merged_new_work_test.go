@@ -613,7 +613,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	})
 
 	// iceboxThenDone is closer's act that ends a request left open on the closed child, after the
-	// event at seq: an icebox, which parks the issue, ends no request and confirms nothing, then a
+	// event at seq: an icebox, which moves the issue out of the workflow, ends no request and confirms nothing, then a
 	// done, which the daemon takes (doneOnClosed).
 	iceboxThenDone := func(t *testing.T, rig *waitRig, closer string, seq int64) {
 		t.Helper()
@@ -897,9 +897,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		closeMessage(t, rig, waitChild, request, "a-person", true)
 	})
 
-	// A merged child parked while its check runs keeps its checking role and its pod, in
+	// A merged child moved to backlog while its check runs keeps its checking role and its pod, in
 	// verifying as at done (leave): the look finishes in the kept pod, and the check's close then
-	// retires the claim and frees the pod. The other claims are suspended as at any park. A park
+	// retires the claim and frees the pod. The other claims are suspended as at any move to backlog. A move to backlog
 	// reads no path the check takes (checkPathsAtClose), so a merge recorded into another issue's
 	// branch with no merge time, whose stacked merges the close could not follow
 	// (stackedMergePath), keeps the running check the same way.
@@ -909,8 +909,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		// merge time was not recorded.
 		unfollowable bool
 	}{
-		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
-		{name: "a merged child parked in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
+		{name: "a merged child moved to backlog in verifying while its check runs keeps its checking role and its pod"},
+		{name: "a merged child moved to backlog in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -959,13 +959,13 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			backlog.Status, backlog.Type = "backlog", "issue.updated"
 			rig.observe(backlog)
 			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
-				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it at done in backlog", waitChild, got.Phase, got.Status)
 			}
 			if got := suspends(true); got != checkers {
-				t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+				t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the move to backlog keeps its running check", waitChild, got, checkers)
 			}
 			if got := suspends(false); got <= others {
-				t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a park suspends them", waitChild, got, others)
+				t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a move to backlog suspends them", waitChild, got, others)
 			}
 			if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
 				t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)

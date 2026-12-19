@@ -587,7 +587,7 @@ export async function loadRetryingNetworkChange(
  *  so the recording keeps an answer with no body, and the reading measures the card with the
  *  page. It moves the pointer only at a load, so a state's reading keeps the pointer where the
  *  state's own action left it. */
-async function parkPointer(page: Page): Promise<void> {
+async function restPointer(page: Page): Promise<void> {
   // One read of the document as drawn now is enough: the load before it has settled, and nothing
   // moves a link under a corner or an edge until the next load or the state's own action.
   const point = await page.evaluate(() => {
@@ -615,7 +615,7 @@ async function parkPointer(page: Page): Promise<void> {
 
 /** Loads `address` fresh and waits until `route` has settled, reading the page's requests from
  *  `requests`, with the pointer off every link of the document before the load and of the one
- *  after it (`parkPointer`). The layout sheet is already in every document the page loads
+ *  after it (`restPointer`). The layout sheet is already in every document the page loads
  *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
  *  and the settle wait follows the page to that document. */
 async function loadSettled(
@@ -624,7 +624,7 @@ async function loadSettled(
   address: string,
   requests: RouteAnsweredRequests
 ): Promise<void> {
-  await parkPointer(page);
+  await restPointer(page);
   await loadRetryingNetworkChange(
     () => page.goto(address),
     async () =>
@@ -634,7 +634,7 @@ async function loadSettled(
         ?.failure()?.errorText
   );
   await waitForRouteSettled(page, route, requests);
-  await parkPointer(page);
+  await restPointer(page);
 }
 
 type LayoutWidth = (typeof LAYOUT_WIDTHS)[number] | (typeof WIDE_WIDTHS)[number];

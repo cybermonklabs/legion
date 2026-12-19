@@ -251,15 +251,15 @@ func TestADeleteConsumerAnsweredErrDisconnectedDuringEndIsAWarning(t *testing.T)
 	}
 }
 
-// endsWaiting counts the recorded End callers parked waiting for a watch or for another End.
+// endsWaiting counts the recorded End callers blocked waiting for a watch or for another End.
 func endsWaiting(ids []uint64) int {
 	traces := goroutinetest.Traces()
 	n := 0
 	for _, id := range ids {
 		trace := traceIn(traces, id)
 		header, _, _ := strings.Cut(trace, "\n")
-		parked := strings.Contains(header, "[select") || strings.Contains(header, "[sync.Mutex.Lock")
-		if parked && strings.Contains(trace, "kvwatch.(*Watcher).End(") {
+		blocked := strings.Contains(header, "[select") || strings.Contains(header, "[sync.Mutex.Lock")
+		if blocked && strings.Contains(trace, "kvwatch.(*Watcher).End(") {
 			n++
 		}
 	}
@@ -403,9 +403,9 @@ func probeHeldInFlight(t *testing.T, uri string) (*kvwatch.Watcher, *kvwatchtest
 	return w, held, records, probed
 }
 
-// parkedInEnd reports whether the goroutine whose id is id is parked in a select inside End's
+// blockedInEnd reports whether the goroutine whose id is id is blocked in a select inside End's
 // work (end): one of its waits, for a watch still starting, a read of the stream or a stop.
-func parkedInEnd(id uint64) bool {
+func blockedInEnd(id uint64) bool {
 	header := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range goroutinetest.Traces() {
 		if state, found := strings.CutPrefix(trace, header); found {
@@ -445,7 +445,7 @@ func TestEndWaitsForAReadOfTheStreamAlreadySent(t *testing.T) {
 			t.Fatal("End returned while the probe's read of the bucket's stream was held")
 		default:
 		}
-		return parkedInEnd(ending)
+		return blockedInEnd(ending)
 	})
 	testwait.Quiet(t, "End's return while the probe's read of the bucket's stream was held", ended, 500*time.Millisecond,
 		"End's wait for the read and its wait for each stop are the same select in end, so the trace of its goroutine "+

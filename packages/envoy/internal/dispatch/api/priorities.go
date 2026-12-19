@@ -140,8 +140,8 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 }
 
 // listPriorities is GET /api/v1/priorities: every live priority in rank order, the work that
-// advances each, and the two faults — work in flight under no priority, and priority work parked
-// in `backlog` or `icebox`. The reads are priority_queries.go's, which says what each one costs.
+// advances each, and the two faults — work in flight under no priority, and priority work in
+// `backlog` or `icebox`. The reads are priority_queries.go's, which says what each one costs.
 //
 // The route's two parameters are the ones declared on it (prioritiesQuery, routes_shapes.go).
 // ?project=, repeatable, narrows the counts and the two fault lists to those projects and leaves
@@ -173,6 +173,9 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.readPriorityTrees(r, body.Priorities)
+	// The answer carries the transition field an older build reads
+	// (displaymodel.Priorities.PriorityWorkParked).
+	body.PriorityWorkParked = &body.PriorityWorkInBacklogOrIcebox
 	WriteJSON(w, http.StatusOK, body)
 }
 

@@ -13,7 +13,7 @@ import (
 
 // A client made with WithWriteDeadline closes within its deadline and a second while a write to a
 // socket that takes no byte holds nats.go's connection lock, and the deadline is what ends that
-// write. The link freezes and a write of nats.go's own parks in its socket
+// write. The link freezes and a write of nats.go's own blocks in its socket
 // (testnats.HandshakeHold.FreezeWrite), and the link is never thawed: only the deadline ends the
 // write, and Close, which waits for the lock, then takes it. Without the option the write would hold
 // the lock, and Close with it, for nats.go's default minute.
@@ -22,8 +22,8 @@ import (
 // proof, before Close, that the write is stalled for good (HoldStalledWrite). Each try of that proof
 // reads every goroutine's stack and the kernel's account of the sockets, and on a loaded runner it
 // took longer than the deadline: the deadline ended the write first, nats.go closed the socket the
-// write had left part way, no write parked again on the frozen link, and the proof waited until the
-// test binary's deadline. Close is called once the write is seen parked. On a runner slow enough
+// write had left part way, no write blocked again on the frozen link, and the proof waited until the
+// test binary's deadline. Close is called once the write is seen blocked. On a runner slow enough
 // that the deadline has ended the write by then, Close finds the lock free and returns at once, and
 // the write's answer still says the deadline ended it, after at least the deadline.
 //
@@ -35,7 +35,7 @@ import (
 // and not behind the write the row measures.
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
 	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
-	// which FreezeWrite reads to find its parked write, and that read stops the world.
+	// which FreezeWrite reads to find its blocked write, and that read stops the world.
 	const deadline = 2 * time.Second
 	client, hold := heldHandshakeClient(t, WithName(t.Name()), WithWriteDeadline(deadline), WithReconnectWait(time.Minute))
 	conn := client.Connection()

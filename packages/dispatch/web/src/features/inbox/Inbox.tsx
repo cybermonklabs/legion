@@ -3406,7 +3406,7 @@ function InboxBody({
    *  so a Snooze's write out (`snoozing`, `bulkSnoozing`) names its rows too: the pick's own
    *  commit is named for it. A row named here is never kept on the page for the hand in it: the
    *  hold that keeps a row under the reader's hand would keep this one for the focus the hand-off
-   *  parked on it, and the write that takes it away would never land. */
+   *  left resting on it, and the write that takes it away would never land. */
   const leavingNow = (id: string): boolean =>
     dismissedHere(id) || snoozing.has(id) || bulkSnoozing.has(id) || snoozedHere.current.has(id);
   // Below 1280 px with a row open, the page draws that row's reading view in the list's place and
@@ -3592,7 +3592,7 @@ function InboxBody({
   // A row the reader dismissed or answered is not held either. Their successful Assign to me
   // or hand-on releases the hand's hold only if the row is no longer listed (`takeLanded`).
   // Their Snooze releases the same rows the bar's hand-off waits for (`leavingNow`), so the
-  // focus parked on the last marked row cannot keep it after the write lands.
+  // focus resting on the last marked row cannot keep it after the write lands.
   //
   // The reader's own typing drops a row at once, so an excluded row is not `seen`. The words
   // are tested only on a row not held at the last render, or once the words change. A row held

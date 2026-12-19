@@ -13,7 +13,7 @@ import (
 )
 
 // statusReports is what nats.go reports of one connection to a status listener a cell registers
-// before its event (watchStatus), as a goroutine parked on that listener reads it: lost, its first
+// before its event (watchStatus), as a goroutine blocked on that listener reads it: lost, its first
 // report of the connection lost (reconnecting, disconnected or closed), and back, closed at its
 // first report of the connection connected after that. nats.go sends each report from inside its
 // own status change, before it runs a callback of it, so a report the connection's callbacks have
@@ -25,7 +25,7 @@ type statusReports struct {
 }
 
 // lossReport is nats.go's first report of a connection lost (watchStatus): the status it reported,
-// and when the goroutine parked on the listener read it.
+// and when the goroutine blocked on the listener read it.
 type lossReport struct {
 	status nats.Status
 	at     time.Time

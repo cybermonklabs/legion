@@ -192,9 +192,9 @@ type Deps struct {
 // it (UpdateCredit, taken and landed under that lock), and each gated on what the observer
 // recorded with it (BrowserUpdate). AppendUpdatesWithCredit stores updates of a room the same
 // way, from the updates it is handed rather than the room's queue, which is what the room's
-// persistence does with an update no class was recorded for. AppendParkedUpdate stores a room's
-// parked bytes the same way, with no class, no credit and no settlement owed: they change nothing
-// a settlement reads (storeParked). AppendRoomUpdatesTx appends such a run inside a durable
+// persistence does with an update no class was recorded for. AppendPendingBytes stores a room's
+// pending bytes the same way, with no class, no credit and no settlement owed: they change nothing
+// a settlement reads (storePendingBytes). AppendRoomUpdatesTx appends such a run inside a durable
 // writer's transaction, gated on the flush, and answers the first version it stored with how many
 // of the run it stored, since the gate stores a prefix of a browser's run and refuses the rest; a
 // flush left short that way fails, and its transaction stores nothing of the run
@@ -218,7 +218,7 @@ type VersionedStore interface {
 	persistence.VersionedPersistence
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
-	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
+	AppendPendingBytes(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
@@ -428,7 +428,7 @@ type Service struct {
 	// version write and observe it waiting on the owner lock.
 	afterExcerptLock func(artifactID string)
 	// taskProgressTest drives the task progress reconciliation's rounds and batches in a test:
-	// the first retry wait, bounds other than the server's, and hooks that park a batch or watch
+	// the first retry wait, bounds other than the server's, and hooks that pause a batch or watch
 	// its transactions (taskProgressTest). Nil outside tests.
 	taskProgressTest *taskProgressTest
 	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
@@ -498,11 +498,11 @@ type Service struct {
 	// runs. Nil outside tests; tests use it to count the closes those paths start and to hold one
 	// while they make the room load again or restore its document.
 	beforeRefusedAppendClose func(room string)
-	// beforeParkedAppend runs on the goroutine that stores a commit's parked bytes (storeParked),
+	// beforePendingAppend runs on the goroutine that stores a commit's pending bytes (storePendingBytes),
 	// after it read the instance's mark clear and before the append that takes the document's
 	// lock. Nil outside tests; tests use it to hold the bytes there while the instance's
 	// persistence takes the mark, which the append then has to read under the lock.
-	beforeParkedAppend func(room string)
+	beforePendingAppend func(room string)
 	// betweenCloseSnapshotReads runs in a close for a closed issue between the two readings its
 	// snapshot is made of: the document's pending-settlement row, read first, and the room's
 	// record, read after it (setRoomIssueOpen, closeRefusedAppendRoom, closeSnapshot). Nil
@@ -694,12 +694,12 @@ type Service struct {
 	schemaSwitches atomic.Uint64
 	// residentBytes is the encoded bytes the loads ygo holds took, each load's own history and
 	// every update the room it left behind has committed since (residentLoad), for the room
-	// figures: loaded state only. The bytes a commit parks after the load - structs and deletions
+	// figures: loaded state only. The bytes a commit leaves pending after the load - structs and deletions
 	// waiting for an edit the room has not received, which sit in ygo's pending queue inside the
-	// room's document until they integrate or the room unloads - are not counted; parked rows
+	// room's document until they integrate or the room unloads - are not counted; pending rows
 	// already stored are part of the history a later load decodes, and count there. ygo bounds
-	// the parked ones per room by Server.MaxPendingItems, which this service sets to
-	// maxUpdateItems (1<<20; New, below, and persistence.go), refusing an update that would park
+	// the pending ones per room by Server.MaxPendingItems, which this service sets to
+	// maxUpdateItems (1<<20; New, below, and persistence.go), refusing an update that would leave pending
 	// more items, or more delete ranges, than that (ygo v1.55.1-sami.1
 	// provider/websocket/server.go:1246-1248): a count, not bytes.
 	// Each load's bytes are counted against that load's token, and each unload of a name ends the
@@ -1279,7 +1279,7 @@ func New(deps Deps) *Service {
 	// persistence has settled every commit the room made by then, and answers 1 only when the
 	// adapter reported each of them stored (StoreUpdateStored; room_appends.go, "The report").
 	// Once one commit of a room instance is reported not stored, each later answer of that
-	// instance is 0. The bytes a frame parks are outside the report (storeParked): their answer
+	// instance is 0. The bytes a frame leaves pending are outside the report (storePendingBytes): their answer
 	// stays with ygo's AnswerParkedNotApplied, which is off, so ygo answers such a frame on the
 	// room's integrated commits alone. Only the answer waits: the room relays an update to its
 	// other peers as soon as it applies it.
@@ -1290,7 +1290,7 @@ func New(deps Deps) *Service {
 	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
-	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
+	// which ygo reads as each room loads. It is also the most a room's peers can leave pending in it, about
 	// ten times ygo's default; bounding what one peer's update can do to a room is LEGION-487.
 	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
 	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
@@ -1403,7 +1403,7 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 //   - ReadCache, the cold reads' cache's weight, entries and budget; Preloads, the cold sockets'
 //     states waiting for their room's load; ResidentBytes, the encoded bytes the loads ygo holds
 //     took (each load's history and every update it committed since, taken back when an unload
-//     of the name ends that load's token): loaded state only, without the parked updates ygo
+//     of the name ends that load's token): loaded state only, without the pending updates ygo
 //     bounds per room by MaxPendingItems, a count of items and delete ranges, not bytes
 //     (Service.residentBytes);
 //   - SettlementWakeups, the wakes of the waits for a room's appends.
@@ -3201,9 +3201,9 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 
 // refuseClosedIssueAppend answers an append the gate refused because the document's issue is
 // closed (ErrIssueClosed): a browser update the room took later than closeMargin after the close
-// (an update the room took before then is stored, observedBeforeClose), or a commit's parked
-// bytes, which carry no observed time (storeParked). It starts the close of the room for its
-// issue, as the notification would close it (setRoomIssueOpen), once per instance
+// (an update the room took before then is stored, observedBeforeClose), or a commit's pending
+// bytes, which carry no observed time (storePendingBytes). It starts the close of the room for
+// its issue, as the notification would close it (setRoomIssueOpen), once per instance
 // (issueCloseStarted), on a goroutine of its own: the caller can be ygo's persistence worker,
 // which the close waits for. The close runs whatever the room's record holds: that flag is no proof
 // that a close was ever made, for the reason setRoomIssueOpen gives (notified).
@@ -3290,9 +3290,9 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 // dropped with it, as the delete drops what a room had not stored before it committed. So is
 // every update the instance takes until it closes, which can build on the refused one: its
 // persistence marked the instance as it dropped the refused update, and nothing of a marked
-// instance is stored, whatever the gate reads (roomCursor.refusalDropped). A commit's parked bytes
+// instance is stored, whatever the gate reads (roomCursor.refusalDropped). A commit's pending bytes
 // the gate refused are in no tree, so their refusal closes the instance and marks nothing
-// (storeParked). A close that read the mark (CloseDeletedRoom) would find a restored document live
+// (storePendingBytes). A close that read the mark (CloseDeletedRoom) would find a restored document live
 // and leave that room serving the edit.
 //
 // An update the room's observer recorded no class for carries no instance (unrecordedClass): it

@@ -606,22 +606,22 @@ type Store interface {
 	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
 	// route), so it reads no claim of another slot holder.
 	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error)
-	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
+	// KeepDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
 	// person has since followed with an approval of the same spec is not what the start names.
-	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
-	// ParkedDecisions is every decision owed to tree — every row whose issue stands in tree now,
+	KeepDecision(ctx context.Context, tx pgx.Tx, decision KeptDecision) error
+	// KeptDecisionsOf is every decision owed to tree — every row whose issue stands in tree now,
 	// in any state — newest first, ties by ref. It is what the close of a tree reads: the tree
 	// ends owing each of them (workflow's warnKeptDecisionsOfAClosedTree).
-	ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
+	KeptDecisionsOf(ctx context.Context, tx pgx.Tx, tree string) ([]KeptDecision, error)
 	// UnclaimedKept is what a start or catch-up of tree may name: every row whose issue stands in
 	// tree now and that no counting claim or hold holds — a claim counts only while the claiming
 	// outbox row's issue stands in the same tree, and a hold only while the holding claim's tree
 	// is that tree — newest first, ties by ref, and tree's own readmitted approval on the same
 	// rule, the zero KeptApproval when there is none to name
-	// (workflow.Engine.ParkedDecisionTask).
-	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
+	// (workflow.Engine.UnclaimedKeptTask).
+	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]KeptDecision, KeptApproval, error)
 	// ClaimKeptDecisions claims for outbox row what kept names of what tree is owed and nothing
 	// counting claims or holds yet, in the transaction that enqueues row: from then on no other
 	// start or catch-up of that tree names it until that row settles what it named. A published
@@ -636,7 +636,7 @@ type Store interface {
 	// MoveKeptClaims moves every claim of outbox row from to row to: the re-hold's copy of a catch-up
 	// carries the claims of the row it copies, which then finishes.
 	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
-	// ReleaseKeptClaims unclaims every parked decision and readmitted approval outbox row holds,
+	// ReleaseKeptClaims unclaims every kept decision and readmitted approval outbox row holds,
 	// and reports the tree each released row is owed to now, by key: the hand-over's first step,
 	// since the row told no architect what it named, and what says which trees' architects the
 	// hand-over must write a fresh catch-up to (workflow.Engine.HandOverKept). It is also the last
@@ -733,7 +733,7 @@ type Store interface {
 	// OwesEntryWork), in one statement, and in none for no stall.
 	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
 	// ForgetKeptDecisions tells what outbox row's published catch-up named of what tree is owed
-	// (KeptDecisions), of the rows row claims or nothing claims: every parked decision still
+	// (KeptDecisions), of the rows row claims or nothing claims: every kept decision still
 	// standing at the reference and time it named — a newer decision on the same reference, kept
 	// since and unclaimed, survives — and the readmitted approval still standing at the pair of
 	// versions it named. One whose issue has left tree since the row was composed is told nothing:

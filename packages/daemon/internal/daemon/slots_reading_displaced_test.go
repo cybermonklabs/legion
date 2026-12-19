@@ -27,7 +27,7 @@ import (
 
 // TestAHolderWhoseProcessTheDaemonDisplacedInATurnIsWorkingSinceTheRelaunch seeds a root whose
 // architect has been in a turn for an hour, uses the wake pacing's burst on another root's boot
-// launch (parkRelaunch), and reports the architect's process displaced, as the Sandbox runtime
+// launch (delayRelaunch), and reports the architect's process displaced, as the Sandbox runtime
 // reports a process whose pod the daemon replaced. Its relaunch waits in the pacing; the root's
 // slot must read working since the displacement, not since the start of the turn it cut off.
 func TestAHolderWhoseProcessTheDaemonDisplacedInATurnIsWorkingSinceTheRelaunch(t *testing.T) {
@@ -42,7 +42,7 @@ func TestAHolderWhoseProcessTheDaemonDisplacedInATurnIsWorkingSinceTheRelaunch(t
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
 	r.boot()
 	r.controllerUp()
-	r.parkRelaunch(r.token(V, claim.RoleImplementer))
+	r.delayRelaunch(r.token(V, claim.RoleImplementer))
 
 	c := r.claim(architect)
 	displaced := r.clock.Now()

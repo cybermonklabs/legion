@@ -636,7 +636,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		if err != nil {
 			return fmt.Errorf("read whether the project is paused: %w", err)
 		}
-		// Before any claim is restored, so the machines that park a launch again stop its
+		// Before any claim is restored, so the machines that delay a launch again stop its
 		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
 		clocks, endClocks := s.plan.claimCall(starting, startStoppedResumeClocksCall)
 		err = s.pauses.startStoppedResumeClocks(clocks)
@@ -712,7 +712,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	// over the unfinished launches, in their order (relaunchUnfinished), and that launch is on this
 	// daemon's contract; a stale-plugin relaunch posted to it first would raise its launch outside
 	// that order and leave the turn the pass reserves it spent. The orphan sweep's own stale-plugin
-	// posts pass over a claim whose relaunch waits (parkedWakes), so this is the one post to skip.
+	// posts pass over a claim whose relaunch waits (delayedWakes), so this is the one post to skip.
 	deaths := recordedDeaths(s.claims)
 	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), stalePluginBootBound())
 	if len(deaths) > 0 {

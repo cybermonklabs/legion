@@ -39,7 +39,7 @@ const (
 // TestAnIntakeClientWritesWithProductionsWriteDeadline pins), through a link (testnats.HandshakeHold),
 // and first requires that the deadline in force is that one, from the holder's own NATS connection
 // (its Opts.FlusherTimeout, which the option sets). Two messages are handled before the freeze. The
-// link then freezes with a write of nats.go's own parked in the holder's socket (FreezeWrite),
+// link then freezes with a write of nats.go's own paused in the holder's socket (FreezeWrite),
 // and a third message is published while it is frozen: the server pushes it to the frozen socket,
 // which never hands it to the holder. The row waits for the write to end, so the connection is no
 // longer connected, and requires that what ended it was the write deadline, by its cause: the error
@@ -64,7 +64,7 @@ const (
 func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *testing.T) {
 	// Parallel: no verdict reads a clock. The freeze reads no proof that the write is stalled for
 	// good (FreezeWrite rather than HoldStalledWrite): on a loaded runner that proof took longer than
-	// the 5 s deadline, which then ended the write before the proof did, and no write parked again.
+	// the 5 s deadline, which then ended the write before the proof did, and no write paused again.
 	t.Parallel()
 	tuning := tuningFor(t)
 	tuning.messageTimeout, tuning.ackLanding = frozenWriteMessageTimeout, frozenWriteAckLanding

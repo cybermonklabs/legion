@@ -2492,7 +2492,7 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
 });
 
 // SLOW(>=2s): another browser's edit that Dispatch A relays and loses when it is killed, a page of
-// A that types on that edit and parks the row, a page of B that restores the document and one that
+// A that types on that edit and holds the row back, a page of B that restores the document and one that
 // is admitted read-only to it, and the Inbox and the kept edits of a page of A after a reload.
 test(`saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of ${builds.b} deletes an edit a page of ${builds.a} typed on another browser's edit that failed to store, and a page of ${builds.a} shows it after a reload`, async ({
   browser,
@@ -2572,22 +2572,22 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       "the document's stored updates, after A was killed holding the other browser's edit"
     ).toBe(heldFrom);
 
-    // A page of A parks the rows typed on the lost edit: it keeps them, marked, and sends none of
+    // A page of A holds back the rows typed on the lost edit: it keeps them, marked, and sends none of
     // them.
     const ours = await context.newPage();
     await ours.goto(document.path);
     await expect(documentEditor(ours)).toContainText(savedEditText);
     const names = new Set(rows.map(rowName));
-    const parkedRows = async () =>
+    const setAsideRows = async () =>
       (await storedRows(ours, document.id)).filter(
         (row) => names.has(rowName(row)) && row.parked === true
       );
     await expect
-      .poll(async () => (await parkedRows()).length, {
-        message: `the rows ${builds.a}'s page typed on the lost edit, kept and marked parked`,
+      .poll(async () => (await setAsideRows()).length, {
+        message: `the rows ${builds.a}'s page typed on the lost edit, kept and set aside`,
       })
       .toBeGreaterThanOrEqual(typed.length);
-    const parked = await parkedRows();
+    const setAside = await setAsideRows();
     await ours.close();
 
     // A tab's typing that a page of A then restores, which the document stores: the read-only
@@ -2609,20 +2609,20 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       .toBeGreaterThan(Number(heldFrom));
     expect(
       (await getArtifactText(document.id, { process: "a" })).markdown,
-      "the document, after the pages of A parked the rows typed on the lost edit"
+      "the document, after the pages of A set aside the rows typed on the lost edit"
     ).not.toContain(typed.trim());
 
     // The older build's page over the document, first with this tree's server answering it, as
     // during the roll (spec c-pages: a browser against an F0 server, with that build's page), then
     // with its own, the rollback. Each time its writable restore and its read-only prune delete
-    // none of the rows the pages of A parked.
-    // The control of the restore: the parked rows in the older build's own key, which its page's
-    // writable admission drops as rows that park. The control of the prune: the stored tab's rows
+    // none of the rows the pages of A held back.
+    // The control of the restore: the held-back rows in the older build's own key, which its page's
+    // writable admission drops as rows that are held back. The control of the prune: the stored tab's rows
     // in that key, which the document now holds, so its page admitted read-only - the issue is
     // closed - deletes them, its socket granted read-write while the issue is open and read-only
     // once it is closed (`documentAdmissions`). Each pass holds the page to B's build and its
     // document sockets to that pass's server (`expectServedBy`).
-    const restoredCopies = olderBuildCopies(document.id, parked, controlClients[0]);
+    const restoredCopies = olderBuildCopies(document.id, setAside, controlClients[0]);
     const prunedCopies = olderBuildCopies(document.id, storedTab.rows, controlClients[1]);
     let seeding = restoring;
     let older = restoring;
@@ -2647,14 +2647,14 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await expect(connectedDot(older)).toContainText("connected");
       await expect
         .poll(() => missingRows(older, document.id, restoredCopies), {
-          message: `${against} restored the document and dropped the parked rows in its key`,
+          message: `${against} restored the document and dropped the rows set aside in its key`,
         })
         .toHaveLength(restoredCopies.length);
       await rowsStay(
         older,
         document.id,
-        parked,
-        `the rows ${builds.a}'s page parked, after ${against} restored the document`
+        setAside,
+        `the rows ${builds.a}'s page set aside, after ${against} restored the document`
       );
 
       await expect
@@ -2682,8 +2682,8 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await rowsStay(
         older,
         document.id,
-        parked,
-        `the rows ${builds.a}'s page parked, after ${against} was admitted read-only`
+        setAside,
+        `the rows ${builds.a}'s page set aside, after ${against} was admitted read-only`
       );
       seeding = older;
     }

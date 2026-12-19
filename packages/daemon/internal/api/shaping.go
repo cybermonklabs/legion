@@ -1146,7 +1146,8 @@ const shapedAnswersContract = 193
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the key arrived at stays where it is. It is LastNumberedContract,
-// the last number of answers.go's frozenContracts (contracts.go), and it never moves.
+// the last number of answers.go's frozenContracts (contracts.go): the cutover froze this number,
+// and it does not move with DaemonAPIVersion() or the entry numbers a build assigns.
 const dispatchCredentialContract = 275
 
 // waitingOnIssueContract is the daemon contract that added `waiting_on_issue` to the waiting
@@ -1378,7 +1379,8 @@ func withoutPriority(issue Issue) (Issue, bool) {
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the keys arrived at stays where it is. It is a number of
-// answers.go's frozenContracts.
+// answers.go's frozenContracts: the cutover froze it, and it does not move with
+// DaemonAPIVersion() or the entry numbers a build assigns.
 const causeTimesContract = 256
 
 // withoutSlotsReading is state with no `admission.slots`, the one key of the state's own that
@@ -1660,7 +1662,10 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
 // arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
-// is served as `unclassified` (withoutUnadmittedHeldWords).
+// is served as `unclassified` (withoutUnadmittedHeldWords). `tree_in_backlog_or_icebox` has one,
+// the word the field had for the same hold since heldContract, which a reader from heldContract
+// below entry 20261218110955 read with its `heldBy`; it answers false all the same, so the daemon
+// never writes the retired word (dispatch://INFRA-2017 R5).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 	switch reason {
 	case record.HeldAwaitingChildren:
@@ -2191,12 +2196,14 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 }
 
 // withoutUnadmittedHeldWords is state whose `admission.held` names no row by a word restore's
-// reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
-// word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
-// the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
-// gateBasisContract and the `close_waits` of defectCallsContract, and tomorrow any word the table
-// gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
-// `z.enum` of the words before it and refuses the whole body for another.
+// reader does not admit. It follows the declared table (answers.go's heldReasons and the words an
+// entry's registerEntry row adds to the field) and takes any word the table holds back from
+// restore (fieldArrivals.heldBack says which words and why): today the `children_before_retro`
+// and `task_stopped` of OwnerPlanContract, the `awaiting_children` of gateBasisContract, the
+// `close_waits` of defectCallsContract and the `tree_in_backlog_or_icebox` of entry
+// 20261218110955's registerEntry row, and tomorrow any word an entry gives a later arrival. A
+// reader from heldContract up to the contract before a word reads `reason` with a `z.enum` of the
+// words before it and refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
@@ -2206,9 +2213,13 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // close waits read before defectCallsContract gave the wait its own. Every other such word is
 // served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
 // read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
-// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
-// row is served as that reader read it before, and every other row as it stands.
+// declares is no word any older reader is known to admit. The word of
+// treeInBacklogOrIceboxContract has an older word of the field, the word the field had for the
+// same hold since heldContract, which a reader below that entry read with its `heldBy`; that row
+// is served as `unclassified` with no `heldBy` all the same, so the daemon never writes the
+// retired word (dispatch://INFRA-2017 R5). `unclassified`, `children_first` and `at_work` all
+// arrived with the field, so every reader that knows the field admits them. So the row is served
+// as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
 // rows are copied before one is written, so the state the source answered is left as it was. It

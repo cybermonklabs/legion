@@ -36,7 +36,7 @@ const (
 	// verdictSubject carries acme/widgets#42's settlements, which each listener subscribes to.
 	verdictSubject = "notifications.github.acme.widgets.pr.42.checks"
 	// verdictMarker is what settledByDebounce publishes on verdictSubject once every summary loop
-	// is parked, each pass they ran ended.
+	// is blocked, each pass they ran ended.
 	verdictMarker = "marker: published once the summary passes ended"
 )
 
@@ -246,20 +246,20 @@ func TestASuiteWithNoAppIDStillHoldsTheHead(t *testing.T) {
 // settledByDebounce reports the settlement a summary loop of the deployment published on what its
 // listeners have recorded, and false when none did. A row calls it before it first moves the fake,
 // so each listener's loop has its first instant armed (verdictListenerOn). Once every cache holds
-// the head's last write (cached), it moves the fake only while every loop is parked, its timer
+// the head's last write (cached), it moves the fake only while every loop is blocked, its timer
 // armed. A loop's pass runs only after its timer has fired, and the loop arms the timer again only
 // from its select or at the pass's end, after the pass has published what it publishes
 // (cistore.StartSummaryLoop): a loop whose timer is armed runs no pass. While no pass contends for
-// a claim, the loops' timers are all that is armed on the fake, so every loop is parked once as
+// a claim, the loops' timers are all that is armed on the fake, so every loop is blocked once as
 // many deadlines are armed as there are loops. A pass that lost the compare-and-swap of a claim
 // sleeps a backoff on the fake (cistore's casState), which is armed in place of its loop's timer,
 // but it lost to a pass that claimed the head, and that pass publishes the settlement before its
-// own loop parks. While every loop is parked, it moves to the earliest moment armed, up to the
+// own loop blocks. While every loop is blocked, it moves to the earliest moment armed, up to the
 // head's debounce and a tick past that write (pastDebounce), and once nothing is armed up to there,
 // it moves there. It counts no pass: a loop runs a pass that no move fired when a move overtook
 // the instant it arms between its read of that instant and its arm, which then fires at once
-// (clock.Timer's ResetAt), and that pass, too, has ended once its loop is parked. So once every
-// loop is parked with the fake there, each pass a loop ran has ended, and a ready head has been
+// (clock.Timer's ResetAt), and that pass, too, has ended once its loop is blocked. So once every
+// loop is blocked with the fake there, each pass a loop ran has ended, and a ready head has been
 // attempted: a loop attempts it at the first instant of its grid past its debounce, which is no
 // later. Then it publishes verdictMarker on the subscription's subject over the connection the
 // loops publish on, and reads the subscription's first message: NATS hands a subscriber one
@@ -270,7 +270,7 @@ func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
 	t.Helper()
 	d.cached()
 	until := d.pastDebounce()
-	testwait.Until(t, fmt.Sprintf("each of the %d summary loops parked with the fake at %s, or a message on the subscription", len(d.listeners), until.Format(time.RFC3339Nano)), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("each of the %d summary loops blocked with the fake at %s, or a message on the subscription", len(d.listeners), until.Format(time.RFC3339Nano)), func() (string, bool) {
 		if len(l.messages) > 0 {
 			// A pass published: the read below reports what.
 			return "a message reached the subscription", true
@@ -295,7 +295,7 @@ func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
 	if err := d.client.Conn.Publish(verdictSubject, []byte(verdictMarker)); err != nil {
 		t.Fatalf("publish the marker: %v", err)
 	}
-	msg := testwait.Receive(t, "the marker published once every summary loop parked", l.messages)
+	msg := testwait.Receive(t, "the marker published once every summary loop blocked", l.messages)
 	if string(msg.Data) == verdictMarker {
 		return cistore.Summary{}, false
 	}

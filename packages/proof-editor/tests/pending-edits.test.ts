@@ -338,11 +338,11 @@ test("a store of count 0, or of none, restores every row, one that names no coun
   }
 });
 
-// A row that parks is kept, marked, and never sent again. The mark is written in one transaction
+// A row that is set aside is kept, marked, and never sent again. The mark is written in one transaction
 // that first reads the row, so a row another page sent and cleared meanwhile does not come back;
 // a row of v36.7.0's form moves to this build's in that same transaction, with no login added,
-// so no path of v36.7.0 reaches it once it parks.
-test("park marks a row of this build's form and moves a row of v36.7.0's form to it, and brings back no cleared row", async () => {
+// so no path of v36.7.0 reaches it once it is set aside.
+test("holdPending marks a row of this build's form and moves a row of v36.7.0's form to it, and brings back no cleared row", async () => {
   const artifact = artifactId();
   const oldUpdate = edit(61, "old");
   await putOldFormRow({ artifactId: artifact, at: 7, clientId: 61, seq: 1, update: oldUpdate });
@@ -350,7 +350,11 @@ test("park marks a row of this build's form and moves a row of v36.7.0's form to
   await writer.record(edit(62, "new")).written;
   const reader = await open(artifact, 9, 0, alice);
 
-  await reader.park([[artifact, 61, 1], newFormKey(artifact, 62, 1), newFormKey(artifact, 63, 1)]);
+  await reader.holdPending([
+    [artifact, 61, 1],
+    newFormKey(artifact, 62, 1),
+    newFormKey(artifact, 63, 1),
+  ]);
 
   expect(await v36Reach(artifact)).toBe(0);
   const stored = await storedRowsOf(artifact);
@@ -413,9 +417,9 @@ test("the kept documents name each document holding rows once, in either form, w
 });
 
 // A refusal on a store it could not read keeps each refused edit in this tab's memory under its
-// own key, parked, which the store may hold too, unparked: the kept rows list that edit once, as
-// parked, and the count holds it as kept, since no admission of this tab sends it.
-test("a key IndexedDB holds and this tab's memory holds parked is listed once and counted as parked", async () => {
+// own key, kept unsent, which the store may hold too, not kept unsent: the kept rows list that edit
+// once, as kept unsent, and the count holds it as kept, since no admission of this tab sends it.
+test("a key IndexedDB holds and this tab's memory holds kept unsent is listed once and counted as kept unsent", async () => {
   const artifact = artifactId();
   const writer = await open(artifact, 84, 0, alice);
   const update = edit(84, "kept twice");
@@ -454,7 +458,7 @@ test("a tally read while a Discard runs counts no kept edit once the Discard has
 
 // A copy names the login of the page whose refusal kept it, and a v36.7.0 stored row names none, so
 // another login signed in to this tab sees the stored row. The admission of this tab sets that row
-// aside for any login, so the count marks it parked from the copy, as the lists do.
+// aside for any login, so the count marks it kept unsent from the copy, as the lists do.
 test("a v36.7.0 row this tab keeps in memory under one login is listed and counted as kept for another login", async () => {
   const artifact = artifactId();
   const update = edit(86, "kept by alice");
@@ -597,7 +601,7 @@ test("a store does not count a row whose write failed", async () => {
   expect((await store.tally()).count).toBe(1);
 });
 
-// A refusal keeps a row its store refused to write in this tab's memory, parked. A store of
+// A refusal keeps a row its store refused to write in this tab's memory, kept unsent. A store of
 // IndexedDB counts this tab's kept rows there for its login as it counts its own, and none it could
 // send, since it restores no row from memory.
 test("a store's tally counts this tab's in-memory kept rows of its login", async () => {
@@ -613,8 +617,8 @@ test("a store's tally counts this tab's in-memory kept rows of its login", async
     newFormKey(artifact, 142, byBob.record(edit(142, "bob's")).seq),
   ];
   try {
-    await byAlice.park([keys[0]]);
-    await byBob.park([keys[2]]);
+    await byAlice.holdPending([keys[0]]);
+    await byBob.holdPending([keys[2]]);
 
     expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
   } finally {

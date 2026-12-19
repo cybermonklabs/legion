@@ -988,7 +988,7 @@ func (i *loadIssue) priorityLevel() int {
 }
 
 // serveBoard answers the listings a whole daemon makes that the board answers whole (every issue,
-// whatever the query asks), the children of an issue and the parked labelled roots, by the query,
+// whatever the query asks), the children of an issue and the labelled roots in backlog or icebox, by the query,
 // and hands every other request to the board.
 func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues" {

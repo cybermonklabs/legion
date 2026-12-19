@@ -42,7 +42,7 @@ export type Writer = "A" | "B" | "api";
  *  - `b-first`: the same, reversed;
  *  - `both-local`: both applied before either process catches up, under the document's lock;
  *  - `api-while-held`: the API writes on its process while the page holds its frames both ways;
- *  - `page-before-api`: the page's frames apply on its process before the API's write, parked
+ *  - `page-before-api`: the page's frames apply on its process before the API's write, paused
  *    after its first append, is seen;
  *  - `alone`: one writer, for a control. */
 export type OrderId =

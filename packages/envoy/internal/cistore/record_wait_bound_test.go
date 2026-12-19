@@ -278,7 +278,7 @@ func newBoundRig(t *testing.T) *boundRig {
 	proxy := testnats.StartProxy(t, url)
 	start := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	// The owning client's bucket-read limits and life checks stay on this separate, unmoved
-	// fake. Park subject refreshes too, so they cannot supply the listing's in-flight witness.
+	// fake. Hold off subject refreshes too, so they cannot supply the listing's in-flight witness.
 	busClock := clocktest.New(start)
 	client, err := bus.Connect([]string{proxy.URL()}, bus.WithName(t.Name()), bus.WithClock(busClock),
 		bus.WithStreamSubjectsRefresh(time.Duration(1<<63-1)))
@@ -304,7 +304,7 @@ func newBoundRig(t *testing.T) *boundRig {
 	// OpenWriter opens, with its jetstream context made again with a default no test reaches.
 	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Duration(1<<63-1)))
 	if err != nil {
-		t.Fatalf("jetstream with a parked default timeout: %v", err)
+		t.Fatalf("jetstream with an unbounded default timeout: %v", err)
 	}
 	watch, err := streams.KeyValue(testnats.Context(t), bus.CIStateBucket)
 	if err != nil {

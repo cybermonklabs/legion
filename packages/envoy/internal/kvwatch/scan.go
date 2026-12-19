@@ -108,12 +108,12 @@ func ScanMetaOnly() ScanOption {
 // bus.RequestTimeout (bus.WithBucketReadTimeout's bound where the owning client set one). The
 // watch lives in a context derived from ctx. Once the scan is done with its watcher -- its first
 // delivery whole, timed out, ended by ctx, or ended by visitLive -- a separate goroutine stops it
-// and cancels its context, releasing the goroutine nats.go parks on it. The scan never waits for
+// and cancels its context, releasing the goroutine nats.go leaves waiting on it. The scan never waits for
 // that stop's consumer delete. A caller that must wait for the delete uses ScanStops.Context.
 // ScanStops.Wait joins Stop, not the drain after it. Retirement reads while the stop runs, joins it
 // and keeps reading until the updates close or bus.AbandonedWatcherDrain passes on the idle clock
 // after the stop. nats.go's delivery callback blocks holding the watcher's lock on a full 256-entry
-// buffer, so a watcher stopped and left unread would park its subscription's goroutine for good.
+// buffer, so a watcher stopped and left unread would block its subscription's goroutine for good.
 // A stop that fails is logged through log at WARN, except after the caller's ctx ends, which
 // unsubscribes the watch through nats.go itself. An early close cancels the watch's context
 // without stopping it.

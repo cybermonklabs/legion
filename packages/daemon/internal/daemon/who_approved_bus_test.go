@@ -29,10 +29,10 @@ func assertRefused(t *testing.T, lines []map[string]any, version int, actor, kin
 	}
 }
 
-// parkedRoot puts key on the board as a parked root handed to Legion in backlog, its primary
+// rootInBacklog puts key on the board as a root in backlog, handed to Legion in backlog, its primary
 // document primary: a root the daemon does not record.
-func (r *busRig) parkedRoot(key, primary string) {
-	r.board.placeParked(key, "backlog", primary)
+func (r *busRig) rootInBacklog(key, primary string) {
+	r.board.placeInBacklog(key, "backlog", primary)
 }
 
 // todoWrites is how many times the daemon set key to todo on the board.
@@ -68,7 +68,7 @@ func (r *busRig) waitDelivered(keys ...string) {
 // two copies differ in `kind` alone, a stored `plan_review` delivered as `person` leaves it closed,
 // naming `plan_review`, and a stored `person` delivered as `plan_review` opens it with no line.
 //
-// Seven parked labelled roots, each in the fake's parked listing with its primary document, take
+// Seven labelled roots in backlog, each in the fake's backlog listing with its primary document, take
 // a stored approval of that document, published under its id, while the fake holds every status
 // write: by a session, by an App, of kind `plan_review` and by nobody (`{}`), each logged; the
 // person's, the control; and two whose copies differ in `carries_version` alone, stored as a carry
@@ -113,7 +113,7 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		// Each step stands at version 1; the carry onto version 2 is above it.
 		r.gatedRoot(roots[i], "spec-"+roots[i], 1)
 	}
-	type parkedRow struct {
+	type pendingRow struct {
 		name      string
 		actor     map[string]any
 		stored    map[string]any
@@ -121,7 +121,7 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		queued    bool
 		refused   string
 	}
-	parked := []parkedRow{
+	rootInBacklogKey := []pendingRow{
 		{name: "a session's approval", actor: busSession, refused: "person"},
 		{name: "an App's approval", actor: busApp, refused: "person"},
 		{name: "a plan review", actor: busPerson, stored: map[string]any{"kind": "plan_review"}, refused: "plan_review"},
@@ -130,10 +130,10 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		{name: "stored as a carry and delivered as none", actor: busPerson, stored: map[string]any{"carries_version": 1}},
 		{name: "stored as none and delivered as a carry", actor: busPerson, delivered: map[string]any{"carries_version": 1}, queued: true},
 	}
-	parkedKeys := make([]string, len(parked))
-	for i := range parked {
-		parkedKeys[i] = r.key(100 + i)
-		r.parkedRoot(parkedKeys[i], "spec-"+parkedKeys[i])
+	backlogKeys := make([]string, len(rootInBacklogKey))
+	for i := range rootInBacklogKey {
+		backlogKeys[i] = r.key(100 + i)
+		r.rootInBacklog(backlogKeys[i], "spec-"+backlogKeys[i])
 	}
 	r.boot()
 	r.waitSeeded(record.OutboxKindGateSeed, roots...)
@@ -166,17 +166,17 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		})
 	}
 
-	t.Run("seven parked labelled roots", func(t *testing.T) {
+	t.Run("seven labelled roots in backlog", func(t *testing.T) {
 		release := r.board.holdWrites()
-		for i, row := range parked {
-			key := parkedKeys[i]
+		for i, row := range rootInBacklogKey {
+			key := backlogKeys[i]
 			stored := r.approval(key, "spec-"+key, 1, 2, row.actor).with(row.stored)
 			r.store(stored)
 			r.applied(stored.with(row.delivered))
 		}
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name, func(t *testing.T) {
-				key := parkedKeys[i]
+				key := backlogKeys[i]
 				if pending := r.handoverPending(key); pending != row.queued {
 					t.Fatalf("a person's handover of %s pending = %t, want %t", key, pending, row.queued)
 				}
@@ -191,15 +191,15 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 			})
 		}
 		release()
-		r.waitDelivered(parkedKeys...)
-		for i, row := range parked {
+		r.waitDelivered(backlogKeys...)
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name+", once the writes are released", func(t *testing.T) {
 				want := 0
 				if row.queued {
 					want = 1
 				}
-				if got := r.todoWrites(parkedKeys[i]); got != want {
-					t.Fatalf("todo writes of %s = %d, want %d", parkedKeys[i], got, want)
+				if got := r.todoWrites(backlogKeys[i]); got != want {
+					t.Fatalf("todo writes of %s = %d, want %d", backlogKeys[i], got, want)
 				}
 			})
 		}
@@ -214,8 +214,8 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 // (`carries_version` 1) opens it again, with no gate seed between. Across a restored version, the
 // carry delivered before its version: the approval of version 1 opens, version 2 closes, and the
 // carry to version 3 (`carries_version` 1), published before version 3, opens the step at 3, which
-// version 3 then leaves open. A carry queues no parked root, whatever its reason. A person's own
-// approval of a parked labelled root's primary document queues it once whatever its reason says:
+// version 3 then leaves open. A carry queues no root in backlog, whatever its reason. A person's own
+// approval of the primary document of a labelled root in backlog queues it once whatever its reason says:
 // with the key `carries_version` present and null, the reason Dispatch's carry once wrote and the
 // reason `Approved`; and the same two with no `carries_version` key, a review stored before
 // Dispatch recorded carries.
@@ -227,23 +227,23 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		r.gatedRoot(key, "spec-"+key, 1)
 	}
 	const carryWords = "Carried forward from the approval of version 1: the answer to the open ask was the whole change"
-	type parkedRow struct {
+	type pendingRow struct {
 		name    string
 		payload map[string]any
 		version int
 		queued  bool
 	}
-	parked := []parkedRow{
+	rootInBacklogKey := []pendingRow{
 		{name: "a carry, whose reason names no carry", payload: map[string]any{"carries_version": 1, "reason": "Kept from version 1"}, version: 2},
 		{name: "the person's approval, carry_version null, with the carry's old words", payload: map[string]any{"reason": carryWords}, version: 1, queued: true},
 		{name: "the person's approval, carry_version null, reason Approved", payload: map[string]any{"reason": "Approved"}, version: 1, queued: true},
 		{name: "the person's approval, no carries_version key, with the carry's old words", payload: map[string]any{"carries_version": nil, "reason": carryWords}, version: 1, queued: true},
 		{name: "the person's approval, no carries_version key, reason Approved", payload: map[string]any{"carries_version": nil, "reason": "Approved"}, version: 1, queued: true},
 	}
-	parkedKeys := make([]string, len(parked))
-	for i := range parked {
-		parkedKeys[i] = r.key(100 + i)
-		r.parkedRoot(parkedKeys[i], "spec-"+parkedKeys[i])
+	backlogKeys := make([]string, len(rootInBacklogKey))
+	for i := range rootInBacklogKey {
+		backlogKeys[i] = r.key(100 + i)
+		r.rootInBacklog(backlogKeys[i], "spec-"+backlogKeys[i])
 	}
 	r.boot()
 	r.waitSeeded(record.OutboxKindGateSeed, carried, restored)
@@ -293,31 +293,31 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		stepAt(t, restored, true, 3)
 	})
 
-	t.Run("parked labelled roots", func(t *testing.T) {
+	t.Run("labelled roots in backlog", func(t *testing.T) {
 		release := r.board.holdWrites()
-		for i, row := range parked {
-			key := parkedKeys[i]
+		for i, row := range rootInBacklogKey {
+			key := backlogKeys[i]
 			stored := r.approval(key, "spec-"+key, row.version, 2, busPerson).with(row.payload)
 			r.store(stored)
 			r.applied(stored)
 		}
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name, func(t *testing.T) {
-				if pending := r.handoverPending(parkedKeys[i]); pending != row.queued {
-					t.Fatalf("a person's handover of %s pending = %t, want %t", parkedKeys[i], pending, row.queued)
+				if pending := r.handoverPending(backlogKeys[i]); pending != row.queued {
+					t.Fatalf("a person's handover of %s pending = %t, want %t", backlogKeys[i], pending, row.queued)
 				}
 			})
 		}
 		release()
-		r.waitDelivered(parkedKeys...)
-		for i, row := range parked {
+		r.waitDelivered(backlogKeys...)
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name+", once the writes are released", func(t *testing.T) {
 				want := 0
 				if row.queued {
 					want = 1
 				}
-				if got := r.todoWrites(parkedKeys[i]); got != want {
-					t.Fatalf("todo writes of %s = %d, want %d", parkedKeys[i], got, want)
+				if got := r.todoWrites(backlogKeys[i]); got != want {
+					t.Fatalf("todo writes of %s = %d, want %d", backlogKeys[i], got, want)
 				}
 			})
 		}

@@ -333,7 +333,7 @@ func (r *seedRun) planIssueUpdates(events []eventRow) map[int]issueUpdate {
 			chosen = chosen[:0]
 		}
 		var reranks []int
-		if len(chosen) > 0 && slices.Contains(model.IssueStatusesParked, status) {
+		if len(chosen) > 0 && slices.Contains(model.IssueStatusesBacklogOrIcebox, status) {
 			reranks = updates[slices.Index(updates, chosen[len(chosen)-1])+1:]
 		}
 		from := model.IssueStatusTriage

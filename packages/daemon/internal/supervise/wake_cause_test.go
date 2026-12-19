@@ -436,11 +436,11 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 //   - A waiting launch whose turn meets the project's pause: the pause's gate holds it, and the
 //     gate's own stop then stops the claim, which abandons the launch. The cause is that timer's
 //     kind, timer:pause.
-//   - A launch whose park the store refuses to write: the decision ends by building the machine
+//   - A launch whose delay the store refuses to write: the decision ends by building the machine
 //     again over the claim's row, which holds no wake. The cause is the spawn's kind.
 //   - A launch whose join is replaced by a second launch's join before it runs: the second join
 //     writes the first one's drop line before its own (wakeQueued). No row of the table raises a
-//     second paced launch over a claim whose launch waits, so the case parks both wakes where a
+//     second paced launch over a claim whose launch waits, so the case holds both wakes where a
 //     decision would (insideDecision), and the cause is that section's name.
 //   - A waiting launch whose claim a locked section outside Handle writes, and the store refuses
 //     the write: the section ends by building the machine again over the claim's row, which holds
@@ -448,7 +448,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 //
 // The negative control is the drop line written only where the daemon was told the launch waits
 // (Machine.queueTold): the turn tells the daemon the wait ended before the pause's
-// gate holds the launch, and a refused park ends its decision before the daemon is told of the
+// gate holds the launch, and a refused delay ends its decision before the daemon is told of the
 // wait, so neither writes a drop line. A record of the join that the second join overwrites
 // writes none for the first. A cause named by the Go type of the event in flight (fmt's %T) names
 // supervise.Timer for the pause's stop, and <nil> for the two drops outside Handle.
@@ -456,7 +456,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	t.Parallel()
 	const (
 		heldToken     claim.Token = "legion-LEGION-209-held-at-its-turn"
-		refusedToken  claim.Token = "legion-LEGION-209-park-refused"
+		refusedToken  claim.Token = "legion-LEGION-209-delay-refused"
 		replacedToken claim.Token = "legion-LEGION-209-join-replaced"
 		outsideToken  claim.Token = "legion-LEGION-209-dropped-outside-handle"
 		pause                     = 7
@@ -483,51 +483,51 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
 	wantCause(t, dropped, string(onPauseTimer))
 
-	// The store refuses the one write the park makes, the claim written launching (waitOnMachine).
+	// The store refuses the one write the delay makes, the claim written launching (waitOnMachine).
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
 	refusing := &refusingStore{memStore: h.store, err: checkRefusal()}
 	refusing.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 	refused.deps.Store = refusing
 	if err := h.postTo(refused, RequestSpawn{Claim: refusedToken}); err == nil {
-		t.Fatal("the spawn whose park the store refused answered nil, want the refusal")
+		t.Fatal("the spawn whose delay the store refused answered nil, want the refusal")
 	}
 	if calls := refusing.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
-		t.Fatalf("the store was asked %v, want the park's claim write among them, refused", calls)
+		t.Fatalf("the store was asked %v, want the delay's claim write among them, refused", calls)
 	}
 	h.wantStarts(refusedToken, 0)
 	if w := refused.View().WakeWaiting; w != nil {
-		t.Fatalf("the claim whose park was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
+		t.Fatalf("the claim whose delay was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
 	}
-	refusedJoin := h.oneLineOf(refusedToken, "the join line of the refused park", joinFields...)
-	dropped = h.oneLineOf(refusedToken, "the drop line of the refused park", dropFields...)
+	refusedJoin := h.oneLineOf(refusedToken, "the join line of the refused delay", joinFields...)
+	dropped = h.oneLineOf(refusedToken, "the drop line of the refused delay", dropFields...)
 	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
 	wantCause(t, dropped, string(onSpawn))
 
 	replaced := h.machineFor(wakeClaim(replacedToken, StateQueued))
 	var firstDue time.Time
 	if err := h.insideDecision(replaced, func() error {
-		park := func() (*wake, error) {
+		holdBack := func() (*wake, error) {
 			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second)
 			if _, out := replaced.bindWake(place); out {
 				return nil, errors.New("the place behind the waiting ones was let out at its join")
 			}
 			w := &wake{place: place, joined: h.clock.Now(), kind: WakeLaunch, state: StateQueued, paid: true,
 				run: func(context.Context) error { return nil }}
-			replaced.wakeQueued(w, "the test parks it")
+			replaced.wakeQueued(w, "the test delays it")
 			return w, replaced.waitOnMachine(h.ctx, w)
 		}
-		first, err := park()
+		first, err := holdBack()
 		if err != nil {
 			return err
 		}
 		firstDue = first.dueAtJoin
-		_, err = park()
+		_, err = holdBack()
 		return err
 	}); err != nil {
-		t.Fatalf("park two launches of %s in one decision: %v", replacedToken, err)
+		t.Fatalf("delay two launches of %s in one decision: %v", replacedToken, err)
 	}
 	if joins := h.linesOf(replacedToken, joinFields...); len(joins) != 2 {
-		t.Fatalf("the two parks of %s wrote join lines %+v, want two", replacedToken, joins)
+		t.Fatalf("the two delays of %s wrote join lines %+v, want two", replacedToken, joins)
 	}
 	dropped = h.oneLineOf(replacedToken, "the drop line of the replaced join", dropFields...)
 	wantTime(t, dropped, "due", firstDue)
@@ -556,11 +556,11 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 // TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine is the other half of the drop line: a launch
 // that is taken off the machine and taken up again as the same wake, at its place or after the
 // pause's gate held it, and then runs, writes no drop line and one wake ran line naming the due
-// time its join was given. The record of the join (Machine.parkedWake) names the wake by its
+// time its join was given. The record of the join (Machine.delayedWake) names the wake by its
 // pointer, and each of these keeps it:
 //
-//   - an operator's forget-session takes the waiting launch off the machine and parks it again at
-//     its place (dropWakeFor, reparkWake);
+//   - an operator's forget-session takes the waiting launch off the machine and delays it again at
+//     its place (dropWakeFor, delayWakeAgain);
 //   - the pause meets the launch at its turn, and the gate's own stop finds the pause over and lets
 //     the launch out (pauseGate, letOutHeldLaunch);
 //   - the pause's gate holds a launch at the wake gate, before it has a place, the resume lets it
@@ -620,7 +620,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 }
 
 // TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait is the run line of a wake that takes an
-// earlier place (takeEarlierPlace): a relaunch that a report of a recorded death parked at a place
+// earlier place (takeEarlierPlace): a relaunch that a report of a recorded death delayed at a place
 // of its own, and that the boot's replay moves to the place the boot took for it, runs from the
 // boot's place. Its wake ran line names the due time the boot's place's join was given beside what
 // moved the boot's place while the relaunch waited there, here one place ahead of it that left, so

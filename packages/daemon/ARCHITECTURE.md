@@ -166,7 +166,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A plan's role acts by its type, and a deployment's role as the App the deployment names.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
+- The controller is the one persistent session, and hears the decisions of a tree whose root is in backlog or icebox; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.

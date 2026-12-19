@@ -334,7 +334,7 @@ func markHeadNotStored(err error) error {
 // event-time guard refused changed no row, and a write that stores the issue the row already
 // held moved nothing — none of the three appends anything.
 //
-// An applied upsert batches the event appends with the unpark of the owed link read, and a
+// An applied upsert batches the event appends with the write of the owed link read, and a
 // complete one then writes the head row's issue to the pull request's delivery row
 // (followHeadIssue) in a statement of its own, after that batch and every other write, as the last
 // statement before the commit. An issue PATCH locks its owner before writing that same owed row,
@@ -693,7 +693,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 	return moves
 }
 
-// writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
+// writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the write that makes the link read due.
 // It returns the stored events for publication after commit.
 //
 // LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
@@ -720,7 +720,7 @@ func writeHeadAttributionAndLinkRead(
 				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 			}
 		}
-		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		batch.Queue("make the linked read due", makeLinkedReadDue, head.Repo, head.Number)
 		return nil
 	}); err != nil {
 		return nil, err
@@ -1011,7 +1011,7 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
-const unparkLinkedRead = `
+const makeLinkedReadDue = `
 	with made_due as (
 		update pull_request_link_reads l set due_at = clock_timestamp()
 		where l.repo = lower($1) and l.number = $2 and l.due_at = 'infinity'
@@ -1063,7 +1063,7 @@ var upsertHeadQuery = `
 	returning 1)
 	select exists (select from written)`
 
-// upsertHeadRow writes the head. The caller makes a parked link read due separately.
+// upsertHeadRow writes the head. The caller makes a deferred link read due separately.
 //
 // It answers whether the write applied: false where the event-time guard (headWriteApplies), or
 // the refusal of a write that says a merged row is not merged (headWriteKeepsMerge), left the row

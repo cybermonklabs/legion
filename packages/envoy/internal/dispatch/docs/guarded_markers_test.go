@@ -72,7 +72,7 @@ func makeGuardedHistory(t *testing.T, invalid bool) guardedHistory {
 
 // withCollectedDeletion adds to f's update a paragraph that a collecting client added to the
 // requirement and then deleted, so U also carries it as collected content (crdt.ContentDeleted),
-// which parks with U until P arrives.
+// which is left pending with U until P arrives.
 func withCollectedDeletion(t *testing.T, f guardedHistory) guardedHistory {
 	t.Helper()
 	state, err := mergeUpdates([][]byte{f.base, f.predecessor, f.update})
@@ -240,7 +240,7 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 	}
 }
 
-// A page's collected deleted paragraph parks with its missing parent, then inserts nothing when
+// A page's collected deleted paragraph is left pending with its missing parent, then inserts nothing when
 // the predecessor lets it land. A stored-history load must make the same decision as the live room.
 func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 	t.Parallel()
@@ -248,9 +248,9 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 		name string
 		load bool
 	}{
-		// The live room judges the parked page structs only after their predecessor arrives.
+		// The live room judges the pending page structs only after their predecessor arrives.
 		{name: "live room"},
-		// LoadDocument restores the parked structs through restoreGuardedScratch before they land.
+		// LoadDocument restores the pending structs through restoreGuardedScratch before they land.
 		{name: "stored history load", load: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -274,12 +274,12 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 			page.readTheAnswers("the room's answer to the guarded page update")
 			live := s.srv.GetDoc(room)
 			if page.ended != nil || page.statuses[len(page.statuses)-1] != 1 || live.PendingStats().Guarded == 0 {
-				t.Fatalf("the update did not park: statuses %v, close %v, pending %+v",
+				t.Fatalf("the update was not held pending: statuses %v, close %v, pending %+v",
 					page.statuses, page.ended, live.PendingStats())
 			}
 			waitForLandedAppends(t, s, room)
 			if guardedMarkerCount(t, s.store, room) == 0 {
-				t.Fatal("the parked page structs have no stored markers")
+				t.Fatal("the pending page structs have no stored markers")
 			}
 			if row.load {
 				loaded, err := s.persistence.pgVersioned().LoadDocument(context.Background(), room)
@@ -293,13 +293,13 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 				if err := decodeStoredState(loaded.Doc, predecessor); err != nil {
 					t.Fatal(err)
 				}
-				if parksOrGuards(loaded.Doc) || !pageHolds(t, loaded.Doc, f.update) {
+				if pendsOrGuards(loaded.Doc) || !pageHolds(t, loaded.Doc, f.update) {
 					t.Fatalf("the loaded document does not hold the landing: pending %+v", loaded.Doc.PendingStats())
 				}
 			}
 			page.sendSync(ygsync.EncodeUpdate(predecessor))
 			page.readTheAnswers("the room's answer to the predecessor")
-			if page.ended != nil || page.statuses[len(page.statuses)-1] != 1 || parksOrGuards(live) || !pageHolds(t, live, f.update) {
+			if page.ended != nil || page.statuses[len(page.statuses)-1] != 1 || pendsOrGuards(live) || !pageHolds(t, live, f.update) {
 				t.Fatalf("the room does not hold the landing: statuses %v, close %v, pending %+v, log %s",
 					page.statuses, page.ended, live.PendingStats(), logs.Lines("dispatch: refuse"))
 			}
@@ -314,7 +314,7 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 	}
 }
 
-// The landing changes content in its own stored row. Replaying its earlier parked copy must
+// The landing changes content in its own stored row. Replaying its earlier pending copy must
 // not move that change to the predecessor's row and turn the landing into a duplicate.
 func TestALoadWhoseHistoryHoldsThePredecessorLandsTheGroupAndStoresIt(t *testing.T) {
 	t.Parallel()
@@ -846,8 +846,8 @@ func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	lines := logs.Lines("dispatch: refuse a parked part")
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
+	lines := logs.Lines("dispatch: refuse a pending part")
+	if strings.Count(lines, "dispatch: refuse a pending part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
 		t.Fatalf("refusal logs: %s", lines)
 	}
 }
@@ -1031,7 +1031,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 		{"CheckStoredOrder", func(t *testing.T, p *PgVersioned, r string) []byte {
 			// The compacted base is deliberately not checked. A following no-op makes
 			// this exercise the marker-aware fold instead of returning an unchecked report.
-			if _, err := p.AppendParkedUpdate(context.Background(), r, emptyUpdateV1); err != nil {
+			if _, err := p.AppendPendingBytes(context.Background(), r, emptyUpdateV1); err != nil {
 				t.Fatal(err)
 			}
 			report, e := CheckStoredOrder(context.Background(), p.pool(), r, time.Time{})
@@ -1190,11 +1190,11 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	requireGuardedClient(t, legacy, f.client, f.clock, false)
 }
 
-// A trusted struct Q that another process stored builds on the guarded U, so it parks in the
+// A trusted struct Q that another process stored builds on the guarded U, so it is left pending in the
 // ordinary queue. The landing of U supplies Q's predecessor and drains Q in its own commit, as
 // any ordinary drain runs inside the commit that supplies its predecessor. The drained Q is never
-// judged, and the landing's one stored row restates it, as any commit that drains parked structs does.
-func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testing.T) {
+// judged, and the landing's one stored row restates it, as any commit that drains pending structs does.
+func TestALandingThatSuppliesATrustedPendingStructsPredecessorStoresBoth(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	room := createDocument(t, database, "Earlier.")
@@ -1227,7 +1227,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AppendParkedUpdate(context.Background(), room, trusted); err != nil {
+	if _, err := p.AppendPendingBytes(context.Background(), room, trusted); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)
@@ -1249,7 +1249,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if landings.Load() != 1 || others.Load() != 0 || judgedTrusted.Load() != 0 {
 		t.Fatalf("landing commits=%d other commits=%d judged trusted items=%d, want 1, 0 and 0", landings.Load(), others.Load(), judgedTrusted.Load())
 	}
-	if parksOrGuards(live) {
+	if pendsOrGuards(live) {
 		t.Fatalf("the room still waits after the landing: %+v", live.PendingStats())
 	}
 	for _, update := range [][]byte{f.update, trusted} {

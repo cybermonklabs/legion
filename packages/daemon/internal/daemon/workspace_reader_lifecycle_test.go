@@ -159,13 +159,13 @@ func unusedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
-// leftPodCloseRig is the parked child whose planner an operator's resume brought back, live in a
+// leftPodCloseRig is the child, its tree's root in backlog or icebox, whose planner an operator's resume brought back, live in a
 // pod built again (TestALeftPodWithALiveRoleIsReadBeforeItsClose), the runtime holding readerPod,
 // before any pass decides its close.
 func leftPodCloseRig(t *testing.T) *idleRig {
 	t.Helper()
 	rig := newLeftPodRig(t, false)
-	parkChild(t, rig)
+	moveChildToBacklog(t, rig)
 	rig.drain(t)
 	leftPodGone(rig)
 	resumeAsOperator(t, rig)
@@ -174,18 +174,18 @@ func leftPodCloseRig(t *testing.T) *idleRig {
 }
 
 // leftPodCloseOverRead is the close of leftPodCloseRig's pod through its live planner, after read:
-// the passes and a drain. It acted where the store authorized a suspension past the park's.
+// the passes and a drain. It acted where the store authorized a suspension past the move to backlog's.
 func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
 	t.Helper()
 	rig := leftPodCloseRig(t)
-	parked := suspendedPods(rig)
+	suspendedBefore := suspendedPods(rig)
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
 	idlePasses(rig)
 	rig.drain(t)
 	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != mustClaimToken(t, rig.issue.Key, claim.RolePlanner) {
 		t.Fatalf("the close read the workspace %+v, want once through its live planner", reads)
 	}
-	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > parked)
+	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > suspendedBefore)
 }
 
 // launcherCloseOverRead is the close of a left pod with no live claim (noRoleRig), which its

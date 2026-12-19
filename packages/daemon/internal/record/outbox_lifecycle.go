@@ -13,8 +13,8 @@ import (
 
 // ClaimRelease releases the issue's Dispatch claim; the row's issue column names the issue. The
 // holder and the issue's record are read when the row runs, not when it is queued, so a
-// re-admission, a second park or a person who claims the issue meanwhile each end the row on their
-// own, with no generation or holder to fence it.
+// re-admission, a second move to backlog or a person who claims the issue meanwhile each end the
+// row on their own, with no generation or holder to fence it.
 type ClaimRelease struct {
 	// Session, when set, is the session the daemon left behind for a claim of the issue: store's
 	// putClaim queued the row in the claim write that moved the claim off it, and the row acts only

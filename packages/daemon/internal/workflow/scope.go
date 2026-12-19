@@ -275,7 +275,7 @@ func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanT
 
 // noPlanScope is the scope of a run with no plan rows: the issue itself, walking today's line as
 // the task default (todaysWalk). It is the one adapter of such a run, which reads no plan: a
-// generation not started, one parked at done, and one whose close waits with no plan rows of its
+// generation not started, one stopped at done, and one whose close waits with no plan rows of its
 // own. Such a run holds no task row, so it stands where the issue's own states put it
 // (TaskScope.standing): no step of it can run.
 func noPlanScope(issue record.Issue) TaskScope {
@@ -1170,7 +1170,7 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // hold reason, and the phase its step runs as; today's walk at no act for a run with no plan rows)
 // and the issue's own states that no task row holds, kept over it: a root that waits on a person
 // (record.Issue.Awaiting) stands in awaiting_person over admitted; an issue whose own state is done
-// (record.IssueDone) stands in done over admitted, as a generation parked at done with no task run
+// (record.IssueDone) stands in done over admitted, as a generation stopped at done with no task run
 // does; an issue whose merged work's close waits (record.IssueVerifying) stands in verifying over
 // the done of its tasks, the task that merges done at its merge (enterVerifying), and over the
 // admitted of a run with no plan rows; and a parent whose wait on its open Dispatch children

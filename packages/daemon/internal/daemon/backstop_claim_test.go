@@ -117,7 +117,7 @@ func TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop(t *testing.
 					t.Fatalf("take the other claim's wake = %t, %v; want it taken", taken, err)
 				}
 			} else if err := runner.execute(ctx, mustOutboxRow(t, key, record.SuperviseRequest{Op: "suspend", Tree: key,
-				Role: role, Claim: other.Token, Generation: 1, Reason: "parked"}, time.Now())); err != nil {
+				Role: role, Claim: other.Token, Generation: 1, Reason: "moved to backlog"}, time.Now())); err != nil {
 				t.Fatal(err)
 			}
 			if got := openBackstopTokens(t, pool, key); !slices.Equal(got, want) {

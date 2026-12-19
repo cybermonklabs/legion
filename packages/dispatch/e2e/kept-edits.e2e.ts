@@ -58,16 +58,16 @@ async function savedEditDocument(name: string): Promise<SavedEditDocument> {
   };
 }
 
-/** Of `rows`, the ones the store no longer holds and the ones it holds not marked parked. */
-async function unparked(
+/** Of `rows`, the ones the store no longer holds and the ones it holds not marked kept. */
+async function noLongerPending(
   page: Page,
   id: string,
   rows: readonly StoredEditRow[]
-): Promise<{ missing: string[]; notParked: string[] }> {
+): Promise<{ missing: string[]; backInWorkflow: string[] }> {
   const names = new Set(rows.map(rowName));
   return {
     missing: await missingRows(page, id, rows),
-    notParked: (await storedRows(page, id))
+    backInWorkflow: (await storedRows(page, id))
       .filter((row) => names.has(rowName(row)) && row.parked !== true)
       .map(rowName),
   };
@@ -84,7 +84,7 @@ async function storedTextStays(id: string, text: string, why: string): Promise<v
 }
 
 // SLOW(>=2s): two tabs type into a document offline, its history is rebuilt, and a third tab's
-// restore parks their rows, which the panel then lists from the page, the Inbox and a fresh tab.
+// restore keeps their rows unsent, which the panel then lists from the page, the Inbox and a fresh tab.
 test("edits saved against a history the document was rebuilt from are kept unsent and listed, Copy text copies one, and its Discard removes only its own", async ({
   browser,
 }) => {
@@ -129,13 +129,17 @@ test("edits saved against a history the document was rebuilt from are kept unsen
     await expect(connectedDot(page)).toBeVisible();
     const rows = [...first.rows, ...second.rows];
     await expect
-      .poll(() => unparked(page, document.id, rows), {
-        message: "every row the two tabs saved is stored and marked parked",
+      .poll(() => noLongerPending(page, document.id, rows), {
+        message: "every row the two tabs saved is stored and set aside",
       })
-      .toEqual({ missing: [], notParked: [] });
+      .toEqual({ missing: [], backInWorkflow: [] });
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
     await expect(line).toBeVisible();
-    await storedTextStays(document.id, stored, "the stored text, while the page holds parked rows");
+    await storedTextStays(
+      document.id,
+      stored,
+      "the stored text, while the page holds rows set aside"
+    );
 
     await line.click();
     let panel = keptEditsPanel(page);
@@ -339,7 +343,7 @@ test("a row that names the signed-in login shows to that login when the read of 
 });
 
 // SLOW(>=2s): two tabs type into a document offline, one tab's rows are written again as a row
-// that parked and names no login, and the document's panel is read with its read answered,
+// that was kept and names no login, and the document's panel is read with its read answered,
 // refused, failed and marked deleted.
 test("a row that names no login shows on a live document only once the reader's read of it succeeds or answers 410, and stays hidden and stored while that read is refused or fails", async ({
   browser,
@@ -357,7 +361,7 @@ test("a row that names no login shows on a live document only once the reader's 
     const ownRows = await ownTab.type(own);
     await ownTab.page.close();
     // The older tab's rows as a row of a build before the kept rows becomes once a page of this
-    // tree parks it: moved to this tree's key, marked parked, and naming no login.
+    // tree keeps it: moved to this tree's key, marked kept, and naming no login.
     const noLogin = olderRows.map(({ at, seq, update }) => ({
       artifactId: keptKey(document.id),
       at,

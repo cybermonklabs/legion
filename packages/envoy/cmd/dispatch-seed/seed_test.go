@@ -1553,7 +1553,7 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 			case payload.ThreadLogins == nil || len(payload.ThreadLogins) != 0:
 				t.Errorf("the status move of %s at seq %d carries thread_logins %#v, not []", key, seq, payload.ThreadLogins)
 			}
-			if slices.Contains(model.IssueStatusesParked, now.status) && !slices.Contains(model.IssueStatusesParked, issues[key].status) {
+			if slices.Contains(model.IssueStatusesBacklogOrIcebox, now.status) && !slices.Contains(model.IssueStatusesBacklogOrIcebox, issues[key].status) {
 				backlogElsewhere++
 			}
 			moved[key] = now
@@ -1584,7 +1584,7 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 			t.Errorf("%s stands in %s at rank %q, and its newest update, at seq %d, leaves it in %s at rank %q",
 				key, issue.status, issue.rank, newest.seq, newest.status, newest.rank)
 		}
-		if !slices.Contains(model.IssueStatusesParked, issue.status) {
+		if !slices.Contains(model.IssueStatusesBacklogOrIcebox, issue.status) {
 			if reranked[key] > 0 {
 				t.Errorf("%s stands in %s and holds %d re-ranks, which only an issue in backlog or icebox takes", key, issue.status, reranked[key])
 			}

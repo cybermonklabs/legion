@@ -458,7 +458,7 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 	switch kind {
 	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,
-		record.ParkedDecisionNotice, record.UpdateStalledNotice, record.TreeStalledNotice,
+		record.KeptDecisionNotice, record.UpdateStalledNotice, record.TreeStalledNotice,
 		record.ArchitectStalledNotice, record.MemoryGuardKillNotice, record.ProjectPausedNotice,
 		record.ProjectResumedNotice, record.IntakeGaveUpNotice:
 		return true, false

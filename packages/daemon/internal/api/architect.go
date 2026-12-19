@@ -738,14 +738,14 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 // a tree of its own until the release adopts it
 // (adoptReleasedChildren); the shipped daemon checks the same membership over its mirrored issue
 // graph. An issue already in the workflow is refused, since writing todo would move an in-progress
-// child back, but for one whose run a park stopped (stoppedRun) that Dispatch shows in progress,
-// testing, under review or in retro: a member of a parked tree, which the release adopts into the
-// grant's tree with every record of its old tree beneath it, or a record of the grant's tree parked
-// at done, as such an adoption leaves each record it moves. Nothing runs either where it stands,
-// and a parent above it waits on it while Dispatch shows it open, so the release writes it todo,
-// which runs it again in the grant's tree, or starts its next change where its work merged
-// (workflow's RouteRequest), as rerun_child does. A child Dispatch shows done is refused wherever
-// it stands.
+// child back, but for one whose run stopped when its tree's root moved to backlog or icebox
+// (stoppedRun) that Dispatch shows in progress, testing, under review or in retro: a member of a
+// tree in backlog or icebox, which the release adopts into the grant's tree with every record of
+// its old tree beneath it, or a record of the grant's tree out of the workflow at done, as such an
+// adoption leaves each record it moves. Nothing runs either where it stands, and a parent above it
+// waits on it while Dispatch shows it open, so the release writes it todo, which runs it again in
+// the grant's tree, or starts its next change where its work merged (workflow's RouteRequest), as
+// rerun_child does. A child Dispatch shows done is refused wherever it stands.
 //
 // A sub-architect releases only issues under its own, as it runs again only those
 // (childOfTree): the tree root, its own issue, a sibling of it and an issue under a sibling
@@ -811,10 +811,11 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 	return child, write, true
 }
 
-// stoppedRun says whether the record of key holds a child whose run a park stopped, read in one
-// read-only transaction: a member of a tree other than tree whose root is parked
-// (record.ParkedPastLinger, at the server's clock), or a member of tree that stands parked at
-// done, as an adoption out of a parked tree leaves each record it moves that was not todo
+// stoppedRun says whether the record of key holds a child whose run stopped when its tree's root
+// moved to backlog or icebox, read in one read-only transaction: a member of a tree other than
+// tree whose root is in backlog or icebox past its linger (record.InBacklogOrIceboxPastLinger, at
+// the server's clock), or a member of tree that stands out of the workflow at done, as an adoption
+// out of a tree in backlog or icebox leaves each record it moves that was not todo
 // (workflow's moveIntoTree). These are the issues Dispatch shows in the workflow that
 // release_children takes (releasableChild). It is an early reading: admission judges an adoption
 // again under the fact lock (workflow's AdoptionRefusal), and refuses the wave, writing nothing,
@@ -836,7 +837,7 @@ func (s *server) stoppedRun(ctx context.Context, key, tree string) (bool, error)
 			if err != nil || root == nil {
 				return false, err
 			}
-			return record.ParkedPastLinger(*root, s.now()), nil
+			return record.InBacklogOrIceboxPastLinger(*root, s.now()), nil
 		})
 }
 
@@ -902,10 +903,10 @@ const (
 // carried on by the child's own events, each with its actor. A child already recorded in the
 // grant's tree — by the earlier attempt of a wave this call retries, or by the release's adoption
 // (adoptReleasedChildren) of a root that queued in admission, of a closed tree's member or of a
-// parked tree's member with the records beneath it — has had that observation. A child recorded
-// in any other tree is one the adoption may not take, a member of a live tree among them: the
-// adoption refused the wave for it before this ran, and this answers CHILD_IN_OTHER_TREE too, so
-// a record that moved between the two reads is never observed into the grant's tree.
+// member of a tree in backlog or icebox with the records beneath it — has had that observation. A
+// child recorded in any other tree is one the adoption may not take, a member of a live tree among
+// them: the adoption refused the wave for it before this ran, and this answers CHILD_IN_OTHER_TREE
+// too, so a record that moved between the two reads is never observed into the grant's tree.
 //
 // The workflow records a child only under a recorded parent. A parent this same wave writes todo is
 // recorded by its own write first (waveRelease, releaseOrder); one outside the wave, or one the
@@ -1592,7 +1593,7 @@ func underTodoChild(children []releasedChild) map[string]bool {
 // transaction: a wave's children share the issues they wait on.
 //
 // A child is started when this request started its first phase (startedByRelease): the request
-// records every child it releases, one it writes todo — out of backlog, or parked at done — by its
+// records every child it releases, one it writes todo — out of backlog, or out of the workflow at done — by its
 // own write (recordOwnStatusWrite), and one Dispatch already shows todo by Dispatch's view of it
 // (enterTodoChild). Otherwise it is held when it waits on an issue that is not done, unless it is
 // running a phase it was already in: what it waits on is judged from the blockers Dispatch showed
@@ -1644,8 +1645,8 @@ func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) (
 
 // startedByRelease says whether the release started a child's first phase: its record after the
 // release runs a phase of a run that, before it, had none — the child was unrecorded, still at
-// phase.Admitted, or in an earlier run (a parked child at done) that the release's todo re-entered
-// as a new generation. A record already running the same run, or a parked one the todo event has
+// phase.Admitted, or in an earlier run (a child out of the workflow at done) that the release's todo re-entered
+// as a new generation. A record already running the same run, or one out of the workflow that the todo event has
 // not reached yet, was started by no part of this request.
 func startedByRelease(before, after *record.Issue) bool {
 	if !runsPhase(after) {
@@ -1664,12 +1665,13 @@ func runsPhase(issue *record.Issue) bool {
 // adoptReleasedChildren moves into tree each released child recorded in another tree, which no
 // Dispatch event moves (admit's recordObservation keeps a recorded tree): a root that queued in
 // admission (its own tree) before a person made it a child of tree; a member of a closed tree that
-// never started a phase; and a member of a parked tree in any phase, with every record of that
-// tree beneath it (workflow's AdoptionRefusal says which). The children are applied as one
-// ChildAdoption fact, under the Dispatch parent the release read, and admission adopts them all
-// or refuses the fact, writing nothing: a refusal is the release's answer, naming the child and
-// why, and nothing more is written, Dispatch included. A member of a live tree, or of a tree still
-// in its linger, refuses it 409 CHILD_IN_OTHER_TREE. A wave with no such child applies no fact.
+// never started a phase; and a member of a tree in backlog or icebox in any phase, with every
+// record of that tree beneath it (workflow's AdoptionRefusal says which). The children are applied
+// as one ChildAdoption fact, under the Dispatch parent the release read, and admission adopts them
+// all or refuses the fact, writing nothing: a refusal is the release's answer, naming the child
+// and why, and nothing more is written, Dispatch included. A member of a live tree, or of a tree
+// still in its linger, refuses it 409 CHILD_IN_OTHER_TREE. A wave with no such child applies no
+// fact.
 // An adopted child that waits on an unfinished Dispatch issue joins the tree and is held there,
 // never started (blockers.Holds); releaseOutcome names it held.
 func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, tree string, children []releasedChild) bool {
@@ -1984,7 +1986,7 @@ type acceptAct struct {
 //     included, that fails is answered 500 RECORD_UNAVAILABLE, and nothing is written. Where
 //     the judgement says the act writes no status ahead (a sign-off its plan moves to a later
 //     step), the fact is applied as any fact, and nothing more is done in Dispatch here. Where
-//     Dispatch shows a status the record has not taken (moveNotTaken), a person's close or park
+//     Dispatch shows a status the record has not taken (moveNotTaken), a person's close or move to backlog or icebox
 //     whose event the consumer has not applied yet, nothing is written over it and the act is
 //     answered 409 ISSUE_CHANGED: written over, a close would be reopened as the act's status,
 //     and the close's own event, once applied, would take the record out of the workflow while
@@ -2753,7 +2755,10 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 }
 
 // removedChildRoute answers an older plugin's call of a child route that this daemon no longer
-// serves. The owning architect now takes a child out of the workflow by its own status write in
+// serves. The route table registers it at the pattern of every child route
+// (`POST /legion/v1/children/{op}`), and the mux serves rerun_child's route from its own row, so
+// every other child route a plugin calls gets this answer.
+// The owning architect now takes a child out of the workflow by its own status write in
 // Dispatch, and the daemon takes that write from its event (workflow's sessionStatusWrite). So the
 // route reads no body, applies no fact and writes nothing to Dispatch. It answers 410
 // ROUTE_REMOVED with a reason that says which status to write, followed by the rules of that
@@ -2776,7 +2781,7 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 // next change of the child starts in its tree at admitted (StartRequestedChange), and its first
 // step takes no plan of an earlier generation: it takes the plan its owner gives the change, or the
 // project's default steps. Where the record holds no proof of the merge and a person confirmed
-// that the work never merged, or the child was parked and never closed, the child's next run
+// that the work never merged, or the child was moved to backlog and never closed, the child's next run
 // enters its tree at admitted (the workflow's ReenterChild), and its slot starts the first step of
 // its plan, the newest plan its owner gave or the project's default steps. Every other request, a
 // known merge that lacks its base or its final head among them, waits for the child's merge read,

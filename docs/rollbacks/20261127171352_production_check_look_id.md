@@ -54,7 +54,7 @@ Then pin the earlier daemon, with its matching plugin and worker image, for each
 A rollback past the release whose check report names its check runs this migration's header way back first, then that section's reset.
 
 A child that runs again is an issue that is not the root of its tree (`key <> tree`) and that is in the workflow (`record.InWorkflow`): its status is none of `record.OutOfWorkflowStatuses`, and its phase is short of `done`.
-A root in the workflow keeps its open check, as it does under the release before, and so do a done issue and a parked one.
+A root in the workflow keeps its open check, as it does under the release before, and so do a done issue and one in backlog, icebox or triage.
 The outbox and the production checks are one table each for every project's daemon on the database, so each statement takes the rows of the project that rolls back alone: `split_part(issue, '-', 1)` is a queued row's project, since a project key holds no hyphen, and a check carries its project.
 A daemon that stays on this release keeps its own look ids, reissue marks, `retire_look` rows and generations.
 A second run of the block changes nothing.
@@ -65,5 +65,5 @@ Its upsert of the check that a later merge opens, and its start of the next look
 Such a look id names no look: this release reads an id as the current look's only for the look number and the check instance it was made for (`ProductionCheck.CurrentLookID`), so the first boot of the roll forward gives that look a new look id and a new task, as this section's paragraph on the boot says.
 Until then, the release before takes a report's look from the turn the claim is in, as it did before this release.
 
-`internal/store`'s `TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain` runs the header's block over queued rows of two projects with and without the two keys, `retire_look` rows, and the checks, each with a look id, of a child that runs again, of a done child, of a parked child, of a root in the workflow, of a child whose check closed already, of a done root whose check is open, of a done root whose check closed, and of another project's done root and child.
-It holds that the block keeps the look id of every check of both projects, open or closed, the done and parked issues' among them.
+`internal/store`'s `TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain` runs the header's block over queued rows of two projects with and without the two keys, `retire_look` rows, and the checks, each with a look id, of a child that runs again, of a done child, of a child in backlog, of a root in the workflow, of a child whose check closed already, of a done root whose check is open, of a done root whose check closed, and of another project's done root and child.
+It holds that the block keeps the look id of every check of both projects, open or closed, the done and backlog issues' among them.

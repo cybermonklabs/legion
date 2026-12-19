@@ -2654,7 +2654,7 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 // generation has returned: the worker is counted from before its goroutine starts (seedEvents). The
 // test holds the relay's lock, so the generation's first seed worker stands in the relay's
 // subscribe whatever its context does. The generation's last view then closes and its context
-// ends, so its listener, intake and work loop return; the hub's wait stays parked while the held
+// ends, so its listener, intake and work loop return; the hub's wait stays blocked while the held
 // worker runs, and returns once the relay lets it go.
 func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	t.Parallel()
@@ -2670,7 +2670,7 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 		left := goroutinesStartedBy(starter)
 		return left, len(left) == 1 && strings.Contains(left[0], "api.(*eventStreamRelay).subscribe(")
 	})
-	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its seed worker was still held in the relay's subscribe")
+	waited := waitBlockedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its seed worker was still held in the relay's subscribe")
 	letRelayGo()
 	testwait.Receive(t, "the hub's wait to return once the relay let its seed worker go", waited)
 }
@@ -2700,7 +2700,7 @@ func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 		t.Fatal("the hub refused the view")
 	}
 	rig.waitConnected(t)
-	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its generation was still live")
+	waited := waitBlockedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its generation was still live")
 
 	since := rig.mark()
 	letRelayGo := holdRelay(t, rig.relay)

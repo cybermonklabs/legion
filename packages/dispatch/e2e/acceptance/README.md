@@ -352,7 +352,7 @@ naming a loopback Postgres server, from `packages/dispatch`:
    whole. It counts the whole reads it held for each of those two loads and writes the counts to
    its JSON; without `READS_WHOLE` a load that held none cannot be measured (exit 2), unless an
    earlier line already missed, which keeps exit 1;
-4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
+4. the script sends the priorities page's two fault lists 20 times each: the backlog-or-icebox list whole,
    and the in-flight list as the web app reads it, its first page and one whole read together.
    It then times `listAll` 20 times where the app calls it: the checkout's own client sends each
    read through a `fetch` that passes it on to the server, and a read's span runs from its first

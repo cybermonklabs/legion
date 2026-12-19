@@ -146,9 +146,9 @@ type shadowUpdate struct {
 	// contentChanged.
 	classes int
 	class   bool
-	// parkedOnly says the commit only parked what waits for an edit the room lacks: ygo calls no
+	// pendingOnly says the commit only left pending what waits for an edit the room lacks: ygo calls no
 	// update observer for it, and hands the room's persistence nothing of it.
-	parkedOnly bool
+	pendingOnly bool
 }
 
 type shadowRead struct {
@@ -186,7 +186,7 @@ func watchRenders(t *testing.T, service *Service, artifactID string) *renderShad
 			sh.observed(shadow, log, doc, rendering, update, origin)
 		})
 		// As the service's own after-transaction drain does, only for a transaction that changed
-		// no shared type while the log holds an update: a commit that only parked.
+		// no shared type while the log holds an update: a commit that only left bytes pending.
 		doc.OnAfterTransaction(func(txn *crdt.Transaction) {
 			if log.Pending() > 0 && len(txn.ChangedTypes()) == 0 {
 				sh.observedWithoutUpdate(shadow, log, doc, rendering)
@@ -271,11 +271,11 @@ func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 		if err := crdt.ApplyUpdateV1(room.doc, logged.Update, nil); err != nil {
 			sh.failf("the shadow could not apply a logged update: %v", err)
 		}
-		// What the commit parked follows its update, so the shadow holds what the room holds
+		// What the commit left pending follows its update, so the shadow holds what the room holds
 		// (crdt.LoggedUpdate).
 		if len(logged.Parked) > 0 {
 			if err := crdt.ApplyUpdateV1(room.doc, logged.Parked, nil); err != nil {
-				sh.failf("the shadow could not apply a logged update's parked bytes: %v", err)
+				sh.failf("the shadow could not apply a logged update's pending bytes: %v", err)
 			}
 		}
 		// Guarded bytes stay outside the shadow, as they do outside the replica. The
@@ -285,7 +285,7 @@ func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 		room.markdown = markdown
 		room.updates = append(room.updates, &shadowUpdate{
 			update: logged.Update, origin: logged.Origin, changed: changed,
-			parkedOnly: (len(logged.Parked) > 0 || len(logged.Guarded) > 0) &&
+			pendingOnly: (len(logged.Parked) > 0 || len(logged.Guarded) > 0) &&
 				(len(logged.Update) == 0 || bytes.Equal(logged.Update, emptyUpdateV1)),
 		})
 	}
@@ -327,7 +327,7 @@ func (sh *renderShadow) observed(room *shadowRoom, log *crdt.UpdateLog, live *cr
 }
 
 // observedWithoutUpdate runs after the service's own after-transaction drain for each transaction
-// of room that changed no shared type (onLoadDocument). A commit that only parked is logged but
+// of room that changed no shared type (onLoadDocument). A commit that only left bytes pending is logged but
 // has no update observer, so this is where it counts as observed - once, by the transaction that
 // made it, which is the one that logged it; a transaction that logged nothing compares nothing.
 func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, rendering *roomRendering) {
@@ -340,7 +340,7 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 	room.take(sh, log)
 	observed := false
 	for _, candidate := range room.updates {
-		if candidate.parkedOnly && candidate.observed == 0 {
+		if candidate.pendingOnly && candidate.observed == 0 {
 			candidate.observed++
 			if state := sh.service.lockExistingState(sh.artifactID); state != nil {
 				for _, class := range state.updateClasses {
@@ -359,7 +359,7 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 	}
 }
 
-func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
+func TestTheRenderShadowReadsClassesForAPendingOnlyCommit(t *testing.T) {
 	t.Parallel()
 	writer := crdt.New(crdt.WithClientID(7))
 	text := writer.GetText("pending")
@@ -372,7 +372,7 @@ func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if roomDoc.PendingStats().Items == 0 {
-		t.Fatal("the fixture did not park an update")
+		t.Fatal("the fixture did not leave an update pending")
 	}
 	service := &Service{srv: newRoomServer(ygws.NewServer())}
 	state := newRoomState()
@@ -382,8 +382,8 @@ func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
 	shadow := &renderShadow{service: service, artifactID: "r"}
 	room := &shadowRoom{}
 	shadow.observedWithoutUpdate(room, log, roomDoc, &roomRendering{})
-	if len(room.updates) != 1 || !room.updates[0].parkedOnly {
-		t.Fatalf("shadow updates = %+v, want one parked-only commit", room.updates)
+	if len(room.updates) != 1 || !room.updates[0].pendingOnly {
+		t.Fatalf("shadow updates = %+v, want one pending-only commit", room.updates)
 	}
 	if got := room.updates[0].classes; got != 1 {
 		t.Fatalf("shadow observed %d classes, want the deliberately queued class", got)
@@ -639,11 +639,11 @@ func (sh *renderShadow) check(t *testing.T) {
 			if _, repair := update.origin.(*identityClosureOrigin); repair {
 				continue
 			}
-			// A commit that only parked hands the room's persistence nothing, so no class is
+			// A commit that only left bytes pending hands the room's persistence nothing, so no class is
 			// recorded for it (classifyDrained).
-			if update.parkedOnly {
+			if update.pendingOnly {
 				if update.classes != 0 {
-					t.Errorf("room %d commit %d: %d classes recorded for a commit that only parked", roomIndex, index, update.classes)
+					t.Errorf("room %d commit %d: %d classes recorded for a commit that only left bytes pending", roomIndex, index, update.classes)
 				}
 				continue
 			}
@@ -1350,7 +1350,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 // commits, followed by a separate judged landing of the guarded structs. Both content changes reach
 // the room's rendering in commit order, each as an inserted block, and the landing removes the
 // durable marker.
-func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T) {
+func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomHeldPending(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
 	live := service.srv.GetDoc(artifactID)
@@ -1358,10 +1358,10 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if rendering == nil {
 		t.Fatal("the warm room has no rendering state")
 	}
-	// A log of the test's own, opened before the peer's commits, to read what each one parked:
+	// A log of the test's own, opened before the peer's commits, to read what each one left pending:
 	// the room's log hands its updates to the observer, which drains it.
-	parked := live.OpenUpdateLog()
-	testcleanup.Add(t, parked.Close)
+	ownLog := live.OpenUpdateLog()
+	testcleanup.Add(t, ownLog.Close)
 
 	const firstText = "A paragraph the peer's first transaction wrote."
 	const secondText = "A paragraph the peer's second transaction wrote."
@@ -1375,7 +1375,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 
 	m := sh.measure()
 	sendPeerUpdate(t, service, artifactID, live, second)
-	logged := drainOneLoggedUpdate(t, parked, "the peer's second transaction")
+	logged := drainOneLoggedUpdate(t, ownLog, "the peer's second transaction")
 	if logged.Guarded == nil || logged.Parked != nil {
 		t.Fatalf("the page's second transaction was not guarded: %+v", logged)
 	}
@@ -1395,14 +1395,14 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 		t.Fatal(err)
 	}
 	if !trustedIn(t, loaded.guarded, guarded) || guardedMarkerCount(t, service.store, artifactID) == 0 {
-		t.Fatal("the stored history lost the structs the page parked or their marker")
+		t.Fatal("the stored history lost the structs the page held pending or their marker")
 	}
 	if changed := storedClassOf(t, service, artifactID, logged.Guarded); changed {
 		t.Error("the bytes the commit that only guarded kept were recorded as a content change")
 	}
 
 	sendPeerUpdate(t, service, artifactID, live, first)
-	_, integrated := parked.Drain()
+	_, integrated := ownLog.Drain()
 	if len(integrated) != 2 {
 		t.Fatalf("the predecessor and guarded landing made %d commits, want two", len(integrated))
 	}
@@ -1410,7 +1410,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 		t.Fatalf("the second commit has origin %T, want a guarded landing", integrated[1].Origin)
 	}
 	if waiting := live.PendingStats(); waiting.Items+waiting.Guarded != 0 {
-		t.Fatalf("the room still holds structs parked once the first transaction arrived: %+v", waiting)
+		t.Fatalf("the room still holds structs pending once the first transaction arrived: %+v", waiting)
 	}
 	shadowHoldsTheRoom(t, sh, live, rendering, "the peer's first transaction")
 	waitForLandedAppends(t, service, artifactID)
@@ -1477,10 +1477,10 @@ func drainOneLoggedUpdate(t *testing.T, log *crdt.UpdateLog, made string) crdt.L
 
 // shadowHoldsTheRoom asserts that the shadow's replay copy (built with newDocumentCopy, which
 // replays Update and Parked from the room's log with format cleanup off) is the room, read every
-// way a drift shows in: the same state vector, the same structs and deletions parked
+// way a drift shows in: the same state vector, the same structs and deletions pending
 // (crdt.Doc.PendingStats), the same delete set - a format cleanup the copy ran alone tombstones
 // markers the room keeps - the same tree, the same runs and marks for every text node of the
-// fragment, walked in order, and the same whole state, which carries what is parked
+// fragment, walked in order, and the same whole state, which carries what is pending
 // (crdt.EncodeStateAsUpdateV1), and that the room's rendering state has drained its log and
 // matches the shadow's rendering.
 func shadowHoldsTheRoom(t *testing.T, sh *renderShadow, live *crdt.Doc, rendering *roomRendering, after string) {
@@ -1508,7 +1508,7 @@ func shadowHoldsTheRoom(t *testing.T, sh *renderShadow, live *crdt.Doc, renderin
 		t.Fatalf("after %s the replay copy stands at state vector %v and the room at %v", after, got, clocks)
 	}
 	if got := doc.PendingStats(); got.Items != waiting.Items || got.DeleteRanges != waiting.DeleteRanges || !slices.Equal(got.MissingFor, waiting.MissingFor) {
-		t.Fatalf("after %s the replay copy holds %+v parked and the room %+v", after, got, waiting)
+		t.Fatalf("after %s the replay copy holds %+v pending and the room %+v", after, got, waiting)
 	}
 	if got := crdt.DeleteSetFromDoc(doc); !sameDeletes(deletes, got) {
 		t.Fatalf("after %s the replay copy tombstones what the room does not: %s", after, deleteDifference(got, deletes))

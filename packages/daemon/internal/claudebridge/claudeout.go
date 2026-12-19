@@ -16,8 +16,8 @@ import (
 // been handed over. A ready channel send alone cannot establish this: bytes may still be in the
 // pipe, bufio's buffer, or a ReadBytes assembling a line.
 //
-// parked means the reader reached an empty pipe after handing over every byte it read. Before
-// each read it clears parked under mu, then reads without the lock. With mu held, unread can
+// blockedRead means the reader reached an empty pipe after handing over every byte it read. Before
+// each read it clears blockedRead under mu, then reads without the lock. With mu held, unread can
 // therefore check the pipe without racing a read that moves bytes into the reader's buffers.
 // No lock is held while waiting for I/O or handing over a line.
 type claudeOutput struct {
@@ -27,9 +27,9 @@ type claudeOutput struct {
 	// the probe fail without depending on how any kernel answers FIONREAD.
 	queued func(fd int) (int, error)
 
-	mu            sync.Mutex
-	parked, ended bool
-	failure       error
+	mu                 sync.Mutex
+	blockedRead, ended bool
+	failure            error
 	// held counts bytes read but not yet handed over, including partial lines and whitespace.
 	// Only the reader goroutine uses it.
 	held int
@@ -85,7 +85,7 @@ func (r *claudeOutput) Read(p []byte) (int, error) {
 // on an empty pipe, so that RawConn waits for the pipe to become readable and calls it again.
 func (r *claudeOutput) tryRead(fd uintptr) bool {
 	r.mu.Lock()
-	r.parked = false
+	r.blockedRead = false
 	r.mu.Unlock()
 	// os.Pipe registers this descriptor with Go's poller in nonblocking mode. RawConn
 	// waits outside this callback when the read would block, just as os.File.Read does.
@@ -97,7 +97,7 @@ func (r *claudeOutput) tryRead(fd uintptr) bool {
 	}
 	if errors.Is(r.readErr, syscall.EAGAIN) {
 		r.mu.Lock()
-		r.parked = r.held == 0
+		r.blockedRead = r.held == 0
 		r.mu.Unlock()
 		// Wake a deferred stop even when this read produced no line (for example after
 		// blank lines). A stale wake is harmless: the loop checks the current state.
@@ -149,7 +149,7 @@ func (r *claudeOutput) unread() (bool, error) {
 	if r.ended {
 		return r.failure != nil, r.failure
 	}
-	if !r.parked {
+	if !r.blockedRead {
 		return true, nil
 	}
 	if err := r.raw.Control(r.probeFunc); err != nil {

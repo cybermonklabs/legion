@@ -615,8 +615,8 @@ func requireHoldEndedWithinElevenMinutes(t *testing.T, rig *intakeRig, holder ui
 // read records no legion_reads row, and the cursor keeps its start. A second intake takes the
 // durable over when the intake's clock is left short of ReadRetryAfter after that start. Neither
 // the take-over nor the message's redelivery reads INFRA before then: the take-over owes no read,
-// and the redelivery holds the gap read until it is due. The rig parks that hand-back on its
-// clock. The test waits for it to be parked, or for INFRA to be read again, and once it is parked
+// and the redelivery holds the gap read until it is due. The rig holds that hand-back waiting on its
+// clock. The test waits for it to be waiting, or for INFRA to be read again, and once it is waiting
 // runs the rig until INFRA is read again (runUntil), which moves the clock to the end of the
 // hand-back once the rig is quiet, as long as its moves add up to left at the most. Both waits end
 // by one deadline, left and 15 s after the take-over in real time, the deadline of the wait they
@@ -624,7 +624,7 @@ func requireHoldEndedWithinElevenMinutes(t *testing.T, rig *intakeRig, holder ui
 // wait, or a hand-back armed past the read's due time by more than the wall time since the
 // take-over, fails the test. Then the redelivery makes one read, the gap read, which starts at
 // least ReadRetryAfter after the read the stop cut short, and the take-over has deferred no call:
-// nothing reads INFRA again. A redelivery that reads INFRA at once parks nothing, and the check of
+// nothing reads INFRA again. A redelivery that reads INFRA at once leaves nothing waiting, and the check of
 // the read's start judges it as soon as its read is recorded.
 //
 // At cdc5fd84 the start of a read the stop cut short was lost: readWhole kept it in memory only
@@ -672,23 +672,23 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 	rig.clock.advance(due.Add(-left).Sub(rig.clock.Now()))
 	rig.start()
 	// end is the deadline of the wait for INFRA's next read in real time, left and 15 s after the
-	// take-over, as at the merge base: the wait for the hand-back to be parked and runUntil's run
+	// take-over, as at the merge base: the wait for the hand-back to be waiting and runUntil's run
 	// after it both end by it.
 	end := time.Now().Add(left + 15*time.Second)
 	notReadAgain := func() string {
 		return fmt.Sprintf("INFRA was not read again once the minute after the read the stop cut short ended: its cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	}
 	// The take-over delivers the message again, which holds the gap read for what is left of the
-	// minute: the rig parks its hand-back on its clock. A redelivery that reads INFRA at once parks
+	// minute: the rig holds its hand-back waiting on its clock. A redelivery that reads INFRA at once leaves
 	// nothing and records its read, so the wait ends at that read too, and the clock moves only
-	// where the hand-back is parked.
+	// where the hand-back is waiting.
 	readAgain := func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }
-	var parked bool
+	var onHold bool
 	rig.waitFor(time.Until(end), func() bool {
-		_, parked = rig.parked()[holder]
-		return parked || readAgain()
+		_, onHold = rig.onHold()[holder]
+		return onHold || readAgain()
 	}, notReadAgain)
-	if parked && !rig.runUntil(readAgain, left, time.Until(end)) {
+	if onHold && !rig.runUntil(readAgain, left, time.Until(end)) {
 		t.Fatal(notReadAgain())
 	}
 	requireWholeRead(t, wholeReadsOf(t, rig.database, "INFRA")[1], ReadReasonGap, true)

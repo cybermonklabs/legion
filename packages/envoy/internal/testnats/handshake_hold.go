@@ -353,12 +353,12 @@ func (h *HandshakeHold) TakeWriteLock(conn *natsgo.Conn) (release func(), err er
 // the lock go, as it does in production.
 //
 // It returns once that write can no longer complete before the release or such a sever, which is
-// what a row that then waits behind the lock needs (stalledForGood). A write parked on its socket
-// is not enough: a parked write resumes whenever more of the socket's bytes move to the proxy's
+// what a row that then waits behind the lock needs (stalledForGood). A write blocked on its socket
+// is not enough: a blocked write resumes whenever more of the socket's bytes move to the proxy's
 // end. The publish then returns and lets the lock go, and a publish waiting for the lock takes it.
 //
 // The order is what keeps those bytes where they are. A freeze stops a reader only at the gate,
-// and a reader parked in a read of its socket comes to the gate only after that read. So, with the
+// and a reader blocked in a read of its socket comes to the gate only after that read. So, with the
 // proxy frozen, HoldStalledWrite reads the local address of conn's socket (Conn.LocalAddr), which
 // is the proxy's name for that connection's reader. It publishes one byte to conn, which ends such
 // a read. It waits until the proxy names that reader among those at the gate (gatedReaders). Only
@@ -390,9 +390,9 @@ func (h *HandshakeHold) TakeWriteLock(conn *natsgo.Conn) (release func(), err er
 // that reports no socket queues skips it outside CI rather than failing it here.
 //
 // The publishes end when one of them fails: a write deadline the client was connected with
-// (FlusherTimeout, bus.WithWriteDeadline) ends a write parked on the frozen socket, and nats.go
+// (FlusherTimeout, bus.WithWriteDeadline) ends a write blocked on the frozen socket, and nats.go
 // closes a socket a write left part way and reconnects through the frozen proxy, where no write
-// parks again. The wait ends there too and fails the row with that publish's answer, rather than
+// blocks again. The wait ends there too and fails the row with that publish's answer, rather than
 // waiting for a stalled write that can no longer come until the test binary's deadline. A row
 // whose client has a write deadline short enough for that, and that reads the deadline's end,
 // takes FreezeWrite instead.
@@ -431,7 +431,7 @@ func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (relea
 	return release
 }
 
-// FrozenWrite is a write of nats.go's own that FreezeWrite left parked on a socket the hold's proxy
+// FrozenWrite is a write of nats.go's own that FreezeWrite left blocked on a socket the hold's proxy
 // no longer reads, until the client's write deadline ends it (Ended) or the row thaws the link
 // (Thaw).
 type FrozenWrite struct {
@@ -443,29 +443,29 @@ type FrozenWrite struct {
 // proxy keeps frozen, for a row about the write deadline the client was connected with
 // (bus.WithWriteDeadline, nats.go's FlusherTimeout). It begins as HoldStalledWrite does: it freezes
 // the proxy, gets the proxy's reader of conn's socket to the freeze's gate, and only then publishes
-// to conn until a write to the socket blocks under the lock. It returns once that write is parked
+// to conn until a write to the socket blocks under the lock. It returns once that write is blocked
 // with the lock taken, or once the publishes have already ended, and Ended then says how the write
 // ended.
 //
 // It does not read whether the write is stalled for good (stalledForGood). Each try of that read
 // reads every goroutine's stack and the kernel's account of the sockets, and a loaded runner took
 // longer than a deadline of seconds to finish it: the deadline ended the write first, nats.go closed
-// the socket the write had left part way and reconnected through the frozen proxy, no write parked
+// the socket the write had left part way and reconnected through the frozen proxy, no write blocked
 // again, and the read waited for one until the test binary's deadline. A row about the deadline
 // needs only that the frozen write holds the lock until something ends it and that the deadline is
 // what ends it, which Ended reads from the write's own answer.
 //
 // Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
 // name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
-// publish fails, or the reader is not at the gate or no write parked before the wait gives up.
+// publish fails, or the reader is not at the gate or no write blocked before the wait gives up.
 func (h *HandshakeHold) FreezeWrite(t *testing.T, conn *natsgo.Conn) *FrozenWrite {
 	t.Helper()
 	publishes, lock, thaw, ok := h.startStalledPublishes(t, conn, "FreezeWrite")
 	if !ok {
 		return &FrozenWrite{thaw: thaw}
 	}
-	if err := testwait.InHelper("testnats", "a write of nats.go's own to park on a socket to the hold's proxy holding its connection lock, or the publishes to end", func() bool {
-		return publishes.ended() || writeParked(publishes.id) && lockTaken(lock)
+	if err := testwait.InHelper("testnats", "a write of nats.go's own to block on a socket to the hold's proxy holding its connection lock, or the publishes to end", func() bool {
+		return publishes.ended() || writeBlocked(publishes.id) && lockTaken(lock)
 	}); err != nil {
 		t.Errorf("%v", err)
 	}
@@ -483,7 +483,7 @@ func (w *FrozenWrite) Thaw() {
 // Ended waits until the frozen write's publish has answered, as the client's write deadline makes it
 // answer, and returns that answer and how long the publish's call took, from before it took nats.go's
 // lock to its return. The publishes end at the first that fails, so this is the write the proxy left
-// parked. It waits through the shared wait (testwait.Receive), whose one end is its give-up.
+// blocked. It waits through the shared wait (testwait.Receive), whose one end is its give-up.
 func (w *FrozenWrite) Ended(t *testing.T) (err error, lasted time.Duration) {
 	t.Helper()
 	if w.publishes == nil {
@@ -536,7 +536,7 @@ func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, h
 	return publishes, lock, release, true
 }
 
-// stalledForGood reports whether publishUntil's goroutine, numbered id, is parked in a write that
+// stalledForGood reports whether publishUntil's goroutine, numbered id, is blocked in a write that
 // cannot complete until the proxy is restored. That needs three facts, read in this order:
 //   - the relay readers waiting at the freeze's gate (gatedReaders): such a reader reads no more of
 //     its client;
@@ -548,17 +548,17 @@ func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, h
 //     not open the window either: the reader of the write's socket reached the gate before the
 //     write's first byte was written (HoldStalledWrite), so the update such a read caused
 //     acknowledges less than the client has processed since, and the kernel drops it;
-//   - the goroutine was parked in the same write (writeParked, with no publish returned) from
+//   - the goroutine was blocked in the same write (writeBlocked, with no publish returned) from
 //     before the kernel's account was read until after it.
 //
 // Such a write waits for room in a send queue that nothing empties. It reads the state of the
-// goroutine, the proxy and the kernel, and no time. It answers an error when the write stayed parked
+// goroutine, the proxy and the kernel, and no time. It answers an error when the write stayed blocked
 // across the kernel's account and no socket to the proxy showed a send queue: the kernel reports no
 // queues there, which a row rules out first with RequireSocketQueues, or conn does not go through the
 // hold.
 func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool, error) {
 	before := returned.Load()
-	if !writeParked(id) {
+	if !writeBlocked(id) {
 		return false, nil
 	}
 	gated := h.gatedReaders()
@@ -571,7 +571,7 @@ func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool,
 	if err != nil {
 		return false, fmt.Errorf("read the sockets to the hold's proxy at %s: %w", server, err)
 	}
-	if !writeParked(id) || returned.Load() != before {
+	if !writeBlocked(id) || returned.Load() != before {
 		return false, nil
 	}
 	loaded := 0
@@ -585,7 +585,7 @@ func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool,
 		}
 	}
 	if loaded == 0 {
-		return false, fmt.Errorf("a write of nats.go's stayed parked on its socket while /proc/net/tcp showed no bytes to send on any of the %d established socket(s) to the hold's proxy at %s: the connection does not go through the hold, or this kernel reports no socket queues there and the row did not call RequireSocketQueues first, so HoldStalledWrite cannot read that the write is stalled for good", len(sockets), server)
+		return false, fmt.Errorf("a write of nats.go's stayed blocked on its socket while /proc/net/tcp showed no bytes to send on any of the %d established socket(s) to the hold's proxy at %s: the connection does not go through the hold, or this kernel reports no socket queues there and the row did not call RequireSocketQueues first, so HoldStalledWrite cannot read that the write is stalled for good", len(sockets), server)
 	}
 	return true, nil
 }
@@ -622,7 +622,7 @@ func (p *stalledPublishes) ended() bool {
 // counting each publish that returns, until stop closes or a publish fails, whose answer and the
 // time its call took it records before it returns. Each publish of that size flushes in place,
 // under nats.go's connection lock (natsWriter.appendBufs, nats.go v1.55.0:2364), so once the socket
-// stops taking bytes the publish parks in the socket's write holding the lock.
+// stops taking bytes the publish blocks in the socket's write holding the lock.
 func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, p *stalledPublishes) {
 	defer close(p.done)
 	p.id = goroutineID()
@@ -654,13 +654,13 @@ func goroutineID() uint64 {
 	return id
 }
 
-// writeParked reports whether the goroutine numbered id, publishUntil's, is parked waiting for its
+// writeBlocked reports whether the goroutine numbered id, publishUntil's, is blocked waiting for its
 // socket to take a write: in the stacks the runtime reports for every goroutine, its own says "IO
 // wait" and runs through internal/poll's FD.Write. That goroutine does nothing but publish, so a
-// write it is parked in is a publish's. Its nats.go frames are not matched: the runtime names that
+// write it is blocked in is a publish's. Its nats.go frames are not matched: the runtime names that
 // package github.com/nats-io/nats%2ego, writing the dot of its last path element escaped. It reads
 // the goroutine's state, not how long it has been in it.
-func writeParked(id uint64) bool {
+func writeBlocked(id uint64) bool {
 	buf := make([]byte, 1<<20)
 	for {
 		n := runtime.Stack(buf, true)

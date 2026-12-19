@@ -463,7 +463,7 @@ var capturedTraceEnds = map[string]traceEnd{
 	"room-sync":       {},
 	// The room's close of a room it evicts drops each socket with no close frame.
 	"owed-status-at-the-end": {traceSocketEnd: traceSocketEnd{ended: true}},
-	// A parked edit is answered 1, as an earlier build answers it: no refusal and no close.
+	// A pending edit is answered 1, as an earlier build answers it: no refusal and no close.
 	"edit-parks":    {},
 	"edit-refused":  refusalEnd,
 	"step2-refused": refusalEnd,

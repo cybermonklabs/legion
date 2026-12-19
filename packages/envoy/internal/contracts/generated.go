@@ -716,7 +716,7 @@ const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 // reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
 // never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
 // It does not send that refusal for a deletion, a child count or order rule, an update that only
-// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
+// waits for a predecessor, or a value the decoder could not decode. A later refusal of a pending
 // part closes no page. No server sends the other reasons yet.
 // DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
 // Dispatch cannot serve for now. No server sends that code yet.

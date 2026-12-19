@@ -427,14 +427,14 @@
 // GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point} checks whether a write reached the
 // pause.
 //
-// This GET waits up to the positive Go duration in wait, or liveWriteParkedWait by default. It
-// returns {"parked": true} if a write reached the pause, or {"parked": false} on timeout.
+// This GET waits up to the positive Go duration in wait, or liveWritePausedWait by default. It
+// returns {"paused": true} if a write reached the pause, or {"paused": false} on timeout.
 //
 // GET and DELETE return 404 PAUSE_NOT_ARMED if the pause was not armed.
 //
 // DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point} disarms the pause.
 //
-// This DELETE releases any waiting write and returns {"parked": bool} to say whether a write had
+// This DELETE releases any waiting write and returns {"paused": bool} to say whether a write had
 // reached the pause.
 //
 // POST /api/v1/live/_test/disconnect closes each open live socket with code 1012 (restart).

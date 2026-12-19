@@ -116,7 +116,7 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 
 // requireBackgroundWaitHoldsUntilTheSubscriberLeaves requires served's background wait to hold
 // while what (the relay or the hub) still runs for an open subscription, which it reads as the
-// wait's goroutine parked inside in, the wait for what's goroutines (backgroundWaitBlockedIn), and
+// wait's goroutine blocked inside in, the wait for what's goroutines (backgroundWaitBlockedIn), and
 // to return once leave has taken that subscription away, without the server's lifetime ending. The
 // wait for that return has one bound, the test binary's deadline (testwait.Receive).
 func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *server, what, in string, leave func()) {
@@ -127,18 +127,18 @@ func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *se
 }
 
 // backgroundWaitBlockedIn starts served's background wait on a goroutine of its own and answers the
-// channel its return closes, once that goroutine is parked in duty.(*Work).Wait (workWaitState)
+// channel its return closes, once that goroutine is blocked in duty.(*Work).Wait (workWaitState)
 // inside in: the wait waitBackground makes for the part of the server that still runs,
 // (*liveSocketSet).wait for the live sockets' handlers, (*deliveryHub).wait and
-// (*eventStreamRelay).wait for the hub's and the relay's goroutines. Parked there, the background
+// (*eventStreamRelay).wait for the hub's and the relay's goroutines. Blocked there, the background
 // wait returns only once that counter's count falls to zero, which only the end of every goroutine
 // it counts brings, so the goroutine's state is the proof that the wait holds, read rather than
-// waited out over a span (waitParkedIn, by the waiting goroutine's own id, so another test's
+// waited out over a span (waitBlockedIn, by the waiting goroutine's own id, so another test's
 // background wait is never taken for this one). A background wait that does not wait there returns
-// without parking, and the row fails at once, saying what still ran (still).
+// without blocking, and the row fails at once, saying what still ran (still).
 func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-chan struct{} {
 	t.Helper()
-	return waitParkedIn(t, "the background wait", served.waitBackground, in, still)
+	return waitBlockedIn(t, "the background wait", served.waitBackground, in, still)
 }
 
 // A server with no lifetime is refused where it is built, not left running the hub, the relay and

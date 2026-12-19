@@ -394,7 +394,7 @@ func (kv KeyValue) Bucket() string {
 // subscription's life to ctx, which it uses for the consumer's create request (js.go:1970-1973)
 // and subscription lifetime (js.go:2072-2077). The watcher ends at ctx's deadline, so one that
 // follows the bucket takes a ctx without one, and the caller cancels ctx once it has stopped the
-// watcher, or the goroutine nats.go parks on ctx.Done() outlives the watch. On a connection whose
+// watcher, or the goroutine nats.go leaves waiting on ctx.Done() outlives the watch. On a connection whose
 // owning client set a request wait (WithRequestWait), that wait bounds the create, on the client's
 // clock, and ends nothing once the create has returned (watchWithin); on a handle opened with a wait
 // of its own (OpenKeyValueWaiting) and no such request wait, the handle's wait does, the same way.
@@ -1976,7 +1976,7 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 // opts), handing take each entry it delivers, in order, up to the nil entry nats.go ends that
 // delivery with. It is the one read of a watch's first delivery, ReadHistory's and newestWatched's
 // for HeldEntries, so the rules such a read keeps hold in one place. The watch runs in a context
-// derived from ctx and cancelled as the read returns, since nats.go parks a goroutine on the
+// derived from ctx and cancelled as the read returns, since nats.go blocks a goroutine on the
 // watch's context until it ends (WatchKeys). The nil entry makes the read complete.
 // A watcher stop sends a consumer delete under JetStream's own wait, which ctx cannot end.
 // Stop therefore runs separately. A completed read waits for it only while ctx remains live,
@@ -2026,7 +2026,7 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
 // subscription a stop ended has delivered what it held. Since v1.56.0 a stopped watcher's delivery
-// gives up on a full 256-entry buffer instead of parking its subscription's goroutine
+// gives up on a full 256-entry buffer instead of blocking its subscription's goroutine
 // (jetstream/kv.go WatchFiltered's send), so the read ends soon after the stop.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {

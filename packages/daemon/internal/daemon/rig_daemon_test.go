@@ -485,11 +485,11 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			issue.Parent = &r.world.ancestors[n-1].Key
 		}
 		if child := r.world.child; child != nil {
-			// An unrecorded backlog child prevents its parent's sign-off. This child is parked
+			// An unrecorded backlog child prevents its parent's sign-off. This child is moved to backlog
 			// by the workflow before the walk; its later todo actually re-enters the tree.
-			parked := r.fixtureIssue(child.Key, child.Title, child.Rank, child.LastSeq, child.Status, phase.Done)
-			parked.Parent = &r.key
-			if _, err := seedIssueAt(ctx, tx, r.records, parked, phase.Done); err != nil {
+			backlogChild := r.fixtureIssue(child.Key, child.Title, child.Rank, child.LastSeq, child.Status, phase.Done)
+			backlogChild.Parent = &r.key
+			if _, err := seedIssueAt(ctx, tx, r.records, backlogChild, phase.Done); err != nil {
 				return err
 			}
 		}

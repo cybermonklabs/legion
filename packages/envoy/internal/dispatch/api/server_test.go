@@ -2943,7 +2943,7 @@ func workRunning(work *duty.Work) bool {
 	return work.WaitContext(ended) != nil
 }
 
-// idle reports whether the sender holds no send: none queued, parked or in flight (held, from
+// idle reports whether the sender holds no send: none queued, waiting for a retry or in flight (held, from
 // which a send leaves only once its try has returned, claimedDuring). While it holds none its
 // claims refresh writes nothing either (refreshHeldClaims). The quiet wait reads it; production
 // never asks.

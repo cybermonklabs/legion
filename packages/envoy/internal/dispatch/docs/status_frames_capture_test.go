@@ -188,7 +188,7 @@ var statusFrameShapes = []statusFrameShape{
 			// The page's client types a paragraph before the list, so the refusal names a clock past
 			// that edit's, and packages/proof-editor/tests/refusal-trace.test.ts plays both edits to
 			// the pending sync, which keeps the earlier one. The room takes the earlier edit first:
-			// the list continues its client's clock, and without that edit it would park unjudged.
+			// the list continues its client's clock, and without that edit it would be left pending unjudged.
 			socket.sendSync(ygsync.EncodeUpdate(docspeer.Transact(socket.doc, typeParagraph(socket.doc, "An edit before the refused one."))))
 			socket.readUntil("the room's SyncStatus for the first edit", func() bool { return len(socket.statuses) == 2 })
 			list := pageChild("requirement", "bullet_list")(t, socket.doc)
@@ -200,7 +200,7 @@ var statusFrameShapes = []statusFrameShape{
 	},
 	{
 		name:   "edit-parks",
-		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room parks it and answers it with a SyncStatus of 1, as an earlier build does, with no refusal message and no close.",
+		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room leaves it pending and answers it with a SyncStatus of 1, as an earlier build does, with no refusal message and no close.",
 		expect: []string{frameAcknowledged, frameAcknowledged},
 		arrange: func(t *testing.T) *statusFramePage {
 			service, artifactID, serverURL := statusFrameRoom(t)
@@ -209,9 +209,9 @@ var statusFrameShapes = []statusFrameShape{
 			// The history's update types into a requirement its predecessor creates, on a base this
 			// room never held.
 			socket.sendSync(ygsync.EncodeUpdate(makeGuardedHistory(t, false).update))
-			socket.readTheAnswers("the room's SyncStatus for the parked edit")
+			socket.readTheAnswers("the room's SyncStatus for the pending edit")
 			if service.srv.GetDoc(artifactID).PendingStats().Guarded == 0 {
-				t.Fatal("the room answered the edit and parks none of it")
+				t.Fatal("the room answered the edit and holds none of it pending")
 			}
 			return socket
 		},

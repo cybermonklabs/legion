@@ -445,7 +445,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // stepping, with the task it was serving still owed (internal/daemon's backstopStalledTurns),
 // which is a fact of that worker's issue and so the issue's architect's to read, as
 // `worker-died` is. What it did is usually the turn ended and the session brought back; where
-// the wake pacing parked the relaunch, it is the task taken back with that launch queued and
+// the wake pacing delayed the relaunch, it is the task taken back with that launch queued and
 // the stalled process still running until the launch's turn, which the notice names. The notice
 // says what became of that stalled process as well, where the end let it go: that it was
 // stopped, or that the runtime did not confirm the stop and it may be running still
@@ -689,7 +689,7 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // classes is refused when its row is built or decoded (validateOutboxPayload).
 //
 // A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
-// a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
+// a tree in backlog or icebox, the operator's pause and resume, a stopped tree or root architect, the intake's
 // give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
 // disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
@@ -718,7 +718,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	SlotFreeNotice:            ClassWake,
 	TodoNotice:                ClassWake,
 	TickNotice:                ClassWake,
-	ParkedDecisionNotice:      ClassWake,
+	KeptDecisionNotice:        ClassWake,
 	ProjectPausedNotice:       ClassWake,
 	ProjectResumedNotice:      ClassWake,
 	TreeStalledNotice:         ClassWake,

@@ -422,7 +422,7 @@ var (
 
 // keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
 // next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
-// suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
+// suspension. Any other end — a daemon's move to backlog or close, a pause, a retirement — keeps no position
 // of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
 // kept stays as it stands unless the pacer let out a place it returned, which spends it, or the
 // claim's next let-out or ready agent ends it (Machine.letGo).
@@ -499,7 +499,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
 // claim in working in no turn; once a gone verdict has dropped such a compaction with its process
-// (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
+// (compactionLostProcess), until the let-go, which a delayed relaunch makes a wake's turn after the
 // death or the displacement that calls this first, a turn's start or end over the claim
 // (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
 // (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
@@ -533,7 +533,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // is the role's next one, which must say what killed the process (dispatch://INFRA-1117 R9). A
 // task the agent never confirmed, of a claim in no turn, is in no turn the death cut off, and
 // without this the record would be skipped. A claim holding no task is left to the rule above:
-// its death is not charged, and a record kept for it would wake a parked agent with a delivery of
+// its death is not charged, and a record kept for it would wake an idle agent with a delivery of
 // its own (queueRelaunch).
 //
 // fromOutside is whether the end is one from outside the pod, which the record carries from its

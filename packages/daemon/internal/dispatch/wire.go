@@ -275,7 +275,7 @@ func DecodeReviewKind(raw json.RawMessage) *string {
 // of the key: known is whether the record holds the key at all, and version is nil for a present
 // null, a review that is no carry, and the version of the person's approval the review is
 // Dispatch's carry of for a version of 1 or more. Any other value is an error: no Dispatch writes
-// one, and a read that took it as no carry could let a carry's approval queue a parked root.
+// one, and a read that took it as no carry could let a carry's approval queue a root in backlog or icebox.
 func DecodeCarriesVersion(raw json.RawMessage) (version *int, known bool, err error) {
 	if raw == nil {
 		return nil, false, nil

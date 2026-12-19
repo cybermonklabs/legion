@@ -52,10 +52,10 @@ const (
 	// mergeReadAttempts is how many times a stage is tried: a third failure stays unread, with no
 	// automatic fourth attempt (record.MergeReadMaxFailures, which the row's validate holds too).
 	mergeReadAttempts = record.MergeReadMaxFailures
-	// mergeReadParked is when an unread or stopped read looks at its row again. The look sends
+	// mergeReadDeferred is when an unread or stopped read looks at its row again. The look sends
 	// nothing unless a door asked a links refresh (record.MergeReadProgress.RefreshAsked), and a
 	// door that asks makes the row due at once.
-	mergeReadParked = 24 * time.Hour
+	mergeReadDeferred = 24 * time.Hour
 )
 
 // mergeReadRetryWaits are the waits before a failed stage's second and third attempts.
@@ -314,7 +314,7 @@ func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payloa
 	}
 	switch {
 	case progress.State != "":
-		return wait.Until(now.Add(mergeReadParked), fmt.Sprintf("the merge read of %s is %s: %s", row.Issue, progress.State, workflow.MergeUnreadCause(progress)))
+		return wait.Until(now.Add(mergeReadDeferred), fmt.Sprintf("the merge read of %s is %s: %s", row.Issue, progress.State, workflow.MergeUnreadCause(progress)))
 	case !progress.RetryAt.IsZero():
 		return wait.Until(progress.RetryAt, fmt.Sprintf("the merge read of %s tries its %s stage again: %s", row.Issue, progress.Stage, progress.Cause))
 	}

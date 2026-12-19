@@ -1152,15 +1152,15 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		recorded plan.AgentID
-		park     func(h *harness)
+		stop     func(h *harness)
 		state    ClaimState
 		ask      func(h *harness) Event
 	}{
-		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
+		{name: "an operator's retry of a stopped claim", stop: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
 			ask: func(h *harness) Event { return RequestAskedRetry{Claim: h.token, By: SuspendedByOperator} }},
-		{name: "an operator's delivery to a suspended claim", park: func(h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) }, state: StateSuspended,
+		{name: "an operator's delivery to a suspended claim", stop: func(h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) }, state: StateSuspended,
 			ask: func(h *harness) Event { return RequestDeliver{Claim: h.token, Task: "the next task"} }},
-		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
+		{name: "a retry for another step's agent", recorded: stepAgentA, stop: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
 			ask: func(h *harness) Event { return RequestRetry{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1168,7 +1168,7 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 			c.SessionAgent = tc.recorded
 			h := newHarnessOf(t, c)
 			h.reach(StateReady)
-			tc.park(h)
+			tc.stop(h)
 			h.wantState(tc.state)
 			h.store.setHold(sessionID(session), other)
 			h.restart()

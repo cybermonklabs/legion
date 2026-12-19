@@ -519,7 +519,7 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // only moves the handle; a watcher it armed while Stop ran is kept for End.
 //
 // Each watcher lives in a context of its own (subscription): nats.go ends the subscription when
-// that context ends and parks a goroutine on it until then (bus.KeyValue.WatchKeys), so it is
+// that context ends and leaves a goroutine waiting on it until then (bus.KeyValue.WatchKeys), so it is
 // cancelled once the watcher is stopped or has ended, never before. Its create request is bounded
 // by the request wait of the bus client that owns kv's connection where that client set one, on
 // its clock, else by the wait kv was opened with (bus.OpenKeyValueWaiting,
@@ -762,7 +762,7 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 }
 
 // closed handles the end of sub, generation's watcher, whose updates nats.go has closed: it cancels
-// sub's context, which releases the goroutine nats.go parks on it, and, when sub is still the
+// sub's context, which releases the goroutine nats.go leaves waiting on it, and, when sub is still the
 // current watcher, records the end as the watcher's terminal error and reports it (recordEnd,
 // reportEnd). The current watcher is always the current generation's: a watch sets it only as it
 // moves the generation.

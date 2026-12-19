@@ -120,18 +120,18 @@ func closedByAPersonOnANextChange(r *closeWaitRig) {
 	}
 }
 
-// parkedByAPersonOnANextChange takes the child into its first next change, written by hand, and
-// has a person park it there: Dispatch's issue.updated with status backlog. No leave ends a
+// movedToBacklogByAPersonOnANextChange takes the child into its first next change, written by hand, and
+// has a person move it to backlog there: Dispatch's issue.updated with status backlog. No leave ends a
 // change, so the record it leaves is done with that change still open, under a lifecycle status
 // the workflow runs in: a delivery that read the open change, or the status, rather than the
-// phase the record holds would take the parked issue for one still at work.
-func parkedByAPersonOnANextChange(r *closeWaitRig) {
+// phase the record holds would take the issue in backlog for one still at work.
+func movedToBacklogByAPersonOnANextChange(r *closeWaitRig) {
 	r.t.Helper()
 	byHand(onNextChange())(r)
-	parked := personMoves(r, "LEGION-2-parked-by-a-person", "issue.updated", "backlog")
-	if parked.Phase != phase.Done || !record.OnNextChange(parked) || record.OutOfWorkflow(parked.Status) {
-		r.t.Fatalf("after the person's park LEGION-2 stands in %s with status %s at generation %d and next change %d, want done with a status of the workflow and its change still open",
-			parked.Phase, parked.Status, parked.Generation, parked.NextChange)
+	movedByPerson := personMoves(r, "LEGION-2-moved-to-backlog-by-a-person", "issue.updated", "backlog")
+	if movedByPerson.Phase != phase.Done || !record.OnNextChange(movedByPerson) || record.OutOfWorkflow(movedByPerson.Status) {
+		r.t.Fatalf("after the person's move to backlog LEGION-2 stands in %s with status %s at generation %d and next change %d, want done with a status of the workflow and its change still open",
+			movedByPerson.Phase, movedByPerson.Status, movedByPerson.Generation, movedByPerson.NextChange)
 	}
 }
 
@@ -457,7 +457,7 @@ func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 // status the read found and the runner's clock at that read. A person's close during a next
 // change is applied through the workflow, which ends that change and leaves the issue done with a
 // status the workflow runs in, so the phase half of record.InWorkflow alone drops that notice; a
-// person's park during a next change leaves that change open, so a delivery that asked whether a
+// person's move to backlog during a next change leaves that change open, so a delivery that asked whether a
 // change is open would publish there; and a status out of the workflow on an issue still in
 // verifying, written by hand, proves the status half.
 func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
@@ -467,7 +467,7 @@ func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
 		{name: "on an open next change", move: byHand(onNextChange()), phase: phase.Implementing, status: "in_progress"},
 		{name: "done from verifying", move: byHand(closeWaitChild(phase.Done, "done")), phase: phase.Done, status: "done", dropped: true},
 		{name: "closed by a person on a next change", move: closedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
-		{name: "parked by a person on a next change", move: parkedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
+		{name: "moved to backlog by a person on a next change", move: movedToBacklogByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
 		{name: "in backlog while in verifying", move: byHand(closeWaitChild(phase.Verifying, "backlog")), phase: phase.Verifying, status: "backlog", dropped: true},
 	}
 	for _, form := range noResultForms {

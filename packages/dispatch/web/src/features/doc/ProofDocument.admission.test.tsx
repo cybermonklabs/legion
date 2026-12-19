@@ -678,7 +678,7 @@ test("ProofDocument counts a delete close in the run of refusals it backs off by
 });
 
 // The server refused an update the page sent and closed its socket. The editor takes no edit while
-// the pending store parks the refused edits; then the page reads the document again into a new
+// the pending store holds the refused edits; then the page reads the document again into a new
 // connection, at once, and says how many edits were not saved and that they are kept.
 test("an update refusal reads the document again and says the edit was not saved and is kept", async () => {
   const { connections, editors, pending, refuseUpdate, status, sync, toolbar, view } =

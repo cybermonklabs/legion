@@ -11,8 +11,10 @@ import (
 )
 
 // guardKeep is what this package's guard keeps beyond fixtureenv's own test inputs:
-// LEGION_OWED_TIMING, which enables TestClaimOwedTimingOnAChainOf1024Issues.
-var guardKeep = []string{owedTimingEnabled}
+// LEGION_OWED_TIMING, which enables TestClaimOwedTimingOnAChainOf1024Issues, and
+// LEGION_STATE_ANSWER_OUT (stateAnswerOut), the directory the state test writes its answers into
+// for a reader of an older release's schema.
+var guardKeep = []string{owedTimingEnabled, stateAnswerOut}
 
 // guardedAtStart is what TestMain's own Guard kept, read before any test of this package ran.
 // TestTheGuardTestMainRanKeptTheGatedProofsInputs reads it rather than the live state, which a
@@ -51,37 +53,46 @@ func withRouteCensus(code int) int {
 }
 
 // TestTheGuardTestMainRanKeptTheGatedProofsInputs checks what TestMain's guard kept. A guard
-// called with no names would silently skip the owed timing test.
+// called with no names would silently skip the owed timing test and write no state answers.
 func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
-	want := []string{"LEGION_OWED_TIMING"}
-	if !slices.Equal(guardedAtStart, want) {
-		t.Errorf("TestMain's guard kept %q, want %q", guardedAtStart, want)
+	want := []string{"LEGION_OWED_TIMING", "LEGION_STATE_ANSWER_OUT"}
+	kept := slices.Sorted(slices.Values(guardedAtStart))
+	if !slices.Equal(kept, want) {
+		t.Errorf("TestMain's guard kept %q, want %q", kept, want)
 	}
 }
 
 // TestTheGuardKeepsTheGatedProofsInputs checks that guardKeep preserves the owed timing input
-// but drops a pod's Git and GitHub settings. Guard changes the package state read by
-// RequireGuarded, so cleanup runs the package's own Guard again.
+// and the state answers' directory but drops a pod's Git and GitHub settings. Guard changes the
+// package state read by RequireGuarded, so cleanup runs the package's own Guard again.
 func TestTheGuardKeepsTheGatedProofsInputs(t *testing.T) {
 	t.Cleanup(func() {
 		if err := fixtureenv.Guard(guardKeep...); err != nil {
 			t.Error(err)
 		}
 	})
+	inputs := map[string]string{
+		"LEGION_OWED_TIMING":      "1",
+		"LEGION_STATE_ANSWER_OUT": "/tmp/state-answers",
+	}
 	pod := map[string]string{
 		"GIT_DIR":          "/legion/repos/acme/widgets/.git",
 		"GIT_CONFIG_COUNT": "1",
 		"GH_TOKEN":         "a pod's token",
 	}
-	t.Setenv("LEGION_OWED_TIMING", "1")
+	for name, value := range inputs {
+		t.Setenv(name, value)
+	}
 	for name, value := range pod {
 		t.Setenv(name, value)
 	}
 	if err := fixtureenv.Guard(guardKeep...); err != nil {
 		t.Fatal(err)
 	}
-	if got := os.Getenv("LEGION_OWED_TIMING"); got != "1" {
-		t.Errorf("LEGION_OWED_TIMING=%q after Guard, want %q", got, "1")
+	for name, value := range inputs {
+		if got := os.Getenv(name); got != value {
+			t.Errorf("%s=%q after Guard, want %q", name, got, value)
+		}
 	}
 	for name := range pod {
 		if got, set := os.LookupEnv(name); set {

@@ -22,7 +22,7 @@ import (
 
 // A settlement stamps a block id on every block that lacks one, in one update it broadcasts to the
 // room's peers and appends to the store. The stamp of a block the document already holds leans on
-// that block, so the update decoded alone parks one item per stamp, more than ygo's default queue
+// that block, so the update decoded alone leaves one item per stamp pending, more than ygo's default queue
 // of 100,000 here. The store's check of it reads the item count its header declares rather than
 // decoding it (refuseUpdateItemCap), and ygo's check of the broadcast takes no pending queue
 // (reearth/ygo#268, in the pinned fork); a decode of it at ygo's default queue refuses it, which

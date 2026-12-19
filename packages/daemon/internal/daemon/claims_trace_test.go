@@ -287,7 +287,7 @@ func TestClaimsReadCallers(t *testing.T) {
 	if !claimsRelation.MatchString("select token from claims where token = $1") {
 		t.Error("a read of the claims table was not recognized")
 	}
-	if !claimsRelation.MatchString("update parked_decisions set held_by_claim = $1 from jsonb_to_recordset($2) as named (ref text, at timestamptz),\n claims holder, issues owner where holder.token = $1") {
+	if !claimsRelation.MatchString("update kept_decisions set held_by_claim = $1 from jsonb_to_recordset($2) as named (ref text, at timestamptz),\n claims holder, issues owner where holder.token = $1") {
 		t.Error("a comma-joined claims table was not recognized")
 	}
 	methods := []claimsMethod{

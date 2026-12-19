@@ -27,7 +27,7 @@ import (
 // run loop (heldDurable.run) makes only once Run's wait for the read has ended. So the row waits,
 // with the read still held behind the lock, for Run to begin that wait (the tuning's
 // awaitingSettings hook, which hands the row Run's goroutine id) and then for that goroutine to be
-// parked in Run's select on the read (goroutineTrace), before it reads that nothing has bound or
+// blocked in Run's select on the read (goroutineTrace), before it reads that nothing has bound or
 // been handled. A Run that did not wait is in its run loop, or has returned, and the row fails on
 // that trace at once. And it reads, at the intake's first try (the attempted hook), that the
 // cache's first read had answered by then.
@@ -107,7 +107,7 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 	// transaction's own connection (pg_blocking_pids), so no other database's waiter counts.
 	storetest.WaitForLockWaiters(t, holder, 1)
 	running := testwait.Receive(t, "the intake's Run to begin its wait for the settings cache's first read", awaiting)
-	testwait.Until(t, "the intake's Run to be parked in its select on the settings cache's first read, which waits on the lock (Intake.Run)", func() (string, bool) {
+	testwait.Until(t, "the intake's Run to be blocked in its select on the settings cache's first read, which waits on the lock (Intake.Run)", func() (string, bool) {
 		trace := goroutineTrace(running)
 		switch {
 		case trace == "":

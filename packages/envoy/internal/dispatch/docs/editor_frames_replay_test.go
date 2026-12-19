@@ -143,7 +143,7 @@ func editorFrameKinds(schema pmdoc.BlockSchema) []string {
 // capture-editor-frames.e2e.ts through a page's socket to a room that holds the whole document
 // the sequence started from, with the frames the server sent the page applied as the server's own
 // in their place. The room applies each of the page's frames at once: every struct it inserts is
-// integrated, not parked, and every deletion it carries holds, before the next frame goes, and
+// integrated, not left pending, and every deletion it carries holds, before the next frame goes, and
 // the room answers it with a SyncStatus of 1 and keeps the socket open. Its inventory fails for a
 // kind the manifest reads that has no trace, and for a trace of no such kind.
 func TestEveryCapturedEditorFramePassesTheCheck(t *testing.T) {
@@ -257,7 +257,7 @@ func replayEditorFrames(t *testing.T, sequence editorFrameSequence) {
 	}
 }
 
-// requireIntegrated fails unless live holds every struct update inserts integrated, not parked,
+// requireIntegrated fails unless live holds every struct update inserts integrated, not left pending,
 // and every deletion it carries.
 func requireIntegrated(t *testing.T, live *crdt.Doc, update []byte, index int) {
 	t.Helper()
@@ -269,7 +269,7 @@ func requireIntegrated(t *testing.T, live *crdt.Doc, update []byte, index int) {
 	for _, client := range ids.Inserts.Clients() {
 		for _, inserted := range ids.Inserts.Ranges(client) {
 			if clocks.Clock(client) < inserted.Clock+inserted.Len {
-				t.Fatalf("frame %d inserts client %d's clocks %d to %d, and the room has integrated them only to %d: it parked them",
+				t.Fatalf("frame %d inserts client %d's clocks %d to %d, and the room has integrated them only to %d: it left them pending",
 					index, client, inserted.Clock, inserted.Clock+inserted.Len, clocks.Clock(client))
 			}
 		}

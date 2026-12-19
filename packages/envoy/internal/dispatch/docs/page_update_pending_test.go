@@ -130,14 +130,14 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if result.err != nil || len(result.won) != 1 || result.won[0] != (crdt.ID{Client: f.client, Clock: f.clock}) {
 		t.Fatalf("durable landing refusal = %v, %v", result.won, result.err)
 	}
-	if lines := logs.Lines("dispatch: refuse a parked part"); strings.Count(lines, "dispatch: refuse a parked part") != 1 {
+	if lines := logs.Lines("dispatch: refuse a pending part"); strings.Count(lines, "dispatch: refuse a pending part") != 1 {
 		t.Fatalf("the overlapping landing did not log its one winning refusal: %s", lines)
 	}
 	release()
 	sender.readUntil("U's answer after its held append continues", func() bool { return len(sender.statuses) == 2 })
 	predecessorPage.readUntil("P's answer after its append may continue", func() bool { return len(predecessorPage.statuses) == 2 })
 	if sender.statuses[1] != 1 || predecessorPage.statuses[1] != 1 {
-		t.Fatalf("parked U and predecessor P answers = %v and %v, want ordinary acknowledgement", sender.statuses, predecessorPage.statuses)
+		t.Fatalf("pending U and predecessor P answers = %v and %v, want ordinary acknowledgement", sender.statuses, predecessorPage.statuses)
 	}
 	waitForLandedAppends(t, service, room)
 	for _, row := range storedRows(t, database, room) {
@@ -192,18 +192,18 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	}
 }
 
-func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
+func TestAValidPendingPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"page", "catch-up", "restart load"} {
 		t.Run(source, func(t *testing.T) {
 			s, room, a, b, f, _ := openGuardedPageRoom(t, false)
 			a.sendSync(ygsync.EncodeUpdate(f.update))
-			a.readUntil("parked update's acknowledgement", func() bool { return len(a.statuses) == 2 })
+			a.readUntil("pending update's acknowledgement", func() bool { return len(a.statuses) == 2 })
 			if a.statuses[1] != 1 || s.srv.GetDoc(room).PendingStats().Guarded == 0 {
 				t.Fatal("valid missing-predecessor update was not acknowledged and guarded")
 			}
 			if guardedMarkerCount(t, s.store, room) == 0 {
-				t.Fatal("acknowledged parked bytes have no durable marker")
+				t.Fatal("acknowledged pending bytes have no durable marker")
 			}
 			switch source {
 			case "page":
@@ -242,9 +242,9 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	}
 }
 
-func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing.T) {
+func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedPendingPart(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"sender-connected", "sender-disconnected-before-P", "restart-between-park-and-P"} {
+	for _, mode := range []string{"sender-connected", "sender-disconnected-before-P", "restart-while-pending-before-P"} {
 		t.Run(mode, func(t *testing.T) {
 			s, room, a, b, f, logs := openGuardedPageRoom(t, true)
 			validWriter := copyPageDocument(t, f.base, 826)
@@ -256,7 +256,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			a.sendSync(ygsync.EncodeUpdate(mixed))
 			a.readUntil("mixed frame's answer", func() bool { return len(a.statuses) == 2 })
 			if a.statuses[1] != 1 {
-				t.Fatal("mixed frame was refused before its parked part could land")
+				t.Fatal("mixed frame was refused before its pending part could land")
 			}
 			if got := currentLiveMarkdown(t, s, room); !strings.Contains(got, "independent valid part") {
 				t.Fatalf("valid part did not integrate at once: %q", got)
@@ -264,7 +264,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			if mode == "sender-disconnected-before-P" {
 				_ = a.connection.Close()
 			}
-			if mode == "restart-between-park-and-P" {
+			if mode == "restart-while-pending-before-P" {
 				waitForLandedAppends(t, s, room)
 				if e := s.srv.CloseRoom(room, true); e != nil {
 					t.Fatal(e)
@@ -283,7 +283,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			if b.statuses[1] != 1 {
 				t.Fatal("page supplying predecessor was refused")
 			}
-			if e := testwait.Receive(t, "durable parked refusal", done); e != nil {
+			if e := testwait.Receive(t, "durable refusal of the pending part", done); e != nil {
 				t.Fatal(e)
 			}
 			requirePageStillOpen(t, b)
@@ -291,9 +291,9 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			for _, row := range storedRows(t, s.store, room) {
 				requireGuardedClient(t, row.update, f.client, f.clock, false)
 			}
-			lines := logs.Lines("dispatch: refuse a parked part")
-			if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, "client=72") || !strings.Contains(lines, room) || !strings.Contains(lines, "bullet_list") {
-				t.Fatalf("parked refusal log = %s", lines)
+			lines := logs.Lines("dispatch: refuse a pending part")
+			if strings.Count(lines, "dispatch: refuse a pending part") != 1 || !strings.Contains(lines, "client=72") || !strings.Contains(lines, room) || !strings.Contains(lines, "bullet_list") {
+				t.Fatalf("refusal log of the pending part = %s", lines)
 			}
 			loaded, e := s.persistence.Load(context.Background(), room)
 			if e != nil {
@@ -339,7 +339,7 @@ func TestAResentRefusedPartIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-func TestTheRefusedClientsLaterUpdateParksForGood(t *testing.T) {
+func TestTheRefusedClientsLaterUpdateStaysPendingForGood(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, true, true)
 	if _, e := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); e != nil {
@@ -353,10 +353,10 @@ func TestTheRefusedClientsLaterUpdateParksForGood(t *testing.T) {
 	page.sendSync(ygsync.EncodeUpdate(f.later))
 	page.readUntil("dependent suffix's acknowledgement", func() bool { return len(page.statuses) == 2 })
 	if page.statuses[1] != 1 {
-		t.Fatal("dependent suffix was refused merely for parking")
+		t.Fatal("dependent suffix was refused merely for waiting on its predecessor")
 	}
 	if s.srv.GetDoc(room).PendingStats().Guarded == 0 {
-		t.Fatal("dependent suffix did not park")
+		t.Fatal("dependent suffix was not held pending")
 	}
 	waitForLandedAppends(t, s, room)
 	for _, row := range storedRows(t, db, room) {

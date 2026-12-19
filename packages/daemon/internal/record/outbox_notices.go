@@ -172,7 +172,7 @@ type Notice struct {
 	// day's report, and the reading is read there from the same function the state reads it from.
 	Slots *SlotsReading `json:"slots,omitempty"`
 	// Actor is who made the spec decision a design-approved, design-changes-requested or
-	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
+	// carried-gate-opened notice reports, or the decision a kept-decision notice relays: the
 	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
 	// gates.design off opened the gate. A basis notice (basisNoticeKinds) may carry the person
 	// whose act on the ancestor's document it reports.
@@ -185,9 +185,9 @@ type Notice struct {
 	// Review is where Dispatch recorded the review a design-approved or design-changes-requested
 	// notice reports: its event's sequence and Dispatch's time of it, each zero when the event or
 	// the read gave none. The outbox keeps it with the decision when nobody in the tree hears the
-	// notice (the daemon's parkDecision, ParkedDecision.At and Seq), so the kept decision is later
-	// judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
-	// parked-decision controller notice that relays one of those two carries it as the notice did,
+	// notice (the daemon's relaySpecDecision, KeptDecision.At and Seq), so the kept decision is
+	// later judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
+	// kept-decision controller notice that relays one of those two carries it as the notice did,
 	// and the publish of a relayed changes request asks again of it whether the review stands (the
 	// daemon's controllerNotice). A basis-changes-requested notice carries it of the person's
 	// changes request on the ancestor's document it reports, which its delivery asks again as it
@@ -198,7 +198,7 @@ type Notice struct {
 	// step's, and the person's approval of the new document answers no review of the old one
 	// (workflow.SupersedingApproval). A notice an earlier release queued carries none.
 	Artifact string `json:"artifact,omitempty"`
-	// Decision is what a parked-decision notice relays, and Root the root of the tree it was made
+	// Decision is what a kept-decision notice relays, and Root the root of the tree it was made
 	// on. Every other kind carries neither.
 	Decision DecisionKind `json:"decision,omitempty"`
 	Root     string       `json:"root,omitempty"`

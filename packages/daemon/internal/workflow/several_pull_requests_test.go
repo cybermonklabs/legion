@@ -297,7 +297,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		seedChildPR(t, pool, record.PullRequestOpen)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
-		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+		mustSpend(t, "the move of the root to backlog", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
 		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
@@ -321,7 +321,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		seedChildPR(t, pool, record.PullRequestOpen)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
-		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+		mustSpend(t, "the move of the root to backlog", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
 		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")

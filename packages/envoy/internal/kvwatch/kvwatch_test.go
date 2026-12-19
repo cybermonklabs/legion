@@ -314,11 +314,11 @@ func startedIn(creator uint64, fn string) []string {
 	})
 }
 
-// deliveryBlocked reports whether a delivery goroutine is parked on the watch's full updates
+// deliveryBlocked reports whether a delivery goroutine is blocked on the watch's full updates
 // buffer. It returns the traces created by fn in creator, or by any function if fn is empty.
 // nats.go's watcher hands each entry to the buffer in a select that also gives up once the
 // watcher is stopped or its context ends (nats.go v1.56.1-0.20261214110948-3817e088bf1f
-// jetstream/kv.go:1318-1330, WatchFiltered's send), so a parked delivery waits in a select, under
+// jetstream/kv.go:1318-1330, WatchFiltered's send), so a blocked delivery waits in a select, under
 // a frame of WatchFiltered's closures.
 func deliveryBlocked(creator uint64, fn string) ([]string, bool) {
 	traces := startedIn(creator, fn)
@@ -538,21 +538,21 @@ func jetStreamEntry(t *testing.T, kv bus.KeyValue, key string) jetstream.KeyValu
 // connection mutex, further down the call tree (bus.ReadStreamState, WatchAll), shows nats.go frames.
 var lockedInWatch = regexp.MustCompile(`sync\.\(\*Mutex\)\.Lock\([^\n]*\n\t[^\n]*\n[^\n]*kvwatch\.\(\*Watcher\)\.watch\(`)
 
-// parkedOnTheApplyLock reports whether the recorded watch is queued to take applyMu.
-func parkedOnTheApplyLock(id uint64) bool {
+// blockedOnTheApplyLock reports whether the recorded watch is queued to take applyMu.
+func blockedOnTheApplyLock(id uint64) bool {
 	trace := traceOf(id)
 	header, _, _ := strings.Cut(trace, "\n")
 	return strings.Contains(header, "[sync.Mutex.Lock") && lockedInWatch.MatchString(trace)
 }
 
-// waitsInWatch reports whether the recorded watch is parked in watch's select for the old stop.
+// waitsInWatch reports whether the recorded watch is blocked in watch's select for the old stop.
 func waitsInWatch(id uint64) bool {
 	header, stack, _ := strings.Cut(traceOf(id), "\n")
 	return strings.Contains(header, "[select") &&
 		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).watch(")
 }
 
-// blockedInWaitReady reports whether this caller is parked in WaitReady's select, waiting for the
+// blockedInWaitReady reports whether this caller is blocked in WaitReady's select, waiting for the
 // cache to be ready or its context to end.
 func blockedInWaitReady(id uint64) bool {
 	header, stack, _ := strings.Cut(traceOf(id), "\n")
@@ -1547,7 +1547,7 @@ func TestADisconnectStartsAStaleEpisodeThatTheReadAfterTheReconnectEnds(t *testi
 // entries after the reset that emptied the cache for the new one.
 //
 // The test holds the first watcher's apply of late1, then queues late2 through late41 behind it.
-// It releases the apply once the Rewatch is parked on applyMu and opens the queue after the switch.
+// It releases the apply once the Rewatch is blocked on applyMu and opens the queue after the switch.
 func TestAReplacedWatchersBufferedEntryIsDropped(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -1614,7 +1614,7 @@ func TestAReplacedWatchersBufferedEntryIsDropped(t *testing.T) {
 		rewatched <- w.Rewatch(ctx, secondConn)
 	}()
 	id := testwait.Receive(t, "the Rewatch goroutine id", rewatching)
-	eventually(t, "the Rewatch waiting for the held apply", func() bool { return parkedOnTheApplyLock(id) })
+	eventually(t, "the Rewatch waiting for the held apply", func() bool { return blockedOnTheApplyLock(id) })
 	releaseApply()
 	if err := testwait.Receive(t, "the Rewatch to return", rewatched); err != nil {
 		t.Fatalf("Rewatch: %v", err)
@@ -1849,7 +1849,7 @@ func TestAWatchOfTheOldStreamDoesNotReplaceANewerOne(t *testing.T) {
 // A discarded watch's watcher is read until it ends. nats.go delivers into a watcher's 256-entry
 // Updates buffer and blocks when it is full, holding the watcher's lock, and Stop only
 // unsubscribes, so a watcher of an old bucket holding more keys than that, stopped with nothing
-// reading it, keeps its subscription's goroutine parked for the life of the process.
+// reading it, keeps its subscription's goroutine blocked for the life of the process.
 func TestADiscardedWatchOfTheOldStreamIsDrainedUntilItEnds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -1892,7 +1892,7 @@ func TestADiscardedWatchOfTheOldStreamIsDrainedUntilItEnds(t *testing.T) {
 	close(held.release)
 	released = true
 
-	testwait.Receive(t, "the discarded watcher to end: left unread (its delivery goroutine parks on a full buffer) or never stopped, it never does", held.ended)
+	testwait.Receive(t, "the discarded watcher to end: left unread (its delivery goroutine blocks on a full buffer) or never stopped, it never does", held.ended)
 }
 
 // Readiness is the current watcher's to release. A watcher a Rewatch replaced mid-scan still reads

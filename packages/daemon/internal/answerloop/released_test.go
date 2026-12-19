@@ -488,7 +488,7 @@ func TestIdleReleasedAgentIsGivenWhatAsksItNothingAndNothingThatIsNotItsOwn(t *t
 // gives it: a decision that asks nothing besides, at the hand-off; one that also asks, once its
 // answer is posted; and one that also asks whose reply the loop does not post, given unanswered.
 // The question of the last two records that it holds the decision
-// (store.AnswerQuestion.HoldsDecision). The decision carries whether the parked-decision relay
+// (store.AnswerQuestion.HoldsDecision). The decision carries whether the kept-decision relay
 // carries it as the loop read it once, at the hand-off (Decisions.Relayed), and the question
 // records that answer too (store.AnswerQuestion.DecisionRelayed): the relay answers otherwise by
 // the time the wake is asked for, and the wake still names the hand-off's answer. The control is

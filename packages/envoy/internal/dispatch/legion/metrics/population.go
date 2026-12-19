@@ -692,8 +692,8 @@ func (p *Population) readRoleEvents(ctx context.Context, pool *store.Pool, keys 
 	return nil
 }
 
-// readStatusMarks reads every status the issues' own events snapshotted: what the parked
-// subtraction and the pre-observation review rounds read. It reads events through the partial
+// readStatusMarks reads every status the issues' own events snapshotted: what the subtraction of
+// the time in backlog or icebox and the pre-observation review rounds read. It reads events through the partial
 // index events_issue_status_marks (20261204124954), whose predicate matches its own `type like
 // 'issue.%' and payload->>'status' is not null`, so its bound in rows read is the sum over keys of
 // their status-bearing `issue.%` events — the answer's rows alone.

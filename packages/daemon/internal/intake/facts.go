@@ -499,10 +499,10 @@ func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
 
 // ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
 // key its grant names, under the Dispatch parent the release read: each a root that queued in
-// admission before a person made it a child of Tree, or a member of a closed or a parked tree,
-// which a parked tree gives up with every record of it beneath that member. Admission adopts every
-// one into Tree or, when any cannot join it (workflow's AdoptionRefusal, or Tree is not live),
-// refuses the whole fact and writes nothing.
+// admission before a person made it a child of Tree, or a member of a closed tree or of a tree in
+// backlog or icebox, which a tree in backlog or icebox gives up with every record of it beneath
+// that member. Admission adopts every one into Tree or, when any cannot join it (workflow's
+// AdoptionRefusal, or Tree is not live), refuses the whole fact and writes nothing.
 type ChildAdoption struct {
 	Tree     string
 	Children []AdoptedChild
@@ -554,7 +554,7 @@ const (
 // version does to it: a version with neither a mark nor that cannot be placed against a root's
 // wait on its gate, and answers none. Actor is the event's actor: for a review, the person who
 // reviewed, named on the notice the review sends, since that notice goes to the controller when
-// nobody in its tree can hear it (the daemon's parkDecision); the gate seed's read names the
+// nobody in its tree can hear it (the daemon's relaySpecDecision); the gate seed's read names the
 // reviewer that read found (ReadApproval).
 type DispatchArtifact struct {
 	Key                 string
@@ -569,8 +569,8 @@ type DispatchArtifact struct {
 	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event; a fact the
 	// gate seed builds from its read of Dispatch's approval names the reviewer that read showed
 	// (ReadApproval). An approval opens a gate only where Dispatch records it as a person's
-	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind), and a person's own approval of a
-	// parked labelled root's primary document (PersonApproval) is what has the workflow queue that
+	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind), and a person's own approval of the primary document of a
+	// labelled root in backlog or icebox (PersonApproval) is what has the workflow queue that
 	// root; a review a session, an App or Dispatch itself wrote, and a plan review, open and queue
 	// nothing.
 	Actor dispatch.Actor
@@ -587,8 +587,8 @@ type DispatchArtifact struct {
 	// Issue is Dispatch's view of the issue the review is on, read when the fact is prepared by
 	// the daemon's workflowRuntime.prepareArtifact, for a person's own approval that is no carry
 	// (PersonApproval), outside the fact lock: the issue's row in the listing of its project's
-	// parked labelled issues (dispatch.Client.ParkedLabelled). It is nil for an issue that listing
-	// holds no row of, which is not parked or carries no label, and for every other fact, a seed's
+	// labelled issues in backlog or icebox (dispatch.Client.LabelledInBacklogOrIcebox). It is nil
+	// for an issue that listing holds no row of, which is in neither status or carries no label, and for every other fact, a seed's
 	// or the boot catch-up's among them. MayQueueHandover reads its parent, label, status and
 	// primary document, for the preparation to decide whether to read the issue's event log and
 	// for the workflow to decide whether the approval queues the root: a nil view queues nothing
@@ -805,9 +805,9 @@ func pointedValue[T any](p *T) any {
 
 // PersonApproval says whether the review is an approval a person made themselves: an approval that
 // opens a gate (OpensGate) and is no carry (Carry). It is the one review the daemon reads the
-// issue for when it prepares the fact, and the one that can queue a parked labelled root as the
+// issue for when it prepares the fact, and the one that can queue a labelled root in backlog or icebox as the
 // person's handover, so the read side and the deciding side test one predicate. A carry is
-// Dispatch's bookkeeping of an earlier approval, not a person's new act, so it queues no parked
+// Dispatch's bookkeeping of an earlier approval, not a person's new act, so it queues no root
 // root.
 func (a DispatchArtifact) PersonApproval() bool {
 	return a.OpensGate() && !a.Carry()
@@ -828,13 +828,14 @@ func (a DispatchArtifact) Carry() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of an issue that Dispatch's view (Issue) shows parked at the top of a tree
-// (topOfATree: a root, with no parent, or an issue at the top of a tree of its own, under a parent
-// of another project), with the legion label and a status of dispatch.ParkedStatuses. Such an
-// approval queues the issue as the person's handover unless its tree is live or its status changed
-// after the approval (StatusChangedSeq), which the workflow decides. The daemon reads the issue's
-// event log for it when it prepares the fact (NeedsEventLog), and the workflow decides from it, so
-// the read side and the deciding side test one predicate.
+// document of an issue in backlog or icebox at the top of a tree, as Dispatch's view (Issue) shows
+// it (topOfATree: a root, with no parent, or an issue at the top of a tree of its own, under a
+// parent of another project), with the legion label and a status of
+// dispatch.BacklogOrIceboxStatuses. Such an approval queues the issue as the person's handover
+// unless its tree is live or its status changed after the approval (StatusChangedSeq), which the
+// workflow decides. The daemon reads the issue's event log for it when it prepares the fact
+// (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side test
+// one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
@@ -844,7 +845,7 @@ func (a DispatchArtifact) MayQueueHandover() bool {
 	if view.Parent != nil {
 		parent = *view.Parent
 	}
-	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
+	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.InBacklogOrIcebox(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
@@ -1040,7 +1041,7 @@ func (f DispatchAskClosed) namedIssue() (string, bool) { return f.Key, true }
 // on (WaitingOn: `agent` or `human` on an open ask, a hand-back `human`, and "" on a closed one),
 // the actor who made it, its event's place in the issue's Dispatch event log (Mark), and the
 // comment's own id (Comment, empty for a hand-back), which is where in Dispatch a person's reply
-// relayed to the controller was made (workflow's relayParkedDecision).
+// relayed to the controller was made (workflow's relayKeptDecision).
 type DispatchAskReply struct {
 	Key       string
 	Ask       string
@@ -2338,7 +2339,7 @@ func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 // was handed to the person): the registration writes that request's mirror row as the read found
 // it, at Since. ReviewedBy is who gave the review either version names (ReadApproval), zero with
 // neither: the notice the registration sends names that person, since it goes to the controller
-// when nobody in the tree can hear it (the daemon's parkDecision).
+// when nobody in the tree can hear it (the daemon's relaySpecDecision).
 //
 // Basis is the ancestor's approval the registration rests the step on, or, while its Pending is
 // set, the ancestor's open approval request the step waits on, as register_gate checked it against

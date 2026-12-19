@@ -41,7 +41,7 @@ type Issue struct {
 	// OwnState is the state of its own the issue was last moved into that no task row and no
 	// Dispatch fact holds (issues.issue_state): admitted, at a generation whose tasks have not
 	// started or that has no plan rows; verifying, while its merged work's close waits over its
-	// done tasks; done, where it left the workflow or was parked at a generation with no task run;
+	// done tasks; done, where it left the workflow or was moved to backlog at a generation with no task run;
 	// and none (IssueStateNone) otherwise. Only the writers of those moves write it (workflow's
 	// moveTask, and the writes of a new generation and a leave), and PutStanding writes it as given; it
 	// is never taken from Phase.
@@ -292,7 +292,7 @@ type Issue struct {
 	ClosedOnChecksAt *time.Time
 	// NextChange is the generation of the next change of the issue that is open: one that started
 	// and has neither merged, nor ended with no pull request, nor been ended by a person's done
-	// (workflow's personClosedPast). It is 0 while none is open. A park during a change leaves it
+	// (workflow's personClosedPast). It is 0 while none is open. A move to backlog during a change leaves it
 	// set, and a request for new work takes it as ended (workflow's StartRequestedChange).
 	NextChange uint64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
@@ -396,7 +396,7 @@ const (
 	// IssueVerifying is an issue whose merged work's close waits for the checks of its goal
 	// (workflow's enterVerifying, endChange), over the done of its tasks.
 	IssueVerifying IssueState = "verifying"
-	// IssueDone is an issue out of the workflow: closed, left, or parked at done at a generation no
+	// IssueDone is an issue out of the workflow: closed, left, or moved out at done at a generation no
 	// task of which runs (workflow's moveIntoTree).
 	IssueDone IssueState = "done"
 )
@@ -618,12 +618,12 @@ func (i Issue) Lingers() bool { return i.LingerUntil != nil }
 // Lingering says whether the root's linger is still running at now: its deadline is set and now
 // is before it. It is not Lingers, which answers whether a deadline was ever armed and stays
 // true for ever after: nothing clears LingerUntil but a re-admission (admit's readmit), so a
-// tree whose linger expired long ago, and a root a person parked, each still answer Lingers.
+// tree whose linger expired long ago, and a root a person moved to backlog, each still answer Lingers.
 // Where a rule asks whether the tree is being torn down now, rather than whether it ever left
 // the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
-// parked root's member as tree_parked once that root's linger has run out, and the route that
-// takes a closed or a parked tree's member into a live tree (workflow's AdoptionRefusal), which
-// opens only once no linger is left to run.
+// member of a root in backlog or icebox as tree_in_backlog_or_icebox once that root's linger has
+// run out, and the route that takes a member of a closed tree or of a tree in backlog or icebox
+// into a live tree (workflow's AdoptionRefusal), which opens only once no linger is left to run.
 //
 // The zero moment reads every armed linger as still running, which is the conservative answer: a
 // reader with no clock of its own leaves the member where it stands rather than reading its tree
@@ -632,16 +632,17 @@ func Lingering(issue Issue, now time.Time) bool {
 	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
 }
 
-// ParkedPastLinger says whether root, the record of a tree's root, has its tree parked at now: the
-// root stands in backlog or icebox, the two statuses of OutOfWorkflowStatuses that stop work
-// without finishing it, and its linger has run out (Lingering), so nothing of the tree runs and
-// nothing will before the root is re-admitted. The held list reads a member of such a tree
-// tree_parked (HeldReasonOf), and a release takes such a member, with every record of its tree
-// beneath it, into the tree whose architect releases it (workflow's AdoptionRefusal): both read
-// this, so the word and the release agree about one root. Status is the daemon's own status field,
-// which OutOfWorkflow reads, never DispatchStatus. It is not ParkedTree, the parked-decision
-// relay's rule, which reads a root in done as parked too and a root still in its linger as well.
-func ParkedPastLinger(root Issue, now time.Time) bool {
+// InBacklogOrIceboxPastLinger says whether root, the record of a tree's root, has its tree in
+// backlog or icebox past its linger at now: the root stands in backlog or icebox, the two statuses
+// of OutOfWorkflowStatuses that stop work without finishing it, and its linger has run out
+// (Lingering), so nothing of the tree runs and nothing will before the root is re-admitted. The
+// held list reads a member of such a tree tree_in_backlog_or_icebox (HeldReasonOf), and a release
+// takes such a member, with every record of its tree beneath it, into the tree whose architect
+// releases it (workflow's AdoptionRefusal): both read this, so the word and the release agree
+// about one root. Status is the daemon's own status field, which OutOfWorkflow reads, never
+// DispatchStatus. It is not TreeOutOfWorkflow, the kept-decision relay's rule, which reads a root
+// in done as out of the workflow too and a root still in its linger as well.
+func InBacklogOrIceboxPastLinger(root Issue, now time.Time) bool {
 	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
 }
 
@@ -697,7 +698,7 @@ func (i Issue) Standing() pods.Standing {
 }
 
 // CarriesRun says whether the issue carries a run: it started a phase, and its tree neither left
-// it admitted nor finished or parked it (phase done). It is one reading with two uses, and the
+// it admitted nor finished it or took it out of the workflow (phase done). It is one reading with two uses, and the
 // only definition of it.
 //
 // A child moving to a root of its own carries its run there when it has one: a child still

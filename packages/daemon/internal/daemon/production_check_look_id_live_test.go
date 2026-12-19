@@ -1888,8 +1888,8 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	r.part(7, "a merged root set back to todo inside its tree's linger while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn is refused", r.rootRunsAgain)
 	r.part(8, "a merged child set back to todo under its live tree while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn, and its pass from the new run's testing turn, are refused", r.childRunsAgain)
 	r.part(9, "a merged root whose todo closed its check merges the next pull request of its change", r.rootMergesAgain)
-	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childParked)
-	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootParked)
+	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childMovedToBacklog)
+	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootMovedToBacklog)
 	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 }
 
@@ -2454,11 +2454,11 @@ func (r *lookIDLive) rootMergesAgain() {
 	r.nextLook(f, resumed, 1, next.OpenedAt, read.id)
 }
 
-// childParked is the first half of part 10: the child of part 8, whose todo started its next
+// childMovedToBacklog is the first half of part 10: the child of part 8, whose todo started its next
 // change, which closed its check and refused the report of look 1, and a twin child with no
 // check. A person's backlog confirms that the closed twin's work never merged before its todo runs
-// it again; each is then moved to backlog before any merge of its new run (parked).
-func (r *lookIDLive) childParked() {
+// it again; each is then moved to backlog before any merge of its new run (movedToBacklog).
+func (r *lookIDLive) childMovedToBacklog() {
 	var twin string
 	f, tester, check := r.firstLook("task ends with its look part 10, a child", func(f *lookIDFixture) {
 		twin = f.cfg.Project + "-3"
@@ -2470,13 +2470,13 @@ func (r *lookIDLive) childParked() {
 	r.refusedFromThatSession(f, tester, read, ended, false)
 	f.awaitMoved(f.move(twin, "backlog"))
 	f.rerun(twin)
-	r.parked(f, "child", twin, closed)
+	r.movedToBacklog(f, "child", twin, closed)
 }
 
-// rootParked is the second half of part 10: the root of part 7, whose todo started its next
+// rootMovedToBacklog is the second half of part 10: the root of part 7, whose todo started its next
 // change, which closed its check and refused the report of look 1, and a twin root reopened inside
-// its linger with no check, each moved to backlog before any merge of its new run (parked).
-func (r *lookIDLive) rootParked() {
+// its linger with no check, each moved to backlog before any merge of its new run (movedToBacklog).
+func (r *lookIDLive) rootMovedToBacklog() {
 	var twin string
 	f, tester, check := r.rootLook("task ends with its look part 10, a root", func(f *lookIDFixture) {
 		twin = f.cfg.Project + "-3"
@@ -2487,17 +2487,17 @@ func (r *lookIDLive) rootParked() {
 	closed := r.closedByTheChange(f, check, asked, ended)
 	r.refusedFromThatSession(f, tester, read, ended, false)
 	f.reopenTwinRoot(twin)
-	r.parked(f, "root", twin, closed)
+	r.movedToBacklog(f, "root", twin, closed)
 }
 
-// parked is part 10's move and what each half passes on, for a checked issue whose todo started
+// movedToBacklog is part 10's move and what each half passes on, for a checked issue whose todo started
 // its next change, which closed its check (who: child or root; closed, that check as the change
 // closed it): a person moves it to backlog before any merge of its change. The move leaves the
-// check as the change closed it (kept-at-move), as D17 leaves a change a person parked; the
+// check as the change closed it (kept-at-move), as D17 leaves a change a person moved to backlog; the
 // issue_close and suspension rows the move queues are the rows
 // the same move of twin, with no check, queues (sameRowsAsTheTwin); and the move writes no
 // Dispatch status on the issue, whose status stays backlog.
-func (r *lookIDLive) parked(f *lookIDFixture, who, twin string, closed lookIDCheckRow) {
+func (r *lookIDLive) movedToBacklog(f *lookIDFixture, who, twin string, closed lookIDCheckRow) {
 	r.t.Helper()
 	// The status the issue's new run writes over the person's todo is queued in a fact's
 	// transaction (the next change's own status write, admission's re-admission of a root, or its

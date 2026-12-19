@@ -6101,12 +6101,12 @@ test("a bulk Dismiss of a marked thread above the focused row leaves the window'
 });
 
 // INFRA-3135, round 29 (the architect's condition (a) of 2026-11-26 05:5xZ): the bar's hand-off
-// parks the focus on the mark of the row the reader marked last while that row's write is out, and
+// puts the focus on the mark of the row the reader marked last while that row's write is out, and
 // the Inbox holds the row the reader's hand is in. A hold that read the hand alone would hold this
 // row for the hand-off's own focus, the write would never be let go of, and the landing would never
 // be made: the hold reads the same rows the hand-off is told of (`leavingNow`), so the row goes and
 // the landing lands on the row at its place.
-test("a bulk Dismiss lets the row it is taking away go though the hand-off parked the focus in it", async () => {
+test("a bulk Dismiss lets the row it is taking away go though the hand-off left the focus resting in it", async () => {
   const user = userEvent.setup();
   const reads = listThreads(12);
   const settle = Promise.withResolvers<{ dismissed: number }>();
@@ -6122,12 +6122,12 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
     for (const id of [...marked].reverse()) await user.click(markOf(id));
     await screen.findByText("2 selected");
 
-    const parked = markOf(marked[0] as string);
+    const restingMark = markOf(marked[0] as string);
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
-    // The bar goes while the rows are still listed, so the focus is parked on the mark of the row
+    // The bar goes while the rows are still listed, so the focus is put on the mark of the row
     // marked last, which the press is taking away (`components/SelectionBar.tsx`).
-    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
+    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(restingMark));
     // The write is still out, and the rows go all the same.
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
     const landing = shortRow(order[4] as string);
@@ -6143,11 +6143,11 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
   }
 });
 
-// The same park and the same hold, under the bar's Snooze: the Inbox keeps a snoozed row in the
-// band the reader saw it in until the write lands, so the park stands on that row for as long as
+// The same resting focus and the same hold, under the bar's Snooze: the Inbox keeps a snoozed row in the
+// band the reader saw it in until the write lands, so the focus rests on that row for as long as
 // the write is out. Once the write lands and the read drops the row, the hold lets it go and the
 // landing is made.
-test("a bulk Snooze lets the row it is taking away go though the hand-off parked the focus in it", async () => {
+test("a bulk Snooze lets the row it is taking away go though the hand-off left the focus resting in it", async () => {
   const user = userEvent.setup();
   const rows = Array.from({ length: 12 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
@@ -6173,10 +6173,10 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
     const picker = screen.getByLabelText("Snooze selected asks");
     await pickIn(user, () => picker, "Tomorrow");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
-    // The row is still in its band while the write is out, so the focus is parked on its own mark
+    // The row is still in its band while the write is out, so the focus is put on its own mark
     // (`components/SelectionBar.tsx`).
-    const parked = markOf(marked);
-    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
+    const restingMark = markOf(marked);
+    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(restingMark));
 
     await act(async () => {
       landed.resolve();
@@ -6200,7 +6200,7 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
 // refused ask ends at once, so when the reader then clears the selection, nothing is leaving: the
 // landing is made on the mark of the row marked last, which the list holds, and nothing is owed
 // after it, so a wheel of theirs moves no focus. A refused name that outlived its refusal would
-// owe that landing instead, and the wheel would take the focus off the parked mark.
+// owe that landing instead, and the wheel would take the focus off the mark where it rests.
 test("after a refused bulk Snooze, Clear selection lands on the row marked last and owes nothing", async () => {
   const user = userEvent.setup();
   const rows = Array.from({ length: 12 }, (_, index) =>
@@ -6300,7 +6300,7 @@ async function snoozeRow(user: UserEvent, askId: string, label: string): Promise
 /** With the Inbox's reads held and the name of a snooze that landed still standing: the reader
  *  opens Later, where that snooze's row is listed now, marks the row `marked`, whose mark the
  *  window is scrolled past, and clears the selection. While a listed row is named as leaving, the
- *  bar's hand-off parks the focus on the list's own stop and owes its landing. `release` lets the
+ *  bar's hand-off puts the focus on the list's own stop and owes its landing. `release` lets the
  *  read answer, which ends the name, and the landing is made on the mark of `marked`. */
 async function clearSelectionUntilTheRead(
   user: UserEvent,
@@ -6437,7 +6437,7 @@ test("a refused row Snooze rolls back its own ask alone: another ask whose Snooz
 // the reader marks one of them and clears the selection, nothing is leaving, the landing is made
 // at once on that row's mark, and nothing is owed after it, so a wheel of theirs moves no focus. A
 // name that outlived its refusal would owe that landing instead, and the wheel would take the
-// focus off the mark the hand-off parked it on.
+// focus off the mark the hand-off put it on.
 test("after a refused bulk Dismiss, Clear selection lands on a row that came back and owes nothing", async () => {
   const user = userEvent.setup();
   const reads = listThreads(12);
@@ -7095,7 +7095,7 @@ test("a bulk Snooze that lands with the pointer on a row below the marked rows l
 // the pointer rests on a row and then travels over the list from before the bar's Snooze is picked,
 // from the keyboard, until after it lands, so the motion hold keeps the read from before the pick
 // and the rows it took stay drawn in their band after the write, while the hand-off still waits for
-// them. The rows marked stood above the window, so the hand-off parked the focus on the list's own
+// them. The rows marked stood above the window, so the hand-off put the focus on the list's own
 // stop, and the row under the pointer is the one the anchor keeps. Once the pointer rests, the rows
 // go, and the anchor lets them go with no scroll of its own: the one scroll is R8's landing
 // bringing the row after them to the window's top.
@@ -14655,8 +14655,8 @@ for (const [host, column] of LIST_WIDTHS) {
     /** Twelve threads, the window scrolled `scrollY` down the rows, and the bar's Dismiss pressed
      *  over the third and the fourth with the press's own apply held on the reads it cancels
      *  (`useInboxDismiss`): the bar goes, and both rows stay drawn, named leaving, until `letGo`
-     *  lets the apply take them away. The bar's hand-off parks the focus meanwhile and owes its
-     *  landing; the case reads where it parked it. */
+     *  lets the apply take them away. The bar's hand-off rests the focus meanwhile and owes its
+     *  landing; the case reads where it put it. */
     async function owedDismiss(user: UserEvent, scrollY = 0): Promise<OwedPress> {
       if (column) restores.push(widenToReadingPane());
       restores.push(listThreads(12));
@@ -14768,17 +14768,17 @@ for (const [host, column] of LIST_WIDTHS) {
       expect(focusPlace()).toBe(`the row of ${id}`);
     }
 
-    // Owed, parked: the bar goes while the press's rows are still drawn. The focus its going
-    // dropped onto the body is parked with no scroll on the mark of the row marked last, where
+    // Owed, resting: the bar goes while the press's rows are still drawn. The focus its going
+    // dropped onto the body is put with no scroll on the mark of the row marked last, where
     // the reader can see part of it, else on the list's own stop.
-    test("Owed: the bar gone while its rows are drawn parks the focus on the mark of the row marked last, with no scroll", async () => {
+    test("Owed: the bar gone while its rows are drawn leaves the focus resting on the mark of the row marked last, with no scroll", async () => {
       const user = userEvent.setup();
       const held = await owedDismiss(user);
-      const parkedOn = held.focused.at(-1);
+      const restingOn = held.focused.at(-1);
       expect(
-        parkedOn && `${focusedInboxRowOf(parkedOn.target)} ${JSON.stringify(parkedOn.options)}`
+        restingOn && `${focusedInboxRowOf(restingOn.target)} ${JSON.stringify(restingOn.options)}`
       ).toBe(`${held.last} {"preventScroll":true}`);
-      expect(parkedOn?.target === markOf(held.last)).toBe(true);
+      expect(restingOn?.target === markOf(held.last)).toBe(true);
       const from = held.focused.length;
       await afterFrameAndTasks();
       expect(focusPlace()).toBe(`the mark of ${held.last}`);
@@ -14787,15 +14787,15 @@ for (const [host, column] of LIST_WIDTHS) {
       expect(window.scrollY).toBe(0);
     });
 
-    test("Owed: with the mark of the row marked last scrolled out of sight, the bar's going parks the focus on the list's own stop, with no scroll", async () => {
+    test("Owed: with the mark of the row marked last scrolled out of sight, the bar's going leaves the focus resting on the list's own stop, with no scroll", async () => {
       const user = userEvent.setup();
       // Four rows above the window: the third row stands from -200 to -100 px.
       const held = await owedDismiss(user, 4 * LAID_ROW_PX);
       const stop = screen.getByTestId("inbox-list");
       await waitFor(() => expect(stop).toHaveFocus());
-      const parkedOn = held.focused.at(-1);
-      expect(parkedOn?.target === stop).toBe(true);
-      expect(parkedOn?.options).toEqual({ preventScroll: true });
+      const restingOn = held.focused.at(-1);
+      expect(restingOn?.target === stop).toBe(true);
+      expect(restingOn?.options).toEqual({ preventScroll: true });
       expect(held.scrolled()).toEqual([]);
       expect(window.scrollY).toBe(4 * LAID_ROW_PX);
     });
@@ -14829,12 +14829,12 @@ for (const [host, column] of LIST_WIDTHS) {
     });
 
     // The act's end stands: the pointer travels over the list while the bar's Dismiss is out, so
-    // the list keeps drawing the two rows (`useMotionHold`). The reader's wheel over the parked
+    // the list keeps drawing the two rows (`useMotionHold`). The reader's wheel over the resting
     // mark is read while its row is named leaving, so the landing is owed again with that row.
     // Dispatch refuses the Dismiss, which ends the rows' names and puts them back: the row the
     // wheel left the focus in is still listed with the focus in it, so it did not go, and nothing
     // lands. The landing a refusal with no act before it makes is made on that same mark.
-    test("the act's end stands: a wheel over the parked mark of a row a refused Dismiss then keeps lands nothing once no row is named leaving", async () => {
+    test("the act's end stands: a wheel over the resting mark of a row a refused Dismiss then keeps lands nothing once no row is named leaving", async () => {
       const user = userEvent.setup();
       if (column) restores.push(widenToReadingPane());
       restores.push(listThreads(12));
@@ -14878,12 +14878,12 @@ for (const [host, column] of LIST_WIDTHS) {
     });
 
     // Cancelled: the reader's own act ends what is owed, and is read once the page has answered
-    // it. Where it leaves the focus in a row named leaving - the parked mark, or a control of a
+    // it. Where it leaves the focus in a row named leaving - the resting mark, or a control of a
     // leaving row a key moved it to - or on the body because the control it was on went with its
     // row, the landing stays owed, and is made at the place of the row marked last.
     const stillOwed: readonly (readonly [string, InboxReader])[] = [
       [
-        "Tab from the parked mark onto the next control of a leaving row, a key with its own keyup",
+        "Tab from the resting mark onto the next control of a leaving row, a key with its own keyup",
         async (user, held) => {
           await user.keyboard("{Tab}");
           await act(afterTask);
@@ -14891,14 +14891,14 @@ for (const [host, column] of LIST_WIDTHS) {
         },
       ],
       [
-        "⌘C on the parked mark, whose keyup never comes",
+        "⌘C on the resting mark, whose keyup never comes",
         async (_user, held) => {
           metaKeyDown(markOf(held.last), "c", "KeyC");
           await act(afterTask);
         },
       ],
       [
-        "a press on the parked mark that the engine cancels",
+        "a press on the resting mark that the engine cancels",
         async (_user, held) => {
           const mark = markOf(held.last);
           await pressFor100ms(mark, mark, "pointercancel");
@@ -14906,7 +14906,7 @@ for (const [host, column] of LIST_WIDTHS) {
         },
       ],
       [
-        "a wheel over the parked mark",
+        "a wheel over the resting mark",
         async (_user, held) => {
           act(() => {
             markOf(held.last).dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
@@ -15056,7 +15056,7 @@ for (const [host, column] of LIST_WIDTHS) {
     }
 
     // A key pressed with Meta is read a task after its keydown, since macOS sends no keyup for a
-    // key released while Meta is held: ⌘C on the parked mark leaves the focus in the leaving row,
+    // key released while Meta is held: ⌘C on the resting mark leaves the focus in the leaving row,
     // so the landing is owed again and made once the rows go.
     test("When the act is read: ⌘C, whose keyup never comes, is read a task after its keydown, and the landing is made once the rows go", async () => {
       const user = userEvent.setup();
@@ -15067,7 +15067,7 @@ for (const [host, column] of LIST_WIDTHS) {
       await landsOn(held.next);
     });
 
-    // A modifier pressed alone is no act: Shift held on the parked mark ends nothing, so the rows
+    // A modifier pressed alone is no act: Shift held on the resting mark ends nothing, so the rows
     // that go while it is held are landed at once, before its keyup.
     test("When the act is read: Shift held alone is no act, and the rows that go while it is held are landed at once", async () => {
       const user = userEvent.setup();
@@ -15079,7 +15079,7 @@ for (const [host, column] of LIST_WIDTHS) {
     });
 
     // A wheel is read one task after it, once the page has answered it: here the focus leaves
-    // the parked mark for the body in the wheel's own task, so the read finds it there with the
+    // the resting mark for the body in the wheel's own task, so the read finds it there with the
     // mark still in the page, the reader's own doing, and nothing is owed. A read in the wheel's
     // own dispatch would find the focus in the leaving row and owe the landing again.
     test("When the act is read: a wheel is read a task after it, so a focus moved onto the body in its own task ends what is owed", async () => {

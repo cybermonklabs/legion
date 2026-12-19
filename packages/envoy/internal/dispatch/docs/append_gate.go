@@ -285,7 +285,7 @@ func updateAge(observed time.Time) time.Duration {
 // an append with no class), and margin the store's close margin (observedBeforeClose).
 //
 // Every run of a room instance is judged here, whichever path stores it: the room's own batch and
-// the bytes it parks (appendRoomTx), a joined writer's flush, the update a live write derives, a
+// the bytes it leaves pending (appendRoomTx), a joined writer's flush, the update a live write derives, a
 // settlement's repair and the block-id backfill's stamp (appendUpdatesTx). A run is refused whole
 // (errRoomDroppedRefusal), for either kind and before any other rule, when the instance has
 // dropped an update this gate refused (roomCursor.refusalDropped): nothing of the instance is
@@ -383,13 +383,13 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 
 // storedHistoryHolds reports whether room's stored history through head holds every item updates,
 // the run the append would store, builds on: applied in the room's commit order to the document
-// that history decodes into (documentThrough), no update parks anything, neither an item whose
-// origin or predecessor is missing nor a delete of an item the history lacks. The history is
+// that history decodes into (documentThrough), no update leaves anything pending, neither an item
+// whose origin or predecessor is missing nor a delete of an item the history lacks. The history is
 // decoded once for the whole run, not once per update. A compaction's fold keeps every item it
 // folds, so it holds what a room's update was made on; a rebuild's seed is a document of other
-// items, which a room's update parks on. A history that already parks something answers false, as
-// does a run it cannot apply: the run is admitted whole or not at all. logger is the store's
-// (documentThrough).
+// items, on which a room's update leaves its items pending. A history that already holds something
+// pending answers false, as does a run it cannot apply: the run is admitted whole or not at all.
+// logger is the store's (documentThrough).
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
 	cuts, err := readGuardedCuts(ctx, q, room, head)
@@ -408,14 +408,14 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 	if err := restoreGuardedScratch(doc, guarded); err != nil {
 		return false, err
 	}
-	if parksOrGuards(doc) {
+	if pendsOrGuards(doc) {
 		return false, nil
 	}
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
-		if parksOrGuards(doc) {
+		if pendsOrGuards(doc) {
 			return false, nil
 		}
 	}

@@ -87,12 +87,12 @@ func TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages(t *test
 	held := rig.storedSeq()
 	read.publishPastCap(33)
 	if reached := signal.Reached(t); reached.Seq != held {
-		t.Fatalf("the hold parked the signal of stream sequence %d (%s), want %d, the sequence the stream acknowledged 32 at",
+		t.Fatalf("the hold stopped the signal of stream sequence %d (%s), want %d, the sequence the stream acknowledged 32 at",
 			reached.Seq, reached, held)
 	}
-	if state := rig.state(); state.pending != 0 || state.ackPending != 17 || state.parked != 1 || state.deliveredStream >= held ||
+	if state := rig.state(); state.pending != 0 || state.ackPending != 17 || state.onHold != 1 || state.deliveredStream >= held ||
 		len(rig.logRecords(heldLine)) != 1 {
-		t.Fatalf("with the stream's signal of stream sequence %d held, the rig's state is %+v, want nothing pending, 17 messages waiting for an ack, 31 parked and gone back once, and nothing delivered through that sequence: the hold did not make the order",
+		t.Fatalf("with the stream's signal of stream sequence %d held, the rig's state is %+v, want nothing pending, 17 messages waiting for an ack, 31 on hold and gone back once, and nothing delivered through that sequence: the hold did not make the order",
 			held, state)
 	}
 	if window, wanted := read.window(); wanted {
@@ -133,12 +133,12 @@ func signalHeld(t *testing.T) (m *readRuleModel, stored uint64, finish func()) {
 	reached := signal.Reached(t)
 	state := m.rig.state()
 	if reached.Seq != state.stored {
-		t.Fatalf("the hold parked the signal of stream sequence %d (%s), want %d, the sequence the stream acknowledged the message at",
+		t.Fatalf("the hold stopped the signal of stream sequence %d (%s), want %d, the sequence the stream acknowledged the message at",
 			reached.Seq, reached, state.stored)
 	}
-	if state.pending != 0 || state.ackPending != 0 || state.parked != 0 || state.busy || state.wakesHandled != state.wakesSent ||
+	if state.pending != 0 || state.ackPending != 0 || state.onHold != 0 || state.busy || state.wakesHandled != state.wakesSent ||
 		state.wakesWaiting != 0 || state.deliveredStream >= state.stored || state.acknowledgedStream >= state.stored {
-		t.Fatalf("with the stream's signal of stream sequence %d held, the rig's state is %+v, want nothing pending, waiting for an ack, parked or in hand, every wake handled, and nothing delivered or acknowledged through that sequence: the hold did not make the order",
+		t.Fatalf("with the stream's signal of stream sequence %d held, the rig's state is %+v, want nothing pending, waiting for an ack, on hold or in hand, every wake handled, and nothing delivered or acknowledged through that sequence: the hold did not make the order",
 			state.stored, state)
 	}
 
@@ -169,7 +169,7 @@ func skipWithoutStreamSignal(t *testing.T) {
 // holdSignals pauses the intake's durable past the test's end and arms a hold on the stream's
 // signal of INFRA's next message to the durable (stream.signal), and answers the hold and let. From
 // then on the stream stores INFRA's messages and acknowledges their publishes while the durable
-// counts none of them: the stream's loop that signals its consumers is parked on the first, and
+// counts none of them: the stream's loop that signals its consumers is blocked on the first, and
 // every later one waits behind it. The paused durable delivers nothing whatever wakes it, so the
 // messages reach the intake only through the signals held.
 //

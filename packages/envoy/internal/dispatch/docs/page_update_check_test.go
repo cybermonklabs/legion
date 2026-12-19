@@ -453,7 +453,7 @@ func TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies(t *testing.T) {
 }
 
 // pageHolds reports whether doc already holds update: applying it again to a copy of doc changes
-// neither the copy's clocks nor its deletions nor what it parks. A room's own format cleanup
+// neither the copy's clocks nor its deletions nor what it holds pending. A room's own format cleanup
 // commits, and a page's own client, do not change the answer.
 func pageHolds(t *testing.T, doc *crdt.Doc, update []byte) bool {
 	t.Helper()
@@ -752,7 +752,7 @@ func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 			if err := decodeStoredState(control, update); err != nil {
 				t.Fatal(err)
 			}
-			if parksOrGuards(control) {
+			if pendsOrGuards(control) {
 				t.Fatal("the unchecked update did not integrate")
 			}
 			deleteSet := crdt.DeleteSetFromDoc(control)
@@ -885,7 +885,7 @@ func TestANullFormatRemovesAMarkWithoutARefusal(t *testing.T) {
 		// starts one character in, so its update inserts a null link format.
 		u := docspeer.Transact(writer, func(tx *crdt.Transaction) { code.Format(tx, 1, code.Len()-1, crdt.Attributes{"link": nil}) })
 		// The same update applied without the check must integrate: the row tests the null format,
-		// not an update the room parks.
+		// not an update the room leaves pending.
 		control := copyPageDocument(t, state, 833)
 		if e := decodeStoredState(control, u); e != nil || control.PendingStats().Items != 0 || control.PendingStats().DeleteRanges != 0 {
 			t.Fatalf("unchecked apply: %v, pending %+v", e, control.PendingStats())
@@ -1361,11 +1361,11 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	}
 
 	// A refused typed-block value is text the page wrote. Neither the refusal of the page's update
-	// nor the later refusal of a parked part logs it: each line names the attribute, and the rule
+	// nor the later refusal of a pending part logs it: each line names the attribute, and the rule
 	// and the refusal by their classes instead.
 	const secret = "sk-live-7f3a9c41-page-refusal-value"
 	valueRule := `rule="` + pmdoc.ErrUnknownElement.Error() + `"`
-	s, valueRoom, valuePage, parkedPage, valueLogs := pageCheckRoom(t, "")
+	s, valueRoom, valuePage, pendingPage, valueLogs := pageCheckRoom(t, "")
 	refused := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(valuePage.doc, nil), 835))
 	valuePage.sendSync(ygsync.EncodeUpdate(refused))
 	valuePage.readToTheEnd("the refused value's close")
@@ -1377,42 +1377,42 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	}
 
 	// P adds a check, and U, written after P by another client, sets that check's surface to the
-	// value: U parks until P arrives, and P's landing refuses it.
-	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(parkedPage.doc, nil), 836)
+	// value: U stays pending until P arrives, and P's landing refuses it.
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(pendingPage.doc, nil), 836)
 	fragment := writer.GetXmlFragment(fragmentName)
 	check, paragraph, run := crdt.NewYXmlElement("check"), crdt.NewYXmlElement("paragraph"), crdt.NewYXmlText()
 	predecessor := docspeer.Transact(writer, func(tx *crdt.Transaction) {
 		fragment.InsertElement(tx, 0, check)
-		check.SetAttribute(tx, pmdoc.BlockIDAttr, "parked-check")
+		check.SetAttribute(tx, pmdoc.BlockIDAttr, "pending-check")
 		check.InsertElement(tx, 0, paragraph)
 		paragraph.InsertText(tx, 0, run)
-		run.Insert(tx, 0, "Parked.", nil)
+		run.Insert(tx, 0, "Pending.", nil)
 	})
 	// The new check stands first, so U sets the value on it and not on the seed's check.
-	parked := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
+	pendingEntry := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
 	done := make(chan error, 1)
 	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
-	answered := len(parkedPage.statuses)
-	parkedPage.sendSync(ygsync.EncodeUpdate(parked))
-	parkedPage.readUntil("the parked value's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+1 })
-	if parkedPage.statuses[answered] != 1 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
-		t.Fatal("the value set on a check the room lacks was not acknowledged and parked")
+	answered := len(pendingPage.statuses)
+	pendingPage.sendSync(ygsync.EncodeUpdate(pendingEntry))
+	pendingPage.readUntil("the pending value's acknowledgement", func() bool { return len(pendingPage.statuses) == answered+1 })
+	if pendingPage.statuses[answered] != 1 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
+		t.Fatal("the value set on a check the room lacks was not acknowledged and held pending")
 	}
-	parkedPage.sendSync(ygsync.EncodeUpdate(predecessor))
-	parkedPage.readUntil("the new check's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+2 })
-	if parkedPage.statuses[answered+1] != 1 {
+	pendingPage.sendSync(ygsync.EncodeUpdate(predecessor))
+	pendingPage.readUntil("the new check's acknowledgement", func() bool { return len(pendingPage.statuses) == answered+2 })
+	if pendingPage.statuses[answered+1] != 1 {
 		t.Fatal("the page adding the check was refused")
 	}
-	if err := testwait.Receive(t, "the parked value's durable refusal", done); err != nil {
+	if err := testwait.Receive(t, "the pending value's durable refusal", done); err != nil {
 		t.Fatal(err)
 	}
-	lines = valueLogs.Lines("dispatch: refuse a parked part")
-	for _, field := range []string{valueRoom, "client=837", "block=parked-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
+	lines = valueLogs.Lines("dispatch: refuse a pending part")
+	for _, field := range []string{valueRoom, "client=837", "block=pending-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
 		if !strings.Contains(lines, field) {
-			t.Fatalf("the parked value's log misses %s: %s", field, lines)
+			t.Fatalf("the pending value's log misses %s: %s", field, lines)
 		}
 	}
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 {
+	if strings.Count(lines, "dispatch: refuse a pending part") != 1 {
 		t.Fatal(lines)
 	}
 	if logged := valueLogs.Lines(""); strings.Contains(logged, secret) {

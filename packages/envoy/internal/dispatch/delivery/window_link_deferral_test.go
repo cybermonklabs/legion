@@ -10,48 +10,48 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const parkedLinkRepo = "acme/widgets"
-const parkedLinkURL = "https://github.com/acme/widgets/pull/20"
+const deferredLinkRepo = "acme/widgets"
+const deferredLinkURL = "https://github.com/acme/widgets/pull/20"
 
-func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
+func TestADeferredLinkReadRunsAfterReopen(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"open", "merged"} {
 		t.Run(state, func(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
 			seedLinkIssues(t, ctx, r.pool, 2)
-			seedReadHead(t, ctx, r.pool, parkedLinkRepo, 20, "closed", "LINK-1")
-			repo := parkTestLink(t, r)
+			seedReadHead(t, ctx, r.pool, deferredLinkRepo, 20, "closed", "LINK-1")
+			repo := deferTestLink(t, r)
 			wakes := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
-			seedReadHead(t, ctx, r.pool, parkedLinkRepo, 20, state, "LINK-1")
+			seedReadHead(t, ctx, r.pool, deferredLinkRepo, 20, state, "LINK-1")
 			if state == "open" {
-				requireParkedLinkRead(t, r, fake, repo)
+				requireDeferredLinkRead(t, r, fake, repo)
 			} else {
 				if err := r.readLinkedHeads(ctx, repo, &windowPassCost{}, false); err != nil {
 					t.Fatal(err)
 				}
-				if linkReadOwed(t, ctx, r.pool, parkedLinkRepo, 20) || windowRESTReads(fake)[parkedLinkRepo+"#20"] != 0 {
-					t.Fatal("a parked link must end after a merge without reading GitHub")
+				if linkReadOwed(t, ctx, r.pool, deferredLinkRepo, 20) || windowRESTReads(fake)[deferredLinkRepo+"#20"] != 0 {
+					t.Fatal("a deferred link must end after a merge without reading GitHub")
 				}
 			}
-			if wake := nextNotification(t, wakes, "the refresh wake that makes the parked link read due"); wake.Payload != parkedLinkRepo {
-				t.Fatalf("making the link read due woke %+v, want %s", wake, parkedLinkRepo)
+			if wake := nextNotification(t, wakes, "the refresh wake that makes the deferred link read due"); wake.Payload != deferredLinkRepo {
+				t.Fatalf("making the link read due woke %+v, want %s", wake, deferredLinkRepo)
 			}
 		})
 	}
 }
 
-func TestAParkedLinkReadRunsAfterTheFirstHeadWrite(t *testing.T) {
+func TestADeferredLinkReadRunsAfterTheFirstHeadWrite(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	seedLinkIssues(t, t.Context(), r.pool, 2)
-	repo := parkTestLink(t, r)
+	repo := deferTestLink(t, r)
 
-	seedReadHead(t, t.Context(), r.pool, parkedLinkRepo, 20, "open", "LINK-1")
-	requireParkedLinkRead(t, r, fake, repo)
+	seedReadHead(t, t.Context(), r.pool, deferredLinkRepo, 20, "open", "LINK-1")
+	requireDeferredLinkRead(t, r, fake, repo)
 }
 
-func TestAParkedLinkReadCostsNeitherSelectionAPlace(t *testing.T) {
+func TestADeferredLinkReadCostsNeitherSelectionAPlace(t *testing.T) {
 	t.Parallel()
 	for _, all := range []bool{false, true} {
 		name := "refresh"
@@ -63,9 +63,9 @@ func TestAParkedLinkReadCostsNeitherSelectionAPlace(t *testing.T) {
 			ctx := t.Context()
 			seedLinkIssues(t, ctx, r.pool, 1)
 			for _, n := range []int{20, 21, 22} {
-				seedReadHead(t, ctx, r.pool, parkedLinkRepo, n, "open", "LINK-1")
+				seedReadHead(t, ctx, r.pool, deferredLinkRepo, n, "open", "LINK-1")
 			}
-			markLinks(t, ctx, r.pool, r.attributor, parkedLinkURL,
+			markLinks(t, ctx, r.pool, r.attributor, deferredLinkURL,
 				"https://github.com/acme/widgets/pull/21", "https://github.com/acme/widgets/pull/22")
 			// #20 has an open head so a missing range bound cannot be hidden by the join.
 			// With fewer than windowHeadReads finite rows it would otherwise fit the batch.
@@ -78,52 +78,52 @@ func TestAParkedLinkReadCostsNeitherSelectionAPlace(t *testing.T) {
 				fake.rest[n] = linkTestPull(n, "LINK-1: the work")
 			}
 			fake.mu.Unlock()
-			if err := r.readLinkedHeads(ctx, parkingTestRepo(t), &windowPassCost{}, all); err != nil {
+			if err := r.readLinkedHeads(ctx, deferralTestRepo(t), &windowPassCost{}, all); err != nil {
 				t.Fatal(err)
 			}
-			if got := windowRESTReads(fake); got[parkedLinkRepo+"#20"] != 0 || !linkReadOwed(t, ctx, r.pool, parkedLinkRepo, 20) {
-				t.Fatalf("selection took the parked row #20: REST reads %v", got)
-			} else if got[parkedLinkRepo+"#21"] != 1 || (got[parkedLinkRepo+"#22"] == 1) != all {
+			if got := windowRESTReads(fake); got[deferredLinkRepo+"#20"] != 0 || !linkReadOwed(t, ctx, r.pool, deferredLinkRepo, 20) {
+				t.Fatalf("selection took the deferred row #20: REST reads %v", got)
+			} else if got[deferredLinkRepo+"#21"] != 1 || (got[deferredLinkRepo+"#22"] == 1) != all {
 				t.Fatalf("selection read %v, want #21 once, #22 only on a complete pass", got)
 			}
 		})
 	}
 }
 
-func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
+func TestADeferralDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 	t.Parallel()
-	for _, order := range []string{"head writer locks first", "link commits during first head write", "park locks first"} {
+	for _, order := range []string{"head writer locks first", "link commits during first head write", "deferral locks first"} {
 		t.Run(order, func(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			ctx, pool, repo := t.Context(), r.pool, parkingTestRepo(t)
+			ctx, pool, repo := t.Context(), r.pool, deferralTestRepo(t)
 			seedLinkIssues(t, ctx, pool, 2)
 			if order != "link commits during first head write" {
-				linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
+				linkPull(t, ctx, pool, "LINK-2", deferredLinkURL)
 			}
-			if order != "park locks first" {
-				// Hold the head write after its unpark statement has taken its snapshot,
-				// but before COMMIT. In the late-link case the unpark saw no owed row.
-				pause := &pauseAfterQuery{sql: unparkLinkedRead, paused: make(chan struct{}), release: make(chan struct{})}
+			if order != "deferral locks first" {
+				// Hold the head write after its statement that makes the read due has taken its
+				// snapshot, but before COMMIT. In the late-link case that statement saw no owed row.
+				pause := &pauseAfterQuery{sql: makeLinkedReadDue, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				defer release()
 				writer := storetest.Traced(t, pool, pause, nil)
 				written := make(chan error, 1)
-				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
-				testwait.Receive(t, "the first head write to reach its unpark statement", pause.paused)
+				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstDeferralTestHead()) }()
+				testwait.Receive(t, "the first head write to reach its statement that makes the read due", pause.paused)
 				if order == "link commits during first head write" {
-					linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
+					linkPull(t, ctx, pool, "LINK-2", deferredLinkURL)
 				}
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
 				r.pool = storetest.Traced(t, pool, backend, nil)
-				parked := make(chan error, 1)
-				go func() { parked <- r.parkLinkReads(ctx, repo) }()
-				early := awaitParkingRace(t, pool, backend.pids, parked)
+				deferred := make(chan error, 1)
+				go func() { deferred <- r.deferLinkReads(ctx, repo) }()
+				early := awaitDeferralRace(t, pool, backend.pids, deferred)
 				release()
 				if err := testwait.Receive(t, "the first head write", written); err != nil {
 					t.Fatal(err)
 				}
 				if !early {
-					if err := testwait.Receive(t, "the park following the first head write", parked); err != nil {
+					if err := testwait.Receive(t, "the deferral following the first head write", deferred); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -132,21 +132,21 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				release := sync.OnceFunc(func() { close(pause.release) })
 				r.pool = storetest.Traced(t, pool, pause, nil)
 				defer release()
-				parked := make(chan error, 1)
-				go func() { parked <- r.parkLinkReads(ctx, repo) }()
-				testwait.Receive(t, "the park's advisory lock", pause.paused)
+				deferred := make(chan error, 1)
+				go func() { deferred <- r.deferLinkReads(ctx, repo) }()
+				testwait.Receive(t, "the deferral's advisory lock", pause.paused)
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
 				writer := storetest.Traced(t, pool, backend, nil)
 				written := make(chan error, 1)
-				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
-				if awaitParkingRace(t, pool, backend.pids, written) {
-					t.Fatal("the first head write finished before the park released its lock")
+				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstDeferralTestHead()) }()
+				if awaitDeferralRace(t, pool, backend.pids, written) {
+					t.Fatal("the first head write finished before the deferral released its lock")
 				}
 				release()
-				if err := testwait.Receive(t, "the park", parked); err != nil {
+				if err := testwait.Receive(t, "the deferral", deferred); err != nil {
 					t.Fatal(err)
 				}
-				if err := testwait.Receive(t, "the first head write following the park", written); err != nil {
+				if err := testwait.Receive(t, "the first head write following the deferral", written); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -154,17 +154,17 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 			var due bool
 			if err := pool.QueryRow(ctx, `select due_at <= clock_timestamp()
 				from pull_request_link_reads where repo = $1 and number = 20`,
-				parkedLinkRepo).Scan(&due); err != nil || !due {
-				t.Fatalf("the first open head left #20's owed link read due=%t, error=%v; want due, not parked", due, err)
+				deferredLinkRepo).Scan(&due); err != nil || !due {
+				t.Fatalf("the first open head left #20's owed link read due=%t, error=%v; want due, not deferred", due, err)
 			}
-			requireParkedLinkRead(t, r, fake, repo)
+			requireDeferredLinkRead(t, r, fake, repo)
 		})
 	}
 }
 
-// awaitParkingRace reports whether the backend finished rather than waiting for the other
+// awaitDeferralRace reports whether the backend finished rather than waiting for the other
 // transaction. The result in the database then shows whether either order lost the write.
-func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
+func awaitDeferralRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
 	t.Helper()
 	pid := testwait.Receive(t, "the racing backend", pids)
 	early := false
@@ -187,31 +187,31 @@ func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <
 	return early
 }
 
-func parkingTestRepo(t *testing.T) windowRepo {
+func deferralTestRepo(t *testing.T) windowRepo {
 	t.Helper()
-	repo, err := settingRepo(parkedLinkRepo)
+	repo, err := settingRepo(deferredLinkRepo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return repo
 }
 
-func parkTestLink(t *testing.T, r *WindowReconcile) windowRepo {
+func deferTestLink(t *testing.T, r *WindowReconcile) windowRepo {
 	t.Helper()
-	ctx, repo := t.Context(), parkingTestRepo(t)
-	linkPull(t, ctx, r.pool, "LINK-2", parkedLinkURL)
+	ctx, repo := t.Context(), deferralTestRepo(t)
+	linkPull(t, ctx, r.pool, "LINK-2", deferredLinkURL)
 	if err := r.readLinkedHeads(ctx, repo, &windowPassCost{}, true); err != nil {
 		t.Fatal(err)
 	}
-	var parked bool
+	var deferred bool
 	if err := r.pool.QueryRow(ctx, `select due_at = 'infinity' from pull_request_link_reads where repo = $1 and number = 20`,
-		parkedLinkRepo).Scan(&parked); err != nil || !parked {
-		t.Fatalf("complete pass left #20 parked=%t, err=%v; want parked", parked, err)
+		deferredLinkRepo).Scan(&deferred); err != nil || !deferred {
+		t.Fatalf("complete pass left #20 deferred=%t, err=%v; want deferred", deferred, err)
 	}
 	return repo
 }
 
-func requireParkedLinkRead(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, repo windowRepo) {
+func requireDeferredLinkRead(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, repo windowRepo) {
 	t.Helper()
 	ctx := t.Context()
 	fake.mu.Lock()
@@ -220,16 +220,16 @@ func requireParkedLinkRead(t *testing.T, r *WindowReconcile, fake *windowTestGit
 	if err := r.readLinkedHeads(ctx, repo, &windowPassCost{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := windowRESTReads(fake)[parkedLinkRepo+"#20"]; got != 1 {
+	if got := windowRESTReads(fake)[deferredLinkRepo+"#20"]; got != 1 {
 		t.Fatalf("refresh read #20 over REST %d times after the open head write, want 1", got)
 	}
-	if got := headIssue(readHead(t, ctx, r.pool, parkedLinkRepo, 20)); got != "LINK-2, read" || linkReadOwed(t, ctx, r.pool, parkedLinkRepo, 20) {
+	if got := headIssue(readHead(t, ctx, r.pool, deferredLinkRepo, 20)); got != "LINK-2, read" || linkReadOwed(t, ctx, r.pool, deferredLinkRepo, 20) {
 		t.Fatalf("refresh did not settle #20's owed link read: head has %s", got)
 	}
 }
 
-func firstParkingTestHead() PullRequestHead {
+func firstDeferralTestHead() PullRequestHead {
 	return PullRequestHead{
-		Repo: parkedLinkRepo, Number: 20, HeadSHA: "head-20", HeadRef: "branch-20", BaseRef: "main", State: "open",
+		Repo: deferredLinkRepo, Number: 20, HeadSHA: "head-20", HeadRef: "branch-20", BaseRef: "main", State: "open",
 	}
 }

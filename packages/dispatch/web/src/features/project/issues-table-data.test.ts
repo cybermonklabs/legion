@@ -36,7 +36,7 @@ test("only a listing of named open statuses is answered whole by its open read",
 });
 
 // The work under one priority and the work in flight under no priority are read in pages;
-// a project's listing and the parked fault list are read whole.
+// a project's listing and the list of faults in backlog or icebox are read whole.
 test("only the work under one priority and the work in flight under none are read in pages", () => {
   expect(readsInPages({ advances: "ship-it" })).toBe(true);
   expect(

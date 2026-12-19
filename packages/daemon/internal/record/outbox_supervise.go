@@ -71,7 +71,7 @@ type SuperviseRequest struct {
 	// the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
-	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
+	// (workflow.Engine.UnclaimedKeptTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
 	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
 	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
@@ -343,7 +343,7 @@ type SuperviseRequest struct {
 	Issue string `json:"issue,omitempty"`
 	// WakeKind marks a start that brings a released role back for a wake: the wake's kind, one of
 	// the pods wake kinds (validWakeKind), as the resume the wake took records it. The start
-	// finishes without acting when its claim is suspended by the daemon, since a park, a close or
+	// finishes without acting when its claim is suspended by the daemon, since a move out of the workflow, a close or
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`

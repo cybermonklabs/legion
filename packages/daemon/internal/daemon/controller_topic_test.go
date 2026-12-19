@@ -191,7 +191,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// No admission pass may run from the moment failed's tree is written. The operator opens that
 	// tree, and a tree open under the operator is not live to admission (record's treeLive), so a
 	// pass would take failed out of the workflow as a slot holder it does not run and queue the
-	// release of its claim; one that came before the architect's failure would also park the root,
+	// release of its claim; one that came before the architect's failure would also move the root to backlog,
 	// whose failure then writes no controller copy (workflow's claimFailed). The steps below run no
 	// pass and no controller tick runs (above), which leaves two sources of one. The rank reader's
 	// answer to a read that a pass asked for is a pass of its own (admit's passFact). The timed

@@ -1148,19 +1148,19 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				time.Sleep(30 * time.Millisecond)
 				committed := make(chan error, 1)
 				committing = true
-				parked, named := parkedCommitTrial()
-				parksThisTrial := named && parked == trial
+				pendingEntry, named := wedgedCommitTrial()
+				pausesThisTrial := named && pendingEntry == trial
 				go func() {
-					// The park is the hook of TestAWedgedCommitReportsRatherThanWedgingTheSuite,
+					// The wedge is the hook of TestAWedgedCommitReportsRatherThanWedgingTheSuite,
 					// which runs this case in a child process of the test binary: the commit of
 					// the trial it names never returns, which is the write wedged before
 					// tx.Commit that this case exists to catch.
-					if parksThisTrial {
+					if pausesThisTrial {
 						select {}
 					}
 					committed <- ledger.Commit(ctx)
 				}()
-				if parksThisTrial {
+				if pausesThisTrial {
 					testwait.SetUpDone(t)
 				}
 				commitErr, waitErr := testwait.ReceiveInHelper(t.Name(), fmt.Sprintf("trial %d's commit to return once its issue closed as it published", trial), committed)
@@ -1225,13 +1225,13 @@ func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueK
 	return tx.Commit(ctx)
 }
 
-// parkedCommitEnv names the trial of TestAWriteSurvivesItsIssueClosingAsItPublishes whose commit
-// is to park and never return, which only the child process of the test below sets.
-const parkedCommitEnv = "DOCS_RESIDENCY_PARK_COMMIT_TRIAL"
+// wedgedCommitEnv names the trial of TestAWriteSurvivesItsIssueClosingAsItPublishes whose commit
+// is to block and never return, which only the child process of the test below sets.
+const wedgedCommitEnv = "DOCS_RESIDENCY_WEDGED_COMMIT_TRIAL"
 
-// parkedCommitTrial is the trial parkedCommitEnv names, and whether it names one.
-func parkedCommitTrial() (int, bool) {
-	value, set := os.LookupEnv(parkedCommitEnv)
+// wedgedCommitTrial is the trial wedgedCommitEnv names, and whether it names one.
+func wedgedCommitTrial() (int, bool) {
+	value, set := os.LookupEnv(wedgedCommitEnv)
 	if !set {
 		return 0, false
 	}
@@ -1245,29 +1245,29 @@ func parkedCommitTrial() (int, bool) {
 // (storetest.go:90), and the pool's Close waits for every connection in use, so a transaction
 // left open there costs the whole run its deadline - docs_test's in BUILD.bazel - and prints no
 // --- FAIL line at all. This runs
-// the case in a child process of this test binary with one trial's commit parked for good and
+// the case in a child process of this test binary with one trial's commit wedged for good and
 // requires the child to print the case's own --- FAIL line inside a deadline of its own.
 func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
 	}
-	if _, parked := parkedCommitTrial(); parked {
+	if _, wedged := wedgedCommitTrial(); wedged {
 		t.Skip("the child process runs the case, not this test")
 	}
-	// Setup runs under the shared deadline. The parked trial then takes its give-up as a
+	// Setup runs under the shared deadline. The wedged trial then takes its give-up as a
 	// logical step (SetUpDone), so the child's timeout is only a hang guard. Its 180 s guard
 	// exceeds the 54.56 s the child took under -race, setup and teardown included.
 	const childDeadline = 180 * time.Second
 	started := time.Now()
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], childDeadline,
-		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$", parkedCommitEnv+"=0")
+		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$", wedgedCommitEnv+"=0")
 	output := stdout + stderr
 	took := time.Since(started).Round(time.Millisecond)
 	if err == nil {
-		t.Fatalf("the case passed in %v with trial 0's commit parked, so the park reached no trial:\n%s", took, output)
+		t.Fatalf("the case passed in %v with trial 0's commit wedged, so the wedge reached no trial:\n%s", took, output)
 	}
-	// A parked commit fails either way, so require that no ownership or cancellation race
+	// A wedged commit fails either way, so require that no ownership or cancellation race
 	// supplied an additional failure.
 	if strings.Contains(output, "WARNING: DATA RACE") {
 		t.Fatalf("the child reported a data race in %v:\n%s", took, output)
@@ -1279,7 +1279,7 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 		t.Fatalf("the child printed no --- FAIL line for the case in %v:\n%s", took, output)
 	}
 	if !strings.Contains(output, "never returned from its commit") {
-		t.Fatalf("the child failed in %v for something other than the parked commit:\n%s", took, output)
+		t.Fatalf("the child failed in %v for something other than the wedged commit:\n%s", took, output)
 	}
 }
 

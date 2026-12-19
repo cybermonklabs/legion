@@ -826,8 +826,8 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	}
 }
 
-// TestTheParentStatusRuleTakesTheRollbacksOrders: with the rule on, a rollback that parks a
-// parent and its child in backlog, and its roll-forward to todo, are taken in bottom-up and
+// TestTheParentStatusRuleTakesTheRollbacksOrders: with the rule on, a rollback that moves a
+// parent and its child to backlog, and its roll-forward to todo, are taken in bottom-up and
 // top-down order respectively, and refused in the other order. The rollback moves a child to
 // backlog before its parent, since a parent's backlog over a child in todo is refused, and the
 // roll-forward writes a parent's todo before its child's, since a child's todo under a parent at
@@ -854,15 +854,15 @@ func TestTheParentStatusRuleTakesTheRollbacksOrders(t *testing.T) {
 		requireParentStatusConflict(t, write.String(), rig.send(t, write), holds)
 	}
 	t.Run("the rollback's order: a child's backlog, then its parent's", func(t *testing.T) {
-		parent := rig.file(t, "Parent the rollback parks", "in_progress", "")
-		child := rig.file(t, "Child the rollback parks", "todo", parent)
+		parent := rig.file(t, "Parent the rollback moves to backlog", "in_progress", "")
+		child := rig.file(t, "Child the rollback moves to backlog", "todo", parent)
 		refused(t, patchOf(parent, backlog), child)
 		taken(t, patchOf(child, backlog))
 		taken(t, patchOf(parent, backlog))
 	})
 	t.Run("the roll-forward's order: a parent's todo, then its child's", func(t *testing.T) {
-		parent := rig.file(t, "Parked parent", "backlog", "")
-		child := rig.file(t, "Parked child", "backlog", parent)
+		parent := rig.file(t, "Parent in backlog", "backlog", "")
+		child := rig.file(t, "Child in backlog", "backlog", parent)
 		refused(t, patchOf(child, todo), parent)
 		taken(t, patchOf(parent, todo))
 		taken(t, patchOf(child, todo))
@@ -889,18 +889,18 @@ func TestTheParentStatusRuleTakesTheRollbacksOrders(t *testing.T) {
 		}
 	})
 	t.Run("a child's todo from icebox under a parent at backlog", func(t *testing.T) {
-		parent := rig.file(t, "Parked parent over an iced child", "backlog", "")
+		parent := rig.file(t, "Parent in backlog over an iced child", "backlog", "")
 		child := rig.file(t, "Iced child", "icebox", parent)
 		refused(t, patchOf(child, todo), parent)
 	})
 	t.Run("a child's todo from triage under a parent at backlog", func(t *testing.T) {
-		parent := rig.file(t, "Parked parent over a child in triage", "backlog", "")
+		parent := rig.file(t, "Parent in backlog over a child in triage", "backlog", "")
 		child := rig.file(t, "Child in triage", model.IssueStatusTriage, parent)
 		refused(t, patchOf(child, todo), parent)
 	})
 	t.Run("a moved child whose parent was moved to backlog since", func(t *testing.T) {
-		parent := rig.file(t, "Parent its own owner parks", "in_progress", "")
-		child := rig.file(t, "Child moved before its parent was parked", "todo", parent)
+		parent := rig.file(t, "Parent its own owner moves to backlog", "in_progress", "")
+		child := rig.file(t, "Child moved before its parent was moved to backlog", "todo", parent)
 		taken(t, patchOf(child, backlog))
 		taken(t, patchOf(parent, backlog))
 		refused(t, patchOf(child, todo), parent)

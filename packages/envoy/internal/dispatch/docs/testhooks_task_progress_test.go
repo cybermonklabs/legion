@@ -24,19 +24,19 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service, _ := hookedTaskProgressService(t, database, Deps{})
-	publish := newParkOnce(t)
+	publish := newPauseOnce(t)
 	bounds := taskProgressLimits
-	// This row judges the pause barrier, not transaction timeouts. Its parked publish must
+	// This row judges the pause barrier, not transaction timeouts. Its paused publish must
 	// outlast any test-side scheduling delay and is released before the reconciliation's cleanup.
 	bounds.transaction, bounds.idle = testwait.UntilGiveUp(t), 0
 	service.taskProgressTest = &taskProgressTest{
 		bounds:    &bounds,
-		inPublish: func(_ context.Context, pid uint32) { publish.park(pid) },
+		inPublish: func(_ context.Context, pid uint32) { publish.pausedWrite(pid) },
 	}
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
 	runTaskProgressLoop(t, service)
 	testcleanup.Add(t, publish.free)
-	testwait.Receive(t, "the boot round's publish to park", publish.parked)
+	testwait.Receive(t, "the boot round's publish to pause", publish.pendingEntry)
 
 	answered := pauseInTheBackground(t, service)
 	asked := testwait.Until(t, "the pause to be asked of the worker", func() (TaskProgressWorkerState, bool) {
@@ -53,7 +53,7 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 	default:
 	}
 	if transactions, locks := workerHolds(t, database); transactions != 1 || locks == 0 {
-		t.Fatalf("parked in its publish the worker holds %d transactions and %d advisory locks, want its publish and the issue's owner lock",
+		t.Fatalf("paused in its publish the worker holds %d transactions and %d advisory locks, want its publish and the issue's owner lock",
 			transactions, locks)
 	}
 

@@ -24,7 +24,7 @@ import (
 // after the close.
 //
 // What can still race is kvwatch's own handling of that end against a Stop. So the connection is
-// closed while the scan is under way and nats.go's delivery is parked on the full 256-entry
+// closed while the scan is under way and nats.go's delivery is blocked on the full 256-entry
 // updates buffer, and Stop comes on either side of the moment the watcher's consumer reads the
 // end. Neither order may panic. A Stop before the consumer reads the end leaves no error, no
 // "watcher stopped" WARN and no repair wait. A Stop after it disarms the repair wait the end
@@ -68,7 +68,7 @@ func TestASubscriptionEndingMidScanNeverPanics(t *testing.T) {
 			createdBy := testwait.Receive(t, "the watch to subscribe", creator)
 			consumeID := testwait.Receive(t, "the watch to start consuming", consuming)
 			testwait.Receive(t, "the scan's first record to reach the cache", held)
-			testwait.Until(t, "this subscription's delivery to park on its full updates buffer", func() ([]string, bool) {
+			testwait.Until(t, "this subscription's delivery to block on its full updates buffer", func() ([]string, bool) {
 				return deliveryBlocked(createdBy, "github.com/nats-io/nats%2ego.(*Conn).subscribeLocked")
 			})
 			bustest.Close(t, client)

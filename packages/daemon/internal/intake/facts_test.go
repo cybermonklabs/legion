@@ -193,7 +193,7 @@ func TestLegionEntryReadsTheEntryTheReviewSaysItIsOf(t *testing.T) {
 // `user` that names an id and its kind is `person` or absent, the default of Dispatch's column;
 // any other kind, the empty one a null or no string reads as among them, opens nothing, and so does
 // a `user` with no id, which names no person. A person's own approval (PersonApproval), the one
-// that can queue a parked root, is one that opens and is no carry.
+// that can queue a root in backlog or icebox, is one that opens and is no carry.
 func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 	t.Parallel()
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}

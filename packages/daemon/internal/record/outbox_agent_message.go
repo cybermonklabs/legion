@@ -38,12 +38,12 @@ type AgentMessage struct {
 // reads it from the Dispatch event: its id, who decided, where and what (AgentDecision's ID,
 // Asker, Ref and Text), whether it is the person's answer of the ask rather than a reply on its
 // thread, the ask's kind as the answer's event names it, and the issue the ask stands on, which
-// say whether the parked-decision relay carries it instead (workflow.RelaysDecision). It is the
+// say whether the kept-decision relay carries it instead (workflow.RelaysDecision). It is the
 // one value of those fields: the loop's decision carries it beside the agent's conversation, and
 // the loop's wake of the agent and an agent_message row carry it unchanged, whose issue, role and
 // session are the agent's.
 //
-// Relayed is whether the parked-decision relay (RelayParkedDecision) carries the decision itself,
+// Relayed is whether the kept-decision relay (RelayKeptDecision) carries the decision itself,
 // as the daemon judged it once, where the answer loop gave the decision to a released agent's
 // wake: the relay acts when the person decides, so a row or a held question that passes the
 // decision on later passes it as that judgement says and does not judge the tree again, whose root

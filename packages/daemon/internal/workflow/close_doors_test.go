@@ -28,7 +28,7 @@ func TestEachDoorToDone(t *testing.T) {
 		{"3/the last child leaves, and the root closes", TestTheLastChildsLeaveQueuesARead},
 		{"4/TestARestartBetweenTheMergeAndTheFirstReadLosesNothing", TestARestartBetweenTheMergeAndTheFirstReadLosesNothing},
 		{"4/TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying", TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying},
-		{"5/TestAMergeInAParkedTreeWaitsForItsChecks", TestAMergeInAParkedTreeWaitsForItsChecks},
+		{"5/TestAMergeInABacklogTreeWaitsForItsChecks", TestAMergeInABacklogTreeWaitsForItsChecks},
 		{"5/TestAMemberOfALingeringTreeClosesOnItsChecks", TestAMemberOfALingeringTreeClosesOnItsChecks},
 		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
 		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
@@ -60,16 +60,16 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A merge in a tree a person parked stands its member in verifying: the member has not closed, so
+// A merge in a tree whose root a person moved to backlog stands its member in verifying: the member has not closed, so
 // nobody is told child-closed, and its checks are read as in a running tree.
-func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
+func TestAMergeInABacklogTreeWaitsForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 	if !rig.issue(waitRoot).Lingers() {
-		t.Fatalf("the parked root does not linger")
+		t.Fatalf("the root in backlog does not linger")
 	}
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")

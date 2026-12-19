@@ -92,7 +92,7 @@ func runHelper(helper string) int {
 		err = fmt.Errorf("no helper case %q", helper)
 	}
 	if h.delay != nil {
-		// An error can return while record is parked. Release it first so the underlying
+		// An error can return while record is blocked. Release it first so the underlying
 		// stop can join the reaper instead of exhausting the wrapper's wait share.
 		h.delay.done()
 	}
@@ -103,7 +103,7 @@ func runHelper(helper string) int {
 		err = errors.Join(err, fmt.Errorf("the reaper's stop did not return within its share of the wait-allocation deadline %s; last read: %s", h.deadline.Format(time.RFC3339Nano), h.order()))
 	}
 	// The order of the steps noted on the way here (helperRun.events), which
-	// TestAHelperErrorWithTheReaperParkedReachesTheTest reads.
+	// TestAHelperErrorWithTheReaperBlockedReachesTheTest reads.
 	fmt.Println("release-order=" + h.order())
 	if err != nil {
 		fmt.Println("helper-error=" + strings.ReplaceAll(err.Error(), "\n", " "))
@@ -127,7 +127,7 @@ func helperBoundOf(value string) (time.Duration, error) {
 // helperRun.record, which records the pid the pass reaped. It makes the callback order in the
 // together and orphan cases certain: an orphan can be gone before the test has seen the
 // callback's record. done is idempotent (sync.Once), and runHelper calls it before it stops the
-// reaper, so a helper that returns an error while the reaper is parked in record never leaves it stuck.
+// reaper, so a helper that returns an error while the reaper is blocked in record never leaves it stuck.
 type recordDelay struct {
 	entered chan struct{}
 	release chan struct{}
@@ -182,8 +182,8 @@ type helperRun struct {
 	eventPasses int
 	reaped      []int
 	reapWake    map[int]string
-	// events are the steps around a parked reaper in the order they first happened (note):
-	// "parked" as the reaper enters the delay in its record, "error" as together returns the error
+	// events are the steps around a blocked reaper in the order they first happened (note):
+	// "blocked" as the reaper enters the delay in its record, "error" as together returns the error
 	// it forces, "released" as the delay lets the reaper go, "stop" as the helper enters its stop,
 	// and then "stopped" once the stop returned, or "stop-hung" when it had not within its share.
 	events []string
@@ -196,7 +196,7 @@ func (h *helperRun) share() time.Duration {
 
 func (h *helperRun) record(reaped []int, woke string) {
 	if h.delay != nil && len(reaped) != 0 {
-		h.note("parked")
+		h.note("blocked")
 		h.delay.entered <- struct{}{}
 		<-h.delay.release
 	}
@@ -246,9 +246,9 @@ func (h *helperRun) counts(pid int) (passes, reapedPID int) {
 }
 
 // serve starts the guard's reaper, printing each line it logs, and gives h the reaper's stop with
-// its entry and its return noted. A stop entered while the reaper is parked in its record cannot
+// its entry and its return noted. A stop entered while the reaper is blocked in its record cannot
 // return, so the noted stop waits h.share() for it and notes "stop-hung" if it sees no return
-// within that share. The helper can still print its lines and exit with the reaper left parked,
+// within that share. The helper can still print its lines and exit with the reaper left blocked,
 // provided work outside the explicit waits leaves time before the parent context kills it.
 func (h *helperRun) serve() error {
 	stop, err := h.guard.Serve(func(format string, args ...any) { fmt.Printf("reaper-log="+format+"\n", args...) })
@@ -386,11 +386,11 @@ func (h *helperRun) together(delay *recordDelay, injectError bool) error {
 				return fmt.Errorf("round %d: the reaper did not enter its record within its share of the wait-allocation deadline %s; last read: record not entered", round, h.deadline.Format(time.RFC3339Nano))
 			}
 			if injectError {
-				// Deliberately return while record is parked to exercise runHelper's error-path
+				// Deliberately return while record is blocked to exercise runHelper's error-path
 				// release. Stopping before that release records stop-hung, which the
 				// release-order assertion rejects even when the error line reaches the test.
 				h.note("error")
-				return fmt.Errorf("round %d: a forced helper error while the reaper is parked in its record", round)
+				return fmt.Errorf("round %d: a forced helper error while the reaper is blocked in its record", round)
 			}
 			delay.done()
 		}
@@ -701,13 +701,13 @@ func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 	}
 }
 
-// A helper that returns an error while the reaper is parked in its record (the delayed round of
+// A helper that returns an error while the reaper is blocked in its record (the delayed round of
 // the together case, forced by together-delayed-error) reaches the test with its error line, and
-// its runHelper releases the parked reaper before it stops it. A runHelper that stopped the reaper
+// its runHelper releases the blocked reaper before it stops it. A runHelper that stopped the reaper
 // without releasing it, or before releasing it, would enter a stop that cannot return.
 //
 // The verdict is the order in which the helper's steps happened (release-order), never how long
-// they took: the reaper parked in its record, together returned its forced error, the delay let
+// they took: the reaper blocked in its record, together returned its forced error, the delay let
 // the reaper go, the stop was entered, and the stop returned. A missing release, or a stop entered
 // first, shows as a stop with no release before it. Each explicit wait takes h.share() of the
 // helper's wait-allocation horizon (helperBoundEnv); if the stop's wait sees no return within its
@@ -717,7 +717,7 @@ func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 // printing and exit. Those costs reduce the horizon's headroom. The shares neither bound the whole
 // helper runtime nor guarantee completion within the horizon; the parent's context supplies the
 // outer deadline when it has one.
-func TestAHelperErrorWithTheReaperParkedReachesTheTest(t *testing.T) {
+func TestAHelperErrorWithTheReaperBlockedReachesTheTest(t *testing.T) {
 	helper, ctx := helperCommand(t, "together-delayed-error")
 	out, err := helper.CombinedOutput()
 	if ctx.Err() != nil {
@@ -736,14 +736,14 @@ func TestAHelperErrorWithTheReaperParkedReachesTheTest(t *testing.T) {
 		}
 	}
 	if order != releaseOrder {
-		t.Errorf("the helper's steps came in the order %q, want %q: the parked reaper must be released before the helper enters its stop, and that stop must then return\n%s", order, releaseOrder, out)
+		t.Errorf("the helper's steps came in the order %q, want %q: the blocked reaper must be released before the helper enters its stop, and that stop must then return\n%s", order, releaseOrder, out)
 	}
 	t.Logf("release-order=%s", order)
 }
 
-// releaseOrder is the order of a helper's steps around a parked reaper that releases it before its
-// stop (helperRun.events, TestAHelperErrorWithTheReaperParkedReachesTheTest).
-const releaseOrder = "parked,error,released,stop,stopped"
+// releaseOrder is the order of a helper's steps around a blocked reaper that releases it before its
+// stop (helperRun.events, TestAHelperErrorWithTheReaperBlockedReachesTheTest).
+const releaseOrder = "blocked,error,released,stop,stopped"
 
 // A guarded child that has exited and that its wait has not read yet is passed over, and costs the
 // reaper no more than the pass its SIGCHLD makes: over a second of it the reaper makes at most that

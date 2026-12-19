@@ -24,7 +24,7 @@ import (
 // again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
 // where its close waits for the issues beneath it and its checks, and no running child is
 // suspended under a mass of lingers. The sweep then reads and judges verifying issues and
-// each open next change that is not parked (checksJudged).
+// each open next change that is not in backlog or icebox (checksJudged).
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,

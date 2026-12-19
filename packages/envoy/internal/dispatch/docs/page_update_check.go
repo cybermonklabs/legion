@@ -124,7 +124,7 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 }
 
 // refuseGuardedLater runs on the landing's goroutine outside the document lock. The durable
-// rewrite is moved off that goroutine and closes no peer: the parked part's page was already
+// rewrite is moved off that goroutine and closes no peer: the pending part's page was already
 // answered when its predecessor was absent. If shutdown is closing, a later judged load refuses
 // the still-marked part again. items holds every struct the landing dropped, across both of its
 // attempts. Each client's suffix from its first dropped clock can never integrate again, because a
@@ -138,11 +138,11 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 		defer s.refusals.Done()
 		won, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
 		if err != nil {
-			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
+			s.log().Error("dispatch: store the refusal of a pending part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
 		for _, id := range won {
 			block, typ, inserted, rule := refusalLogFields(cause, uint64(id.Client))
-			s.log().Warn("dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
+			s.log().Warn("dispatch: refuse a pending part of a page's document update that inserts what the Proof schema never admits",
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}

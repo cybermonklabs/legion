@@ -63,11 +63,11 @@ func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
 		t.Fatalf("control: the stream's last sequence is %d after the unheld publish, want its answered sequence %d", last, ack.Sequence)
 	}
 
-	// Held: the signal of the second publish parked before the stream's consumers count it.
+	// Held: the signal of the second publish paused before the stream's consumers count it.
 	signalDurable(t, js, "HELD")
 	hold := hooks.Hold(streamSignal, testnats.OnServer(srv), testnats.Stream(signalStream), testnats.Subject(signalSubject))
 	// The publish returns with the hold unreleased: the stream answers it before it queues the
-	// signal the hold parks.
+	// signal the hold pauses.
 	ack, err = js.Publish(signalSubject, nil)
 	if err != nil {
 		t.Fatalf("the publish whose signal is held: %v", err)

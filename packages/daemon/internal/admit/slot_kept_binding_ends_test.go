@@ -164,10 +164,10 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		pool, admission, binding, _ := setup(t, false, true)
 		signOffForKeptSlot(t, pool, admission, work)
 		standsIn(t, pool, work, phase.Retro, "the approved member queued its retro start")
-		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
+		pwApplied(t, pool, admission, "dispatch", "backlog-tree", status(pathsRoot, "backlog", 2))
 		assertLiveApproval(t, pool, work, binding)
 		assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
-		// Parking drops the original start with the member's suspended claims. Queue a
+		// Moving the root to backlog drops the original start with the member's suspended claims. Queue a
 		// start through the normal writer to exercise a pending row at the reset boundary.
 		oweMemberStart(t, pool, pathsRoot, work, phase.Retro)
 		id, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer)
@@ -186,9 +186,9 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	})
 
 	t.Run("a leave followed by a rerun", func(t *testing.T) {
-		t.Run("park and rerun a root", func(t *testing.T) {
+		t.Run("move a root to the backlog and rerun it", func(t *testing.T) {
 			pool, admission, _, _ := setup(t, false, false)
-			pwApplied(t, pool, admission, "dispatch", "park-approved-issue", status(work, "backlog", 2))
+			pwApplied(t, pool, admission, "dispatch", "backlog-approved-issue", status(work, "backlog", 2))
 			standsIn(t, pool, work, phase.Done, "the issue left the workflow")
 			assertEndedApproval(t, pool, work, "the issue left, before the rerun clears its generation")
 			pwApplied(t, pool, admission, "dispatch", "rerun-approved-issue", status(work, "todo", 3))
@@ -213,7 +213,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 				standsIn(t, pool, work, phase.Merging, "the approved member is ready to merge")
 				assertBindingEndsStart(t, pool, work, phase.Merging, true)
 				if tc.lingers {
-					pwApplied(t, pool, admission, "dispatch", "park-tree-before-merge", status(pathsRoot, "backlog", 2))
+					pwApplied(t, pool, admission, "dispatch", "backlog-tree-before-merge", status(pathsRoot, "backlog", 2))
 				}
 				assertLiveApproval(t, pool, work, binding)
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{
@@ -317,7 +317,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			pwApplied(t, pool, admission, "api", "adopt-without-task", intake.ChildAdoption{Tree: target,
 				Children: []intake.AdoptedChild{{Issue: work, Parent: target, Seq: 2}}})
 			if got := issue(t, pool, work); got.Tree != target || got.Generation != 2 || got.Phase != phase.Done {
-				t.Fatalf("adopted member = tree %s, generation %d, phase %s; want %s, generation 2 parked at done",
+				t.Fatalf("adopted member = tree %s, generation %d, phase %s; want %s, generation 2 standing at done",
 					got.Tree, got.Generation, got.Phase, target)
 			}
 			assertEndedApproval(t, pool, work, "the member joined another tree without its old task")

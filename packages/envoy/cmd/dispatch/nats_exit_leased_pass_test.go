@@ -63,7 +63,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		})
 	}()
 	pass := testwait.Receive(t, "the CI reconcile pass to start under its lease", passes)
-	// Read where this pass waits: only its call of OpenWriter parked in the bind's wait, while the
+	// Read where this pass waits: only its call of OpenWriter blocked in the bind's wait, while the
 	// bind's own refusal read waits for its request, shows that the bind is still in flight.
 	// OpenWriter's bind (bus.OpenKeyValue under context.Background, which bus.Bounded runs on the
 	// caller's goroutine) is a request on a connection a client owns, so bus.boundedBeside waits on

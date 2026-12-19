@@ -82,7 +82,7 @@ func TestForcedOrderACreateDuringADeleteOfItsNameResumesTheDeletedDurable(t *tes
 		t.Fatalf("control: the durable created after the unheld delete delivered %+v (%v), want stream sequence 2", meta, err)
 	}
 
-	// Held: the delete parked after the durable left its stream and before its directory is removed.
+	// Held: the delete paused after the durable left its stream and before its directory is removed.
 	create, sub = durableWithState(t, conn, js, "RESUMED")
 	hold := hooks.Hold(deleteClosed, testnats.OnServer(srv), testnats.Stream("RESUMED"), testnats.Consumer(resumedName))
 	deleted := deleteAnswer(t, srv, "RESUMED")
@@ -183,7 +183,7 @@ func durableWithState(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContex
 // answer's one bound is the test's deadline (testwait.Context, testnats.MaxWait), as every held
 // request's is. The request goes on a connection of its own: nats-server v2.10.29 serves a
 // client's JetStream API request in that client's read loop (jetstream_api.go:815-822), so a
-// delete held at deleteClosed parks the reads of the connection that sent it, and a create sent on
+// delete held at deleteClosed blocks the reads of the connection that sent it, and a create sent on
 // that connection would wait behind the hold.
 func deleteAnswer(t *testing.T, srv *testnats.Server, stream string) <-chan error {
 	t.Helper()

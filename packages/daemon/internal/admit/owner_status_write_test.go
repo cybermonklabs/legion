@@ -842,7 +842,7 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 // with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
 // on it, which the architect's texts tell it not to write, gets what a person's backlog on the same
 // record gets: the other claims of the child are suspended, while the checking role's claim and
-// the pod stay and the check runs on, since a park of a merged closed child keeps a running check
+// the pod stay and the check runs on, since moving a merged closed child to backlog keeps a running check
 // (workflow's leave).
 func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	t.Parallel()

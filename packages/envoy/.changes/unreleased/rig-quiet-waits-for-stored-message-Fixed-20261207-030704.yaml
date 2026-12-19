@@ -8,7 +8,7 @@ body: |-
   for an ack. A read rule seed then failed at its first message, delivered right after the rig had
   answered quiet, and a hold test failed with the messages past the cap not yet counted. The rig
   now records the stream sequence of each publish's acknowledgement: quiet wants the durable's ack
-  floor there, or its delivery there while a hand-back is parked, and judgedOrWaiting wants its
+  floor there, or its delivery there while a hand-back is pending, and judgedOrWaiting wants its
   delivery there. Two forced-order tests reuse the hooked nats-server's existing `stream.signal`
   hold point in `scripts/forced-order.sh`, before a stream signals its consumers of a stored
   message, to show both waits.

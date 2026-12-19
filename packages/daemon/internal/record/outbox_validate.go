@@ -159,7 +159,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
 		}
 		if value.Decision != "" || value.Root != "" {
-			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
+			return fmt.Errorf("a %s notice carries a decision or a root; only a kept-decision controller notice does", value.Kind)
 		}
 		if catchUp := value.CatchUp; catchUp != nil && catchUp.Kept != nil {
 			if err := catchUp.Kept.validate(); err != nil {
@@ -215,16 +215,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
-		if value.Kind == ParkedDecisionNotice {
+		if value.Kind == KeptDecisionNotice {
 			if !validDecisionKind(value.Decision) || value.Root == "" || value.Ref == "" || !PersonActor(value.Actor) {
-				return fmt.Errorf("a parked-decision notice needs a known decision, its tree's root, the decision's Dispatch reference and the person who made it")
+				return fmt.Errorf("a kept-decision notice needs a known decision, its tree's root, the decision's Dispatch reference and the person who made it")
 			}
 		} else if value.Decision != "" || value.Actor != "" || value.Ref != "" || value.Root != "" {
-			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; only a parked-decision does", value.Kind)
+			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; only a kept-decision does", value.Kind)
 		}
-		if carriesReview(Notice(value)) && (value.Kind != ParkedDecisionNotice || !designReview(value.Decision)) {
+		if carriesReview(Notice(value)) && (value.Kind != KeptDecisionNotice || !designReview(value.Decision)) {
 			return fmt.Errorf("a %s controller notice carries a review's mark or document; only a "+
-				"parked-decision notice relaying a design approval or changes request does",
+				"kept-decision notice relaying a design approval or changes request does",
 				value.Kind)
 		}
 		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {

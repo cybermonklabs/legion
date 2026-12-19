@@ -98,8 +98,8 @@ cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon wakes it when something needs a judgment no tree owns:
 
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
+- a `triage` issue labelled `legion` by an agent session, to admit, move to `backlog` or leave to
+  you (a person's label is queued by the daemon: the issue moves to `todo` without the controller);
 - a tree its own architect escalated, or one whose architect ran out of launches.
 
 The daemon also wakes it when an admission slot frees and on a timer, every
@@ -427,8 +427,8 @@ The worker at work goes on, but every start of a phase worker of the issue into 
 a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
 a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
 `legion state` names such an issue under `admission.waiting` and under `admission.blocked` and
-never under `admission.active`, which is how you tell it from an issue a person parked, which is
-in none of the three.
+never under `admission.active`, which is how you tell it from an issue a person moved to `backlog`
+or `icebox`, which is in none of the three.
 
 Dispatch decides the order of the waiting line.
 Under priority first, the bands are P0, P1, P2, P3, then no priority.
@@ -519,32 +519,33 @@ another owner took. A root whose architect requested approval of its spec and re
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
-project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
-in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the
+A root in backlog or icebox waits on nobody. When you approve its spec, the daemon sets it to `todo`
+itself, whoever moved it there, when the root keeps its `legion` label and has no parent or a parent
+of another project. An approval on an issue whose parent is of its own project, and one that
+Dispatch carries in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the
 version you approved (`carries_version`), and the daemon tells a carry by that mark alone, never by
 the words of its reason. From a Dispatch that sends no `carries_version`, the daemon reads a carry
 as your own approval, which queues the root. Those two approvals, a request for changes, and an
-answer or a reply on one of its asks go to the
-controller, which reads the decision. If the controller parked the root for a hold of its own, which
-it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
-the work a next step, the controller sets the root back to `todo`, and the architect starts by
-reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
-that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself, one another agent's session parked, or one an operator
-parked with `legion issue status`, stays parked until a person sets the root to `todo`, approves its
-spec as above, or asks the controller to start it. The controller says so in a comment, and the
-architect then starts with the decision. When the approval no longer stands for the spec's current
-version, the architect asks for approval of the current one. A question alone leaves the root parked:
-the controller answers it on its ask from the issue's record, or says that setting the root to
-`todo` brings the architect back to answer. A reply an agent session writes on such an ask is no
-decision: it stays on the ask for the person who asked, and nothing wakes.
+answer or a reply on one of its asks go to
+the controller, which reads the decision. If the controller moved the root to backlog for a hold of
+its own, which it marks with a comment that begins `Moved to backlog by Legion while it waits on:`,
+and the decision gives the work a next step, the controller sets the root back to `todo`, and the
+architect starts by reading that decision. The controller's walk also sets such a root back to
+`todo`, with a comment that cites the mark, once the hold's cause is gone or the event it waits on
+has happened. Every other move, a root you moved yourself, one another agent's session moved, or
+one an operator moved with `legion issue status`, stays in backlog or icebox until a person sets the
+root to `todo`, approves its spec as above, or asks the controller to start it. The controller says
+so in a comment, and the architect then starts with the decision. When the approval no longer
+stands for the spec's current version, the architect asks for approval of the current one. A
+question alone leaves the root where it is: the controller answers it on its ask from the issue's
+record, or says that setting the root to `todo` brings the architect back to answer. A reply an
+agent session writes on such an ask is no decision: it stays on the ask for the person who asked,
+and nothing wakes.
 
-A held root is not a parked one. Its work stopped because a worker's budget ran out
+A held root is not in backlog or icebox. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
 hold: the issue returns to the phase it was held from and that phase's worker starts again, with
-no new run of the tree. A root you parked before it closed runs again when you set it to `todo`:
+no new run of the tree. A root you moved to backlog or icebox before it closed runs again when you set it to `todo`:
 where its record shows that its work merged, that is one next change of it ([the close](#the-close));
 where its record shows no merge, it is a new run of its tree.
 
@@ -582,7 +583,7 @@ This includes delivery-rank cues: a project update is read on Dispatch's global 
 An empty global-log page cannot confirm a missing event beyond its safe horizon, so the daemon retries without recording the cue as processed.
 A gate opens only on an approval that Dispatch records as a person's, or on Dispatch's carry of one.
 Dispatch records an approval as a person's when a `user` with an id gives it as a review of kind `person`: a person who approves at the browser, or an agent session that approves with that person's credential.
-An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate, end no step's wait on an ancestor's approval and queue no parked root, and the daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
+An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate, end no step's wait on an ancestor's approval and queue no root in backlog, and the daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `criteria` is the issue's Verification document, and `spec` its primary document.
 The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.
@@ -1140,7 +1141,7 @@ The read that created the change belongs to the prior generation and cannot end 
 A read queued before the change can supply that fresh read if it starts after the change begins.
 A read already in progress when the change begins keeps its earlier generation and cannot end the change.
 Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
-A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
+A change moved to backlog stays in backlog: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
 
 A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
 Recovery also requires a fresh read in the change's generation in which every check the production look runs passes.
@@ -1202,7 +1203,7 @@ notice, `closed-check-failed`.
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
 A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
-its `release_children` of a parked child; or a person's approval of a parked root's spec.
+its `release_children` of a child whose tree's root is in backlog or icebox; or a person's approval of the spec of a root in backlog.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
@@ -1235,7 +1236,7 @@ That holds for the operator's `legion issue status` too: under `controller: oper
 controller's agent holds the operator token as well.
 For a closed issue, only that confirmation runs the tree again whole, as a new generation from its
 architect.
-An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
+An issue moved to backlog before it closed is no closed issue: where its record shows no merge, its `todo`
 runs its tree again as a new generation, from its architect.
 
 ## The production check
@@ -1413,10 +1414,10 @@ that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
 `prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
 the issue. A held phase worker is its architect's to retry or escalate to the controller. A root's
 architect that runs out goes to the controller, which restarts a running tree when it finds no
-cause or the cause is gone, and otherwise asks a person whether to park it. A child's architect
-that runs out holds nothing: the architect above it is told and takes the child's notices, and
-the daemon starts the child's architect again, with fresh budgets, at the child's next phase
-start.
+cause or the cause is gone, and otherwise asks a person whether to move it to backlog. A child's
+architect that runs out holds nothing: the architect above it is told and takes the child's
+notices, and the daemon starts the child's architect again, with fresh budgets, at the child's next
+phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of

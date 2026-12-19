@@ -57,7 +57,7 @@ const liveRepo = "acme/widgets"
 // It also stores the Dispatch events a test gives it, by issue and id, and answers the daemon's
 // read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does.
 // Its global log (readLog) includes project events and ends at the test's safe horizon. It serves
-// the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing),
+// the event log of an issue a test feeds (logAfter), answers its backlog-and-icebox listing (backlogListing),
 // can hold document reads, status writes and delivery-rank reads (holdDocument, holdWrites,
 // holdRankReads), and can refuse an issue's next unmarked status write once 409 ISSUE_CHANGED,
 // moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused). Anything else
@@ -120,10 +120,10 @@ type liveDispatch struct {
 	// set, counts GET requests as they arrive, including callers that give up while held.
 	heldArrivals map[string]chan struct{}
 	readPaths    map[string]int
-	// parkedListing has a project listing filtered by status, the read of
-	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
+	// backlogListing has a project listing filtered by status, the read of
+	// dispatch.Client.LabelledInBacklogOrIcebox, answer every root the board holds handed to Legion at one of
 	// those statuses, whether or not the board lists (lists).
-	parkedListing bool
+	backlogListing bool
 	// fed is each issue whose stored event log the board serves (feed), with the last_seq its
 	// reads answer where the issue's own sequence (sequence) is no newer. GET
 	// /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the issue. Every other
@@ -274,7 +274,7 @@ type liveDispatchIssue struct {
 	rank           string
 	seq            int64
 	blockedBy      []string
-	// primary is the issue's primary document, "" for none (placeParked).
+	// primary is the issue's primary document, "" for none (placeInBacklog).
 	primary string
 }
 
@@ -668,7 +668,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 // listIssues answers Dispatch's project listing: every issue the board holds when it lists, each
 // as its reads answer it (issueBody), at the sequence of its newest event (lastSeq), and an empty
-// list otherwise; and, where the board serves its parked listing (parkedListing), a listing filtered by
+// list otherwise; and, where the board serves its backlog-and-icebox listing (backlogListing), a listing filtered by
 // status answers every root handed to Legion at one of those statuses, as Dispatch's filter by
 // project, label and status does.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
@@ -678,7 +678,7 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	statuses := req.URL.Query()["status"]
 	for key, issue := range b.issues {
 		switch {
-		case b.parkedListing && len(statuses) > 0:
+		case b.backlogListing && len(statuses) > 0:
 			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
 				listed = append(listed, b.issueBody(key))
 			}
@@ -1333,11 +1333,11 @@ func issueOfDispatchPath(path string) string {
 	return key
 }
 
-// placeParked puts key on the board as a parked root handed to Legion, at status, whose primary
+// placeInBacklog puts key on the board as a root in backlog or icebox handed to Legion, at status, whose primary
 // document is primary: a root the daemon need not record, which a person's approval of primary
-// hands over. The board answers it in its parked listing (parkedListing). Everything else given to
+// hands over. The board answers it in its backlog-and-icebox listing (backlogListing). Everything else given to
 // key before (a priority, a rank and a sequence, its links) stays with it, as place keeps it.
-func (b *liveDispatch) placeParked(key, status, primary string) {
+func (b *liveDispatch) placeInBacklog(key, status, primary string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	held := b.issues[key]

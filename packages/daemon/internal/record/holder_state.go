@@ -279,7 +279,7 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 // so it dates nothing. A refused launch with no task or other start owes no work. The end of a
 // stale open turn is that process end for the idle reading alone, without changing operational
 // turn times. A process already idle ended no turn when it died. A claim whose process lives
-// keeps its own turn or idleness, whatever launch is parked to replace it.
+// keeps its own turn or idleness, whatever launch is waiting to replace it.
 //
 // A start of a claim on its way is each start row the outbox holds of it (StartQueuedAt), and the
 // wake of a released pod coming back for it (WakeAt) while it is released, or is live and
@@ -316,7 +316,7 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 		if !c.LastTurnEnd.IsZero() && (facts.LastTurnEnd == nil || c.LastTurnEnd.After(*facts.LastTurnEnd)) {
 			facts.LastTurnEnd = KnownTime(c.LastTurnEnd)
 		}
-		// A refused take-back or a death under a parked replacement can leave the turn's
+		// A refused take-back or a death under a waiting replacement can leave the turn's
 		// operational times open. Its process end is the end of that turn for this reading
 		// alone. A process already idle or compacting ended no turn when it died.
 		if c.State == supervise.StateWorking && open && !c.ProcessEndedAt.IsZero() &&

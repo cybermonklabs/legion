@@ -93,9 +93,9 @@ func lingerEndComesDue(r *retroRig) error {
 	return err
 }
 
-// rootParks is a person's backlog on the root LEGION-208, which lingers its tree, as the rows of
+// rootMovesToBacklog is a person's backlog on the root LEGION-208, which lingers its tree, as the rows of
 // the outbox show it newer than the mark it answers.
-func rootParks(t *testing.T, r *retroRig) int64 {
+func rootMovesToBacklog(t *testing.T, r *retroRig) int64 {
 	t.Helper()
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-208", "backlog")
@@ -197,7 +197,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 				}
 
 				r.at(2 * time.Hour)
-				assertSuspendedByTheLinger(t, r, rootParks(t, r))
+				assertSuspendedByTheLinger(t, r, rootMovesToBacklog(t, r))
 
 				r.at(2*time.Hour + configLinger + time.Minute)
 				expired := lastOutboxID(t, r.pool)
@@ -218,7 +218,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 			r := newRetroRig(t)
 			memberSentBack(t, r, line.oldLine)
 			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
+			assertSuspendedByTheLinger(t, r, rootMovesToBacklog(t, r))
 
 			r.at(3*time.Hour + time.Minute)
 			expired := lastOutboxID(t, r.pool)
@@ -244,7 +244,7 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 			r.engine.cfg.Linger = configLinger
 			memberSentBack(t, r, line.oldLine)
 			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
+			assertSuspendedByTheLinger(t, r, rootMovesToBacklog(t, r))
 
 			r.at(3 * time.Hour)
 			mark := lastOutboxID(t, r.pool)

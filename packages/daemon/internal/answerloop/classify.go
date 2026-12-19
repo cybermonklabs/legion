@@ -383,7 +383,7 @@ func decisionFor(event intake.DispatchEvent, conv store.AgentConversation) (*Dec
 // readDecision is the decision a person's answer to the agent's ask, or their reply handing it
 // back, carries. Its id is the Dispatch event's for an answer (a person who changes their answer
 // makes a new decision, a new event) and the comment's for a reply. An answer carries the ask's
-// kind, which says whether the parked-decision relay sends it (Decision.AskKind); a comment event
+// kind, which says whether the kept-decision relay sends it (Decision.AskKind); a comment event
 // names none. The issue the event names is carried as the ask's own (Decision.AskIssue), the issue
 // that relay reads, which is the agent's own only while its ask stands on it.
 func readDecision(event intake.DispatchEvent) (record.AgentMessageDecision, error) {

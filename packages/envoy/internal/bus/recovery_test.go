@@ -548,7 +548,7 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	testwait.Receive(t, "the hooks to run for the in-place reconnect", entered)
 	// The recovery's first attempt failed on the held durable and waits out its first back-off on
 	// the client's clock. Its next attempt asks rewatch for a run, which waits for the reconnect's
-	// run to end: the row holds that run until the attempt's goroutine is parked on rewatch's lock.
+	// run to end: the row holds that run until the attempt's goroutine is blocked on rewatch's lock.
 	backoff := start.Add(recoveryBackOffs[0])
 	clock.AwaitArmedAt(t, "the recovery's back-off after its first attempt", backoff)
 	clock.Set(backoff)

@@ -756,7 +756,7 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 // Each existing move that opens a generation of an issue clears its wait on its open children with
 // the wait's owner, so no task of the new generation, of the owner's name or another, takes it:
 // the adoption of a todo member, which writes a fresh record (enterChild), the adoption of a member
-// parked at done (moveIntoTree), a child's re-entry (ReenterChild) and a next change
+// sitting at done (moveIntoTree), a child's re-entry (ReenterChild) and a next change
 // (StartNextChange). A write that raises the generation and keeps the wait is refused by the store
 // before it writes (record.Store.PutStanding). Each case seeds a parent waiting, its one task a the
 // owner, holding implementing; the re-admissions, ordinary and of a carried orphan, are admission's
@@ -775,7 +775,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			issue.Status = "todo"
 			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
 		}},
-		{name: "adoption of a member parked at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
+		{name: "adoption of a member in backlog at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
 			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
 		}},
 		{name: "re-entry of a child", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {

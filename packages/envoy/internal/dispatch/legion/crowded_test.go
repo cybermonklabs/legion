@@ -138,13 +138,13 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 // of 15 INFRA holds 16 messages while that message has gone back once, and with a cap of 17, 18.
 //
 // It reads the window once the durable has delivered every message the rig stored and each one not
-// acknowledged waits on INFRA's runner or is parked (goodReadPastTheCap.window, judgedOrWaiting),
+// acknowledged waits on INFRA's runner or is held back (goodReadPastTheCap.window, judgedOrWaiting),
 // so 32 and 33 have joined 31's hold by then. The durable counts no message pending before the
 // stream signals it of the message (rigState.received), so the counts alone read 17 held with 32
 // and 33 not yet delivered. A test that let the read at 30 land then would have it land before
 // either is judged: no message would have skipped past its snapshot, so it would clear 31's hold,
 // and 32 would take the hold of the next read and go back to the stream too. The redelivery of one
-// of the two makes that read, runUntil stops there, and the other stays parked on the rig's clock
+// of the two makes that read, runUntil stops there, and the other stays held on the rig's clock
 // and is never acknowledged. TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages
 // holds the stream's signals of 32 and 33 and checks that the window read waits for them.
 func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute(t *testing.T) {
@@ -214,7 +214,7 @@ func (g *goodReadPastTheCap) publishPastCap(seq int) {
 
 // window reads INFRA's share of the durable's window while the first message past the cap has gone
 // back once, and reports whether it is the one the test wants: every message the rig stored is
-// delivered and each one not acknowledged waits on INFRA's runner or is parked (judgedOrWaiting),
+// delivered and each one not acknowledged waits on INFRA's runner or is held back (judgedOrWaiting),
 // one message has gone back (heldLine), and 17 messages wait for their acknowledgement, 16 on
 // INFRA's runner and the one gone back. So 32 and 33 have been judged beside the runner and
 // acknowledged. It answers what it read, for a failure to print.
@@ -1037,7 +1037,7 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 // first creation and every one after it (delivery.NewHeldDurable), and the intake keeps what it
 // counted before. It returns once the second take-over has run that callback's body with the
 // durable bound at a deliver subject other than the first. The run hands the intake's messages
-// back on the rig's clock (park) and wraps the take-over hook the test set, as the first run did,
+// back on the rig's clock (armHandBack) and wraps the take-over hook the test set, as the first run did,
 // and stops at rig.stop or at the test's end. The test sets the rig's stop budget below 0, so the
 // stop gives up the work that holds a runner at once.
 func takeOverAgain(t *testing.T, rig *intakeRig, move time.Duration) {

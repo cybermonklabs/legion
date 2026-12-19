@@ -4,9 +4,9 @@
 // NATS:
 //   - this tree applies, unchecked, an update outside the schema that an earlier build without the
 //     check stored (skips in dispatch-two-builds-same where the earlier build already checks);
-//   - the earlier build loads, compacts and serves a document whose parked page part this tree
+//   - the earlier build loads, compacts and serves a document whose pending page part this tree
 //     stored with a marker, which this tree then still keeps apart and judges when P arrives;
-//   - after this tree refuses a mixed frame's parked invalid part and rewrites the stored history,
+//   - after this tree refuses a mixed frame's pending invalid part and rewrites the stored history,
 //     the earlier build loads and serves the document with the valid part and without the list;
 //   - two concurrent body-row deletions that break a table's count rule produce the same rooms,
 //     real stored load and API answers on this tree as on the earlier build.
@@ -143,7 +143,7 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 	}
 }
 
-// This tree's process stores a page update U that parks on a predecessor P, with its marker. The
+// This tree's process stores a page update U that is left pending on a predecessor P, with its marker. The
 // earlier build then boots alone, its boot's compaction sweep folds the document's rows, U's
 // bytes among them, into one row, and it serves the document without U's list. This tree boots
 // again, loads the compacted history, still keeps U apart by its marker, which now names the
@@ -161,9 +161,9 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	page := checkedPageRoom(t, current, id)
 	base := checkedPageRoomDoc(t, page)
 	state := crdt.EncodeStateAsUpdateV1(base, nil)
-	parking := checkedPageParked(t, state)
-	t.Logf("U (%d bytes): %x\nP (%d bytes): %x", len(parking.invalid), parking.invalid, len(parking.predecessor), parking.predecessor)
-	if err := page.Write(ygsync.EncodeUpdate(parking.invalid)); err != nil {
+	pendingUpdates := checkedPagePending(t, state)
+	t.Logf("U (%d bytes): %x\nP (%d bytes): %x", len(pendingUpdates.invalid), pendingUpdates.invalid, len(pendingUpdates.predecessor), pendingUpdates.predecessor)
+	if err := page.Write(ygsync.EncodeUpdate(pendingUpdates.invalid)); err != nil {
 		t.Fatalf("send U: %v", err)
 	}
 	var markerVersion int64
@@ -176,8 +176,8 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	rowsAfterU := checkedPageRows(t, b.database, id)
 	// Write one ordinary edit after U so the earlier build's compaction folds U's marked row into
 	// a higher version: the smallest-row-at-or-above rule must then map markerVersion to that row.
-	checkedPageApply(t, page.Doc, parking.valid)
-	if err := page.Write(ygsync.EncodeUpdate(parking.valid)); err != nil {
+	checkedPageApply(t, page.Doc, pendingUpdates.valid)
+	if err := page.Write(ygsync.EncodeUpdate(pendingUpdates.valid)); err != nil {
 		t.Fatalf("send the edit after U: %v", err)
 	}
 	testwait.Until(t, "this tree to store the edit after U", func() (int, bool) {
@@ -185,9 +185,9 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		return len(rows), len(rows) > len(rowsAfterU)
 	})
 	withValid := checkedPageCopy(t, state, checkedPageControlClient)
-	checkedPageApply(t, withValid, parking.valid)
-	rows := logCheckedPageRows(t, b.database, id, "once U parked and the later edit stored")
-	requireCheckedPageSame(t, checkedPageRoomDoc(t, page), withValid, "this tree's room once U parked")
+	checkedPageApply(t, withValid, pendingUpdates.valid)
+	rows := logCheckedPageRows(t, b.database, id, "once U is pending and the later edit stored")
+	requireCheckedPageSame(t, checkedPageRoomDoc(t, page), withValid, "this tree's room once U is pending")
 	requireCheckedPageOpenPeer(t, page, "the page that sent U")
 	text := current.documentText(t, id)
 	requireNoCheckedPageRefusal(t, id, current)
@@ -242,9 +242,9 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, observer), withValid, "this tree's room on the compacted history")
 	requireCheckedPageSame(t, checkedPageStored(t, b.database, id), withValid, "the real stored load of the compacted history")
 	want := checkedPageCopy(t, state, checkedPageControlClient)
-	checkedPageApply(t, want, parking.valid, parking.predecessor)
-	checkedPageApply(t, sender.Doc, parking.predecessor)
-	if err := sender.Write(ygsync.EncodeUpdate(parking.predecessor)); err != nil {
+	checkedPageApply(t, want, pendingUpdates.valid, pendingUpdates.predecessor)
+	checkedPageApply(t, sender.Doc, pendingUpdates.predecessor)
+	if err := sender.Write(ygsync.EncodeUpdate(pendingUpdates.predecessor)); err != nil {
 		t.Fatalf("send P: %v", err)
 	}
 	testwait.Until(t, "P to be durable before comparing a fresh stored load", func() (bool, bool) {
@@ -263,18 +263,18 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	if got := current.documentText(t, id); !strings.Contains(got, checkedPageValidPart) || !strings.Contains(got, checkedPagePredecessorText) {
 		t.Fatalf("this tree reads the document as %q, want both the valid edit and P's text", got)
 	}
-	fields := checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", current)
+	fields := checkedPageOneLog(t, id, checkedPagePendingLog, "bullet_list", current)
 	if fields["clock"] != "0" {
 		t.Fatalf("the refusal line names clock %q, want U's first clock, 0: %v", fields["clock"], fields)
 	}
 }
 
-// This tree's process receives the mixed frame (a valid edit and a parked invalid list), then its
-// predecessor P: it keeps the valid edit, refuses the parked list and rewrites the stored history
+// This tree's process receives the mixed frame (a valid edit and a pending invalid list), then its
+// predecessor P: it keeps the valid edit, refuses the pending list and rewrites the stored history
 // without the refused client's structs. The earlier build then boots alone on the same database
 // and loads and serves the document through both the API and a page's socket, with the valid edit
 // and P and without the list.
-func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
+func TestAMainProcessServesWhatTheHeadRewroteAfterAPendingRefusal(t *testing.T) {
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
@@ -287,31 +287,31 @@ func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	supplier := checkedPageRoom(t, current, id)
 	observer := checkedPageRoom(t, current, id)
 	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, sender), nil)
-	parking := checkedPageParked(t, state)
-	t.Logf("mixed (%d bytes): %x\nP (%d bytes): %x", len(parking.mixed), parking.mixed, len(parking.predecessor), parking.predecessor)
-	if err := sender.Write(ygsync.EncodeUpdate(parking.mixed)); err != nil {
+	pendingUpdates := checkedPagePending(t, state)
+	t.Logf("mixed (%d bytes): %x\nP (%d bytes): %x", len(pendingUpdates.mixed), pendingUpdates.mixed, len(pendingUpdates.predecessor), pendingUpdates.predecessor)
+	if err := sender.Write(ygsync.EncodeUpdate(pendingUpdates.mixed)); err != nil {
 		t.Fatalf("send the mixed frame: %v", err)
 	}
 	withValid := checkedPageCopy(t, state, checkedPageControlClient)
-	checkedPageApply(t, withValid, parking.valid)
-	awaitCheckedPageDoc(t, observer.Doc, withValid, "this tree's observer once the mixed frame parked")
-	testwait.Until(t, "this tree to store the parked list with its marker", func() (int, bool) {
+	checkedPageApply(t, withValid, pendingUpdates.valid)
+	awaitCheckedPageDoc(t, observer.Doc, withValid, "this tree's observer once the mixed frame is pending")
+	testwait.Until(t, "this tree to store the pending list with its marker", func() (int, bool) {
 		var markers int
 		if err := b.database.Pool.QueryRow(ctx, `select count(*) from doc_guarded_ranges where artifact_id = $1 and client = $2`, id, int64(checkedPageInvalidClient)).Scan(&markers); err != nil {
-			t.Fatalf("read the parked list's markers: %v", err)
+			t.Fatalf("read the pending list's markers: %v", err)
 		}
 		return markers, markers > 0
 	})
-	logCheckedPageRows(t, b.database, id, "once the mixed frame parked")
+	logCheckedPageRows(t, b.database, id, "once the mixed frame is pending")
 	if !checkedPageStoredHolds(t, b.database, id, checkedPageInvalidClient) {
-		t.Fatal("no stored row holds the parked list's client once its marker is stored")
+		t.Fatal("no stored row holds the pending list's client once its marker is stored")
 	}
 	requireNoCheckedPageRefusal(t, id, current)
 
 	want := checkedPageCopy(t, state, checkedPageControlClient)
-	checkedPageApply(t, want, parking.valid, parking.predecessor)
-	checkedPageApply(t, supplier.Doc, parking.predecessor)
-	if err := supplier.Write(ygsync.EncodeUpdate(parking.predecessor)); err != nil {
+	checkedPageApply(t, want, pendingUpdates.valid, pendingUpdates.predecessor)
+	checkedPageApply(t, supplier.Doc, pendingUpdates.predecessor)
+	if err := supplier.Write(ygsync.EncodeUpdate(pendingUpdates.predecessor)); err != nil {
 		t.Fatalf("send P: %v", err)
 	}
 	awaitCheckedPageDoc(t, observer.Doc, want, "this tree's observer once P arrived")
@@ -322,9 +322,9 @@ func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	})
 	logCheckedPageRows(t, b.database, id, "after the durable refusal")
 	requireCheckedPageOpenPeer(t, supplier, "the page that sent P")
-	fields := checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", current)
+	fields := checkedPageOneLog(t, id, checkedPagePendingLog, "bullet_list", current)
 	if fields["clock"] != "0" {
-		t.Fatalf("the refusal line names clock %q, want the parked list's first clock, 0: %v", fields["clock"], fields)
+		t.Fatalf("the refusal line names clock %q, want the pending list's first clock, 0: %v", fields["clock"], fields)
 	}
 	headText := current.documentText(t, id)
 	if !strings.Contains(headText, checkedPageValidPart) || !strings.Contains(headText, checkedPagePredecessorText) {

@@ -261,9 +261,9 @@ func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	if err := decodeStoredState(doc, update); err != nil {
 		return pmdoc.ValidDocument{}, fmt.Errorf("%w: the Yjs update does not decode: %w", ErrSeedTreeRefused, err)
 	}
-	if parked := doc.PendingStats(); parked.Items > 0 || parked.DeleteRanges > 0 {
+	if pendingEntry := doc.PendingStats(); pendingEntry.Items > 0 || pendingEntry.DeleteRanges > 0 {
 		return pmdoc.ValidDocument{}, fmt.Errorf("%w: the Yjs update depends on state it does not carry (%d structs and %d delete ranges wait on it); send the document's whole state, as Y.encodeStateAsUpdate writes it",
-			ErrSeedTreeRefused, parked.Items, parked.DeleteRanges)
+			ErrSeedTreeRefused, pendingEntry.Items, pendingEntry.DeleteRanges)
 	}
 	tree, err := pmdoc.ReadUnshared(doc.GetXmlFragment(fragmentName))
 	if err != nil {

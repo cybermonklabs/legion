@@ -394,10 +394,10 @@ func unreadCause(issue record.Issue, view closeView) string {
 }
 
 // worksOpenChange says whether issue works its open next change (record.OnNextChange). An issue
-// at done works no change (StartRequestedChange): a person's park during the change leaves it
+// at done works no change (StartRequestedChange): a person's move to backlog or icebox during the change leaves it
 // there, the change still named open, and nothing asks for a read of its checks or judges that
-// change until a request starts the next one (R1). A read queued before the park still lands and
-// judges nothing (judgeOpenChange), so the park stands as the person left it (R2). Unlike
+// change until a request starts the next one (R1). A read queued before that move still lands and
+// judges nothing (judgeOpenChange), so the issue stays in backlog or icebox as the person left it (R2). Unlike
 // runsNextChange, a held issue still works its change: only done stops its judge.
 func worksOpenChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && issue.Phase != phase.Done
@@ -406,7 +406,7 @@ func worksOpenChange(issue record.Issue) bool {
 // checksJudged says whether a read of issue's checks lands on a judge: the close of an issue in
 // verifying (judgeClose), or the next change it works (worksOpenChange, judgeOpenChange). The
 // events that only a fresh read lets a judge decide on, a withdrawal and a new version or approval
-// of the Verification document, ask for that read where this holds, and a parked change asks for
+// of the Verification document, ask for that read where this holds, and a change on an issue in backlog or icebox asks for
 // none.
 func checksJudged(issue record.Issue) bool {
 	return issue.Phase == phase.Verifying || worksOpenChange(issue)
@@ -1512,7 +1512,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 // judgeEachOnChecks judges, on the controller's tick and at boot, each of issues whose checks
 // decide what happens next (checksJudged): the close of an issue in verifying, and the open next
 // change of an issue working it in any phase but done, so a change whose last reason was withdrawn
-// or passed ends with no other event. A parked change is not judged. The read is queued or made
+// or passed ends with no other event. A change on an issue in backlog or icebox is not judged. The read is queued or made
 // due now before the stored read is judged under the existing freshness rules.
 func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	for _, listed := range issues {
@@ -1735,7 +1735,7 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 }
 
 // doneOnClosed is a done on issue at done (D17) that no wait of the close holds: a closed issue's
-// done once a park moved it, the done that ends a request waiting for its merge read
+// done once a move to backlog or icebox moved it, the done that ends a request waiting for its merge read
 // (closedHistoryMove keeps a person's request first), a done on a child a door kept a request on
 // at done with the status todo (KeepRequest), and a done on an issue the record holds closed while
 // Dispatch showed another status, which dispatchIssue's status fence lets through to the one path
@@ -1778,7 +1778,7 @@ func leftOpen(left []record.Defect) (string, []int64) {
 // the done left open (record.Store.CloseDefectsByPerson), and the act that ends it with no pull
 // request. The issue stands at done once the close applies, and a later done there is no move, so
 // the person who asked, or any person where its door named none, sets it to icebox and then to
-// done, which the daemon takes (doneOnClosed). The icebox is a park: it ends no request and, unlike
+// done, which the daemon takes (doneOnClosed). The icebox only holds the issue out of the way: it ends no request and, unlike
 // a person's backlog of a closed issue whose merge is unknown, confirms nothing (closedHistoryMove),
 // and a running check goes on through it (leave). The sentence holds at most 25 words and no
 // semicolon.

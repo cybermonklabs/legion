@@ -301,7 +301,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
 	// by a reader's care: both ask record.Issue.Readmittable, so the two can never both fire. A
 	// root that lingers or stands done is re-admitted there at a new generation, and a root held
-	// from a phase stands at neither, which keeps the park and un-park of a lingering root on
+	// from a phase stands at neither, which keeps a move to backlog and back to todo of a lingering root on
 	// its new generation. A held child is untouched, and comes back through ReenterChild below.
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
 		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
@@ -368,7 +368,7 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 // only by the architect's sign-off. Any other session on the root of a running tree — one holding
 // its admission slot, or one waiting on a person, whose tree stays live and which keeps its slot
 // — another tree's agent, or one outside Legion that took the issue for its own, has no part
-// in the tree it would end or park, so the tree's architect is told who wrote what. Either way the
+// in the tree it would end or take out of the workflow, so the tree's architect is told who wrote what. Either way the
 // workflow does not react: the observation is recorded with the status kept (keepStatus), and the
 // daemon re-asserts its own status through the outbox. A person's move and the daemon's own write
 // carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on.

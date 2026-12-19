@@ -1140,7 +1140,7 @@ func (a clockAdvancer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (clockAdvancer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countsEvent is what a counts loop a test drives (countsLoop) reports: the wait it is parked at,
+// countsEvent is what a counts loop a test drives (countsLoop) reports: the wait it is held at,
 // for the moment at, wait from the fake's present (0 for one due already); or, where the test's
 // log tells the loop (clockedLog.recountStarted), a recount that started at at.
 type countsEvent struct {
@@ -1151,7 +1151,7 @@ type countsEvent struct {
 
 // countsLoop is RunCounts on a goroutine of its own, on a clocktest.Fake that only the test moves.
 // The loop reports each wait it is about to make before it arms the wait's timer
-// (CountsDeps.waiting) and stays parked there until the test lets it on (armed, release), so what
+// (CountsDeps.waiting) and stays held there until the test lets it on (armed, release), so what
 // the test does at a wait it does while the loop does nothing. Let on, the loop arms the timer
 // (Sleep), and the test reads it armed on the fake before it moves the fake or stops the loop.
 // Every wait of the test on it goes through testwait, bounded by the test binary's deadline alone.
@@ -1215,7 +1215,7 @@ func (l *countsLoop) next(t *testing.T) countsEvent {
 	return event
 }
 
-// armed lets the loop on from the wait it is parked at, for the moment until, and, when until lies
+// armed lets the loop on from the wait it is held at, for the moment until, and, when until lies
 // ahead of the fake, waits until the loop's timer is armed at it on the fake (its Sleep). It
 // reports whether until lay ahead: a moment the fake has already reached fires as Sleep arms it,
 // so armed waits on nothing for it.
@@ -1229,7 +1229,7 @@ func (l *countsLoop) armed(t *testing.T, until time.Time) (ahead bool) {
 	return ahead
 }
 
-// release lets the loop on from the wait it is parked at and reads its timer armed (armed), then
+// release lets the loop on from the wait it is blocked at and reads its timer armed (armed), then
 // moves the fake to until, that wait's moment, when it lies ahead; a moment the fake has reached
 // it moves nothing for.
 func (l *countsLoop) release(t *testing.T, until time.Time) {
@@ -1247,7 +1247,7 @@ func (l *countsLoop) stop(t *testing.T) {
 }
 
 // runCountsUntilStopped runs RunCounts with deps on fake (countsLoop) and drives it one wait at a
-// time: at each wait, while the loop is parked at it before arming its timer, it calls next with
+// time: at each wait, while the loop is held at it before arming its timer, it calls next with
 // the wait's index, then lets the loop arm the wait and reads it armed (armed). Until next answers
 // true, it then moves the fake to the wait's moment (release), letting the loop on to the next;
 // where next answers true, it stops the loop without moving the fake, so the last wait is read
@@ -1373,7 +1373,7 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 			if withEmbedder {
 				runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)})
 			}
-			// The loop's first run is a recount, at once; once it has ended, the loop is parked at
+			// The loop's first run is a recount, at once; once it has ended, the loop is held at
 			// its next wait, where the writes go in. Then the fake moves through each wait the loop
 			// arms until a recount that started after the writes has ended.
 			written := -1
@@ -1688,7 +1688,7 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	statements := &clockedStatements{clock: fake}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
 	records := &logtest.Recorder{}
-	// Each step runs while the loop is parked at its wait.
+	// Each step runs while the loop is held at its wait.
 	runCountsUntilStopped(t, CountsDeps{Store: traced, Logger: slog.New(records)}, fake, func(index int) bool {
 		switch index {
 		case 1: // before the first fold; the loop's first run, a recount, is done

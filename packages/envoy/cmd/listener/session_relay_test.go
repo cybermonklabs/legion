@@ -287,7 +287,7 @@ func (s *sessionStandIn) close() {
 
 // closedUnder accepts natsgo.ErrConnectionClosed or context.Canceled only after close marks
 // shutdown. Cleanup closes the connection before canceling flushes (testnats.Context). A flush
-// already parked in its select wakes on connection closure. If it reaches the select after both
+// already blocked in its select wakes on connection closure. If it reaches the select after both
 // close and cancellation, either case can win. Every error while live, and deadline or unrelated
 // errors after shutdown, still fail the test.
 func (s *sessionStandIn) closedUnder(err error) bool {

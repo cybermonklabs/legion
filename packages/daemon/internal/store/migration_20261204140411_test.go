@@ -10,7 +10,7 @@ import (
 
 const claimStartPlanTaskVersion = 20261204140411
 
-// A parked launch the earlier schema wrote reads back with the phase and generation of its start and
+// A waiting launch the earlier schema wrote reads back with the phase and generation of its start and
 // no task, and once migrated it keeps the task of its start. The way back drops start_plan_task
 // alone and this version's row: every other claims column, those of the later migrations the store
 // holds among them, stays, and so does the claim with its start's phase and generation. The roll
@@ -29,7 +29,7 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, deaths, prompt_failures, prompt_retires, uncertain_streak, start_phase, start_generation)
 		values ($1, 'legion', 'LEGION-209', 'LEGION-209', 'tester', 1, '', '', 'launching', 0, 0, 0, 0, 0, 'testing', 2)`, token); err != nil {
-		t.Fatalf("write a parked launch with the earlier schema: %v", err)
+		t.Fatalf("write a waiting launch with the earlier schema: %v", err)
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the earlier database: %v", err)
@@ -46,7 +46,7 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	c := assertStart(legacy)
 	c.Start.PlanTask = "b"
 	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatalf("save the task of the parked launch: %v", err)
+		t.Fatalf("save the task of the waiting launch: %v", err)
 	}
 	assertStart(c.Start)
 
@@ -71,7 +71,7 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 		t.Fatalf("version rows after the way back = %v, want zero", got)
 	}
 	if got := rowsAsText(t, st, `select start_phase || ' ' || start_generation::text from claims`); !slices.Equal(got, []string{"testing 2"}) {
-		t.Fatalf("parked start after the way back = %v, want its phase and generation", got)
+		t.Fatalf("waiting start after the way back = %v, want its phase and generation", got)
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)

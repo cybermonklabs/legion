@@ -305,7 +305,7 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 }
 
 // A keyed handler still running is part of the server's background work: shutdown's wait does not
-// return before it does. While the handler is held, the work is counted and a wait on it is parked;
+// return before it does. While the handler is held, the work is counted and a wait on it is blocked;
 // once the handler alone is let go, the wait returns, so nothing else was counted.
 func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	t.Parallel()
@@ -322,7 +322,7 @@ func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	if !detachedWorkRuns(rig.server) {
 		t.Fatal("the server's background work counts nothing while the keyed handler is held; want the handler counted")
 	}
-	waited := waitParkedIn(t, "the wait on the server's background work", rig.server.detached.Wait,
+	waited := waitBlockedIn(t, "the wait on the server's background work", rig.server.detached.Wait,
 		"duty.(*Work).Wait", "the keyed handler was still held")
 	releaseOnce()
 	awaitResponse(t, answered)

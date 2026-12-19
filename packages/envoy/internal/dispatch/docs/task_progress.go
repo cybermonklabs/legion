@@ -588,7 +588,7 @@ func (s *Service) runTaskProgressTransaction(
 // replaces taskProgressLimits. inCount runs in a batch's count phase, once its snapshot has
 // committed and before it counts, with no transaction and no owner lock of the batch open, and
 // inPublish in its publish transaction, on that transaction's backend, between the owner locks
-// and the write: a test parks the batch in either. afterTransaction is told of each transaction a
+// and the write: a test pauses the batch in either. afterTransaction is told of each transaction a
 // batch opened once it has ended.
 type taskProgressTest struct {
 	firstRetry       time.Duration

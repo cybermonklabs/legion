@@ -355,6 +355,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 
 This section is a file of its own: [`docs/rollbacks/20261120055717_dispatch_issue_value_sequences.md`](rollbacks/20261120055717_dispatch_issue_value_sequences.md#rolling-back-the-release-that-fences-each-value-of-the-copy-of-dispatchs-issues).
 
+#### Rolling back the release that renames the kept decisions
+
+This section is a file of its own: [`docs/rollbacks/20261124002047_kept_decisions.md`](rollbacks/20261124002047_kept_decisions.md#rolling-back-the-release-that-renames-the-kept-decisions).
+
 #### Rolling back the release that runs a closed issue's retro after its close
 
 This section is a file of its own: [`docs/rollbacks/20261126164240_run_retros.md`](rollbacks/20261126164240_run_retros.md#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close).

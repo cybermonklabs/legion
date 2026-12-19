@@ -323,15 +323,15 @@ func (r *livenessRig) rankState() record.RankState {
 	return state
 }
 
-// quiet waits until neither loop has work left at the clock's moment: each is parked at its wait,
+// quiet waits until neither loop has work left at the clock's moment: each is blocked at its wait,
 // or the reader waits on a read Dispatch answers at a later moment or never, and no fact began and
 // Dispatch was neither read nor answered while the rig looked.
 func (r *livenessRig) quiet() {
 	r.t.Helper()
 	for {
 		before := r.activity()
-		r.parked("the rank reader", r.w.rankWake, r.board.holding)
-		r.parked("the owed pass's timer", r.w.owedPasses.moved, func() bool { return false })
+		r.loopBlocked("the rank reader", r.w.rankWake, r.board.holding)
+		r.loopBlocked("the owed pass's timer", r.w.owedPasses.moved, func() bool { return false })
 		if r.activity() == before {
 			return
 		}
@@ -343,11 +343,11 @@ func (r *livenessRig) activity() [3]int64 {
 	return [3]int64{r.facts.Load(), int64(reads), int64(answers)}
 }
 
-// parked wakes a loop twice through wake, its own wake channel, and waits each time until it takes
+// waiting wakes a loop twice through wake, its own wake channel, and waits each time until it takes
 // the wake: a loop takes one only at its wait, so its second take says the iteration the first one
 // woke ended at the wait again. held says the loop waits on something the clock has not reached,
 // where it takes no wake.
-func (r *livenessRig) parked(loop string, wake chan struct{}, held func() bool) {
+func (r *livenessRig) loopBlocked(loop string, wake chan struct{}, held func() bool) {
 	r.t.Helper()
 	for range 2 {
 		select {

@@ -44,7 +44,7 @@ const (
 	costBenchYoungRows = 15
 	// costBenchCatchUpRows is the number of rows one catch-up of many rows applies.
 	costBenchCatchUpRows = 100
-	// costBenchRefusedRows is the number of later rows the refused page parked.
+	// costBenchRefusedRows is the number of later rows the refused page left pending.
 	costBenchRefusedRows = 20
 	// costBenchRefusedBlock is the requirement the refused page put a list in.
 	costBenchRefusedBlock = 1001
@@ -178,7 +178,7 @@ func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, cou
 
 // BenchmarkDurableApplies measures the applies a room makes of what is durable already, which the
 // page update check leaves unjudged, on a document of 5,000 typed and plain blocks with no guarded
-// marker, the case of every document until a page parks. Its history is one compacted row, which
+// marker, the case of every document until a page leaves an update pending. Its history is one compacted row, which
 // holds the seed and one edit by each of 1 or of 1,000 page clients (clients=N), and 15 rows
 // stored after it, one edit each.
 //
@@ -227,7 +227,7 @@ func BenchmarkDurableApplies(b *testing.B) {
 
 // BenchmarkMarkedLoads measures a room's load (load-marked) and a cold read (cold-read-marked,
 // foldDocument, the read of a document no room holds) of the history BenchmarkDurableApplies
-// loads with one client, followed by rows a page's update parked: 20 rows of a page whose earlier
+// loads with one client, followed by rows a page's update left pending: 20 rows of a page whose earlier
 // update the check refused, so that each waits for that update, and one row of a page whose update
 // waits for another page's, which no process stored. A build with the check stores those rows with
 // their guarded markers and reads them through the markers: the room's load cuts the marked rows
@@ -577,8 +577,8 @@ func (f *durableFixture) requireCurrent(b *testing.B) {
 	}
 }
 
-// storeMarkedRows stores the rows a page's update parked after the document's history, as each
-// build stores them: unmarked (AppendParkedUpdate), and with their guarded markers where the
+// storeMarkedRows stores the rows a page's update left pending after the document's history, as each
+// build stores them: unmarked (AppendPendingBytes), and with their guarded markers where the
 // database has the table that holds them, as a guarded append stores a row and its markers.
 func (f *durableFixture) storeMarkedRows(tb testing.TB, database *store.Store, marked *costBenchMarkedRows) {
 	tb.Helper()
@@ -589,9 +589,9 @@ func (f *durableFixture) storeMarkedRows(tb testing.TB, database *store.Store, m
 	}
 	rows := append(append([][]byte(nil), marked.refused...), marked.pending)
 	for index, row := range rows {
-		version, err := f.other.AppendParkedUpdate(ctx, f.artifactID, row)
+		version, err := f.other.AppendPendingBytes(ctx, f.artifactID, row)
 		if err != nil {
-			tb.Fatalf("store parked row %d: %v", index, err)
+			tb.Fatalf("store pending row %d: %v", index, err)
 		}
 		if markers {
 			f.markers += storeCostBenchMarkers(tb, database, f.artifactID, version, row)
@@ -797,7 +797,7 @@ func costBenchHistoryOf(tb testing.TB, clients int) *costBenchHistory {
 	return history
 }
 
-// costBenchMarkedRows are the rows a page's update parked on the one-client history. refused are
+// costBenchMarkedRows are the rows a page's update left pending on the one-client history. refused are
 // the later updates of a page whose update the check refused at the socket, which put a list in a
 // requirement: each types into that list, so each waits for the refused update, which no process
 // stored. pending is a page's update that types into a requirement another page created, whose

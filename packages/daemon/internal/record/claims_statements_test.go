@@ -83,7 +83,7 @@ insert into phases (issue, role, claim, handoff_commit, rounds, verdict, complet
 	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', 0, '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 	values ('legion-legion-legion-1-architect', 'plan-delivery', 'Continue.', now(), 0, '');
-insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
+insert into kept_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
 	values ('LEGION-5', 'r-1', 'ask-answered', 'user:operator', '2026-01-02 03:04:05+00',
 		'legion-legion-legion-1-architect', 'plan-delivery');
 insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
@@ -243,7 +243,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: KeptApproval{Approved: 1, Latest: 2}}, outboxID)
 		}),
 		{
-			keys:   []string{"internal/record parkedDecisions 1", "internal/record Postgres.UnclaimedKept 1"},
+			keys:   []string{"internal/record keptDecisionsOf 1", "internal/record Postgres.UnclaimedKept 1"},
 			bounds: []pgplan.Bound{scansOf(tokenScan), scansOf(tokenScan)},
 			call: func(ctx context.Context, tx pgx.Tx) error {
 				_, _, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
@@ -488,7 +488,7 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, ref := range []string{"held", "moved", "free"} {
-			must(t, s.AddParkedDecision(ctx, tx, ParkedDecision{
+			must(t, s.KeepDecision(ctx, tx, KeptDecision{
 				Issue: "LEGION-5", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:operator", At: at,
 			}))
 		}
@@ -497,9 +497,9 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 		_, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 			values ('legion-legion-legion-7-architect', 'delivery-here', 'Continue.', now(), 0, ''),
 			       ('legion-legion-legion-1-architect', 'delivery-away', 'Continue.', now(), 0, '');
-			update parked_decisions set held_by_claim = 'legion-legion-legion-7-architect', held_by_delivery = 'delivery-here'
+			update kept_decisions set held_by_claim = 'legion-legion-legion-7-architect', held_by_delivery = 'delivery-here'
 			where issue = 'LEGION-5' and ref = 'held';
-			update parked_decisions set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'delivery-away'
+			update kept_decisions set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'delivery-away'
 			where issue = 'LEGION-5' and ref = 'moved';
 			update readmitted_approvals set held_by_claim = 'legion-legion-legion-7-architect', held_by_delivery = 'delivery-here'
 			where issue = 'LEGION-5'`)

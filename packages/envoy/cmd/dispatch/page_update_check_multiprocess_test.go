@@ -2,7 +2,7 @@
 
 // A page's update that puts into a document what the Proof schema never admits has no effect, on
 // two real envoy-dispatch processes of this tree over one database and one NATS: refused at its
-// own apply with the refusal message, SyncStatus 0 and the 4413 close, or, for a part that parks
+// own apply with the refusal message, SyncStatus 0 and the 4413 close, or, for a part left pending
 // on a predecessor the room lacks, refused when the predecessor arrives, whichever page, process
 // or restart supplies it, with no page closed. Every case reads the room on each process through
 // a page opened after it, the real stored load, the stored rows, the frames of the other pages and
@@ -366,15 +366,15 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 // nothing on either process, in the store or on the other pages. A node attribute of 101 arrays
 // around a scalar, which ygo's decoder fails on, is answered as every such update is: SyncStatus
 // 0, no refusal message, no close, no refusal log, socket still writable. An update at each of
-// the read's bounds applies and is stored. A list in a requirement that parks on a predecessor
+// the read's bounds applies and is stored. A list in a requirement left pending on a predecessor
 // the room lacks, alone or beside a valid edit in one frame, is refused when the predecessor
-// lands (checkParkedPage).
+// lands (checkPendingPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	// Each subtest runs on a stack of its own, whose processes it starts and stops.
 	t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t) })
-	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
-		t.Run(string(mode), func(t *testing.T) { checkParkedPage(t, newCheckedPageStack(t), mode) })
+	for _, mode := range []checkedPagePendingMode{pendingThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
+		t.Run(string(mode), func(t *testing.T) { checkPendingPage(t, newCheckedPageStack(t), mode) })
 	}
 }
 
@@ -472,34 +472,34 @@ func checkOwnApplies(t *testing.T) {
 	}
 }
 
-// checkedPageParkMode is one way a list in a requirement that parks on its predecessor P meets P:
+// checkedPagePendingMode is one way a list in a requirement left pending on its predecessor P meets P:
 // the list alone, whose P arrives after a restart of both processes, from a page on B or from the
 // page that sent the list; or the mixed frame, the list beside a valid edit, with its sender
-// connected, gone before P, or with a restart of both processes between the park and P.
-type checkedPageParkMode string
+// connected, gone before P, or with a restart of both processes between the pending update and P.
+type checkedPagePendingMode string
 
 const (
-	parkThenRestart          checkedPageParkMode = "3a-restart-before-the-predecessor"
-	predecessorFromB         checkedPageParkMode = "3b-predecessor-from-the-other-process"
-	predecessorFromTheSender checkedPageParkMode = "3c-predecessor-from-the-same-page"
-	mixedSenderOpen          checkedPageParkMode = "5-mixed-frame"
-	mixedSenderGone          checkedPageParkMode = "5-mixed-frame-sender-disconnected-before-the-predecessor"
-	mixedRestartBeforeP      checkedPageParkMode = "5-mixed-frame-restart-between-the-park-and-the-predecessor"
+	pendingThenRestart       checkedPagePendingMode = "3a-restart-before-the-predecessor"
+	predecessorFromB         checkedPagePendingMode = "3b-predecessor-from-the-other-process"
+	predecessorFromTheSender checkedPagePendingMode = "3c-predecessor-from-the-same-page"
+	mixedSenderOpen          checkedPagePendingMode = "5-mixed-frame"
+	mixedSenderGone          checkedPagePendingMode = "5-mixed-frame-sender-disconnected-before-the-predecessor"
+	mixedRestartBeforeP      checkedPagePendingMode = "5-mixed-frame-restart-between-the-pending-update-and-the-predecessor"
 )
 
-func (m checkedPageParkMode) mixed() bool { return strings.HasPrefix(string(m), "5-") }
+func (m checkedPagePendingMode) mixed() bool { return strings.HasPrefix(string(m), "5-") }
 
-func (m checkedPageParkMode) restartsBeforeP() bool {
-	return m == parkThenRestart || m == mixedRestartBeforeP
+func (m checkedPagePendingMode) restartsBeforeP() bool {
+	return m == pendingThenRestart || m == mixedRestartBeforeP
 }
 
-// checkParkedPage runs one parked case: the sender on A sends the list, or the mixed frame, which
-// parks on P. The update is answered 1, closes nothing and is stored, and the rooms, the stored load
+// checkPendingPage runs one pending case: the sender on A sends the list, or the mixed frame, which
+// is left pending on P. The update is answered 1, closes nothing and is stored, and the rooms, the stored load
 // and the API hold only its valid part. P then arrives from a page that stays open, the list is
 // refused when it would land: no room, page or stored load holds it, no stored row holds a struct
 // of its client, one line names the room, its client and the cause, and the page that sent P keeps
 // writing. After a restart of both processes every read is the same.
-func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode) {
+func checkPendingPage(t *testing.T, s *checkedPageStack, mode checkedPagePendingMode) {
 	t.Helper()
 	id, _ := s.document(t, checkedPageSeed)
 	sender := openStatusPeer(t, s.pair.a, dispatchTestLogin, id)
@@ -507,27 +507,27 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	onB := openStatusPeer(t, s.pair.b, "carol", id)
 	state := crdt.EncodeStateAsUpdateV1(sender.doc, nil)
 	rows := logCheckedPageRows(t, s.pair.database, id, "before the update")
-	parking := checkedPageParked(t, state)
-	update := parking.invalid
+	pendingUpdates := checkedPagePending(t, state)
+	update := pendingUpdates.invalid
 	if mode.mixed() {
-		update = parking.mixed
+		update = pendingUpdates.mixed
 	}
-	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editAcknowledged {
-		t.Fatalf("the room answered an update that parks %s, want acknowledged, as the room answers every update that parks", answer)
+	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "pending "+string(mode), update, false)); answer != editAcknowledged {
+		t.Fatalf("the room answered an update left pending %s, want acknowledged, as the room answers every update left pending", answer)
 	}
 	requireCheckedPageOpen(t, sender, "the sender")
 	want := checkedPageCopy(t, state, checkedPageControlClient)
 	if mode.mixed() {
-		checkedPageApply(t, want, parking.valid)
+		checkedPageApply(t, want, pendingUpdates.valid)
 	}
-	s.requireRooms(t, id, want, "once the update parked")
-	stored := logCheckedPageRows(t, s.pair.database, id, "once the update parked")
+	s.requireRooms(t, id, want, "once the update is pending")
+	stored := logCheckedPageRows(t, s.pair.database, id, "once the update is pending")
 	if len(stored) == len(rows) || !checkedPageStoredHolds(t, s.pair.database, id, checkedPageInvalidClient) {
-		t.Fatal("the parked update was not stored")
+		t.Fatal("the pending update was not stored")
 	}
-	parkedText := s.apiText(t, id)
-	if mode.mixed() && !strings.Contains(parkedText, checkedPageValidPart) {
-		t.Fatalf("the API reads %q once the mixed frame parked, want its valid part", parkedText)
+	pendingText := s.apiText(t, id)
+	if mode.mixed() && !strings.Contains(pendingText, checkedPageValidPart) {
+		t.Fatalf("the API reads %q once the mixed frame is pending, want its valid part", pendingText)
 	}
 	requireNoCheckedPageRefusal(t, id, s.pair.a, s.pair.b)
 
@@ -550,10 +550,10 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	case predecessorFromTheSender:
 		supplier = sender
 	}
-	if answer := supplier.answer(t, sendCheckedPageUpdate(t, supplier, "P", parking.predecessor, true)); answer != editAcknowledged {
+	if answer := supplier.answer(t, sendCheckedPageUpdate(t, supplier, "P", pendingUpdates.predecessor, true)); answer != editAcknowledged {
 		t.Fatalf("the room answered the predecessor %s, want acknowledged", answer)
 	}
-	checkedPageApply(t, want, parking.predecessor)
+	checkedPageApply(t, want, pendingUpdates.predecessor)
 	s.requireRooms(t, id, want, "once the predecessor arrived")
 	for _, page := range []*statusPeer{onA, onB} {
 		awaitCheckedPageDoc(t, page.doc, want, page.login+"'s document, open since before the predecessor")
@@ -566,9 +566,9 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	if !strings.Contains(text, checkedPagePredecessorText) || (mode.mixed() && !strings.Contains(text, checkedPageValidPart)) {
 		t.Fatalf("the API reads %q once the predecessor arrived, want the predecessor's text and the valid part", text)
 	}
-	fields := checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", s.pair.a, s.pair.b)
+	fields := checkedPageOneLog(t, id, checkedPagePendingLog, "bullet_list", s.pair.a, s.pair.b)
 	if fields["clock"] != "0" {
-		t.Fatalf("the refusal line names clock %q, want the parked part's first clock, 0: %v", fields["clock"], fields)
+		t.Fatalf("the refusal line names clock %q, want the pending part's first clock, 0: %v", fields["clock"], fields)
 	}
 
 	// The page that sent P was not closed by the later refusal: it writes again on its socket.
@@ -579,7 +579,7 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	checkedPageApply(t, want, after.update)
 	requireCheckedPageOpen(t, supplier, "the page that sent the predecessor")
 	s.requireRooms(t, id, want, "after the edit that followed the refusal")
-	requireCheckedPageLogCount(t, s, id, checkedPageParkedLog, 1)
+	requireCheckedPageLogCount(t, s, id, checkedPagePendingLog, 1)
 
 	s.restartHeads(t)
 	s.requireRooms(t, id, want, "after the restart that followed the refusal")

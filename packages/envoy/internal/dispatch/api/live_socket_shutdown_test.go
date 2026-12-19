@@ -285,9 +285,9 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	}
 	testwait.Receive(t, "the real NATS unsubscribe to reach its completion gate", source.entered)
 	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
-	// Release only after the shutdown is parked in the socket join. A shutdown that skips the
+	// Release only after the shutdown is blocked in the socket join. A shutdown that skips the
 	// wait cannot race the release and pass.
-	awaitParked(t, "shutdown", id, workWaitState, "(*liveSocketSet).wait", func() string {
+	awaitBlocked(t, "shutdown", id, workWaitState, "(*liveSocketSet).wait", func() string {
 		select {
 		case <-continued:
 			return "shutdown continued without joining the live socket while its agent subscription was ending"

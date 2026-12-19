@@ -56,7 +56,7 @@ internal/record Postgres.UnclaimedKept 1 token
 internal/record Postgres.UnfilledIssues 1 token
 internal/record Postgres.UnnamedIssues 1 token
 internal/record agentNow 1 token
-internal/record parkedDecisions 1 token
+internal/record keptDecisionsOf 1 token
 internal/record readRoleClaims 1 token
 internal/store ClaimTx 1 token
 internal/store IssueHasLiveRoleTx 1 issue

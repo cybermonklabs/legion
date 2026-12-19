@@ -776,8 +776,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// For an issue there without a slot, `why` uses the running roots to distinguish work in
 	// progress from a tree that does not run (whyStates, atWorkInSlotlessPhase). The running roots
 	// use the facts this pass already holds, so the reading costs no query. Those facts also
-	// give the live trees of the block (record.LiveRoots). Live is wider than running, and a
-	// parked root's tree is neither.
+	// give the live trees of the block (record.LiveRoots). Live is wider than running, and the tree of a
+	// root in backlog or icebox is neither.
 	running := record.RunningRoots(own, facts)
 	whyStates(&projected, own, running, in.Stranded, rows, facts)
 	// Every root of this project's own records carries whether its tree runs (`treeRuns`), read

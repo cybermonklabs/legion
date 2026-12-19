@@ -56,7 +56,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // each of the others is its rule (admit.Admission.wakeController and its callers,
 // admit.Admission.TellController).
 //
-// A parked-decision notice names a person's decision on a tree Legion is not running, which
+// A kept-decision notice names a person's decision on a tree Legion is not running, which
 // nobody inside the tree will hear: a spec decision the notice executor could not deliver to the
 // tree's architect (it stopped with its finished tree, or its claim ended), or a person's answer,
 // resolution or reply (one that leaves the turn with the agent, or one under a closed ask) on an ask
@@ -150,7 +150,7 @@ const (
 	SlotFreeNotice          NoticeKind = "slot-free"
 	TodoNotice              NoticeKind = "todo"
 	TickNotice              NoticeKind = "tick"
-	ParkedDecisionNotice    NoticeKind = "parked-decision"
+	KeptDecisionNotice      NoticeKind = "kept-decision"
 	UpdateStalledNotice     NoticeKind = "update-stalled"
 	AgentQuestionNotice     NoticeKind = "agent-question"
 	ProviderErrorsNotice    NoticeKind = "provider-errors"

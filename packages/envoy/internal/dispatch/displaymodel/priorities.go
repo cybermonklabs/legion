@@ -44,7 +44,7 @@ type Priority struct {
 // (api.listPrioritiesV2): every live priority, in rank order, each with the work under it, and the
 // two fault lists. It is an object rather than a bare array because the counts of the work under
 // each priority and the two fault lists — work in flight under no priority, and priority work
-// parked in `backlog` or `icebox` — are answered by the same read, under keys of their own, and a
+// sitting in `backlog` or `icebox` — are answered by the same read, under keys of their own, and a
 // bare array would have no room for them.
 //
 // Empty carries the sentence the page draws when the store holds no live priority at all: the
@@ -56,10 +56,18 @@ type Priority struct {
 // fault counts alone: Priorities is then empty, and each fault carries its Count with no list
 // beside it, which is what the navigation rail reads.
 type Priorities struct {
-	Priorities          []PriorityRow             `json:"priorities"`
-	WorkUnderNoPriority model.WorkUnderNoPriority `json:"work_under_no_priority"`
-	PriorityWorkParked  model.PriorityWorkParked  `json:"priority_work_parked"`
-	Empty               string                    `json:"empty,omitempty"`
+	Priorities                    []PriorityRow                       `json:"priorities"`
+	WorkUnderNoPriority           model.WorkUnderNoPriority           `json:"work_under_no_priority"`
+	PriorityWorkInBacklogOrIcebox model.PriorityWorkInBacklogOrIcebox `json:"priority_work_in_backlog_or_icebox"`
+	Empty                         string                              `json:"empty,omitempty"`
+
+	// PriorityWorkParked repeats PriorityWorkInBacklogOrIcebox under the field's name before
+	// dispatch://INFRA-2017, for a tab of an older build: in a rolling release such a tab asks a
+	// server of this build, and its rail reads only the old name. Main's two-builds rows
+	// (packages/dispatch/e2e/two-builds.multiprocess.e2e.ts) hold that such a tab still draws.
+	// The handler sets it (listPriorities). It goes, as INFRA-2017's own remaining step, once
+	// every tab and every `dispatch priorities` has rolled to a build that reads the new name.
+	PriorityWorkParked *model.PriorityWorkInBacklogOrIcebox `json:"priority_work_parked,omitempty"`
 }
 
 // PriorityRow is one priority as the priorities page draws it: the priority itself and the work

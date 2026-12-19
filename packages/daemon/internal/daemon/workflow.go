@@ -1068,7 +1068,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
 				return err
 			}
-			if err := w.releaseParkedClaims(ctx, tx, scope); err != nil {
+			if err := w.releaseOutOfWorkflowClaims(ctx, tx, scope); err != nil {
 				return err
 			}
 		}

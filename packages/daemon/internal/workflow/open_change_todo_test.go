@@ -144,7 +144,7 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 }
 
 // A todo on a child whose next change runs while the child's tree is not live leaves the record to
-// admission, as before: under a root a close or a park lingers, and under a root the record does
+// admission, as before: under a root a close or a move to backlog lingers, and under a root the record does
 // not hold, the child is an orphan that admission's orphan door takes (admit's orphan). The
 // workflow writes nothing for it: no observation, whose sequence would stop admission at its fence,
 // no re-assertion and no re-entry, so its generation, its change and its request stand as they
@@ -160,7 +160,7 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
 			seedAt(t, rig.pool, root, phase.Done)
 		}},
-		{name: "its root parked and lingers", apart: func(t *testing.T, rig *waitRig) {
+		{name: "its root moved to icebox and lingers", apart: func(t *testing.T, rig *waitRig) {
 			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
 			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "icebox", "icebox", &until
 			seedAt(t, rig.pool, root, phase.Done)

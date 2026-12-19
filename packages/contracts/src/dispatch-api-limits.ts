@@ -424,7 +424,7 @@ export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
  * inserts a node, mark or attribute the Proof schema never admits at its place, including the
  * node-depth and decoded attribute-value nesting bounds. It does not send that refusal for a
  * deletion, a child count or order rule, an update that only waits for a predecessor, or a value
- * the decoder could not decode. A later refusal of a parked part closes no page.
+ * the decoder could not decode. A later refusal of a pending part closes no page.
  *
  * No server sends the other reasons for this code yet. Those reasons are reserved for bounds of
  * the document: the size bound every server write obeys (`pmdoc.MaxDocumentBytes`, with a small
@@ -450,7 +450,7 @@ export const DOCUMENT_TOO_LARGE_CLOSE_REASON = "DOC_TOO_LARGE";
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
  *  server cannot merge the update into the document quickly enough: its merge would scan more of
  *  the document's items than the room allows one apply to scan, so the server must refuse it
- *  whole, storing and relaying nothing of it. A browser whose parked edit lands in a drain of the
+ *  whole, storing and relaying nothing of it. A browser whose pending edit lands in a drain of the
  *  pending queue that would scan more, or split more of the document's items, than the apply that
  *  released it may is to be closed with it too, and the drain discarded. Permanent like the size
  *  refusal: the dashboard must drop the refused edit and re-read the document, and tell the person
@@ -472,7 +472,7 @@ export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
  *  place. This includes the node-depth and decoded attribute-value nesting bounds. The server
  *  stores and relays nothing of the refused update. It does not send this refusal for a deletion,
  *  a child count or order rule, an update that only waits for a predecessor, or a value the
- *  decoder could not decode. A later refusal of a parked part closes no page.
+ *  decoder could not decode. A later refusal of a pending part closes no page.
  *  Permanent like the size refusal, and for the same reason: the page that sent it would send it
  *  again on every reconnect, so the dashboard must drop the refused edit and re-read the
  *  document. Generated into Go as `contracts.DocumentUpdateRefusedCloseReason`. */
@@ -541,7 +541,7 @@ export const DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX = "dispatch.update_refused:"
  * the server cannot judge for now: one whose client ids it could not read from its table or write
  * to it, and one that would leave the rendering past its bound where a server write has committed
  * since the room's last rendering, so what the update started from is not known yet - with every
- * browser whose parked edit lands in a drain refused that way. And it is to be the close of a
+ * browser whose pending edit lands in a drain refused that way. And it is to be the close of a
  * browser whose first sync the server's copy memory had no room to answer within its wait bound.
  * It is in the 4500-4599 band collaborative servers publish as transient, so the dashboard is to
  * keep the edit it could not send and reconnect on its own backoff, the live socket's

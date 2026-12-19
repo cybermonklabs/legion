@@ -34,7 +34,7 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 }
 
 // LiveIssues is every record of project that is not finished, by key: each not in phase done, each
-// set back to todo (a done root a person re-admits, a parked child of a live tree), and each done
+// set back to todo (a done root a person re-admits, a child whose tree's root is in backlog or icebox), and each done
 // one that still holds a slot, which the next release of slots frees. The first two are the
 // issues_live index's predicate (0062), so the read grows with the project's unfinished records,
 // which admission's cap bounds, and never with the done records a project keeps for good; the

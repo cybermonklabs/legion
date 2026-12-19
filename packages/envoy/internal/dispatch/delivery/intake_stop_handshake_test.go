@@ -182,7 +182,7 @@ func (r *stopRow) startStop(ctx context.Context) <-chan struct{} {
 // returns with its channel the id of the goroutine that calls it (goroutinetest.ID). The stop runs
 // on that goroutine: StopDelivering calls the delivery's stop inline, and the first stop's once runs
 // its drain and its wait for the drain there (awaitDrain), so each call that stop makes to NATS runs
-// on a goroutine callNATS starts from it (parkedCall).
+// on a goroutine callNATS starts from it (blockedCall).
 func (r *stopRow) startTracedStop(t *testing.T, ctx context.Context) (stopped <-chan struct{}, stopping uint64) {
 	t.Helper()
 	ids := make(chan uint64, 1)
@@ -587,7 +587,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		// on (SetReconnectHandler).
 		reconnecting := make(chan uint64, 1)
 		goOnReconnecting := make(chan struct{})
-		var parking, goingOn sync.Once
+		var pausing, goingOn sync.Once
 		letReconnectGoOn := func() { goingOn.Do(func() { close(goOnReconnecting) }) }
 		// The first message's handler runs until the row lets it return, so the stop waits for it
 		// once it has drained; the second stays in the subscription's callback while it is keyed, so
@@ -640,7 +640,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		})
 		busReconnected := row.conn.ReconnectHandler()
 		row.conn.SetReconnectHandler(func(nc *natsgo.Conn) {
-			parking.Do(func() {
+			pausing.Do(func() {
 				reconnecting <- goroutinetest.ID()
 				<-goOnReconnecting
 			})
@@ -700,7 +700,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		letReconnectGoOn()
 		testwait.Until(t, "the reconnect callback to wait for nats.go's lock in the bus's handler at the connection's payload limit, which it reads before it reports the reconnect (bus.Client.noteConnection, nats.Conn.MaxPayload, control)", func() (string, bool) {
 			trace := goroutineTrace(callback)
-			return trace, parkedOnALock(trace) && strings.Contains(trace, ".(*Conn).MaxPayload(") && strings.Contains(trace, "envoy/internal/bus.(*Client).noteConnection(")
+			return trace, blockedOnALock(trace) && strings.Contains(trace, ".(*Conn).MaxPayload(") && strings.Contains(trace, "envoy/internal/bus.(*Client).noteConnection(")
 		})
 		// The callback waits for nats.go's lock with the client's lock free: it waits at the
 		// connection's payload limit, which it reads before it reports the reconnect, so a call that
@@ -723,12 +723,12 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		resending := testwait.Receive(t, "the client's ResendRefusedCore to start (control)", resendIDs)
 		testwait.Until(t, "the client's ResendRefusedCore to wait for nats.go's lock with the client's lock held, as it reads the connection's status (bus.Client.ResendRefusedCore, nats.Conn.Status, control)", func() (string, bool) {
 			trace := goroutineTrace(resending)
-			return trace, parkedOnALock(trace) && strings.Contains(trace, ".(*Conn).Status(") && strings.Contains(trace, "envoy/internal/bus.(*Client).ResendRefusedCore(")
+			return trace, blockedOnALock(trace) && strings.Contains(trace, ".(*Conn).Status(") && strings.Contains(trace, "envoy/internal/bus.(*Client).ResendRefusedCore(")
 		})
 		// The handler returns, so the stop goes on to its wait for its drain, whose first read of the
 		// connection waits for the client's lock, which ResendRefusedCore holds, inside callNATS,
 		// which arms its wait on the call clock. A read that took the client's lock outside callNATS
-		// (bus.Client.ConnectionChanged) would park the stop's own goroutine on it, with no bound,
+		// (bus.Client.ConnectionChanged) would block the stop's own goroutine on it, with no bound,
 		// until the write is let go.
 		finishHandler()
 		readAt := row.callClock.Now().Add(callWait(t))
@@ -740,13 +740,13 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			if trace == "" {
 				t.Fatal("control: the stop returned before its wait for its drain read the connection")
 			}
-			if parkedOnALock(trace) && strings.Contains(trace, "envoy/internal/bus.(*Client).") {
+			if blockedOnALock(trace) && strings.Contains(trace, "envoy/internal/bus.(*Client).") {
 				t.Fatalf("the stop's wait for its drain waits outside callNATS for the client's lock, which the client's ResendRefusedCore holds while it waits for nats.go's: the stop has no bound and waits until the write is let go. The stop's goroutine:\n%s", trace)
 			}
 			return trace, false
 		})
 		passCallWait(t, row.callClock, callWait(t), "the drain wait's read of the connection")
-		passCallWaitOnceParked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", drainUnsubscribe...)
+		passCallWaitOnceBlocked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", drainUnsubscribe...)
 		testwait.Returns(t, "the stop to return once the call clock passed its drain wait's read and unsubscribe", func() { <-stopped })
 		testnats.RequireLockHeld(t, row.conn)
 	})
@@ -955,7 +955,7 @@ func stopReleased(delivery *intakeDelivery) bool {
 // goroutineTrace is the trace of the goroutine whose id goroutinetest.ID gave, from one dump of
 // every goroutine (goroutinetest.Traces), or "" once that goroutine has returned. A row reads the
 // goroutines it watches by their ids, which the runtime gives no other goroutine, so another
-// test's goroutines, parked wherever they are, never read as the row's.
+// test's goroutines, blocked wherever they are, never read as the row's.
 func goroutineTrace(id uint64) string {
 	header := fmt.Sprintf("goroutine %d ", id)
 	for _, trace := range goroutinetest.Traces() {
@@ -966,9 +966,9 @@ func goroutineTrace(id uint64) string {
 	return ""
 }
 
-// parkedOnALock reports whether trace, a goroutine's (goroutineTrace), is parked waiting for a
+// blockedOnALock reports whether trace, a goroutine's (goroutineTrace), is blocked waiting for a
 // sync.Mutex or a sync.RWMutex, by the state its header names.
-func parkedOnALock(trace string) bool {
+func blockedOnALock(trace string) bool {
 	header, _, _ := strings.Cut(trace, "\n")
 	return strings.Contains(header, "[sync.Mutex.Lock") || strings.Contains(header, "[sync.RWMutex.")
 }
@@ -979,16 +979,16 @@ var (
 	handBackPublish  = []string{"(*intakeDelivery).publishHandBack."}
 )
 
-// parkedCall reads one dump of every goroutine (goroutinetest.Traces) for the call to NATS that
+// blockedCall reads one dump of every goroutine (goroutinetest.Traces) for the call to NATS that
 // goroutine caller made through callNATS and whose trace holds each of frames, and reports whether
-// that call is parked on a lock (parkedOnALock), with its trace. callNATS runs each call on a
+// that call is blocked on a lock (blockedOnALock), with its trace. callNATS runs each call on a
 // goroutine it starts, whose trace ends with the line that names callNATS as its creator and caller
 // as the goroutine it was created in ("created by ...callNATS[...] in goroutine <id>"): the call is
-// found by that id, matched whole, so no other test's call, parked wherever it is, reads as the
+// found by that id, matched whole, so no other test's call, blocked wherever it is, reads as the
 // row's, and by its frames, so no other call of caller's does either, a call callNATS gave up among
-// them, whose goroutine stays parked until the lock is let go. With no such call parked, the
+// them, whose goroutine stays blocked until the lock is let go. With no such call blocked, the
 // reading is caller's own trace and that of each call it made that still runs.
-func parkedCall(caller uint64, frames ...string) (string, bool) {
+func blockedCall(caller uint64, frames ...string) (string, bool) {
 	header := fmt.Sprintf("goroutine %d ", caller)
 	createdBy := fmt.Sprintf("\ncreated by github.com/sjawhar/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", caller)
 	var reading []string
@@ -998,7 +998,7 @@ func parkedCall(caller uint64, frames ...string) (string, bool) {
 			reading = append(reading, trace)
 		case strings.Contains(trace, createdBy):
 			named := !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) })
-			if named && parkedOnALock(trace) {
+			if named && blockedOnALock(trace) {
 				return trace, true
 			}
 			reading = append(reading, trace)
@@ -1010,16 +1010,16 @@ func parkedCall(caller uint64, frames ...string) (string, bool) {
 	return strings.Join(reading, "\n\n"), false
 }
 
-// passCallWaitOnceParked moves c, the clock of the intake's calls (fakeCallClock), past the wait of
+// passCallWaitOnceBlocked moves c, the clock of the intake's calls (fakeCallClock), past the wait of
 // the call to NATS that goroutine caller made, the one whose trace holds each of frames, only once
-// that call is parked on a lock (parkedCall) and has armed its wait there (passCallWait): the call
+// that call is blocked on a lock (blockedCall) and has armed its wait there (passCallWait): the call
 // then goes on without NATS's answer. A call that waits on no lock, such as a read of the client's
-// flag (bus.Client.Connected), or that answers at once, is never found parked, and the wait gives up
-// naming what, the call, with the traces parkedCall read.
-func passCallWaitOnceParked(t *testing.T, c *clocktest.Fake, caller uint64, what string, frames ...string) {
+// flag (bus.Client.Connected), or that answers at once, is never found blocked, and the wait gives up
+// naming what, the call, with the traces blockedCall read.
+func passCallWaitOnceBlocked(t *testing.T, c *clocktest.Fake, caller uint64, what string, frames ...string) {
 	t.Helper()
 	testwait.Until(t, what+" to wait for a lock on the goroutine callNATS started for it", func() (string, bool) {
-		return parkedCall(caller, frames...)
+		return blockedCall(caller, frames...)
 	})
 	passCallWait(t, c, callWait(t), what)
 }

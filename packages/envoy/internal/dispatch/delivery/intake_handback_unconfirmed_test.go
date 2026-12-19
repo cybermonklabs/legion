@@ -207,7 +207,7 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) u
 	if err := testwait.Receive(t, "the stop's hand-back to reach its publish and the filler to be written (control)", filled); err != nil {
 		t.Fatalf("control: the holder's connection did not write the filler into its socket: %v", err)
 	}
-	row.relay.AwaitParked(t)
+	row.relay.AwaitStopped(t)
 	release()
 	// The hook runs before the hand-back is admitted and counted, and until then handBacksLanded
 	// answers an already closed channel: the row first waits for the hand-back to be published
@@ -479,7 +479,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	if err := writeFiller(holderConn); err != nil {
 		t.Fatalf("control: the holder's connection did not write the filler into its socket: %v", err)
 	}
-	relay.AwaitParked(t)
+	relay.AwaitStopped(t)
 	earlier.handBack(msg)
 	testwait.Receive(t, "the first delivery's hand-back to return on the frozen link (control)", earlier.handBacksLanded())
 	if !earlier.handedBack() {
@@ -797,7 +797,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	if err := writeFiller(holderConn); err != nil {
 		t.Fatalf("control: the holder's connection did not write the filler into its socket: %v", err)
 	}
-	relay.AwaitParked(t)
+	relay.AwaitStopped(t)
 	second := durable.config(durable.tuning)
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
@@ -829,7 +829,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	if err := writeFiller(holderConn); err != nil {
 		t.Fatalf("control: the holder's connection did not write the second filler into its socket: %v", err)
 	}
-	relay.AwaitParked(t)
+	relay.AwaitStopped(t)
 	unlockEarlier()
 	waitFor(t, func() bool { return watchers() == 0 }, func() string {
 		return fmt.Sprintf("%d loss watchers still run after the first delivery's hand-back landed", watchers())

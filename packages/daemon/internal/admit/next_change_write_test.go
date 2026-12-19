@@ -436,7 +436,7 @@ func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutco
 	return kept
 }
 
-// requestedChange is what a todo at seq gives key, a root whose work merged that a person parked
+// requestedChange is what a todo at seq gives key, a root whose work merged that a person moved to backlog
 // while its next change 2 was open: the todo is a request for new work on a closed issue whose work
 // merged, so it starts one next change of the root, its second, at generation 3, and no new run of
 // its tree (the workflow's RouteRequest and StartRequestedChange, from admission's door). The
@@ -491,7 +491,7 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 //     while the change's own todo row has not finished: the child is re-admitted as a root of its
 //     own at generation 3, as on main;
 //   - a person's hand-over (record.PersonHandoverStatusWrite) of a root whose work merged, which a
-//     person parked on its next change, which dropped the change's todo row after its identity was
+//     person moved to backlog on its next change, which dropped the change's todo row after its identity was
 //     kept, as a row dropped mid-send leaves it: the hand-over's todo is a request for new work on a
 //     closed issue whose work merged, so it starts the root's next change 3, its second, carrying
 //     the request, and no new run of its tree (requestedChange).
@@ -546,7 +546,7 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 			r.rootOnChange()
 			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
 			if rows := r.nextChangeRows(ncwRoot); rows != 0 {
-				r.t.Fatalf("%s holds %d next change todo rows after its park, want none: the park drops its status writes", ncwRoot, rows)
+				r.t.Fatalf("%s holds %d next change todo rows after its move to the backlog, want none: the move to the backlog drops its status writes", ncwRoot, rows)
 			}
 			return r.lastRow()
 		}, move: func(r *ncwRig) {
@@ -764,10 +764,10 @@ func suspendsOf(key string, generation uint64) []string {
 	return rows
 }
 
-// childParked is what main gives a person's backlog of the child on its change at seq: the child
+// childMovedToBacklog is what main gives a person's backlog of the child on its change at seq: the child
 // leaves the workflow at its generation, its change still named, each claim of its run suspended
 // and released, and the architect above it told.
-func childParked(seq int64) changeMoveOutcome {
+func childMovedToBacklog(seq int64) changeMoveOutcome {
 	return changeMoveOutcome{generation: 2, nextChange: 2, changes: 1, phase: phase.Done, status: "backlog", shown: "backlog", seq: seq, tree: ncwRoot,
 		readmitted: "0@0", queued: append(suspendsOf(ncwChild, 2),
 			ncwChild+" claim_release",
@@ -795,7 +795,7 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 		kept bool
 	}{
 		{name: "a person's todo", listed: listedChild("todo", 4, "B1", "", 0), kept: true},
-		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childParked(4)},
+		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childMovedToBacklog(4)},
 		{name: "the write never landed", listed: listedChild("in_progress", 2, "B1", "", 0), want: changeMoveOutcome{generation: 2, nextChange: 2, changes: 1,
 			phase: phase.Planning, status: "in_progress", shown: "in_progress", seq: 2, tree: ncwRoot, readmitted: "0@0", queued: []string{}}},
 	} {
@@ -853,7 +853,7 @@ func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
 	backlog := childTodo(3, false)
 	backlog.Status = "backlog"
 	r.apply("dispatch", backlog)
-	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childParked(3)) {
-		t.Fatalf("%s after the person's backlog = %+v\nwant main's %+v", ncwChild, got, childParked(3))
+	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childMovedToBacklog(3)) {
+		t.Fatalf("%s after the person's backlog = %+v\nwant main's %+v", ncwChild, got, childMovedToBacklog(3))
 	}
 }

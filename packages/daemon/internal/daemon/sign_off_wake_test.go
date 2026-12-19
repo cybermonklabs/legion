@@ -739,7 +739,7 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 // with the reason "sign-off".
 //
 // The machine judges that work again, from the record as the daemon wires it (stepStands), where
-// the launch's park ends. The pause's start runs while the work holds and marks the claim, and its
+// the launch's delay ends. The pause's start runs while the work holds and marks the claim, and its
 // launch waits first in the pacing; then the issue leaves merging, or leaves and enters it again
 // unsigned, which moves the merger's entry on. At the launch's turn the machine finds that work
 // left: nothing launches for it, the mark ends, and the 20 go first. The unmarked start of the next

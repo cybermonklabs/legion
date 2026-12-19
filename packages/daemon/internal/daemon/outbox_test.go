@@ -66,9 +66,9 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 }
 
 // A person's handover row (record.PersonHandoverStatusRow) answers a person's legion label on a
-// triage root, or a person's approval of a parked labelled root's spec. Its delivery writes todo
+// triage root, or a person's approval of the spec of a labelled root in backlog or icebox. Its delivery writes todo
 // only while the issue still shows the status the row answered and still carries the label: a
-// person who parked the root since is let stand silently, as any superseded status write is, and
+// person who moved the root to backlog since is let stand silently, as any superseded status write is, and
 // one who took the label off withdrew the handover, which is dropped with one log line (R4 of
 // dispatch://LEGION-755 and the plan's D2). A hand-over row of the workflow
 // (record.HandOverStatusRow) is not held to the label:
@@ -82,7 +82,7 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 		statuses []string
 		logged   int
 	}{
-		{name: "parked since", shown: dispatch.Issue{Key: "LEGION-208", Status: "backlog", Labels: []string{"legion"}, HandedOver: true}},
+		{name: "moved to backlog since", shown: dispatch.Issue{Key: "LEGION-208", Status: "backlog", Labels: []string{"legion"}, HandedOver: true}},
 		{name: "label gone", shown: dispatch.Issue{Key: "LEGION-208", Status: "triage"}, logged: 1},
 		{name: "label and status stand", shown: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true}, statuses: []string{"todo"}},
 	} {
@@ -353,7 +353,7 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication and every
-// write of a step record's commits and keeps none, lists no parked labelled issue, so a person's
+// write of a step record's commits and keeps none, lists no labelled issue in backlog or icebox, so a person's
 // approval prepared over it queues nothing, and reads each page of an event log as holding no
 // event, so the boot's catch-up of check states over it applies nothing. Every fake of the client
 // that no test drives through a message's document, close-wait.md, the results read, the
@@ -405,7 +405,7 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
-func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+func (noArtifacts) LabelledInBacklogOrIcebox(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {

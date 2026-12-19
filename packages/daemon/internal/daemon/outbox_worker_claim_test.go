@@ -239,7 +239,7 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 
 	for _, named := range []claim.Token{"", other} {
 		request := record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
-			Reason: "LEGION-208 is parked"}
+			Reason: "LEGION-208 is in backlog"}
 		if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 			t.Fatalf("the suspend of the tester naming %q: %v", named, err)
 		}

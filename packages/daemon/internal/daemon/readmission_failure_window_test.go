@@ -334,7 +334,7 @@ func TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce(t *testing.T)
 }
 
 // The re-admission's start meets the root's architect where the workflow's own retry holds it,
-// its launch waiting out the hour of its failed launches: the park's suspend of the old generation
+// its launch waiting out the hour of its failed launches: the move to backlog's suspend of the old generation
 // is one the re-admission's start fences off, so the claim never reaches suspended. The start is a
 // person's retry, and launches it at once.
 func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T) {

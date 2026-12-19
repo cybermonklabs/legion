@@ -77,7 +77,7 @@ import {
 import { holdDocumentLock, type StoreGate } from "./store-gate";
 import {
   admissionOf,
-  appendParked,
+  appendPending,
   armAppendPause,
   awaitAdmission,
   cellContentRule,
@@ -337,9 +337,9 @@ async function bothLocal(driving: Driving): Promise<void> {
   release(driving, "B", "in");
 }
 
-/** What the page's room shows of the API's step while its write is parked: `present` where a word
+/** What the page's room shows of the API's step while its write is paused: `present` where a word
  *  the step deletes is gone or a word it adds is there, `absent` where neither, and `no word`
- *  for a step of no word, whose parked write alone holds it back. */
+ *  for a step of no word, whose paused write alone holds it back. */
 function apiEffect(step: WitnessStep, tree: DocumentJSON): "present" | "absent" | "no word" {
   if (step.deletes.words.length === 0 && step.adds.length === 0) return "no word";
   const { words } = expectationOf(tree);
@@ -349,7 +349,7 @@ function apiEffect(step: WitnessStep, tree: DocumentJSON): "present" | "absent" 
   return shown ? "present" : "absent";
 }
 
-/** `page-before-api`: with the API's write parked after its first append on its process, the
+/** `page-before-api`: with the API's write paused after its first append on its process, the
  *  page's outgoing frames must reach its room, which must not show the API's step yet. */
 async function pageBeforeApi(driving: Driving): Promise<void> {
   const api = processOf(driving, "api");
@@ -362,11 +362,11 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
       () => undefined,
       (error: unknown) => error
     );
-  const parked = await appendParked(driving.artifactId, api, "30s");
-  note(driving, "the API write parked", { parked });
-  if (!parked) {
+  const writePaused = await appendPending(driving.artifactId, api, "30s");
+  note(driving, "the API write paused", { writePaused });
+  if (!writePaused) {
     await releaseAppendPause(driving.artifactId, api);
-    const why = `no API write parked on ${api}`;
+    const why = `no API write paused on ${api}`;
     throw new Error(`the page-before-api schedule was not exercised: ${why}`);
   }
   release(driving, "B", "out");
@@ -375,14 +375,14 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   await expect
     .poll(() => holdsAll(room, updates), {
       intervals: [50, 100, 250, 500],
-      message: "the page's room held its updates while the API write was parked",
+      message: "the page's room held its updates while the API write was paused",
       timeout: remaining(driving, 30_000),
     })
     .toBe(true);
   const effect = apiEffect(prepared.step, room.tree());
   note(driving, "observed the page's room before the API write", { apiStep: effect });
   note(driving, "released the API process's pause", {
-    parked: await releaseAppendPause(driving.artifactId, api),
+    writePaused: await releaseAppendPause(driving.artifactId, api),
   });
   const failed = await write;
   if (failed !== undefined) throw failed;
@@ -390,7 +390,7 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   if (effect === "present") {
     throw new Error(
       "the page-before-api schedule was not exercised: the page's room showed the API's step " +
-        "while its write was parked"
+        "while its write was paused"
     );
   }
   release(driving, "B", "in");

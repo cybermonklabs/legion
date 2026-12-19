@@ -107,7 +107,7 @@ const readRuleDefaultSteps = 40
 // readRuleCatchUp is how long a sequence's end waits for the cursor to reach the setting's daemon
 // once the intake's clock has moved past ReadRetryAfter, in real time and in the moves of the
 // intake's clock runUntil makes: a message that holds the owed read goes back for ReadRetryAfter at
-// the most, and comes back once the clock reaches the end of that delay (intakeRig.park).
+// the most, and comes back once the clock reaches the end of that delay (intakeRig.armHandBack).
 // readRuleFloor is how long it then waits, in real time and in runUntil's moves of the clock, for the
 // durable's ack floor to reach the last message, after a take-over where the floor is not reached
 // within readRuleSettle of either: a message handed back with a delay before the inputs stopped comes
@@ -204,7 +204,7 @@ var readRuleInvariants = map[int]string{
 // logger and client window are the rig's (Intake.clock, Intake.log, Intake.stateOptions) — so the
 // seeds share nothing but the test process. The intake's clock is the module's fake
 // (intakeClock), which moves only where a step or a wait moves it, and the hand-backs come back on
-// it (intakeRig.park): each wait of a sequence ends at its event, the rig quiet among them
+// it (intakeRig.armHandBack): each wait of a sequence ends at its event, the rig quiet among them
 // (intakeRig.quiet), or moves the clock on to the next deadline armed on it within the budget the
 // step or the end names (intakeRig.runUntil), a budget that bounds the wait's wall-clock time too.
 // The parent is parallel too, and the seeds run beside the package's other parallel tests,
@@ -768,7 +768,7 @@ func (m *readRuleModel) run() {
 }
 
 // settle waits up to 10 s for every message published so far to have been delivered to the intake,
-// and then for the rig to be quiet (intakeRig.quiet): each message judged, acknowledged or parked
+// and then for the rig to be quiet (intakeRig.quiet): each message judged, acknowledged or handed back
 // to come back on the rig's clock, no read in flight, every wake handled and no work queued on a
 // runner. The rig's clock does not move meanwhile, and nothing moves it until the next step does,
 // so the checks after settle read the state the step left.
@@ -855,7 +855,7 @@ func (m *readRuleModel) foreignStep() {
 // replaces), and the answer is let go once every message past the cap is judged
 // (intakeRig.judgedOrWaiting). Whether the read began is the first of its outcomes (decided),
 // within 3 s of wall-clock time: the read reached the daemon, the wake or the take-over deferred
-// it to the end of its minute, or a message holds it, parked to come back on the rig's clock.
+// it to the end of its minute, or a message holds it, handed back to come back on the rig's clock.
 func (m *readRuleModel) burstStep() {
 	trigger := m.random.IntN(4)
 	past := 1 + m.random.IntN(4)
@@ -900,8 +900,8 @@ func (m *readRuleModel) burstStep() {
 		if c.readHolder == nil {
 			return false
 		}
-		_, parked := m.rig.parked()[uint64(*c.readHolder)]
-		return parked
+		_, onHold := m.rig.onHold()[uint64(*c.readHolder)]
+		return onHold
 	}
 	switch trigger {
 	case 0:
@@ -914,11 +914,11 @@ func (m *readRuleModel) burstStep() {
 		// is; the take-over cuts such a read short and brings the message back either way. Its
 		// hand-back is withheld (withholdOf) until the stop has dropped it, so the clock's move past
 		// the minute does not bring it back: the take-over does. The take-over waits, up to 3 s of
-		// wall-clock time, for the message to be judged: parked, as the read's holder; its read at
+		// wall-clock time, for the message to be judged: handed back, as the read's holder; its read at
 		// the daemon; or acknowledged with the intake idle (intakeIdle), as a message that holds no
 		// read and calls for none is. The durable's ack floor stays below a message the rig holds
-		// parked, the holder of the read the cursor owes, so the message is acknowledged once it is
-		// delivered and every message the durable has not acknowledged is one the rig holds parked,
+		// handed back, the holder of the read the cursor owes, so the message is acknowledged once it is
+		// delivered and every message the durable has not acknowledged is one the rig holds handed back,
 		// which the message is not. A message of a store the cursor drops is acknowledged before the
 		// read it calls for (callRead), queued on INFRA's runner behind it, reaches the daemon: the
 		// intake is not idle while that call waits or runs, so the wait ends at its read at the
@@ -929,12 +929,12 @@ func (m *readRuleModel) burstStep() {
 		withheld := m.rig.withholdOf(holder)
 		m.publish(s, false, m.commit(s, 1)...)
 		testwait.Holds(3*time.Second, 20*time.Millisecond, func() bool {
-			parked := m.rig.parked()
-			if _, out := parked[holder]; out || held.fake.served() > before {
+			onHold := m.rig.onHold()
+			if _, out := onHold[holder]; out || held.fake.served() > before {
 				return true
 			}
 			info := m.rig.consumerInfo()
-			return info.NumPending == 0 && info.Delivered.Stream >= holder && info.NumAckPending == len(parked) && m.intakeIdle()
+			return info.NumPending == 0 && info.Delivered.Stream >= holder && info.NumAckPending == len(onHold) && m.intakeIdle()
 		})
 		m.rig.clock.advance(ReadRetryAfter + time.Second)
 		before = held.fake.served()
@@ -1203,7 +1203,7 @@ func (m *readRuleModel) idleAfterWake() {
 // reach the last message (invariant 3), and invariants 1, 3 and 4 hold over the whole sequence.
 // Each wait for the ack floor moves the intake's clock on to each deadline armed on it once the rig
 // is quiet (runUntil), within readRuleSettle, and then readRuleFloor after the take-over, of such
-// moves and of real time: a message parked past those moves is not brought back by them.
+// moves and of real time: a message handed back past those moves is not brought back by them.
 func (m *readRuleModel) finish() {
 	d, s := m.setting, m.setting.store
 	index := m.total
@@ -1245,7 +1245,7 @@ func (m *readRuleModel) finish() {
 // the intake's clock on to each deadline armed on it once the rig is quiet (runUntil), and fails
 // invariant 2 unless the cursor gets there within readRuleCatchUp, of real time and of those moves,
 // or fails it at once where the rig is quiet with nothing armed on its clock, so nothing is pending,
-// parked or deferred, and the cursor is behind for good. A failed read that no message holds waits
+// handed back or deferred, and the cursor is behind for good. A failed read that no message holds waits
 // for the project's next message: there the daemon publishes it, and the wait starts again.
 func (m *readRuleModel) awaitCaughtUp(index int) {
 	d, s := m.setting, m.setting.store
@@ -1306,7 +1306,7 @@ func (m *readRuleModel) intakeIdle() bool {
 }
 
 // checkIdleCursor is invariant 2's cheap form, checked after each step once the rig is quiet
-// (settle): where the intake is idle - no message of INFRA pending, in hand or parked, no whole
+// (settle): where the intake is idle - no message of INFRA pending, in hand or handed back, no whole
 // read in flight and no call that callRead queued for one (intakeIdle) - a cursor that owes no read
 // must hold a store and be at the newest message of it that the stream delivered (published). A
 // cursor that follows the setting's URL and holds no store takes no message (outcomeNoStore) and
@@ -1314,7 +1314,7 @@ func (m *readRuleModel) intakeIdle() bool {
 // project, quiet from here, would stay behind with nothing to bring it up. A cursor that follows no
 // URL (a write's reset) is read at the next message, settings change or take-over. The quiet rig
 // tells the three states apart: work in flight, a burst's held read landing and the messages it
-// held back judged after it among it, is what settle waited out; a message parked to come back on
+// held back judged after it among it, is what settle waited out; a message handed back to come back on
 // the rig's clock, which keeps the intake from being idle until the clock moves past its delay, is
 // held for redelivery, and the check is not made then; and otherwise the intake is idle, and the
 // check is made. Nothing moves the rig's clock or delivers a message from settle's quiet on, so an
@@ -1327,11 +1327,11 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 		floor = info.AckFloor.Stream
 		return info.NumPending == 0 && info.NumAckPending == 0 && m.intakeIdle()
 	}
-	if len(m.rig.parked()) > 0 {
+	if len(m.rig.onHold()) > 0 {
 		return
 	}
 	if !idle() {
-		m.t.Fatalf("the rig was quiet with no message parked, and the intake is not idle since, though nothing moved its clock: %+v", m.rig.state())
+		m.t.Fatalf("the rig was quiet with no message on hold, and the intake is not idle since, though nothing moved its clock: %+v", m.rig.state())
 	}
 	seen := floor
 	// unmoved fails the test as the check above does where the intake is not idle any more, or the
@@ -1339,7 +1339,7 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 	// state of an idle intake.
 	unmoved := func() {
 		if !idle() || floor != seen {
-			m.t.Fatalf("the rig was quiet with no message parked, and the intake is not idle, or the durable's ack floor moved from %d to %d, while INFRA's cursor was read, though nothing moved its clock: %+v",
+			m.t.Fatalf("the rig was quiet with no message on hold, and the intake is not idle, or the durable's ack floor moved from %d to %d, while INFRA's cursor was read, though nothing moved its clock: %+v",
 				seen, floor, m.rig.state())
 		}
 	}
@@ -1719,10 +1719,10 @@ func TestAHandBackLoggedAfterItsRedelivery(t *testing.T) {
 				return false, m.rig.consumerInfo().AckFloor.Stream >= first
 			}
 		})
-	_, parked := m.rig.parked()[first]
-	if !held || !parked {
-		t.Fatalf("the message at stream sequence %d logged no hand-back to hold (held %t), or one the rig holds no parked hand-back of: %v\n%s",
-			first, held, m.rig.parked(), m.logDigest())
+	_, onHold := m.rig.onHold()[first]
+	if !held || !onHold {
+		t.Fatalf("the message at stream sequence %d logged no hand-back to hold (held %t), or one the rig holds no hand-back of: %v\n%s",
+			first, held, m.rig.onHold(), m.logDigest())
 	}
 	testwait.Until(t, fmt.Sprintf("every message delivered and %d of INFRA's waiting on its runner, the held one included", stateMaxWaiting),
 		func() (string, bool) {
@@ -1765,7 +1765,7 @@ func TestAHandBackLoggedAfterItsRedelivery(t *testing.T) {
 // heldLine of the first delivery of the message at stream sequence seq until that message's second
 // delivery has logged its own heldLine (released), or until the test lets it go (letGo), and closes
 // held once it holds the line. deliver logs heldLine on the delivery's own goroutine once
-// handBackAfter has parked the message, so the line it holds is of a hand-back made, by a delivery
+// handBackAfter has handed the message back, so the line it holds is of a hand-back made, by a delivery
 // that has not returned. Every other record goes straight to the rig's handler.
 type heldLineHold struct {
 	slog.Handler

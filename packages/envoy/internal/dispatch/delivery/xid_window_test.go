@@ -60,8 +60,8 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 // window opens with the locked read of the old issue (headIssueBefore), followed by the
 // row's upsert. Then writeHeadAttributionAndLinkRead locks both issues' owners in lock-key
 // order (events.Broker.LockOwners). It sends one batch that appends
-// issue.pull_request_attribution_changed to both issues and unparks the pull request's owed link
-// read (unparkLinkedRead). The write of the head row's issue to the pull request's delivery row
+// issue.pull_request_attribution_changed to both issues and makes the pull request's owed link
+// read (makeLinkedReadDue). The write of the head row's issue to the pull request's delivery row
 // (followHeadIssue) is the last statement before the COMMIT, which ends the window.
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process
@@ -89,6 +89,6 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	}
 	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(6,
 		"the row's locked read of the issue it held, the row's upsert, the lock of both issues' owners, "+
-			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+
+			"one batch appending both issue.pull_request_attribution_changed events and making the owed link read due, "+
 			"the write of the delivery row's issue, and the COMMIT"))
 }

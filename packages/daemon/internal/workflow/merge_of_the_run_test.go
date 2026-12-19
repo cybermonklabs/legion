@@ -377,7 +377,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				seedChildPR(t, r.pool, record.PullRequestOpen)
 				mustSpend(t, "the link of "+linkedPR, r.apply("linked", linkEvent(t, r.pool, child.Key, root.Key, 2, deployLink)))
 				mustSpend(t, "the read of "+linkedPR+", merged at 10:00", r.apply("read-6990", mergedDeployRead(child.Key, ten, ten.Add(time.Minute))))
-				mustSpend(t, "the park of the root", r.apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+				mustSpend(t, "the move of the root to backlog", r.apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 					Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 				if check := productionCheck(t, r.pool, child.Key); check != nil {
 					t.Fatalf("premise: before its merge %s's check = %+v, want none while it is in the workflow", child.Key, check)

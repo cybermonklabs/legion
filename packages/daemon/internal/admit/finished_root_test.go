@@ -36,7 +36,7 @@ const (
 	awaiting     = "LEGION-5" // in merging, not merged yet: handed over
 	inAccepting  = "LEGION-6" // waiting on its architect's acceptance: handed over
 	finished     = "LEGION-7" // done: stays
-	parked       = "LEGION-8" // parked by a person: stays
+	inBacklog    = "LEGION-8" // moved to backlog by a person: stays
 	unstarted    = "LEGION-9" // still admitted, held there by its accepted root: handed over
 	lingerOfRoot = uint64(1)
 )
@@ -48,7 +48,7 @@ const (
 // label and the todo do when a person sets them. Before, the child stayed suspended, unlabelled
 // and with no architect, and nothing ran it again (LEGION-624). Every phase carries into the new
 // generation, since re-planning a child that is past its review would lose completed work. A
-// child that is finished or parked stays with the tree: what a person took out of the workflow
+// child that is finished or moved to backlog stays with the tree: what a person took out of the workflow
 // is what a closed tree keeps. The child still at admitted is handed over with the rest — its
 // tree closed and it never started, so nothing would start it where it stands — and this one was
 // the daemon's own to hold besides, since the root stands in merging, a phase the daemon has
@@ -56,13 +56,13 @@ const (
 // the merge or a person made it by hand (the workflow's unfinishedHandOvers). The close itself
 // hands nothing over, so
 // a root that comes back inside its linger resumes its children where they stood and hands none
-// over. The close here is a person's — parked, then closed — where a merged root's close waits
+// over. The close here is a person's — moved to backlog, then closed — where a merged root's close waits
 // for the rest of its tree instead (the workflow's closeMerged) and leaves no child mid-run to
 // hand over.
 func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
-	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	if got := handOvers(t, pool); len(got) != 0 {
 		t.Fatalf("hand-overs while the tree lingers = %v, want none: the root can still come back", got)
@@ -83,7 +83,7 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 	if got.Tree != planning || got.Phase != phase.Planning || got.Generation != 2 || got.Status != "in_progress" || architectStarts(t, pool, planning) != 1 {
 		t.Fatalf("the handed-over child = %#v with %d architect starts, want its own planning root, generation 2, with its architect started once", got, architectStarts(t, pool, planning))
 	}
-	for _, key := range []string{heldTesting, inRetro, awaiting, inAccepting, finished, parked, unstarted} {
+	for _, key := range []string{heldTesting, inRetro, awaiting, inAccepting, finished, inBacklog, unstarted} {
 		if got := issue(t, pool, key); got.Tree != finishedRoot || got.Generation != 1 {
 			t.Fatalf("%s = %#v, want it left in %s's tree until its own hand-over event", key, got, finishedRoot)
 		}
@@ -92,7 +92,7 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 
 // A merged root's close waits in verifying for the rest of its tree, holding no slot, since
 // verifying is past the root's own review (record.KeepsSlot). No child is disturbed, and the
-// close comes at the read after the last of them leaves — here the architect parking each — and
+// close comes at the read after the last of them leaves — here the architect moving each — and
 // once the production check of the root's generation recorded its pass, which this test seeds as
 // the check Legion opens in verifying. That close lingers the tree. Nothing is left mid-run by
 // then, so the linger's end hands no child over. A pull request opened from the root's branch
@@ -131,14 +131,14 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 	})
 
 	// Every member leaves the root waiting, the unstarted one among them.
-	park := func(seq int, key string) {
+	toBacklog := func(seq int, key string) {
 		t.Helper()
-		apply(t, pool, admission, "park-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: int64(seq) + 4, Type: "issue.updated", Status: "backlog", Title: key, Parent: finishedRoot, Rank: "B"}, engine)
+		apply(t, pool, admission, "backlog-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: int64(seq) + 4, Type: "issue.updated", Status: "backlog", Title: key, Parent: finishedRoot, Rank: "B"}, engine)
 	}
 	for seq, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting, unstarted} {
-		park(seq, key)
+		toBacklog(seq, key)
 		if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying {
-			t.Fatalf("the root once %s was parked = %#v, want it still waiting in verifying", key, got)
+			t.Fatalf("the root once %s moved to backlog = %#v, want it still waiting in verifying", key, got)
 		}
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -161,7 +161,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 
 	expireLinger(t, pool, admission, engine)
 	if got := handOvers(t, pool); len(got) != 0 {
-		t.Fatalf("hand-overs once the linger ended = %v, want none: every member was parked before the close", got)
+		t.Fatalf("hand-overs once the linger ended = %v, want none: every member was moved to backlog before the close", got)
 	}
 }
 
@@ -998,7 +998,7 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
-	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	// The root closed with no merge in its record: a person confirmed that its work never merged
 	// (D17), so its todo re-admits its tree as today.
@@ -1045,7 +1045,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 			seedPut(ctx, tx, records, child(awaiting, phase.Merging, "retro")),
 			seedPut(ctx, tx, records, child(inAccepting, phase.Accepting, "needs_review")),
 			seedPut(ctx, tx, records, child(finished, phase.Done, "done")),
-			seedPut(ctx, tx, records, child(parked, phase.Done, "backlog")),
+			seedPut(ctx, tx, records, child(inBacklog, phase.Done, "backlog")),
 			seedPut(ctx, tx, records, child(unstarted, phase.Admitted, "todo")),
 		} {
 			if put != nil {

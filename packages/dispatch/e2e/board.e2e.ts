@@ -47,10 +47,15 @@ function patchOf(page: Page, key: string) {
   );
 }
 
+// This row carries no `@pr` tag: the pull-request lane is at its row budget of 350 and its
+// real-stack share at its cap of 150 (`laneBudget` and `realStackBudget`,
+// e2e/__tests__/pull-request-lane.test.ts), and the stubbed priorities row
+// (priorities.stub.e2e.ts, "the priorities page lists priority work in backlog or icebox and
+// moves the layouts a reader kept"), which every stubbed row's `@pr` must keep on the lane, took
+// its place there. The full lane runs this one, at the merge queue and the nightly.
 // SLOW(>=2s): four whole-card drags, each paying dnd-kit's own 200 ms landing, plus the board's
 // two fresh renders.
-// @pr: Create through answer to close: the board is where a person moves an issue's status, and the drag has to order List and Board alike.
-test("the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle @pr", async ({
+test("the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

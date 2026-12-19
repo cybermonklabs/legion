@@ -799,7 +799,8 @@ type PriorityAct struct {
 // issue above it states. ByStatus counts the open issues in each lifecycle status, every status
 // of IssueStatuses present and 0 where none stands there, so a reader adds the columns it draws
 // — in flight is `in_progress`, `testing`, `needs_review` and `retro`, waiting is `todo` and
-// `triage`, parked is `backlog` and `icebox` — and no grouping is fixed by the server.
+// `triage`, in backlog or icebox is `backlog` and `icebox` — and no grouping is fixed by the
+// server.
 //
 // Claimed is how many of those open issues a session holds now, OpenAsks the open asks on them,
 // and ClosedLast7Days the issues that advance the priority and closed within the last seven days,
@@ -827,12 +828,12 @@ type WorkUnderNoPriority struct {
 	Issues    []PriorityIssue `json:"issues"`
 }
 
-// PriorityWorkParked is the second fault: an open issue in `backlog` or `icebox` whose own row
-// names a live priority that no issue above it carries; a child that only inherits a priority, or
-// restates one an issue above it carries, is none. Count is every such issue; ByPriority counts
-// them by each priority so named, an issue naming two counted under each, so the counts may add
-// to more than Count; Issues carries the 50 moved there most recently.
-type PriorityWorkParked struct {
+// PriorityWorkInBacklogOrIcebox is the second fault: an open issue in `backlog` or `icebox` whose
+// own row names a live priority that no issue above it carries; a child that only inherits a
+// priority, or restates one an issue above it carries, is none. Count is every such issue;
+// ByPriority counts them by each priority so named, an issue naming two counted under each, so the
+// counts may add to more than Count; Issues carries the 50 moved there most recently.
+type PriorityWorkInBacklogOrIcebox struct {
 	Count      int             `json:"count"`
 	ByPriority map[string]int  `json:"by_priority"`
 	Issues     []PriorityIssue `json:"issues"`
@@ -5192,16 +5193,16 @@ var IssueStatuses = []string{
 	"done",
 }
 
-// IssueStatusesInFlight is the four statuses work is running in, and IssueStatusesParked the two
-// an issue stands parked in. They are groupings of IssueStatuses, named here because the reading
-// of the priorities is written against both of them in two places — the route's two fault lists
-// (api/priority_queries.go) and the seeded corpus's own report of those faults
-// (cmd/dispatch-seed) — and one list each is better than a copy per reader. The counts a
-// priority answers are per status and never per grouping, so nothing but a fault is fixed by
-// them (model.PriorityWork).
+// IssueStatusesInFlight is the four statuses work is running in, and IssueStatusesBacklogOrIcebox
+// the two an issue stands in once it is moved out of the way. They are groupings of IssueStatuses,
+// named here because the reading of the priorities is written against both of them in two
+// places — the route's two fault lists (api/priority_queries.go) and the seeded corpus's own
+// report of those faults (cmd/dispatch-seed) — and one list each is better than a copy per
+// reader. The counts a priority answers are per status and never per grouping, so nothing but a
+// fault is fixed by them (model.PriorityWork).
 var (
-	IssueStatusesInFlight = []string{"in_progress", "testing", "needs_review", "retro"}
-	IssueStatusesParked   = []string{"icebox", "backlog"}
+	IssueStatusesInFlight        = []string{"in_progress", "testing", "needs_review", "retro"}
+	IssueStatusesBacklogOrIcebox = []string{"icebox", "backlog"}
 )
 
 var issueStatusSet = func() map[string]struct{} {

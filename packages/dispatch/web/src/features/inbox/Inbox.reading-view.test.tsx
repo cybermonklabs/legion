@@ -831,7 +831,7 @@ test("at 390 px a refetch that takes the marked row off the list takes the bar f
   }
 });
 
-// The bar's Dismiss of the open row goes with the bar, parks the focus on the scroller of the row's
+// The bar's Dismiss of the open row goes with the bar, puts the focus on the scroller of the row's
 // reading view while the row is still drawn, and owes the landing. Here the press's own apply waits
 // on the reads it cancels (`useInboxDismiss`), so the row stays drawn in its view while the reader
 // acts. Their wheel or key there is their act, read once it has been answered: it leaves the focus
@@ -997,7 +997,7 @@ function rest(): void {
 // The bar's Dismiss of the open row and of another marked row, while the pointer travels over the
 // list the reading view hides: the list keeps the read it drew while the pointer moves
 // (`useMotionHold`), so both rows stay drawn, the open one in its view, while the write is out and
-// after it lands. The bar's going parks the focus on the open row's view's scroller and owes the
+// after it lands. The bar's going puts the focus on the open row's view's scroller and owes the
 // landing, and the reader's wheel or key there owes it again. Dispatch takes the write, and the
 // Dismiss names its rows until the page no longer draws them (`forgetDismissed`). The pointer
 // rests, the list lets both rows go, and the selection is handed on to the next row only in the
@@ -1105,7 +1105,7 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
 // A refused Dismiss of the open row ends the row's name at the refusal: the rollback puts the rows
 // back, the reading view still shows the row, and the landing the bar's going owed is made then,
 // on the view's scroller there. Nothing is owed after it: a focus the page drops onto the body is
-// left there by the commits that follow, where a landing still owed would park it on the scroller
+// left there by the commits that follow, where a landing still owed would put it on the scroller
 // again.
 test("at 390 px a refused Dismiss of the open row ends its name at the refusal: the landing is made on the scroller of the row's reading view, and nothing is owed after it", async () => {
   const user = userEvent.setup();
@@ -2603,7 +2603,7 @@ interface HeldOpenRow {
   /** Lets the press take the open row away, and waits until the reading view shows the next row.
    *  A second call does nothing more. */
   readonly letGo: () => Promise<void>;
-  /** What the hand-off parks the focus on for the open row: at 390 px the scroller of its reading
+  /** Where the hand-off puts the focus for the open row: at 390 px the scroller of its reading
    *  view (`owedOpenRow`, `snoozedOpenRow`), and at 1440 px its own checkbox in the list beside the
    *  column (`snoozedSelectedRow`). */
   readonly mark: HTMLElement;
@@ -2641,7 +2641,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   /** The middle of three threads opened and marked in its reading view (`markOpenThread`), and
    *  the bar's Dismiss pressed over it with the press's own apply held on the reads it cancels
    *  (`useInboxDismiss`): the bar goes, the row stays drawn in its view, named leaving, and the
-   *  bar's hand-off parks the focus on the view's scroller there and owes its landing until
+   *  bar's hand-off puts the focus on the view's scroller there and owes its landing until
    *  `letGo` lets the apply take the row away. Where `roots` says so, each thread's root is read,
    *  so the view draws the thread's reply box after its scroller in the Tab order
    *  (`serveThreads`). */
@@ -2705,17 +2705,17 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     expect(placeOf(document.activeElement)).toBe(placeOf(viewMark()));
   }
 
-  // Owed, parked: the bar goes while the open row is still drawn in its view. The focus its
-  // going dropped onto the body is parked with no scroll on the view's scroller, which stands for
+  // Owed, held: the bar goes while the open row is still drawn in its view. The focus its
+  // going dropped onto the body is put with no scroll on the view's scroller, which stands for
   // the row marked last, and nothing else is focused while the row is drawn.
-  test("Owed: the bar gone while the open row is drawn parks the focus on the scroller of that row's view, with no scroll", async () => {
+  test("Owed: the bar gone while the open row is drawn leaves the focus resting on the scroller of that row's view, with no scroll", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
-    const parkedOn = held.focused.at(-1);
-    expect(parkedOn && `${placeOf(parkedOn.target)} ${JSON.stringify(parkedOn.options)}`).toBe(
+    const restingOn = held.focused.at(-1);
+    expect(restingOn && `${placeOf(restingOn.target)} ${JSON.stringify(restingOn.options)}`).toBe(
       `${placeOf(held.mark)} {"preventScroll":true}`
     );
-    expect(parkedOn?.target === held.mark).toBe(true);
+    expect(restingOn?.target === held.mark).toBe(true);
     const from = held.focused.length;
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(held.mark));

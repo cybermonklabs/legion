@@ -99,7 +99,7 @@ func TestASendQueuedBeforeTheStopIsGivenBackAndTheStopReturns(t *testing.T) {
 	testwait.Receive(t, "the held send to reach the stand-in", stand.started)
 	sender.enqueue(context.Background(), queued)
 
-	waited := waitParkedIn(t, "the sender's wait", sender.wait, "api.(*mentionSender).wait", "the held send was still running")
+	waited := waitBlockedIn(t, "the sender's wait", sender.wait, "api.(*mentionSender).wait", "the held send was still running")
 	stand.letGo()
 	testwait.Receive(t, "the sender's wait to return once the held send ended", waited)
 	if sent := stand.seen(); !slices.Equal(sent, []string{"held"}) {
@@ -119,7 +119,7 @@ func TestAMentionSendQueuedAfterTheSendersWaitBeganIsRefusedAndItsClaimGivenBack
 	sender, stand := newMentionSenderOnStandIn(t)
 	sender.enqueue(context.Background(), standInSend("held"))
 	testwait.Receive(t, "the held send to reach the stand-in", stand.started)
-	waited := waitParkedIn(t, "the sender's wait", sender.wait, "api.(*mentionSender).wait", "the held send was still running")
+	waited := waitBlockedIn(t, "the sender's wait", sender.wait, "api.(*mentionSender).wait", "the held send was still running")
 
 	late := standInSend("late")
 	sender.enqueue(context.Background(), late)

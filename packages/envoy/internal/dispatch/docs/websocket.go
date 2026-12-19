@@ -319,8 +319,8 @@ var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 // StoreUpdateStored is the call StoreUpdateContext describes, and reports whether a committed
 // transaction holds update once the call returns (websocket.PersistenceAdapterStored): ygo answers
 // a browser's edit 1 only once what the room integrated of it is reported stored
-// (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo hands the room's
-// persistence only what a commit integrated, and storeParked stores the parked bytes on their
+// (Server.AnswerOnceStored). The bytes a frame leaves pending are outside the report: ygo hands the
+// room's persistence only what a commit integrated, and storePendingBytes stores the pending bytes on their
 // own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo answers such a
 // frame on the room's integrated commits alone. StoreUpdateStored reads, in this order, since a
 // repair's class is marked stored before the repair's transaction commits and a discarded slot is
@@ -532,7 +532,7 @@ func (s *Service) logLoadFailure(room, stage string, err *error) {
 }
 
 // validateUpdate decodes a stored history, or an update about to replace one, as the room will
-// decode it: into a document with maxPending parked items, the caller's own pending queue
+// decode it: into a document with maxPending pending items, the caller's own pending queue
 // (Service.maxPendingItems for a rebuild's check of the history its rooms would load,
 // PgVersioned.maxPendingItems for the store's check of a rebuilt seed; see maxUpdateItems for the
 // rule both follow), which is the cap a room's load hook decodes its stored state under
@@ -619,7 +619,7 @@ func (s *Service) refuseIfRebuilding(room string) error {
 // a settled room's expired marks, unmarkExpired), and that is outside the pool's deadlock
 // cycle only because ygo runs OnInject before getOrCreateRoom (sjawhar/ygo v1.55.1-sami.2,
 // provider/websocket/inject.go:319-328): an injection refused here has published no room
-// placeholder for a connection-holder to park on, so nothing holding a connection is waiting
+// placeholder for a connection-holder to wait on, so nothing holding a connection is waiting
 // on this read. A vendored reordering of those two calls puts it back in the cycle.
 func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) error {
 	return s.allowInjectOf(ctx, info, nil)
@@ -970,12 +970,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.observeRoomUpdates(room, rendering)
 	})
 	// A commit that changed nothing the room holds - one whose whole update waits for an edit the
-	// room has not received, so it only parked - has no update observer (ygo calls OnUpdate only
+	// room has not received, so it only left bytes pending - has no update observer (ygo calls OnUpdate only
 	// for a transaction that changes the document, reearth/ygo#350), but ygo logs it, with what it
-	// parked (crdt.LoggedUpdate.Parked). ygo calls OnAfterTransaction for every committed
+	// left pending (crdt.LoggedUpdate.Parked). ygo calls OnAfterTransaction for every committed
 	// transaction, outside the document's lock and before OnUpdate, so the log is drained here
 	// for a transaction that changed no shared type while the log holds something: the commit is
-	// delivered, and what it parked is queued for the store (classifyDrained), whichever path the
+	// delivered, and what it left pending is queued for the store (classifyDrained), whichever path the
 	// update reached the room by - a peer's connection, or a published write whose update waits on
 	// an item a cold fork read from the store. A transaction that changed a shared type is
 	// drained by the update observer above, after the steps it takes first.
@@ -995,17 +995,17 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	return nil
 }
 
-// onPeerUpdate stores what a peer's update parked, once ygo has applied it. ygo hands the room's
+// onPeerUpdate stores what a peer's update left pending, once ygo has applied it. ygo hands the room's
 // persistence only what an update integrated, through OnUpdate, and nothing at all for one that
-// only parked bytes - it waits for an edit the room has not received - so this is the one place
-// the parked bytes are made durable: the drain the apply ran (the room's update observer, or its
+// only left bytes pending - it waits for an edit the room has not received - so this is the one place
+// the pending bytes are made durable: the drain the apply ran (the room's update observer, or its
 // after-transaction drain for a commit that changed nothing, onLoadDocument) queued them
-// (classifyDrained), and storeParked appends them before ygo answers the peer and before ygo's
+// (classifyDrained), and storePendingBytes appends them before ygo answers the peer and before ygo's
 // Shutdown, which waits for this hook, can let the process exit. The hook runs on the peer's read
 // loop, which holds no lock of the service's, so it can wait for the document's lock the store
 // takes; an OnUpdate observer cannot, since it runs on the goroutine that committed, which can be
 // a settlement holding that lock.
-// An unbounded apply can fail after parking bytes, so its error does not skip the durable append.
+// An unbounded apply can fail after leaving bytes pending, so its error does not skip the durable append.
 // An update carrying the history a rebuild replaced is refused before the apply, which then never
 // runs (refuseRetiredClients).
 // An update that reaches the hook once its socket's request context has ended is refused first,
@@ -1028,7 +1028,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
-	s.storeParked(info.Room)
+	s.storePendingBytes(info.Room)
 	return s.refusePageUpdate(info, err)
 }
 
@@ -1107,12 +1107,12 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 	}
 }
 
-// storeParked appends the parked bytes its drains queued, taking them in the order they were queued
-// (classifyDrained), each on its own and gated on the cursor of the room instance that parked
-// it: ordinary parked bytes with AppendParkedUpdate, and the guarded bytes a page's judged apply
-// parked with AppendGuardedUpdate, which stores their markers in the same transaction. It stores
+// storePendingBytes appends the pending bytes its drains queued, taking them in the order they were queued
+// (classifyDrained), each on its own and gated on the cursor of the room instance that took
+// it: ordinary pending bytes with AppendPendingBytes, and the guarded bytes a page's judged apply
+// holds back with AppendGuardedUpdate, which stores their markers in the same transaction. It stores
 // them with no class, no credit and no settlement owed: they changed nothing the room renders, and
-// the commit that integrates them marks the document owed. A load of the stored history parks
+// the commit that integrates them marks the document owed. A load of the stored history keeps
 // ordinary bytes again and integrates them once their predecessor arrives, which a browser that
 // reconnects sends; the commit that integrates them stores them a second time, in its own update,
 // which a load applies to no effect, since a struct a document already holds is skipped. A load
@@ -1120,11 +1120,11 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // that integrates them stores them in its own update, whose append moves them out of the row that
 // guarded them and deletes their markers (landedGuardRewrites), so the store holds them once. The
 // bytes are bounded by the room's pending queue (MaxPendingItems), which refuses an update that
-// would park past it, and a struct sent again parks only once, so a peer that keeps sending what
+// would leave past it, and a struct sent again is pending only once, so a peer that keeps sending what
 // cannot integrate cannot grow the store past that bound per room instance. The bytes carry no
 // observed time, so the gate refuses them once the document's issue is closed, whenever the room
 // took them (observedBeforeClose), and once the document is deleted. On either refusal
-// (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the instance that parked
+// (ErrIssueClosed, ErrDocumentDeleted) storePendingBytes calls appendFailed for the instance that took
 // them, which starts the instance's close as StoreUpdateStored's refusal of a browser update does,
 // and any other failed append fails the room. Such a refusal drops bytes that are in no tree, so it
 // does not mark the instance (roomCursor.refusalDropped). Bytes of an instance whose persistence
@@ -1134,35 +1134,35 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // marks the instance takes the mark under that lock. Bytes wait for an edit the room lacks and can
 // build on the update the gate refused as well; the browser that reconnects to the room loaded
 // after the close sends them again with the edit they wait for.
-func (s *Service) storeParked(room string) {
+func (s *Service) storePendingBytes(room string) {
 	for {
 		state := s.lockExistingState(room)
-		if state == nil || len(state.parked) == 0 {
+		if state == nil || len(state.pendingBytes) == 0 {
 			if state != nil {
 				s.unlockState(room, state)
 			}
 			return
 		}
-		next := state.parked[0]
-		state.parked = slices.Delete(state.parked, 0, 1)
+		next := state.pendingBytes[0]
+		state.pendingBytes = slices.Delete(state.pendingBytes, 0, 1)
 		s.unlockState(room, state)
 		// The early read of the mark: the append below drops the bytes of a marked instance in
-		// the gate (AppendParkedUpdate), and this skips its connection and lock.
+		// the gate (AppendPendingBytes), and this skips its connection and lock.
 		if s.roomFailed(room) || next.instance.cursor.droppedRefusal() {
 			continue
 		}
-		if s.beforeParkedAppend != nil {
-			s.beforeParkedAppend(room)
+		if s.beforePendingAppend != nil {
+			s.beforePendingAppend(room)
 		}
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		var err error
 		if next.guarded {
 			_, err = s.persistence.AppendGuardedUpdate(ctx, room, next.update)
 		} else {
-			_, err = s.persistence.AppendParkedUpdate(ctx, room, next.update)
+			_, err = s.persistence.AppendPendingBytes(ctx, room, next.update)
 		}
 		if err != nil {
-			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
+			s.appendFailed(room, next.instance, fmt.Errorf("store the pending bytes of a document update: %w", err))
 		}
 	}
 }
@@ -1174,16 +1174,16 @@ func (s *Service) storeParked(room string) {
 // room's deliver. It reports whether a settlement follows the update, which is every update but a
 // repair's, whether it changed the content, and whether this process made it - a peer's update or
 // a published live write's, rather than another process's append a catch-up applied. A replay,
-// which takes no position (seq 0), only queues its parked bytes.
+// which takes no position (seq 0), only queues its pending bytes.
 //
-// A commit can park bytes - structs or deletions that wait for an edit the room has not received -
+// A commit can leave bytes pending - structs or deletions that wait for an edit the room has not received -
 // and ygo logs them in Parked, beside an Update that carries only what the commit integrated, the
-// bytes OnUpdate hands the room's persistence. So the room's persistence never stores parked bytes,
-// and they are queued on the room's record for storeParked to store on their own, outside the
+// bytes OnUpdate hands the room's persistence. So the room's persistence never stores pending bytes,
+// and they are queued on the room's record for storePendingBytes to store on their own, outside the
 // room's deliver - a drain runs under a settlement's document lock too (readPoint), and the store
-// takes that lock. Parked bytes a published live write left are already durable, stored by the
+// takes that lock. Pending bytes a published live write left are already durable, stored by the
 // transaction that wrote it, and a catch-up's are the stored rows themselves, so only another
-// origin's bytes are queued. A commit that only parked
+// origin's bytes are queued. A commit that only left bytes pending
 // is logged with an empty update (emptyUpdateV1), and ygo calls no OnUpdate for it, so no
 // persistence call will ever take a class for it: none is queued.
 //
@@ -1201,10 +1201,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if !published && !remote && held {
 		state := s.lockState(room)
 		if len(logged.Parked) > 0 {
-			state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance})
+			state.pendingBytes = append(state.pendingBytes, pendingCommit{update: logged.Parked, instance: instance})
 		}
 		if len(logged.Guarded) > 0 {
-			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true})
+			state.pendingBytes = append(state.pendingBytes, pendingCommit{update: logged.Guarded, instance: instance, guarded: true})
 		}
 		s.unlockState(room, state)
 	}

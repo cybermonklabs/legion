@@ -837,14 +837,14 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 // before. A merged issue closes on its checks once its production check closed in verifying, so
 // that close spares no checking role and writes the one IssueSuspend; one whose next change ended
 // before its retro owes that change's run its retro there, and the retro's end writes the
-// suspension at the tree's run, which a root's next change leaves. An issue parked in backlog,
-// icebox or triage and then closed gets its retro at the close, never at the park. A retro running
+// suspension at the tree's run, which a root's next change leaves. An issue moved to backlog,
+// icebox or triage and then closed gets its retro at the close, never at that move. A retro running
 // at the close keeps its turn and its step row; one whose start is queued and not delivered goes
 // out with no phase on the same step row. The owning architect's done on a child whose work merged
 // is set back, since its checks decide its close (D16), so a person closes such a child here.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
-	parks := []string{"backlog", "icebox", "triage"}
+	outOfWorkflow := []string{"backlog", "icebox", "triage"}
 	type row struct {
 		name string
 		run  func(t *testing.T)
@@ -881,36 +881,36 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
 	}
-	for _, park := range parks {
+	for _, status := range outOfWorkflow {
 		rows = append(rows,
-			row{"c4 a child moved to " + park + ", then a person's done", func(t *testing.T) {
+			row{"c4 a child moved to " + status + ", then a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 				r.runTo(t, "LEGION-209", phase.Implementing)
-				parked := lastOutboxID(t, r.pool)
-				r.person(t, "LEGION-209", park)
+				beforeMove := lastOutboxID(t, r.pool)
+				r.person(t, "LEGION-209", status)
 				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
-				assertNoRetroQueued(t, r.pool, "LEGION-209", parked)
+				assertNoRetroQueued(t, r.pool, "LEGION-209", beforeMove)
 				mark := lastOutboxID(t, r.pool)
 				r.person(t, "LEGION-209", "done")
 				assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 			}},
-			row{"c5 a root moved to " + park + ", then a person's done inside its linger", func(t *testing.T) {
+			row{"c5 a root moved to " + status + ", then a person's done inside its linger", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Admitted)
 				r.runTo(t, "LEGION-208", phase.Implementing)
-				r.person(t, "LEGION-208", park)
+				r.person(t, "LEGION-208", status)
 				lingering(t, r.pool, "LEGION-208")
 				mark := lastOutboxID(t, r.pool)
 				r.person(t, "LEGION-208", "done")
 				assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 			}},
-			row{"c6 a root moved to " + park + ", its linger expired, then a person's done", func(t *testing.T) {
+			row{"c6 a root moved to " + status + ", its linger expired, then a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Admitted)
 				r.runTo(t, "LEGION-208", phase.Implementing)
-				r.person(t, "LEGION-208", park)
+				r.person(t, "LEGION-208", status)
 				r.at(2 * time.Hour)
 				r.expireLinger(t)
 				if closes := superviseRequests(t, r.pool, "tree_close"); closes["LEGION-208/implementer"] != 1 {
@@ -920,12 +920,12 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				r.person(t, "LEGION-208", "done")
 				assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 			}},
-			row{"c24 a child of a tree whose root moved to " + park + " and whose linger expired, a person's done", func(t *testing.T) {
+			row{"c24 a child of a tree whose root moved to " + status + " and whose linger expired, a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 				r.runTo(t, "LEGION-209", phase.Implementing)
-				r.person(t, "LEGION-208", park)
+				r.person(t, "LEGION-208", status)
 				r.at(2 * time.Hour)
 				r.expireLinger(t)
 				if closes := superviseRequests(t, r.pool, "tree_close"); closes["LEGION-209/implementer"] != 1 {

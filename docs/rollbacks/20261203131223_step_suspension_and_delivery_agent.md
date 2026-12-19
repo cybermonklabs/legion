@@ -4,7 +4,7 @@ This release's migration `20261203131223_step_suspension_and_delivery_agent.up.s
 
 `claims.step_suspended` is whether the claim is suspended because the preparation of a step's start, or of the retro Legion runs after a close, suspended it as the daemon so its session — another agent's than the step's — can be left behind for the agent's own start.
 A start that names no agent — a cancelled idle release's resume, or a retro wake — does not resume such a claim: it waits, suspended, for the start of its step's own agent, which leaves that session and begins a new one.
-The decision that brings the claim back clears it, and every other suspension leaves it false, so a start that names no agent resumes a linger's, a park's, a close's, a stopped task's or an idle release's suspension as before.
+The decision that brings the claim back clears it, and every other suspension leaves it false, so a start that names no agent resumes a linger's, a move to backlog's, a close's, a stopped task's or an idle release's suspension as before.
 
 `pending_task_deliveries.agent` is the agent of the step the start that queued the task is a run of, carried onto the delivery so the send can record it: a running claim that records no agent of its session takes this agent as that session's when the task reaches it, judged by the send's own drops, so the agent is never recorded for a task the issue has left.
 

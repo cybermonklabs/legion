@@ -50,10 +50,10 @@ const (
 )
 
 // The two refusal lines the server writes: at a page update's own apply, with the connection, and
-// at the landing of a page update's parked part, which names the Yjs client that sent the part.
+// at the landing of a page update's pending part, which names the Yjs client that sent the part.
 const (
 	checkedPageImmediateLog = "dispatch: refuse a page's document update that inserts what the Proof schema never admits"
-	checkedPageParkedLog    = "dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits"
+	checkedPagePendingLog   = "dispatch: refuse a pending part of a page's document update that inserts what the Proof schema never admits"
 )
 
 // checkedPageValidPart is the text the mixed frame's valid part appends to the first paragraph,
@@ -126,25 +126,25 @@ func checkedPageChild(t *testing.T, doc *crdt.Doc, parent, child string) []byte 
 	})
 }
 
-// checkedPageParking is a page edit U that parks on an edit P the room lacks. P creates a
+// checkedPagePendingEdits is a page edit U that is left pending on an edit P the room lacks. P creates a
 // requirement with a paragraph; invalid, by checkedPageInvalidClient, puts a bullet list in that
 // requirement, which no state of a requirement admits, and so needs P to integrate. valid, by
 // another client, appends checkedPageValidPart to the base's first text, which integrates at once,
 // and mixed is valid and invalid in one update: the mixed frame.
-type checkedPageParking struct {
+type checkedPagePendingEdits struct {
 	predecessor, invalid, valid, mixed []byte
 }
 
-// checkedPageParked builds the parked edits from base, a state the room holds, and checks the
-// missing-predecessor state they need: the list integrates with P and without it parks.
-func checkedPageParked(t *testing.T, base []byte) checkedPageParking {
+// checkedPagePending builds the pending edits from base, a state the room holds, and checks the
+// missing-predecessor state they need: the list integrates with P and without it is left pending.
+func checkedPagePending(t *testing.T, base []byte) checkedPagePendingEdits {
 	t.Helper()
 	writer := checkedPageCopy(t, base, checkedPagePredecessorClient)
 	fragment := writer.GetXmlFragment("prosemirror")
 	requirement := crdt.NewYXmlElement("requirement")
 	predecessor := docspeer.Transact(writer, func(txn *crdt.Transaction) {
 		fragment.InsertElement(txn, fragment.Len(), requirement)
-		requirement.SetAttribute(txn, pmdoc.BlockIDAttr, "parked-requirement")
+		requirement.SetAttribute(txn, pmdoc.BlockIDAttr, "pending-requirement")
 		paragraph := crdt.NewYXmlElement("paragraph")
 		requirement.InsertElement(txn, 0, paragraph)
 		text := crdt.NewYXmlText()
@@ -167,16 +167,16 @@ func checkedPageParked(t *testing.T, base []byte) checkedPageParking {
 	if err != nil {
 		t.Fatalf("merge the mixed frame: %v", err)
 	}
-	parked := checkedPageCopy(t, base, checkedPageControlClient)
-	checkedPageApply(t, parked, mixed)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, "bullet_list") || !strings.Contains(xml, checkedPageValidPart) {
+	pendingDoc := checkedPageCopy(t, base, checkedPageControlClient)
+	checkedPageApply(t, pendingDoc, mixed)
+	if xml := pendingDoc.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, "bullet_list") || !strings.Contains(xml, checkedPageValidPart) {
 		t.Fatalf("without P the mixed frame should integrate its valid part alone: %s", xml)
 	}
-	checkedPageApply(t, parked, predecessor)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, "bullet_list") {
+	checkedPageApply(t, pendingDoc, predecessor)
+	if xml := pendingDoc.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, "bullet_list") {
 		t.Fatalf("with P the unchecked apply should land the list: %s", xml)
 	}
-	return checkedPageParking{predecessor: predecessor, invalid: invalid, valid: valid, mixed: mixed}
+	return checkedPagePendingEdits{predecessor: predecessor, invalid: invalid, valid: valid, mixed: mixed}
 }
 
 // checkedPageBuildRowDeletions builds from state, a table with one header row and two body rows,
@@ -211,7 +211,7 @@ func checkedPageBuildRowDeletions(t *testing.T, state []byte) ([][]byte, *crdt.D
 // checkedPageDifference is how got differs from want, or "" when it does not: the clocks each
 // holds integrated, the deletions, and the tree. Two documents that integrated the same items and
 // deletions hold the same content whatever the order and the frames that brought them, which bytes
-// re-encoded from each need not show. Parked structs are left out: an unguarded build's state
+// re-encoded from each need not show. Pending structs are left out: an unguarded build's state
 // answer carries them, and they are not content until they integrate.
 func checkedPageDifference(got, want *crdt.Doc) string {
 	var differences []string
@@ -423,7 +423,7 @@ func checkedPageAPI(t *testing.T, p *dispatchProcess, id string) (int, string) {
 
 // checkedPageRefusalLines is every refusal line p wrote for the document.
 func checkedPageRefusalLines(p *dispatchProcess, id string) []string {
-	return append(p.logLines(checkedPageImmediateLog, "room="+id), p.logLines(checkedPageParkedLog, "room="+id)...)
+	return append(p.logLines(checkedPageImmediateLog, "room="+id), p.logLines(checkedPagePendingLog, "room="+id)...)
 }
 
 // requireNoCheckedPageRefusal fails the test when any of processes logged a refusal for the

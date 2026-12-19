@@ -527,7 +527,7 @@ export async function mountedEditorHandle(page: Page): Promise<JSHandle<EditorHa
 }
 
 /** What the page's mounted editor holds in its Yjs document, its memory of the document: each
- *  client's next clock, the structs and deletions it parks (each a Yjs v2 update, or null), and its
+ *  client's next clock, the structs and deletions it holds pending (each a Yjs v2 update, or null), and its
  *  own client id. It reads the editor's sync plugin state (`y-sync$`), whose `doc` is the
  *  connection's document. */
 export interface EditorMemory {
@@ -575,7 +575,7 @@ export async function editorMemory(page: Page): Promise<EditorMemory> {
   };
 }
 
-/** Whether `memory` holds any struct of `range`, integrated or parked. */
+/** Whether `memory` holds any struct of `range`, integrated or pending. */
 export function memoryHolds(memory: EditorMemory, range: ClientClockRange): boolean {
   if ((memory.state.get(range.client) ?? 0) > range.from) return true;
   if (memory.pendingStructs === null) return false;

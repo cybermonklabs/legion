@@ -2,7 +2,7 @@
  * The edits this browser keeps of a document and cannot send: a document's typing whose document
  * is gone (its by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND`
  * from a server of legion-envoy-v36.7.0) or deleted (`410 ARTIFACT_DELETED`), rows stamped below a
- * live document's count of deletes, and rows that park. The store keeps them (`@legion/proof-
+ * live document's count of deletes, and rows left pending. The store keeps them (`@legion/proof-
  * editor`'s `pending-edits.ts`) under each document's artifact id, which a removal frees the name
  * of, so this view is keyed by that id. Only the person's Discard removes one.
  *
@@ -12,7 +12,11 @@
  * access can be checked for it then; a read that was refused or failed shows it to no one.
  */
 
-import { type KeptRow, rowBelowDeleteCount, rowParks } from "@legion/proof-editor/pending-store";
+import {
+  type KeptRow,
+  rowBelowDeleteCount,
+  rowStillPending,
+} from "@legion/proof-editor/pending-store";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
@@ -32,7 +36,7 @@ export type KeptReason =
   | "removed"
   | "deleted"
   | "before-delete"
-  | "parked"
+  | "stillPending"
   | "read-only"
   | "unread";
 
@@ -40,7 +44,7 @@ export const KEPT_HEADINGS: Readonly<Record<KeptReason, string>> = {
   removed: "This document was removed",
   deleted: "This document was deleted, and this Dispatch does not restore documents yet",
   "before-delete": "Saved before this document's last delete",
-  parked: "Saved edits that no longer fit this document",
+  stillPending: "Saved edits that no longer fit this document",
   "read-only":
     "Saved edits waiting while this document is read-only. Some may already be stored in Dispatch.",
   unread: "Saved edits of a document this page could not read",
@@ -97,7 +101,7 @@ export async function readDocumentAnswer(artifactId: string): Promise<DocumentAn
 /**
  * The rows of one document the page keeps and cannot send, grouped by why, in the order the panel
  * draws the groups: every row of a removed or a deleted document; and of a live one, the rows
- * stamped below its count of deletes, the rows that park and, where `waitingReadOnly`, every other
+ * stamped below its count of deletes, the rows left pending and, where `waitingReadOnly`, every other
  * row, which waits only because the document is read-only. Where the read said nothing of the
  * document - it was refused, or failed - only the rows that name a login show: `rows` holds no
  * other login's, so each is the signed-in person's own typing. A row that names no login waits for
@@ -118,21 +122,21 @@ export function keptGroups(
   if (answer.kind !== "live") {
     return [{ reason: answer.kind, rows: [...rows] }];
   }
-  const groups: Record<"before-delete" | "parked" | "read-only", KeptRow[]> = {
+  const groups: Record<"before-delete" | "stillPending" | "read-only", KeptRow[]> = {
     "before-delete": [],
-    parked: [],
+    stillPending: [],
     "read-only": [],
   };
   for (const row of rows) {
-    if (rowParks(row)) {
-      groups.parked.push(row);
+    if (rowStillPending(row)) {
+      groups.stillPending.push(row);
     } else if (rowBelowDeleteCount(row, answer.deleteCount)) {
       groups["before-delete"].push(row);
     } else if (waitingReadOnly) {
       groups["read-only"].push(row);
     }
   }
-  return (["before-delete", "parked", "read-only"] as const)
+  return (["before-delete", "stillPending", "read-only"] as const)
     .filter((reason) => groups[reason].length > 0)
     .map((reason) => ({ reason, rows: groups[reason] }));
 }

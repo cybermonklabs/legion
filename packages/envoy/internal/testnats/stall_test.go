@@ -78,7 +78,7 @@ func TestAStallRelayStalledPartWayThroughAMessageHoldsNoReloadOfItsServer(t *tes
 				}
 				return buffered, buffered == 0
 			})
-			stall.AwaitParked(t)
+			stall.AwaitStopped(t)
 
 			reload := &fatalRecorder{TB: t}
 			var refused error

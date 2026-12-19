@@ -278,7 +278,7 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
 // run names no phase, so no phase ever drops it, and it waits on the claim until that claim next
-// runs — which a park, a hand back to `todo` or a linger can put generations later. The decisions
+// runs — which a move to backlog, a hand back to `todo` or a linger can put generations later. The decisions
 // such a task names are held by its delivery and told when the turn that takes it starts
 // (store's holdKeptDecisions, tellKeptDecisions), so sending it while the tree has nobody to act on
 // it would spend a person's decision on an architect no run of the root owns. The answer is the

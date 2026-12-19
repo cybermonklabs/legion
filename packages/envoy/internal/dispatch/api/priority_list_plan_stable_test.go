@@ -35,7 +35,7 @@ const (
 // variable. The two are the largest project's list as the project list sends it
 // (`?project=<p>&open=true`), and the same list with moves and no `open`, an API caller's shape
 // that reads the components of every issue of the project. The last are on the corpus of
-// production's counts (seedListCorpus): the priorities page's parked list as the page sends it
+// production's counts (seedListCorpus): the priorities page's list list as the page sends it
 // (`?advances=any&own=true&status=backlog&status=icebox&moved=true`, the page's BACKLOG, which
 // reads the stored text's advances_originating arm) and as advancesIssuesParams builds it for an
 // API caller (no `own`, with `open`), the second also as GET /api/v2/issues answers it, and the
@@ -79,11 +79,11 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 			planStableRequest{"the largest project's list with moves", bench, "/api/v1/issues?project=" + project + "&moved=true"})
 	}
 	t.Logf("%s; seed: %s", corpus.String(), seed)
-	requests = append(requests, planStableRequest{"the priorities page's parked list as the page sends it", corpus.database,
+	requests = append(requests, planStableRequest{"the priorities page's backlog and icebox list as the page sends it", corpus.database,
 		"/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true"},
-		planStableRequest{"the priorities page's parked list", corpus.database,
+		planStableRequest{"the priorities page's list list", corpus.database,
 			"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
-		planStableRequest{"the priorities page's parked list on /api/v2", corpus.database,
+		planStableRequest{"the priorities page's list list on /api/v2", corpus.database,
 			"/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
 		planStableRequest{"a priority's pinned issues of two projects on /api/v2", corpus.database,
 			"/api/v2/issues?advances=" + corpus.priorities[0] + "&pinned=true&project=PRD01&project=PRD02&updated_to=2100-01-01T00:00:00Z"})

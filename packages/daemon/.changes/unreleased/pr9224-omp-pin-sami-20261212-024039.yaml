@@ -13,7 +13,7 @@ body: |-
     transport (`6919bebf`) drains a response with no body (HEAD, 204 or 304), so a later abort of
     the caller's signal leaves its socket in the keep-alive pool.
   - `20261212-024039`: two fixes to the model-switch member (`73e6e8d1`, `93febf22`). A queue edit
-    while a model-return handoff holds parked input (taking back or dropping another queued
+    while a model-return handoff holds pending input (taking back or dropping another queued
     message, clearing the queue, a held IRC wake) no longer loses that input: it reaches the
     returned model once. Clearing the queue while the returned run chooses its route sends that
     model no empty request and releases the queue gate's claim on the input. A run with nothing

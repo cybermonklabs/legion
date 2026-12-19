@@ -136,8 +136,8 @@ export function buildsOn(update: Uint8Array, range: ClientClockRange): boolean {
   );
 }
 
-/** Whether applying `updates` in order to a document of `state` leaves anything parked. */
-export function parksOn(state: Uint8Array, updates: readonly Uint8Array[]): boolean {
+/** Whether applying `updates` in order to a document of `state` leaves anything pending. */
+export function leftPendingOn(state: Uint8Array, updates: readonly Uint8Array[]): boolean {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);
   for (const update of updates) Y.applyUpdate(doc, update);

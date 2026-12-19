@@ -72,10 +72,10 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		bounds := taskProgressLimits
 		bounds.idle = 0
 		rig.test.bounds = &bounds
-		count := newParkOnce(t)
-		rig.test.inCount = func(context.Context, []string) { count.park(0) }
+		count := newPauseOnce(t)
+		rig.test.inCount = func(context.Context, []string) { count.pausedWrite(0) }
 		returned := reconcileInTheBackground(t, rig.service)
-		testwait.Receive(t, "the batch to park in its count phase", count.parked)
+		testwait.Receive(t, "the batch to pause in its count phase", count.pendingEntry)
 		// Taken while the batch counts, so its snapshot has read and its publish meets the lock.
 		hold := &lockstep.Hold{Name: "issue_task_progress_rules in access exclusive mode"}
 		lockstep.Begin(t, database, hold)
@@ -130,39 +130,39 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		records := rig.requireEndedInTime(t, "a row held without its owner lock")
 		requireLockTimeoutEndedThePublish(t, records)
 	})
-	t.Run("the idle bound ends the session of a publish parked between two statements", func(t *testing.T) {
+	t.Run("the idle bound ends the session of a publish paused between two statements", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 		rig := newLifetimeRig(t, database)
-		publish := newParkOnce(t)
-		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
+		publish := newPauseOnce(t)
+		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.pausedWrite(pid) }
 		returned := reconcileInTheBackground(t, rig.service)
-		pid := testwait.Receive(t, "the publish to park between its owner locks and its write", publish.parked)
-		awaitSessionEnded(t, database, pid, "the idle-in-transaction bound to end the parked publish's session")
+		pid := testwait.Receive(t, "the publish to pause between its owner locks and its write", publish.pendingEntry)
+		awaitSessionEnded(t, database, pid, "the idle-in-transaction bound to end the paused publish's session")
 		for _, key := range keys {
 			requireUncounted(t, database, key)
 		}
 		publish.free()
 		if testwait.Receive(t, "the pass to return", returned) {
-			t.Fatal("the pass left drift once the parked attempt failed")
+			t.Fatal("the pass left drift once the paused attempt failed")
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		requireCounted(t, database, keys[1], 2, 3, 1)
-		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
-		parked := requireEndedByTheServer(t, records, pid, "25P03")
+		records := rig.requireEndedInTime(t, "a publish paused past the idle bound")
+		pendingEntry := requireEndedByTheServer(t, records, pid, "25P03")
 		sampled := rig.sampledOf(pid)
 		if sampled == nil {
-			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
+			t.Fatalf("pg_stat_activity never showed the paused publish's backend %d", pid)
 		}
 		// requireEndedByTheServer takes a failure with no SQLSTATE, as a client reads a session the
 		// server closed, so the time tells the bound: the idle bound ends the session about its
-		// 500 ms after the publish parks, and the transaction bound no sooner than 4 s after the
+		// 500 ms after the publish blocks, and the transaction bound no sooner than 4 s after the
 		// transaction's start (the row with no idle bound), which the five-second rule admits too.
 		if lasted := sampled.ended.Sub(sampled.xactStart); lasted >= taskProgressTransactionTimeout-taskProgressIdleTimeout {
-			t.Errorf("the parked publish's transaction ended %s after its start, as late as the transaction bound of %s ends one, not the idle bound of %s", lasted, taskProgressTransactionTimeout, taskProgressIdleTimeout)
+			t.Errorf("the paused publish's transaction ended %s after its start, as late as the transaction bound of %s ends one, not the idle bound of %s", lasted, taskProgressTransactionTimeout, taskProgressIdleTimeout)
 		}
-		t.Logf("the parked publish ended with %v, %s after its transaction's start", parked.err, sampled.ended.Sub(sampled.xactStart).Round(time.Millisecond))
+		t.Logf("the paused publish ended with %v, %s after its transaction's start", pendingEntry.err, sampled.ended.Sub(sampled.xactStart).Round(time.Millisecond))
 	})
 	t.Run("an earlier build's row lock is skipped beside an earlier build in the fleet, with no wait", func(t *testing.T) {
 		t.Parallel()
@@ -197,7 +197,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		// The idle bound is off, so the statement bound alone ends each attempt. At its 500 ms, a
 		// worker the runner stalls between its begin and its snapshot's statement has its session
 		// ended idle in transaction (25P03) before the statement is sent, as #10311's merge-group
-		// run 50305104428 did at page 25. The idle bound's own row is the one parked between two
+		// run 50305104428 did at page 25. The idle bound's own row is the one paused between two
 		// statements.
 		bounds.idle = 0
 		rig.test.bounds = &bounds
@@ -233,7 +233,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 	})
-	t.Run("the transaction bound ends a publish parked past four seconds with no idle bound", func(t *testing.T) {
+	t.Run("the transaction bound ends a publish paused past four seconds with no idle bound", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
@@ -241,31 +241,31 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		bounds := taskProgressLimits
 		bounds.idle = 0
 		rig.test.bounds = &bounds
-		publish := newParkOnce(t)
-		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
+		publish := newPauseOnce(t)
+		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.pausedWrite(pid) }
 		returned := reconcileInTheBackground(t, rig.service)
-		pid := testwait.Receive(t, "the publish to park between its owner locks and its write", publish.parked)
-		parkedAt := time.Now()
-		awaitSessionEnded(t, database, pid, "the transaction bound to end the parked publish's session")
+		pid := testwait.Receive(t, "the publish to pause between its owner locks and its write", publish.pendingEntry)
+		delayedAt := time.Now()
+		awaitSessionEnded(t, database, pid, "the transaction bound to end the paused publish's session")
 		for _, key := range keys {
 			requireUncounted(t, database, key)
 		}
 		publish.free()
 		if testwait.Receive(t, "the pass to return", returned) {
-			t.Fatal("the pass left drift once the parked attempt failed")
+			t.Fatal("the pass left drift once the paused attempt failed")
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
-		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		parked := requireEndedByTheServer(t, records, pid, "25P04")
+		records := rig.requireEndedInTime(t, "a publish paused past the transaction bound")
+		pendingEntry := requireEndedByTheServer(t, records, pid, "25P04")
 		sampled := rig.sampledOf(pid)
 		if sampled == nil {
-			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
+			t.Fatalf("pg_stat_activity never showed the paused publish's backend %d", pid)
 		}
 		// With no idle bound, nothing ends the session before the transaction bound does.
 		if lasted := sampled.ended.Sub(sampled.xactStart); lasted < taskProgressTransactionTimeout-100*time.Millisecond {
-			t.Errorf("the parked publish's transaction ended %s after its start, before the transaction bound of %s", lasted, taskProgressTransactionTimeout)
+			t.Errorf("the paused publish's transaction ended %s after its start, before the transaction bound of %s", lasted, taskProgressTransactionTimeout)
 		}
-		rig.facts.record(t, "the publish parked %s, and ended with %v", time.Since(parkedAt).Round(time.Millisecond), parked.err)
+		rig.facts.record(t, "the publish paused for %s, and ended with %v", time.Since(delayedAt).Round(time.Millisecond), pendingEntry.err)
 	})
 }
 
@@ -310,14 +310,14 @@ func requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, p
 	if index < 0 {
 		t.Fatalf("the worker recorded no publish on backend %d", pid)
 	}
-	parked := records[index]
-	if parked.err == nil {
-		t.Fatal("the parked publish succeeded, want a failure")
+	pendingEntry := records[index]
+	if pendingEntry.err == nil {
+		t.Fatal("the paused publish succeeded, want a failure")
 	}
-	if code := pgErrorCode(parked.err); code != "" && code != want {
-		t.Errorf("the parked publish ended with %v (SQLSTATE %q), want %s", parked.err, code, want)
+	if code := pgErrorCode(pendingEntry.err); code != "" && code != want {
+		t.Errorf("the paused publish ended with %v (SQLSTATE %q), want %s", pendingEntry.err, code, want)
 	}
-	return parked
+	return pendingEntry
 }
 
 // awaitSessionEnded waits until backend pid is gone from pg_stat_activity: the server ended its
@@ -436,7 +436,7 @@ type lifetimeRig struct {
 }
 
 // newLifetimeRig requires PostgreSQL 18 of database (requirePostgres18) and builds the row's worker.
-// A row sets the rest of test - its bounds and its parks - before it starts a pass.
+// A row sets the rest of test - its bounds and its pauses - before it starts a pass.
 func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 	t.Helper()
 	rig := &lifetimeRig{facts: requirePostgres18(t, database)}
@@ -640,29 +640,29 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 	}
 }
 
-// parkOnce parks the first call of a batch's hook until the test frees it: it sends the backend
-// it was given (0 for the count phase) on parked, and waits. A later call passes. The test's
-// cleanup frees it, so a row that fails leaves no batch parked.
-type parkOnce struct {
-	parked chan uint32
-	freed  chan struct{}
-	taken  atomic.Bool
-	free   func()
+// stopOnce pauses the first call of a batch's hook until the test frees it: it sends the backend
+// it was given (0 for the count phase) on blocked, and waits. A later call passes. The test's
+// cleanup frees it, so a row that fails leaves no batch paused.
+type stopOnce struct {
+	pendingEntry chan uint32
+	freed        chan struct{}
+	taken        atomic.Bool
+	free         func()
 }
 
-func newParkOnce(t *testing.T) *parkOnce {
+func newPauseOnce(t *testing.T) *stopOnce {
 	t.Helper()
-	p := &parkOnce{parked: make(chan uint32, 1), freed: make(chan struct{})}
+	p := &stopOnce{pendingEntry: make(chan uint32, 1), freed: make(chan struct{})}
 	var freeOnce sync.Once
 	p.free = func() { freeOnce.Do(func() { close(p.freed) }) }
 	testcleanup.Add(t, p.free)
 	return p
 }
 
-func (p *parkOnce) park(pid uint32) {
+func (p *stopOnce) pausedWrite(pid uint32) {
 	if !p.taken.CompareAndSwap(false, true) {
 		return
 	}
-	p.parked <- pid
+	p.pendingEntry <- pid
 	<-p.freed
 }

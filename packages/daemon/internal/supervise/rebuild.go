@@ -206,8 +206,9 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
 // lands (awaitRead). What the refused decision held is given back all the same, and that
-// decision's end gives back the rest (unlock's endPodPark, endRefreshLane and tellWakeQueue); it
-// publishes nothing, so every reader reads the claim as it was published before that decision.
+// decision's end gives back the rest (unlock's endPodStartWait, endRefreshLane and
+// tellWakeQueue); it publishes nothing, so every reader reads the claim as it was published
+// before that decision.
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
 	row, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
@@ -292,9 +293,9 @@ func (m *Machine) rereadWait() error {
 // recorded is taken and settles the confirmation the rebuild leaves in doubt (restoredDoubt):
 // an acknowledgement adds a prompt whose result is awaited, and a refusal takes it back.
 //
-// The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
+// The start waiting at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
-// the decision leaves, as it does at the end of every decision (endPodPark, endRefreshLane,
+// the decision leaves, as it does at the end of every decision (endPodStartWait, endRefreshLane,
 // endLoggedWake, tellWakeQueue).
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
@@ -343,7 +344,7 @@ func (m *Machine) giveBackHeld() {
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
-//   - podPark, refreshCredit, queueTold, parkedWake: kept to the end of the decision, and settled
+//   - podStartWait, refreshCredit, queueTold, delayedWake: kept to the end of the decision, and settled
 //     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.

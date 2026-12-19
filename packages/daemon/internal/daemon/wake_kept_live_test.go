@@ -319,7 +319,7 @@ func (r *pacingLive) immediateRetry(w *pacingWake) {
 	turn, pacedLines := r.turn, len(r.linesOf(w.key, true))
 	r.operatorAction(w, "retry")
 	// A drain fence waits for the API's posted start without moving the pacing clock. A mutant
-	// that parks it instead finishes that decision too, so it fails the following state/order
+	// that delays it instead finishes that decision too, so it fails the following state/order
 	// assertion rather than waiting for a pacing timer forever.
 	fence := make(chan struct{})
 	r.supervisor().drained(w.key.claim, fence)

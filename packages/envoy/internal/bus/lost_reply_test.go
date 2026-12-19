@@ -402,7 +402,7 @@ func (r readReported) C() <-chan time.Time {
 }
 
 // dropReport is when nats.go reported a connection's drop to a status listener the row registered
-// before the cut (watchDropReport), as a goroutine parked on that listener reads it. A row logs its
+// before the cut (watchDropReport), as a goroutine blocked on that listener reads it. A row logs its
 // answer's time after that report as well as after the cut: nats.go reports the drop as its read
 // loop sees the close, which is where the bus can first act on it, and a close packet the loopback
 // lost reaches that read loop only at TCP's retransmit, 200 ms or more after the cut. The time

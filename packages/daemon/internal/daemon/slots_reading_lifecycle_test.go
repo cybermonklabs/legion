@@ -127,7 +127,7 @@ func (h *onItsWayMachine) observe(kind runtime.ObservationKind, shape func(*runt
 	h.handle(supervise.RuntimeObservation{Observation: o})
 }
 
-func (h *onItsWayMachine) parked() {
+func (h *onItsWayMachine) loopBlocked() {
 	h.r.t.Helper()
 	if w := h.m.View().WakeWaiting; w == nil {
 		h.r.t.Fatal("the replacement raised no paced wake")
@@ -241,12 +241,12 @@ func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*on
 		case "reviewer":
 			h.handle(supervise.ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "new-head"})
 		}
-		h.parked()
+		h.loopBlocked()
 		h.clock.advance(time.Minute)
 		h.observe(verdict, nil)
 		h.clock.advance(time.Minute)
 		h.observe(verdict, nil)
-		h.parked()
+		h.loopBlocked()
 		return "working", raised
 	}
 }
@@ -315,7 +315,7 @@ func independentReplacementSurvivesRunning(r *onItsWayRig) (string, time.Time) {
 	h.observe(runtime.Gone, nil)
 	h.clock.advance(time.Minute)
 	h.observe(runtime.Alive, nil)
-	h.parked()
+	h.loopBlocked()
 	r.wantSlot("running again under its independent replacement", "idle", end)
 	h.clock.advance(time.Minute)
 	h.observe(runtime.Gone, nil)
@@ -326,11 +326,11 @@ func displacedRestartKeepsTime(r *onItsWayRig) (string, time.Time) {
 	h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 	raised := h.clock.Now()
 	h.observe(runtime.Gone, displacedObservation)
-	h.parked()
+	h.loopBlocked()
 	h.restart()
 	h.clock.advance(time.Second)
 	h.observe(runtime.Gone, nil)
-	h.parked()
+	h.loopBlocked()
 	r.wantSlot("after the displacement restart", "working", raised)
 	h.clock.advance(time.Second)
 	h.observe(runtime.NotRecordedProcess, nil)
@@ -345,7 +345,7 @@ func failedStartKeepsTime(kind string) func(*onItsWayRig) (string, time.Time) {
 		h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 		raised := h.clock.Now()
 		h.observe(runtime.Gone, displacedObservation)
-		h.parked()
+		h.loopBlocked()
 		switch kind {
 		case "runtime":
 			h.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the runtime refused this start")})
@@ -377,12 +377,12 @@ func liveReplacementRestartDatesLaterDeath(state supervise.ClaimState) func(*onI
 			live, since = "working", c.LastTurnStart
 		}
 		h.observe(runtime.StaleAddress, nil)
-		h.parked()
+		h.loopBlocked()
 		h.clock.advance(time.Minute)
 		h.restart()
 		r.wantSlot("the original process is still live after restart", live, since)
 		h.observe(runtime.Gone, nil)
-		h.parked()
+		h.loopBlocked()
 		return "working", h.clock.Now()
 	}
 }
@@ -400,11 +400,11 @@ func canceledLiveReplacementDoesNotDateLaterWork(r *onItsWayRig) (string, time.T
 	h.restart()
 	r.wantSlot("the live turn after its replacement was canceled", "working", start)
 	h.observe(runtime.Gone, nil)
-	h.parked()
+	h.loopBlocked()
 	return "working", h.clock.Now()
 }
 
-// A backstop's parked replacement is lost at restart once the process has ended its turn.
+// A backstop's delayed replacement is lost at restart once the process has ended its turn.
 // Neither a later death nor an independent launch answers that forgotten start.
 func forgottenStallReplacementDoesNotDateLaterWork(verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
 	return func(r *onItsWayRig) (string, time.Time) {
@@ -412,14 +412,14 @@ func forgottenStallReplacementDoesNotDateLaterWork(verdict runtime.ObservationKi
 		c := h.m.Claim()
 		h.handle(supervise.StallBackstop{Claim: c.Token, Bound: time.Minute,
 			Deadline: c.Step.LastStep().Add(time.Minute), Step: c.Step})
-		h.parked()
+		h.loopBlocked()
 		h.clock.advance(time.Minute)
 		h.handle(supervise.StreamToolStep{Claim: c.Token, Tool: "bash", CallID: "resumed-turn"})
 		h.handle(supervise.StreamTurnEnd{Claim: c.Token})
 		end := h.clock.Now()
-		r.wantSlot("the process resumed and ended its turn under the backstop park", "idle", end)
+		r.wantSlot("the process resumed and ended its turn under the backstop delay", "idle", end)
 		h.restart()
-		r.wantSlot("the restart forgot the backstop park", "idle", end)
+		r.wantSlot("the restart forgot the backstop delay", "idle", end)
 		h.clock.advance(time.Minute)
 		raised := h.clock.Now()
 		h.observe(verdict, nil)
@@ -427,12 +427,12 @@ func forgottenStallReplacementDoesNotDateLaterWork(verdict runtime.ObservationKi
 	}
 }
 
-func parkedDeathRelaunchSurvivesStoreOutage(r *onItsWayRig) (string, time.Time) {
+func delayedDeathRelaunchSurvivesStoreOutage(r *onItsWayRig) (string, time.Time) {
 	h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
 	raised := h.clock.Now()
 	h.observe(runtime.Gone, nil)
-	h.parked()
-	h.st.launchErr = errors.New("the store did not answer the parked relaunch's lifecycle check")
+	h.loopBlocked()
+	h.st.launchErr = errors.New("the store did not answer the delayed relaunch's lifecycle check")
 	h.runWake()
 	r.wantSlot("the lifecycle store did not answer at the wake's turn", "working", raised)
 	h.st.launchErr = nil

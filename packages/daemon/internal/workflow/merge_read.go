@@ -111,7 +111,7 @@ type RequestRoute int
 
 const (
 	// RequestRunsToday is today's path: the issue is no closed issue a request reaches, a person
-	// confirmed that its work never merged, or it was parked and never closed.
+	// confirmed that its work never merged, or it was moved to backlog and never closed.
 	RequestRunsToday RequestRoute = iota
 	// RequestStartsChange is one next change of the issue (StartNextChange), its merge known.
 	RequestStartsChange
@@ -131,7 +131,7 @@ const (
 // where the read of that pull request ended without confirming the merge (closedHistoryMove).
 // Otherwise a closed issue's request waits for the merge read, which the door queues here, and so
 // does every request on a known merge that lacks its base or its final head, while one that only a
-// park left at done with no positive evidence runs as today: a closed issue whose work never merged
+// move to backlog left at done with no positive evidence runs as today: a closed issue whose work never merged
 // is what a missing merge cannot prove (closedHistory). Every other issue runs as today.
 //
 // It writes as it decides, and each caller wants those writes with the route: it saves the merge
@@ -215,7 +215,7 @@ func anotherAsker(read record.MergeRead, req Request) bool {
 
 // closedHistory says whether issue, at done, closed: its record's own status is done, or its
 // request already waits for a merge read (pending), which only a closed issue's request queues.
-// A park leaves an issue at done with the status it was parked at, and a non-person's move of a
+// A move to backlog leaves an issue at done with the status it was moved at, and a non-person's move of a
 // closed issue out of the workflow keeps the status done (closedHistoryMove), so a closed issue
 // stays closed for every request but a person's confirmed one.
 func closedHistory(issue record.Issue, pending *record.PendingMergeRead) bool {
@@ -310,13 +310,13 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 //
 // An issue at done works no change, so a change its record still names as open
 // (record.OnNextChange) is taken as ended. A person's done on an open change left such a record
-// before personClosedPast ended the change, and a park during a change leaves one still: no leave
+// before personClosedPast ended the change, and a move to backlog during a change leaves one still: no leave
 // ends a change. The door has already taken the request, so StartNextChange's guard, reading the
 // change as open, would start nothing and leave the issue at done for good.
 //
 // The change carries, beside the request, every open reason that only a merge or a withdrawal
-// ends (requestedChangeReasons): the requests and reported defects a parked change carried, which
-// a park ends none of, and any no change carries. Left to the change they rode in, which never
+// ends (requestedChangeReasons): the requests and reported defects a change moved to backlog carried, which
+// a move to backlog ends none of, and any no change carries. Left to the change they rode in, which never
 // merges, each would be a reason again once this change merged (record.CarriedNow), and the judge
 // of the close would start one more change on it with nobody asking.
 //
@@ -402,7 +402,7 @@ func keptRequest(d record.Defect) bool {
 // (requestedChangeReasons) and a rerun on today's path (CarryOpenRequests). A request stays open
 // until a merged run carries it (record.Store.MergeDefects) or a withdrawal ends it, so an open one
 // belongs to work that has not merged. A start that left it to the run that carried it before, one
-// parked and never merged, would leave it a reason once the new run merged (record.CarriedNow), and
+// moved to backlog and never merged, would leave it a reason once the new run merged (record.CarriedNow), and
 // the judge of that close would start one more change with nobody asking.
 func requestCarriedOn(d record.Defect, generation uint64) bool {
 	return d.Open() && d.Kind == record.DefectKindRequest && d.CarriedBy != generation
@@ -414,7 +414,7 @@ func requestCarriedOn(d record.Defect, generation uint64) bool {
 // readmit). A person's backlog that ends a request waiting for its merge read keeps that request,
 // and the todo after it reruns the work as today. That run answers the request, so its merge ends
 // it, and the judge of its close counts it as no reason of a next change (changeReasons). A rerun
-// parked and asked again carries it on the same way. Reported defects are left as they stand.
+// moved to backlog and asked again carries it on the same way. Reported defects are left as they stand.
 func (e *Engine) CarryOpenRequests(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
 	open, err := e.store.OpenDefects(ctx, tx, key)
 	if err != nil {
