@@ -316,7 +316,9 @@ func (r *seedRun) reportInboxReader(ctx context.Context) error {
 		       (select count(*) from user_threads where login <> $1)`, login).Scan(&waiting, &unreadThreads, &inboxThreads, &dismissed, &others); err != nil {
 		return fmt.Errorf("count the reader's Inbox: %w", err)
 	}
-	fmt.Fprintf(r.out, "\ninbox reader %s: %d open asks waiting, %d Inbox threads (%d unread), %d dismissed threads, %d conversations; %d user_threads rows of other readers\n",
-		login, waiting, inboxThreads, unreadThreads, dismissed, inboxReaderConversations, others)
+	if _, err := fmt.Fprintf(r.out, "\ninbox reader %s: %d open asks waiting, %d Inbox threads (%d unread), %d dismissed threads, %d conversations; %d user_threads rows of other readers\n",
+		login, waiting, inboxThreads, unreadThreads, dismissed, inboxReaderConversations, others); err != nil {
+		return fmt.Errorf("print the reader's Inbox: %w", err)
+	}
 	return nil
 }

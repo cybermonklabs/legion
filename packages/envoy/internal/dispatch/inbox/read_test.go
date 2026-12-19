@@ -42,12 +42,12 @@ const (
 // alice's threads (unread, read and dismissed) and one agent conversation of hers holding an
 // unread reply.
 type seeded struct {
-	db                  *store.Store
-	handler             http.Handler
-	mine, others        []string
-	unread, read, gone  string
-	agentRoot, project  string
-	issue, closingIssue string
+	db                 *store.Store
+	handler            http.Handler
+	mine, others       []string
+	unread, read, gone string
+	agentRoot, project string
+	issue              string
 }
 
 func seedInbox(t *testing.T) seeded {
