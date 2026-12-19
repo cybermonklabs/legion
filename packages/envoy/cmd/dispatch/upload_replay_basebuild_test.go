@@ -136,6 +136,68 @@ func uniqueContents(blocks []replayBlock) map[string]string {
 	return ids
 }
 
+// heldInPlace pairs each repeated block of before with the block of after that R5 says keeps its
+// id: a block in a gap between two blocks unique in both texts that keep their places, where the
+// gap reads the same in both. An anchor keeps its place where no other block unique in both
+// texts crosses it, so every longest common subsequence of those blocks holds it. The gap is read
+// in document order, parents and children alike, so a gap that reads the same holds the same
+// blocks under the same parents.
+func heldInPlace(before, after []replayBlock) [][2]replayBlock {
+	key := func(block replayBlock) string { return block.kind + "\x00" + block.markdown }
+	count := func(blocks []replayBlock) map[string]int {
+		counts := map[string]int{}
+		for _, block := range blocks {
+			counts[key(block)]++
+		}
+		return counts
+	}
+	inBefore, inAfter := count(before), count(after)
+	at := map[string]int{}
+	for index, block := range after {
+		at[key(block)] = index
+	}
+	type anchor struct{ before, after int }
+	var anchors []anchor
+	for index, block := range before {
+		if k := key(block); inBefore[k] == 1 && inAfter[k] == 1 {
+			anchors = append(anchors, anchor{before: index, after: at[k]})
+		}
+	}
+	inPlace := make([]bool, len(anchors))
+	for i, a := range anchors {
+		inPlace[i] = true
+		for j, b := range anchors {
+			if i != j && (a.before < b.before) != (a.after < b.after) {
+				inPlace[i] = false
+				break
+			}
+		}
+	}
+	var pairs [][2]replayBlock
+	for i := 0; i+1 < len(anchors); i++ {
+		p, q := anchors[i], anchors[i+1]
+		if !inPlace[i] || !inPlace[i+1] || q.before-p.before != q.after-p.after {
+			continue
+		}
+		same := true
+		for offset := 1; offset < q.before-p.before; offset++ {
+			if key(before[p.before+offset]) != key(after[p.after+offset]) {
+				same = false
+				break
+			}
+		}
+		if !same {
+			continue
+		}
+		for offset := 1; offset < q.before-p.before; offset++ {
+			if inBefore[key(before[p.before+offset])] > 1 {
+				pairs = append(pairs, [2]replayBlock{before[p.before+offset], after[p.after+offset]})
+			}
+		}
+	}
+	return pairs
+}
+
 // settledReplay is settledDocument with a bound a document of a megabyte settles within: its
 // settlement reads, stamps and indexes every block of the text, which can take minutes in a slow
 // pod where a small document takes a second.
@@ -166,13 +228,14 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 	}
 }
 
-// replayFindings is what a replay found against one build: each block both texts hold, once
-// each, that the upload gave another id, and each comment whose anchor_block names no block, or
-// another block than the paragraph that holds its quote.
+// replayFindings is what a replay found against one build: the blocks both texts hold that R5
+// says keep their ids (each block unique in both texts, and each repeated block heldInPlace
+// pairs), each of them the upload gave another id, and each comment whose anchor_block names no
+// block, or another block than the paragraph that holds its quote.
 type replayFindings struct {
-	kept     int
-	lost     []string
-	misnamed []string
+	kept, keptRepeated int
+	lost               []string
+	misnamed           []string
 }
 
 // replayUpload writes the replay's first text as a document under binary on a database of its
@@ -228,7 +291,8 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 		comments = append(comments, comment.ID)
 	}
 	settledReplay(t, ctx, p, database, artifactID)
-	before := uniqueContents(readReplayBlocks(t, p, artifactID))
+	beforeBlocks := readReplayBlocks(t, p, artifactID)
+	before := uniqueContents(beforeBlocks)
 
 	if again := upload(input.second); again != artifactID {
 		t.Fatalf("the second upload wrote the artifact %s, want %s", again, artifactID)
@@ -247,6 +311,13 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 		if got != id {
 			kind, markdown, _ := strings.Cut(key, "\x00")
 			found.lost = append(found.lost, fmt.Sprintf("the %s %.60q took %s in place of %s", kind, markdown, got, id))
+		}
+	}
+	for _, pair := range heldInPlace(beforeBlocks, blocks) {
+		found.keptRepeated++
+		if pair[1].id != pair[0].id {
+			found.lost = append(found.lost, fmt.Sprintf("the repeated %s %.60q, in a gap whose anchors kept their places, took %s in place of %s",
+				pair[0].kind, pair[0].markdown, pair[1].id, pair[0].id))
 		}
 	}
 	for index, quote := range input.quotes {
@@ -285,19 +356,20 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 
 // An upload that inserts blocks before typed blocks and moves others out, replayed from a
 // document that lost the ids of its unchanged blocks to one (c-upload-ids, part 2): under this
-// head each block both texts hold, once each, keeps its id, and each comment's anchor_block names
-// the paragraph that holds its quote. Under the base release the same replay loses ids, which is
-// the control that the replay reaches the defect.
+// head each block both texts hold once each keeps its id, so does each repeated block in a gap
+// whose two anchors kept their places, and each comment's anchor_block names the paragraph that
+// holds its quote. Under the base release the same replay loses ids, which is the control that
+// the replay reaches the defect.
 func TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	input := readReplayInput(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 
 	atHead := replayUpload(t, head, input)
-	t.Logf("this head: %d blocks both texts hold, %d took another id, %d comments name another block",
-		atHead.kept, len(atHead.lost), len(atHead.misnamed))
-	if atHead.kept == 0 {
-		t.Fatal("this head's replay found no block both texts hold, so it compared nothing")
+	t.Logf("this head: %d blocks both texts hold, %d repeated blocks held in place, %d took another id, %d comments name another block",
+		atHead.kept, atHead.keptRepeated, len(atHead.lost), len(atHead.misnamed))
+	if atHead.kept == 0 || atHead.keptRepeated == 0 {
+		t.Fatal("this head's replay found no unique or no repeated block both texts hold, so it compared too little")
 	}
 	for _, lost := range atHead.lost {
 		t.Errorf("this head: %s", lost)
@@ -307,8 +379,8 @@ func TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	}
 
 	atBase := replayUpload(t, base, input)
-	t.Logf("the base release: %d blocks both texts hold, %d took another id, %d comments name another block",
-		atBase.kept, len(atBase.lost), len(atBase.misnamed))
+	t.Logf("the base release: %d blocks both texts hold, %d repeated blocks held in place, %d took another id, %d comments name another block",
+		atBase.kept, atBase.keptRepeated, len(atBase.lost), len(atBase.misnamed))
 	for _, misnamed := range atBase.misnamed {
 		t.Logf("the base release: %s", misnamed)
 	}
