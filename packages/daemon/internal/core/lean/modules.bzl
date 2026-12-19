@@ -1417,6 +1417,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressKeptAll": [
         "Cores.Workflow.ProgressHeads",
+        "Cores.Workflow.ProgressJoinedHead",
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressSelfCoveredStep9",
     ],

@@ -5952,6 +5952,7 @@
     { "name": "Workflow.Progress.readyMove_unjoined", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_readyMove_unjoined" },
     { "name": "Workflow.Progress.JoinedHead.fj_moves", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_fj_moves" },
     { "name": "Workflow.Progress.JoinedHead.joinWaitMove_breaks", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_joinWaitMove_breaks" },
+    { "name": "Workflow.Progress.JoinedHead.readHead_clears", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_readHead_clears" },
     { "name": "Workflow.SelfCovStep.step_selfFrame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_step_selfFrame" },
     { "name": "Workflow.SelfCovStep.reviewHandler_frame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_reviewHandler_frame" },
     { "name": "Workflow.SelfCovStep.roundSettle_frame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_roundSettle_frame" },

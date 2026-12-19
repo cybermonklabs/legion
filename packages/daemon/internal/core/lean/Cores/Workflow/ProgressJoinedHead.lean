@@ -32,9 +32,10 @@ def LastAccept (u : Task) : Prop :=
 step place is an acceptance. It reads `a` and `u`'s line alone. -/
 def Reads (a : Bool) (u : Task) : Prop := a = true ∧ implements u = false ∧ LastAccept u
 
-/-- `u` keeps the field on a plan whose attests is `a`: where the field reads it and it stands past place 0, it has a
-joined head or waits for its join. -/
-def JGt (a : Bool) (u : Task) : Prop := Reads a u → u.«at» ≠ 0 → u.joinedHead ≠ "" ∨ u.wait = WaitJoin
+/-- `u` keeps the field on a plan whose attests is `a`: where the field reads it, it has a joined head, or it runs and
+waits for its join, or it has not started. -/
+def JGt (a : Bool) (u : Task) : Prop :=
+  Reads a u → u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ u.state = TaskRunning) ∨ Unstarted u
 
 /-- A task of `s` with a run has started, and where the field reads it, it has a joined head. -/
 def RunJ (a : Bool) (s : State) : Prop :=
@@ -54,11 +55,33 @@ def JG (s : State) (u : Task) : Prop :=
 /-- The invariant gives `JG` of each task. -/
 theorem jg_of_kept {s : State} (h : JoinedHeadKept s) {u : Task} (hu : u ∈ s.tasks) : JG s u := by
   intro ha hi hl h0
-  rcases h.2.2 u hu ⟨ha, hi, hl⟩ h0 with hj | hw
+  rcases h.2.2 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | hU
   · exact Or.inl hj
   · by_cases hj : u.joinedHead = ""
     · exact Or.inr ⟨hw, fun r hr hid => (h.2.1 r hr u hu hid.symm).2 ⟨ha, hi, hl⟩ hj⟩
     · exact Or.inl hj
+  · exact absurd hU.2.2 h0
+
+/-- **Input contract (L): a report's read names the report's commit.** Each report a list of acts applies whose read
+names a head names its commit as that head. Go builds the read with the completion's commit as its head (`Head: head`,
+`api/attestation.go:67`, called with `req.Commit` at `api/handoff.go:548`, after refusing an attesting completion that
+names no commit, `ATTESTATION_HEAD_REQUIRED`, `api/attestation.go:63-66`), and the fact carries `Commit: req.Commit`
+(`api/handoff.go:576-581`); Go's test `TestACompletionsReadHeadIsItsCommit` (`api/attestation_test.go`). The core's
+`keepAttestations` writes the report's commit as the task's joined head wherever the read names a head
+(`Attest.lean`), and `readHead_clears` shows a report outside the contract clearing a joined head. -/
+def ReadsCommit : List Act → Prop
+  | [] => True
+  | .event e :: acts =>
+      (e.kind = EventReport → e.report.read.head = "" ∨ e.report.read.head = e.report.commit) ∧ ReadsCommit acts
+  | .write _ :: acts => ReadsCommit acts
+
+instance readsCommitDec : (acts : List Act) → Decidable (ReadsCommit acts)
+  | [] => isTrue trivial
+  | .event e :: acts =>
+    haveI := readsCommitDec acts
+    inferInstanceAs (Decidable ((e.kind = EventReport →
+      e.report.read.head = "" ∨ e.report.read.head = e.report.commit) ∧ ReadsCommit acts))
+  | .write _ :: acts => readsCommitDec acts
 
 /-! ## The named gaps' routes -/
 
@@ -158,6 +181,63 @@ theorem joinWaitMove_breaks :
     ⟨rfl, rfl, by decide +kernel⟩, rfl, rfl, by unfold JG LastAccept; decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by unfold JG LastAccept; decide +kernel⟩
 
+namespace Routes
+
+/-- A tester step that attests nothing. -/
+def quietTest : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-9/tester" }
+
+/-- `a` implements, done at `a1`. -/
+def doneA : Task :=
+  { (default : Task) with
+    id := "a", line := [ReviewHandler.implStep], «at» := 1, state := TaskDone, passedHead := "a1", joinedHead := "a1",
+    joinedInputs := [{ key := "head:a", head := "a1" }] }
+
+/-- `x` implements nothing, needs `a`, and its line is a tester step that attests nothing, then the owner's acceptance.
+It joined `a` at `x1` and runs at its test. -/
+def tested : Task :=
+  { (default : Task) with
+    id := "x", line := [quietTest, acceptStep], «at» := 1, state := TaskRunning, needs := ["a"], joinedHead := "x1",
+    joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1 }
+
+/-- An attesting plan: `x`'s tester runs entry 1 at its test. -/
+def rcState : State :=
+  { (default : State) with
+    issue := "LEG-9", tree := "LEG-9", generation := 2, owner := "LEG-9/architect", attests := true,
+    tasks := [doneA, tested],
+    runs := [{ (default : Run) with
+               task := "a", place := 1, role := Implementer, claim := "LEG-9/impl", entry := 1, given := true },
+             { (default : Run) with
+               task := "x", place := 1, role := Tester, claim := "LEG-9/tester", entry := 1, given := true }] }
+
+/-- `x`'s tester passes with no commit, its read naming the head `r1`. -/
+def headlessRead : Report :=
+  { (default : Report) with
+    key := "x-pass", claim := "LEG-9/tester", role := Tester, task := "x", generation := 2, serving := 2, entry := 1,
+    commit := "", verdict := VerdictPass, summary := "tests pass", body := "{\"verdict\":\"pass\"}",
+    write := WriteWritten, record := "rec-x", version := 1, session := "s-tester",
+    read := { task := "x", position := 1, head := "r1", entry := 1, attempt := 1,
+              inputs := [{ key := "a", head := "a1" }] } }
+
+end Routes
+
+open Routes in
+/-- **Route of the input contract `ReadsCommit`.** A tester's pass at a step that attests nothing, naming no commit,
+whose read names the head `r1`, meets the event contract (`EventOK`, `Heads.ReportOfStep`) and is taken: the core's
+`keepAttestations` writes its commit, empty, as `x`'s joined head, and `x` moves on to its acceptance with no joined
+head. `x` keeps `JG` before and breaks it after. -/
+theorem readHead_clears :
+    EventOK rcState (NewReport 200 headlessRead) ∧ Heads.ReportOfStep rcState headlessRead ∧
+      headlessRead.read.head ≠ "" ∧ headlessRead.read.head ≠ headlessRead.commit ∧
+      JG rcState (rcState.tasks.getD 1 default) ∧
+      (step rcState (NewReport 200 headlessRead)).1.attests = true ∧
+      ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default).joinedHead = "" ∧
+      ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default).«at» = 2 ∧
+      ¬ JG (step rcState (NewReport 200 headlessRead)).1
+        ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default) := by
+  refine ⟨by decide +kernel, by unfold Heads.ReportOfStep; decide +kernel, by decide, by decide,
+    by unfold JG LastAccept; decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by unfold JG LastAccept; decide +kernel⟩
+
 end JoinedHead
 end Progress
 end Workflow
@@ -167,3 +247,6 @@ end Workflow
 
 /-- info: 'Workflow.Progress.JoinedHead.joinWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.joinWaitMove_breaks
+
+/-- info: 'Workflow.Progress.JoinedHead.readHead_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.readHead_clears

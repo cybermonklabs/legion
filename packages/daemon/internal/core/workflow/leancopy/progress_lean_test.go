@@ -921,7 +921,8 @@ func TestLean_Faults_ProgressWaitingOnMain_control(t *testing.T) {
 
 var progressJoinedHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressJoinedHead",
 	"Workflow.Progress.JoinedHead.fj_moves",
-	"Workflow.Progress.JoinedHead.joinWaitMove_breaks")
+	"Workflow.Progress.JoinedHead.joinWaitMove_breaks",
+	"Workflow.Progress.JoinedHead.readHead_clears")
 
 func TestLean_Progress_JoinedHead_fj_moves(t *testing.T) {
 	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.fj_moves")
@@ -929,4 +930,8 @@ func TestLean_Progress_JoinedHead_fj_moves(t *testing.T) {
 
 func TestLean_Progress_JoinedHead_joinWaitMove_breaks(t *testing.T) {
 	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.joinWaitMove_breaks")
+}
+
+func TestLean_Progress_JoinedHead_readHead_clears(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.readHead_clears")
 }
