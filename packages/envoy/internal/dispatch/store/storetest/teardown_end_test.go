@@ -67,8 +67,8 @@ var teardownEndBound = regexp.MustCompile(`storetest: drop database (\S+): still
 // storetest_alone_test, then spends those 90 s once, not after the others.
 //
 // It needs no superuser, only a server it reaches over TCP without TLS, since the relay reads the
-// protocol's messages: it skips, by name, where DISPATCH_TEST_DATABASE_URL does not say
-// sslmode=disable or names no host of its own, as CI's and the build cluster's both do.
+// protocol's messages: it skips, by name, where the server's URL (testdb.ServerVariable) does not
+// say sslmode=disable or names no host of its own, as CI's and the build cluster's both do.
 func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	if os.Getenv(teardownEndChildEnv) != "" {
 		t.Skip("this is the child's binary")

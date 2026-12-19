@@ -34,7 +34,10 @@ var serverVariables = map[string]string{
 // itself, as "<path>:<line> <what>": a variable's name written as a literal, where testdb's
 // constant would do; a constant passed to an environment reader (environmentReaders); or a
 // constant in a list of strings, the form of a test that reads each variable of a list in a loop.
-// Such a read takes DISPATCH_TEST_DATABASE_URL as the server, so a test of a binary whose server
+// The list rule does not read the loop: a list that only clears the variables for a child is
+// found too, so such a clear names each variable on its own (outbox's
+// TestTheClaimRowSkipsWithoutADatabase compares each name; storetest's teardown row sets each). A
+// read takes DISPATCH_TEST_DATABASE_URL as the server, so a test of a binary whose server
 // DISPATCH_TEST_DATABASE_URL_FROM names (api_pg_stat_test, which sets no other) skips or fails
 // where testdb.Server answers the server. A file that names neither variable is not parsed.
 func serverReads(root string) (reads []string, read int, err error) {
@@ -171,8 +174,9 @@ func namesAServerVariable(source []byte) bool {
 	return false
 }
 
-// The guard finds each form of a read the module had, and passes over testdb's own tree and the
-// forms that read nothing: a constant set for a child, or named in a message.
+// The guard finds each form of a read the module had, and a list of the variables whatever its loop
+// does, and passes over testdb's own tree and the forms that read nothing: a constant set for a
+// child on its own, or named in a message.
 func TestTheServerReadGuardFindsEachForm(t *testing.T) {
 	t.Parallel()
 	const header = "package probe\n\nimport (\n\tenvironment \"os\"\n\tdb \"" + testdbImport + "\"\n)\n\nvar _ = db.Server\n\nfunc probe(t interface{ Setenv(k, v string) }) {\n"
@@ -187,6 +191,7 @@ func TestTheServerReadGuardFindsEachForm(t *testing.T) {
 		"testdb's own tree":       {"internal/testpg/testdb/probe.go", "\t_ = environment.Getenv(\"DISPATCH_TEST_DATABASE_URL\")\n", false},
 		"a constant set":          {"probe/probe_test.go", "\tt.Setenv(db.DatabaseURLEnv, \"postgres://\")\n", false},
 		"a constant in a message": {"probe/probe_test.go", "\t_ = db.ServerVariable() + \" must be set\" + db.DatabaseURLFromEnv\n", false},
+		"a list that clears":      {"probe/probe_test.go", "\tfor _, name := range []string{db.DatabaseURLEnv, \"OTHER\"} {\n\t\tt.Setenv(name, \"\")\n\t}\n", true},
 		"another constant's name": {"probe/probe_test.go", "\tvar other struct{ DatabaseURLEnv string }\n\t_ = environment.Getenv(other.DatabaseURLEnv)\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
