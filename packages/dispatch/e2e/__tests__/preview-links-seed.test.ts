@@ -26,6 +26,7 @@ import {
   standInProjects,
   standInSummary,
   TuplesLog,
+  throughRateLimit,
   waitUntilPrivate,
   writePlan,
 } from "../preview-links-seed";
@@ -974,5 +975,45 @@ describe("the seeder's command line", () => {
       parseOptions(["http://preview.example/", "PRODA-481", "--login", "reader"])
     ).toThrow("the reader is another person than the writer");
     expect(() => parseOptions(["http://preview.example/", "prod-481"])).toThrow("is no issue key");
+  });
+});
+
+describe("the seeder's reads of production", () => {
+  const RATE_LIMITED =
+    "error: the secrets broker refused the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names: HTTP 429 invalid_request: RATE_LIMITED: too many token requests; try again later; trading again in 10 s (1 failed, the first 0 s ago)";
+
+  test("a read the broker rate-limits is sent again after the wait the refusal names, and its answer is read", async () => {
+    const answers: ({ body: unknown } | { refusal: string })[] = [
+      { refusal: RATE_LIMITED },
+      { refusal: RATE_LIMITED.replace("in 10 s", "in 4 s") },
+      { body: [1, 2, 3] },
+    ];
+    const waits: number[] = [];
+    const answer = await throughRateLimit(
+      async () => answers.shift() ?? { refusal: "no answer left" },
+      async (ms) => {
+        waits.push(ms);
+      }
+    );
+    expect(answer).toEqual({ body: [1, 2, 3] });
+    expect(waits).toEqual([10_000, 4_000]);
+  });
+
+  test("any other refusal is answered at once, and a rate limit that never lifts is answered as the refusal", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+    };
+    expect(
+      await throughRateLimit(
+        async () => ({ refusal: "ARTIFACT_NOT_FOUND: artifact not found" }),
+        sleep
+      )
+    ).toEqual({ refusal: "ARTIFACT_NOT_FOUND: artifact not found" });
+    expect(waits).toEqual([]);
+    expect(await throughRateLimit(async () => ({ refusal: RATE_LIMITED }), sleep)).toEqual({
+      refusal: RATE_LIMITED,
+    });
+    expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(300_000);
   });
 });

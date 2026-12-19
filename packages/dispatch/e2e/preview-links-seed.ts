@@ -806,6 +806,31 @@ export async function ensureProjects(preview: Preview, projects: readonly string
   }
 }
 
+/** How long the seeder waits out the secrets broker's limit on token trades, at most, across
+ *  one read of production. */
+const RATE_LIMIT_WAIT_MS = 300_000;
+
+/** The answer of `send`, sent again while the secrets broker refuses this pod's token trade for
+ *  its rate (`RATE_LIMITED`), after the wait the refusal names (`trading again in <n> s`, else
+ *  10 s), until `RATE_LIMIT_WAIT_MS` have been waited: each `dispatch api` trades a token, every
+ *  role of the pod trades with the same machine token, and the seeder reads production once for
+ *  each source document. Any other refusal is answered at once. */
+export async function throughRateLimit(
+  send: () => Promise<{ body: unknown } | { refusal: string }>,
+  sleep: (ms: number) => Promise<void> = Bun.sleep
+): Promise<{ body: unknown } | { refusal: string }> {
+  let waited = 0;
+  for (;;) {
+    const answer = await send();
+    if (!("refusal" in answer) || !answer.refusal.includes("RATE_LIMITED")) return answer;
+    if (waited >= RATE_LIMIT_WAIT_MS) return answer;
+    const seconds = /trading again in (\d+) s/.exec(answer.refusal)?.[1];
+    const wait = seconds === undefined ? 10_000 : Number(seconds) * 1000;
+    await sleep(wait);
+    waited += wait;
+  }
+}
+
 /** Production, read with this pod's own credential through the `dispatch` command (`dispatch api`),
  *  which signs each request as the session the pod runs: a bare bearer token of that credential
  *  answers nothing, since the broker binds it to a key that signs each request. */
@@ -823,15 +848,20 @@ class Production {
   }
 
   /** The answer of `path`, or the refusal's code and words where `dispatch api` refused it. */
-  private async send(path: string): Promise<{ body: unknown } | { refusal: string }> {
-    const run = Bun.spawn(["dispatch", "api", "--path", path], { stderr: "pipe", stdout: "pipe" });
-    const [body, errors, exit] = await Promise.all([
-      new Response(run.stdout).text(),
-      new Response(run.stderr).text(),
-      run.exited,
-    ]);
-    if (exit !== 0) return { refusal: (errors.trim() || body.trim()).split("\n")[0] ?? "" };
-    return { body: JSON.parse(body) };
+  private send(path: string): Promise<{ body: unknown } | { refusal: string }> {
+    return throughRateLimit(async () => {
+      const run = Bun.spawn(["dispatch", "api", "--path", path], {
+        stderr: "pipe",
+        stdout: "pipe",
+      });
+      const [body, errors, exit] = await Promise.all([
+        new Response(run.stdout).text(),
+        new Response(run.stderr).text(),
+        run.exited,
+      ]);
+      if (exit !== 0) return { refusal: (errors.trim() || body.trim()).split("\n")[0] ?? "" };
+      return { body: JSON.parse(body) };
+    });
   }
 
   private async read(path: string, what: string): Promise<unknown> {
