@@ -1889,8 +1889,7 @@ func (r *WindowReconcile) markHeadApart(ctx context.Context, repo windowRepo, p 
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	var apart bool
-	err := r.pool.RunHolding(writeCtx, pgx.TxOptions{}, windowPullHold(repo.full, p.Number), func(tx pgx.Tx) error {
-		return tx.QueryRow(writeCtx, `
+	err := r.pool.QueryRow(writeCtx, `
 			with apart as (
 				select f.repo, f.number from pull_request_window_facts f
 				where f.repo = $1 and f.number = $2 and f.head_sha = $3 and f.updated_at < $4
@@ -1903,9 +1902,8 @@ func (r *WindowReconcile) markHeadApart(ctx context.Context, repo windowRepo, p 
 					and (not ($7 = any(f.unread)) or f.unread_causes->>$7 is distinct from $8)
 			)
 			select exists (select from apart)`,
-			repo.full, p.Number, p.Head, started, windowNames(mergewindow.UnreadState), windowCauses(cause, mergewindow.UnreadState),
-			mergewindow.UnreadState, windowStoredCause(cause)).Scan(&apart)
-	})
+		repo.full, p.Number, p.Head, started, windowNames(mergewindow.UnreadState), windowCauses(cause, mergewindow.UnreadState),
+		mergewindow.UnreadState, windowStoredCause(cause)).Scan(&apart)
 	return apart && err == nil, err
 }
 
