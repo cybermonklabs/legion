@@ -17,6 +17,7 @@ import { hasErrnoCode, messageFor } from "./errors";
 import { jsonErrorPosition } from "./json-position";
 import { spawnWatched, type WatchedCommand } from "./process-group";
 import { sendable } from "./secret-file";
+import { shellQuote } from "./shell-quote";
 
 /** Where a caller runs: one of the three plugin hosts (and the `dispatch` command, which takes its
  * host plugin's rule), or a script outside any of them (`command`). */
@@ -576,11 +577,12 @@ async function statDevice(directory: string): Promise<number | undefined> {
 }
 
 /** What to do with `oldFile`, which is not read, so that `newFile` holds it: `move`, the `mv`
- * command, unless the old file's directory and the nearest existing ancestor of the new file's
- * directory are on different filesystems (their devices differ, as for a directory an agent box
- * bind-mounts from its host). There a `mv` would move the host's file into the box's own
- * filesystem, so the notice names the file to create and says to move the old one on the machine
- * that owns it, with no command. */
+ * command (each path in it one shell word, shellQuote, since a person pastes it into a shell and a
+ * checkout's path may hold a space), unless the old file's directory and the nearest existing
+ * ancestor of the new file's directory are on different filesystems (their devices differ, as for
+ * a directory an agent box bind-mounts from its host). There a `mv` would move the host's file
+ * into the box's own filesystem, so the notice names the file to create and says to move the old
+ * one on the machine that owns it, with no command. */
 async function moveNotice(
   oldFile: string,
   newFile: string,
@@ -726,7 +728,7 @@ export async function readEnvoyConfig(
           await moveNotice(
             oldCheckout,
             checkoutPath,
-            `mkdir -p ${path.dirname(checkoutPath)} && mv ${oldCheckout} ${checkoutPath}`,
+            `mkdir -p ${shellQuote(path.dirname(checkoutPath))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkoutPath)}`,
             deviceOf
           ),
         ]

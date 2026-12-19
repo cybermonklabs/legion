@@ -15,8 +15,8 @@
 # refused with the same commands. The printed listing, dump, dump check, run and restore lines are replayed through bash
 # to prove they paste as they read.
 # Its `quote`, which prints those commands, is held to fixtures/shell-quote.json, the table
-# @legion/envoy-client's shellQuote test (in packages/dispatch) and the Go shellquote package's test
-# read too, so their bare-word policy and shell round trips stay aligned.
+# @legion/envoy-client's shellQuote test (in packages/dispatch) and Dispatch's Go ShellQuote test
+# (internal/dispatch/config) read too, so the three copies of the rule cannot drift apart.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"

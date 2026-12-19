@@ -16,8 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"github.com/sjawhar/envoy/internal/shellquote"
 )
 
 // DispatchConfig is what the server reads of the `dispatch` sub-object in envoy.json: its URL.
@@ -199,7 +197,7 @@ func statDevice(directory string) (uint64, bool) {
 }
 
 // moveFix is what to do with oldPath, which is not read, so that newPath holds it: the mv, its
-// paths each one shell word (shellquote), since a person pastes it into a shell and a checkout's
+// paths each one shell word (ShellQuote), since a person pastes it into a shell and a checkout's
 // path may hold a space, unless the old file's directory and the nearest existing ancestor of the
 // new file's directory are on different devices (as for a directory an agent box bind-mounts from
 // its host). There a mv would move the host's file into the box's own filesystem, so it names the
@@ -215,7 +213,7 @@ func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) stri
 	if oldKnown && newKnown && oldDevice != newDevice {
 		return oldPath + " is not read, and is on another filesystem than " + newPath + " (a mount): create " + newPath + ", and move " + oldPath + " on the machine that owns it"
 	}
-	return oldPath + " is not read: mkdir -p " + shellquote.Quote(filepath.Dir(newPath)) + " && mv " + shellquote.Quote(oldPath) + " " + shellquote.Quote(newPath)
+	return oldPath + " is not read: mkdir -p " + ShellQuote(filepath.Dir(newPath)) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(newPath)
 }
 
 // refuseOpenCodeUserFile refuses a user file still at oldPath, which nothing reads, while none is

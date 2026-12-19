@@ -11,6 +11,7 @@ import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-comma
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+import { shellQuote } from "./shell-quote";
 
 /**
  * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field, all
@@ -185,7 +186,6 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
  *  (`readFileText`, `parseCommand`'s `unstorable` parse). */
 const FILE_BYTES_RULE =
   "Bytes that are not UTF-8 are refused in Dispatch's own words, and nothing is sent.";
-const BARE_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
 const OPTION_SEPARATOR = ": ";
 
 /**
@@ -505,7 +505,7 @@ export function parseCommand(
     ].join(", ");
     return {
       kind: "refused",
-      problems: [`unknown command ${quoteWord(command)}; the commands are: ${commands}`],
+      problems: [`unknown command ${shellQuote(command)}; the commands are: ${commands}`],
     };
   }
   const surface = surfaceFor(tool);
@@ -600,16 +600,16 @@ export function parseCommand(
           // Advising `--issue` when a flag already set it would only lead to a second refusal.
           const earlier = setBy.get("issue");
           // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          const current = quoteWord(String(args["issue"]));
-          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${quoteWord(token)}`;
+          const current = shellQuote(String(args["issue"]));
+          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
           if (earlier === "--issue") reason = `--issue is already ${current}`;
           else if (earlier?.startsWith("--"))
             reason = `${earlier} already set --issue to ${current}`;
-          problems.push(`unexpected argument ${quoteWord(token)}: ${reason}`);
+          problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
       }
-      problems.push(`unexpected argument ${quoteWord(token)}: every value follows its flag`);
+      problems.push(`unexpected argument ${shellQuote(token)}: every value follows its flag`);
       continue;
     }
     const eq = token.indexOf("=");
@@ -701,7 +701,7 @@ export function parseCommand(
           const name = value.slice(prefix.text.length);
           const own = `--${singular(flagName(field))}`;
           problems.push(
-            `${flag} takes ${prefix.names} alone, so ${flag} ${quoteWord(value)} would send ${prefix.text}${value}: write ${flag} ${quoteWord(name)}, or ${own} ${quoteWord(value)}`
+            `${flag} takes ${prefix.names} alone, so ${flag} ${shellQuote(value)} would send ${prefix.text}${value}: write ${flag} ${shellQuote(name)}, or ${own} ${shellQuote(value)}`
           );
           break;
         }
@@ -812,14 +812,9 @@ const IDENTIFIER_FIELDS: readonly {
   { field: "parent", noun: "parent", tools: ["dispatch_issues", "dispatch_issue"] },
 ];
 
-/** A shell word: bare when it needs no quoting, otherwise POSIX single-quoted. */
-function quoteWord(value: string): string {
-  return BARE_WORD.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 /** `--flag value`, or `--flag=value` when the value itself starts with `--`. */
 function flagWithValue(flag: string, value: string): string[] {
-  return value.startsWith("--") ? [`${flag}=${quoteWord(value)}`] : [flag, quoteWord(value)];
+  return value.startsWith("--") ? [`${flag}=${shellQuote(value)}`] : [flag, shellQuote(value)];
 }
 
 function scalarText(value: unknown): string {

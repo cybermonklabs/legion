@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/shellquote"
 )
 
 // The move a notice names, run by a shell as a person pastes it, moves the file whatever its
@@ -290,7 +288,7 @@ func TestLoadRefusesTheOldUserFile(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected a refusal while only the old user file exists")
 			}
-			want := oldPath + " is not read: mkdir -p " + shellquote.Quote(filepath.Dir(userFile(home))) + " && mv " + shellquote.Quote(oldPath) + " " + shellquote.Quote(userFile(home))
+			want := oldPath + " is not read: mkdir -p " + ShellQuote(filepath.Dir(userFile(home))) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(userFile(home))
 			if err.Error() != want {
 				t.Errorf("error: got %q, want %q", err, want)
 			}
@@ -383,7 +381,7 @@ func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 		t.Errorf("got %+v (dispatch %+v), want nothing from .opencode/envoy.json", cfg.Envoy, cfg.Dispatch)
 	}
 	want := Warning{Message: WarnOpenCodeCheckout, Path: oldPath,
-		Fix: oldPath + " is not read: mkdir -p " + shellquote.Quote(filepath.Join(cwd, ".envoy")) + " && mv " + shellquote.Quote(oldPath) + " " + shellquote.Quote(checkoutFile(cwd))}
+		Fix: oldPath + " is not read: mkdir -p " + ShellQuote(filepath.Join(cwd, ".envoy")) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(checkoutFile(cwd))}
 	if len(cfg.Warnings) != 1 || cfg.Warnings[0] != want {
 		t.Errorf("warnings: got %+v, want only %+v", cfg.Warnings, want)
 	}

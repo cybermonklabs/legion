@@ -396,6 +396,13 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# internal/dispatch/config's shellquote_test.go holds Dispatch's Go ShellQuote to its cases.
+filegroup(
+    name = "reads_dispatch_config",
+    srcs = ["fixtures/shell-quote.json"],
+    visibility = ["//packages/envoy/internal/dispatch/config:__pkg__"],
+)
+
 filegroup(
     name = "reads_pi_legion",
     srcs = ["lib/pg-url.sh"],

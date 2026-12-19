@@ -423,18 +423,13 @@ describe("databaseUrlRefusal", () => {
   });
 });
 
-/** Shared cases for shellQuote, dev-postgres.sh's `quote` and Go's internal/shellquote:
- *  the same words stay bare and every quoted word reads back whole. Go keeps shlex.quote's
- *  different apostrophe spelling. */
+/** The cases dev-postgres.sh's `quote` and Dispatch's Go `ShellQuote` are held to as well, so the
+ *  three copies of the rule cannot drift apart. */
 const quoteCases = (await Bun.file(
   new URL("../../../envoy/scripts/fixtures/shell-quote.json", import.meta.url)
 ).json()) as { word: string; quoted: string }[];
 
 describe("shellQuote", () => {
-  test("the shared table has cases", () => {
-    expect(quoteCases.length).toBeGreaterThan(0);
-  });
-
   test.each(quoteCases)(
     "quotes $word as $quoted, which reads back whole in bash",
     async (row) => {

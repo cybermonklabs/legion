@@ -1,7 +1,9 @@
 kind: Fixed
-body: >-
-  Added `internal/shellquote` and routed Envoy dispatch config, infra, and
-  dev-postgres shell quoting through it.
+body: |-
+  The OpenCode-era config file's notice, the old user file's refusal and the checkout file's `fix`
+  field that `envoy-dispatch` logs write each path in their `mkdir -p … && mv …` command as one
+  shell word, so a home or checkout whose path holds a space or a quote gets a command that pastes
+  as it reads.
 time: 2026-12-09T09:38:30Z
 custom:
   Issue: pr8402
