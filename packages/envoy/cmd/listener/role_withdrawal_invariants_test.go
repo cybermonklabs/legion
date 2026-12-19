@@ -117,8 +117,8 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 			if err := json.Unmarshal(original.Data, &item); err != nil {
 				t.Fatal(err)
 			}
-			if original.MsgID != "" {
-				t.Fatal("unnamed direct original unexpectedly has a message id")
+			if want := bus.ForwardMsgID(item.EventID, original.Subject); original.MsgID != want {
+				t.Fatalf("unnamed direct original is stored under message id %q, want %q, the name of its own event id and not of its shared key", original.MsgID, want)
 			}
 			events = append(events, item.EventID)
 			indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
