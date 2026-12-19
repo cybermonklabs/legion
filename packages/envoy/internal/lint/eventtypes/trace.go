@@ -651,7 +651,7 @@ func (tr *tracer) followArguments(place paramPlace, at token.Pos, into *traced) 
 	if method && fn.Exported() {
 		into.fault(at, "a parameter of the exported method "+name+", which a call through an interface in another package may reach")
 	}
-	calls := slices.Clone(tr.calls[fn])
+	var calls []placedCall // control (b): the rule follows no direct call of a function of the package
 	if method {
 		for _, call := range tr.interfaceCalls[fn.Id()] {
 			if types.Identical(call.callee.Type(), fn.Type()) {
