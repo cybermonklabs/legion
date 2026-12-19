@@ -685,10 +685,11 @@ seconds each call took to its answer's headers or to its error, labelled `resour
 in buckets up to 20 seconds, the client's own limit on a call.
 `envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
 installation's token cost, labelled `installation` and `caller`: how far each answer raised
-GitHub's used count over the largest this server had read in that hour, none for the first answer
-of an hour. GitHub's used count covers the whole installation, so a rise can include points another
-server or program spent. An answer of `304 Not Modified` and a call to `GET /rate_limit` cost
-nothing and are in none of the three. No label holds a repository, a path or a token.
+GitHub's used count over the largest that this server's earlier answers had named in that hour,
+none for an answer with none before it, such as the first of an hour. GitHub's used count covers
+the whole installation, so a rise can include points another server or program spent. An answer
+of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
+No label holds a repository, a path or a token.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -701,15 +702,17 @@ Each server with the GitHub App's private key reads the App's rate counters: at 
 minutes, and in the last minute before each counter reset of any installation. A reading is due 45
 seconds before a reset, or at once when the reading before it ended inside that last minute. Each
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
-one `github_rate_reading` line for each of them to stderr. The line is JSON, though the rest of the
-log is text, so a log store such as Cloud Logging keeps its fields. A reading costs each
-installation one REST core call, and one more when the server lists the installation's
-repositories again: at its first reading, and after GitHub no longer has the repository it read
-before. It holds:
+one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
+suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
+suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
+text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
+one REST core call, and one more when the server lists the installation's repositories again: at
+its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
-  `installations`, how many installations the list held. The App's id and slug come from the
+  `installations`, how many installations the list held, suspended ones included. The App's id and
+  slug come from the
   fresh installation list, which names both for each installation, so a renamed App does not keep
   its old slug until the server restarts. The server asks GitHub's `GET /app` only when the list
   names neither, and a failure there fails no reading.
@@ -736,6 +739,15 @@ before. It holds:
   route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
   names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
   installation's token; today it calls with the App's own credential alone.
+- `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
+  since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
+  holds the measured points: how far each answer raised GitHub's used count over the largest that
+  this server's earlier answers had named in that hour. `graphql_points_bound` holds, for each
+  answer that had no such count before it, such as the first of an hour, the whole used count it
+  named, which includes its own cost. Both can include points other servers or programs spent, so
+  each is an upper bound of the points of the answers it counts. Their sum is the largest used count
+  this server's answers named in that hour, so it bounds the points of every call of this server's
+  that GitHub charged up to that answer.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -758,8 +770,12 @@ Accepted resets cannot extend the window beyond five minutes after its first res
 accepted answer's own reset schedules its last-minute reading. A new window starts only after
 the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
-from. So a reading logs a line for each installation listed. A list that fails, or that holds no
-installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
+from. So a reading logs a line for each live installation listed. A list that holds no live
+installation logs one line with its `error` and no installation: `GET /app/installations listed no
+installation of the App`, or `listed only suspended installations` with the list's count. A list
+that fails logs one line with its `error` for each installation the server holds from its last
+answered list, with that list's `owner`, `permissions` and `installations`, or one line with no
+installation where it holds none. A reading that fails keeps the
 resets the server read before, so the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or

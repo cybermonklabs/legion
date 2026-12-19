@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -98,11 +99,12 @@ func newRouteTour(t *testing.T) *routeTour {
 		agentSecretsURL:          secrets.server.URL,
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
-		projectRepositoryReaders: []string{projectRepositoryReader},
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		ciStamps:                 stampedCIStamps{},
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
@@ -121,6 +123,14 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}
+}
+
+// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for
