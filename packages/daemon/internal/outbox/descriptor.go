@@ -33,8 +33,11 @@ type Retry struct {
 
 // Descriptor is one kind's validator, executor and retry rules, for its payload type P. Validate
 // runs first and decides whether the row is still owed; the read it returns, R, is what Execute
-// acts on, so a check and the act that depends on it share one read. A nil Validate runs Execute
-// with R's zero value. Execute is required.
+// acts on, so a check and the act that depends on it share one read. Execute runs exactly once
+// after every Validate that returns no drop and no error, and never after one that does, so R may
+// carry something Execute must finish, such as the release of a lock Validate took
+// (TestADroppedRowRunsNoExecutor). A nil Validate runs Execute with R's zero value. Execute is
+// required.
 type Descriptor[P record.OutboxPayload, R any] struct {
 	Validate func(ctx context.Context, row record.OutboxRow, payload P) (R, Verdict, error)
 	Execute  func(ctx context.Context, row record.OutboxRow, payload P, read R) error

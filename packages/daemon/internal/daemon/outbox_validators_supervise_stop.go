@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -21,23 +20,17 @@ import (
 // close of the issue's own tree to its tree's cleanup reservation and then the fences, a stop of a
 // tree the issue left to the claim still standing there, a look's or a task's retirement to a claim
 // the daemon supervises, and a release to its mark and its claim. A suspend, a step stop and an
-// issue close are held in validateSupervise itself, after the issue's generation. Each hands what
-// it read of the claim to the executor in superviseValidation.stop.
+// issue close are held in validateSupervise itself, after the issue's generation. A row whose whole
+// work is one call hands that call to the executor (superviseValidation.act); the others hand what
+// they read of the claim (superviseValidation.stop).
 
-// claimStop is what the validator of a supervise row that is no start read for its executor: the
-// machine of the claim the row acts on and whether the daemon supervises one; for a suspend, a step
-// stop or a release, whether the claim as claimToStop answers it has anything to stop; for a stop
-// of a tree the issue left, the claim as that read answered it (held), which the stop suspends; for
-// a pause's stop, its pause; for a release, its mark's decision; and for a close of the issue's own
-// tree, the cleanup reservation it took or found, nil where it reserved nothing.
+// claimStop is what the validator of a suspend, a step stop, an issue close, a release or an
+// unreserved close of the issue's own tree read for its executor: the machine of the claim the row
+// acts on and whether the daemon supervises one, and for a release its mark's decision.
 type claimStop struct {
-	machine   *supervise.Machine
-	found     bool
-	stoppable bool
-	held      supervise.Claim
-	pause     store.Pause
-	release   store.ReleaseDecision
-	cleanup   *treelifecycle.Lifecycle
+	machine *supervise.Machine
+	found   bool
+	release store.ReleaseDecision
 }
 
 // validatePauseStop holds a pause's stop to its pause (pauseStop): a row whose pause has ended
@@ -57,7 +50,7 @@ func (r *outbox) validatePauseStop(ctx context.Context, row record.OutboxRow, pa
 		r.pauseStopEnded(row, payload.ClaimIssue(row.Issue), payload.Role, held.ID)
 		return r.dropSupervise(ctx, row, payload, "its pause has ended")
 	}
-	return superviseValidation{stop: &claimStop{pause: held}}, outboxkit.Verdict{}, nil
+	return superviseValidation{act: func(ctx context.Context) error { return r.pauseStop(ctx, row, payload, held) }}, outboxkit.Verdict{}, nil
 }
 
 // validateTreeClose runs a close of the issue's own tree through its tree's durable cleanup
@@ -80,7 +73,7 @@ func (r *outbox) validateTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return read, outboxkit.Verdict{}, fmt.Errorf("reserve cleanup of workflow tree %s: %w", payload.Tree, err)
 	}
 	if reserved {
-		read.stop = &claimStop{cleanup: &lifecycle}
+		read.act = func(ctx context.Context) error { return r.reservedTreeClose(ctx, row, payload, read.token, lifecycle) }
 		return read, outboxkit.Verdict{}, nil
 	}
 	stale, _, err := r.superviseFences(ctx, row, payload, read.issue, read.token)
@@ -139,7 +132,7 @@ func (r *outbox) validateLeftTreeStop(ctx context.Context, row record.OutboxRow,
 	if held.Tree == issue.Tree || held.RunsNothing() {
 		return r.dropSupervise(ctx, row, payload, "its claim runs nothing in the tree its issue left")
 	}
-	read.stop = &claimStop{machine: machine, found: true, held: held}
+	read.act = func(ctx context.Context) error { return r.stopInLeftTree(ctx, payload, issue, machine, held) }
 	return read, outboxkit.Verdict{}, nil
 }
 
@@ -152,7 +145,7 @@ func (r *outbox) validateRetireLook(ctx context.Context, row record.OutboxRow, p
 			"issue", read.issue.Key, "role", payload.Role, "look", payload.CheckLook)
 		return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of the check's role")
 	}
-	read.stop = &claimStop{machine: machine, found: true}
+	read.act = func(ctx context.Context) error { return r.retireLookTask(ctx, row, payload, read.issue, machine) }
 	return read, outboxkit.Verdict{}, nil
 }
 
@@ -164,7 +157,7 @@ func (r *outbox) validateRetireTask(ctx context.Context, row record.OutboxRow, p
 	if !found {
 		return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of its role")
 	}
-	read.stop = &claimStop{machine: machine, found: true}
+	read.act = func(ctx context.Context) error { return r.retireStoppedTask(ctx, row, payload, read.issue, machine) }
 	return read, outboxkit.Verdict{}, nil
 }
 
@@ -196,7 +189,7 @@ func (r *outbox) validateRelease(ctx context.Context, row record.OutboxRow, payl
 	if !stop.found {
 		return r.dropWithoutMachine(ctx, row, payload, read.token)
 	}
-	if _, stop.stoppable = claimToStop(stop.machine); !stop.stoppable {
+	if _, stoppable := claimToStop(stop.machine); !stoppable {
 		return r.dropSupervise(ctx, row, payload, "its claim has failed or retired: there is nothing to release")
 	}
 	read.stop = &stop

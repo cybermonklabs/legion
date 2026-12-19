@@ -173,9 +173,14 @@ func outboxKinds() []record.OutboxKind {
 
 // effect is the descriptor of a kind that checks nothing before its executor runs.
 func effect[P record.OutboxPayload](r *outbox, execute func(context.Context, record.OutboxRow, P) error, retry outboxkit.Retry) outboxkit.Entry {
-	return validated(r, nil, func(ctx context.Context, row record.OutboxRow, payload P, _ struct{}) error {
+	return validated(r, nil, unread(execute), retry)
+}
+
+// unread is the executor of a kind whose validator hands it no read: execute, called without one.
+func unread[P record.OutboxPayload](execute func(context.Context, record.OutboxRow, P) error) func(context.Context, record.OutboxRow, P, struct{}) error {
+	return func(ctx context.Context, row record.OutboxRow, payload P, _ struct{}) error {
 		return execute(ctx, row, payload)
-	}, retry)
+	}
 }
 
 // validated is the descriptor of a kind whose validator decides, before its executor runs, whether

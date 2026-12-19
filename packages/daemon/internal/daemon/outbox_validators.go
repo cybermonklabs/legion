@@ -314,9 +314,16 @@ type superviseValidation struct {
 	// start is what a start's validator read for its executor (validateStart), nil for every other
 	// operation.
 	start *startValidation
-	// stop is what the validator of a row that is no start read of the claim the row acts on and of
-	// the row's own fence (claimStop), read once for the fence and for the act.
+	// stop is what the validator of a suspend, step stop, issue close, release or unreserved close
+	// of the issue's own tree read of the claim the row acts on (claimStop), read once for the fence
+	// and for the act.
 	stop *claimStop
+	// act is the executor's whole work for a row whose validator decided it: a pause's stop
+	// (validatePauseStop), a close that reserved its tree's cleanup (validateTreeClose), a stop of a
+	// tree the issue left (validateLeftTreeStop), and a look's or a task's retirement
+	// (validateRetireLook, validateRetireTask). Nil for every other row, which the executor's own
+	// switch runs.
+	act func(context.Context) error
 }
 
 // validateSupervise holds a supervise row to the fences that decide whether it is still owed. A
@@ -391,7 +398,7 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 		return read, outboxkit.Verdict{}, nil
 	}
 	held, stoppable := claimToStop(stop.machine)
-	if stop.stoppable = stoppable; !stoppable {
+	if !stoppable {
 		return r.dropSupervise(ctx, row, payload, "its claim has failed or retired: there is nothing to stop")
 	}
 	// Whether the suspend still acts is workflow.StopActs's rule, which promotion reads too, on the

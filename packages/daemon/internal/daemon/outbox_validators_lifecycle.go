@@ -20,13 +20,6 @@ import (
 // workspace in its pod — reads nothing here and drops nothing: the validator lets the row through
 // to its executor, which makes that check as before.
 
-// unread is the executor of a kind whose validator hands it no read: execute, called without one.
-func unread[P record.OutboxPayload](execute func(context.Context, record.OutboxRow, P) error) func(context.Context, record.OutboxRow, P, struct{}) error {
-	return func(ctx context.Context, row record.OutboxRow, payload P, _ struct{}) error {
-		return execute(ctx, row, payload)
-	}
-}
-
 // validateIssueWorkspaceCheck drops the workspace check of a release that is over, and the check
 // of a release the store cancels before any read (store.IssueReleaseCheck): the project is paused,
 // or the pod was given work since the release's mark. Such a drop cancels the release first
@@ -44,23 +37,31 @@ func (r *outbox) validateIssueWorkspaceCheck(ctx context.Context, row record.Out
 	if err != nil {
 		return struct{}{}, outboxkit.Verdict{}, err
 	}
+	verdict, err := r.endedRelease(ctx, row, payload.Tree, decision, "outbox release workspace check finished without acting: the pod's release is over")
+	return struct{}{}, verdict, err
+}
+
+// endedRelease drops a release's workspace check or teardown on its store's decision, before its
+// executor: a release that is over drops the row with line, and one the store cancels is cancelled
+// first (cancelRelease) and dropped for the cancel's reason. The project is paused
+// (ReleaseCausePaused, the workspace check's alone): the pause deletes no pod, so the release is
+// cancelled before any role stops, whatever reached its roles first. Or the pod was given work since
+// the mark (ReleaseCauseOvertaken): a read beside that work could miss what it makes, so the release
+// is cancelled before the read, and the pass decides the pod again. Or, for a teardown, the store no
+// longer authorizes it (ReleaseCauseUnauthorized). Any other decision lets the row through.
+func (r *outbox) endedRelease(ctx context.Context, row record.OutboxRow, tree string, decision store.ReleaseDecision, line string) (outboxkit.Verdict, error) {
 	switch decision.Act {
 	case store.ReleaseOver:
-		r.log.Info("outbox release workspace check finished without acting: the pod's release is over",
-			"row", row.ID, "issue", row.Issue)
-		return struct{}{}, outboxkit.Verdict{Drop: "the pod's release is over"}, nil
+		r.log.Info(line, "row", row.ID, "issue", row.Issue)
+		return outboxkit.Verdict{Drop: "the pod's release is over"}, nil
 	case store.ReleaseCancel:
-		// The project is paused (ReleaseCausePaused): the pause deletes no pod, so the release is
-		// cancelled before any role stops, whatever reached its roles first. Or the pod was given
-		// work since the mark (ReleaseCauseOvertaken): a read beside that work could miss what it
-		// makes, so the release is cancelled before the read, and the pass decides the pod again.
 		hold, why := releaseHold(decision.Cause)
-		if err := r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why); err != nil {
-			return struct{}{}, outboxkit.Verdict{}, err
+		if err := r.cancelRelease(ctx, row.Issue, tree, hold, why); err != nil {
+			return outboxkit.Verdict{}, err
 		}
-		return struct{}{}, outboxkit.Verdict{Drop: why}, nil
+		return outboxkit.Verdict{Drop: why}, nil
 	}
-	return struct{}{}, outboxkit.Verdict{}, nil
+	return outboxkit.Verdict{}, nil
 }
 
 // releaseOfRow is the release a teardown row names, as the store reads its mark.
@@ -85,19 +86,8 @@ func (r *outbox) validateIssueRelease(ctx context.Context, row record.OutboxRow,
 	if err != nil {
 		return store.ReleaseDecision{}, outboxkit.Verdict{}, err
 	}
-	switch first.Act {
-	case store.ReleaseOver:
-		r.log.Info("outbox release teardown finished without acting: the pod's release is over",
-			"row", row.ID, "issue", row.Issue)
-		return first, outboxkit.Verdict{Drop: "the pod's release is over"}, nil
-	case store.ReleaseCancel:
-		hold, why := releaseHold(first.Cause)
-		if err := r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why); err != nil {
-			return first, outboxkit.Verdict{}, err
-		}
-		return first, outboxkit.Verdict{Drop: why}, nil
-	}
-	return first, outboxkit.Verdict{}, nil
+	verdict, err := r.endedRelease(ctx, row, payload.Tree, first, "outbox release teardown finished without acting: the pod's release is over")
+	return first, verdict, err
 }
 
 // validateWorkspaceRemove reads the row's issue, which it hands to the executor (removeWorkspace),

@@ -3704,35 +3704,16 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 }
 
 // supervise is a supervise row's executor. It acts on what its validator (validateSupervise) read
-// and decided before it: the row's issue and claim, whether the row was held to its generation,
-// its step and its role's entry, for a start every fence that finishes it before it acts and the
-// claim, check and news it read (validateStart), and, for a row that is no start, the claim it
-// acts on and the row's own fence (claimStop), every row that fence finishes having been finished
-// there.
+// and decided before it: the row's issue and claim, for a start every fence that finishes it before
+// it acts and the claim, check and news it read (validateStart), and, for a row that is no start,
+// the claim it acts on (claimStop), every row a fence finishes having been finished there. A row
+// whose whole work its validator decided runs that work (superviseValidation.act) and nothing
+// below.
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) error {
-	// A pause's stop is fenced on its pause alone (validatePauseStop): it stops every live role of
-	// the project whatever the issue's generation, phase or tree, as the pause asked it to.
-	if payload.Op == "pause_stop" {
-		return r.pauseStop(ctx, row, payload, read.stop.pause)
+	if read.act != nil {
+		return read.act(ctx)
 	}
 	issue, token, targetSlot := read.issue, read.token, read.agent
-	// A close row of the issue's own tree that reserved its tree's cleanup runs through that
-	// reservation, held to no fence (validateTreeClose). A suspend or tree close of a tree the issue
-	// has since left runs through stopInLeftTree; the checks below decide every other row.
-	if payload.Op == "tree_close" && payload.Tree == issue.Tree && read.stop.cleanup != nil {
-		return r.reservedTreeClose(ctx, row, payload, token, *read.stop.cleanup)
-	}
-	if (payload.Op == "suspend" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
-		return r.stopInLeftTree(ctx, payload, issue, read.stop)
-	}
-	// A look's retirement names a look that has ended, of a check that may have closed since or of
-	// an issue running again at a later generation, on a claim in any state: it is decided here, and
-	// its validator holds it to a machine alone (validateRetireLook), since the look's start fence
-	// (checkLookHolds), the generation fence (superviseFences) and the tree check below would each
-	// finish it unrun. The claim's look fence decides what it retires (retireLookTask).
-	if payload.Op == "retire_look" {
-		return r.retireLookTask(ctx, row, payload, issue, read.stop.machine)
-	}
 	// A start was held to the fences that finish it before it acts — its check, its retro, its
 	// generation, step and entry, its issue's standing and its tree's linger, its wait, its step's
 	// agent and the news it carries — by its validator (validateStart), which read its claim's
@@ -3745,12 +3726,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		machine, found = read.start.machine, read.start.found
 	} else {
 		machine, found = r.supervisor.Machine(token)
-	}
-	// A task's retirement is decided here, after the generation fence and its machine
-	// (validateRetireTask): its own bounds are the run and the entry it names (retireStoppedTask,
-	// superviseFences).
-	if payload.Op == "retire_task" {
-		return r.retireStoppedTask(ctx, row, payload, issue, machine)
 	}
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
@@ -4664,13 +4639,13 @@ func (r *outbox) suspendCarried(ctx context.Context, machine *supervise.Machine,
 // (record.SuperviseRequest.ClaimOf) — two claims of one issue can hold one role (a numbered agent
 // of it, `<role>-<n>`, on its own claim beside the role's own claim), and a row of the old tree's
 // close names each claim that is not its role's own (workflow's claimTargets) — and handed it down
-// only while that claim still runs in payload.Tree (validateLeftTreeStop), as stop.held, the read
-// stopCarried's guard makes. It stops that claim (suspendCarried) and waits while it still runs
-// there. This row and a new-tree start run on the issue's lifecycle lane, so the claim cannot be
-// re-pointed between the validator's read and the suspension. A stop this call completes wakes the
-// old tree's close rows; this row releases no tree resources itself.
-func (r *outbox) stopInLeftTree(ctx context.Context, payload record.SuperviseRequest, issue record.Issue, stop *claimStop) error {
-	still, err := r.suspendCarried(ctx, stop.machine, issue, stop.held)
+// only while that claim still runs in payload.Tree (validateLeftTreeStop), as held, the read
+// stopCarried's guard makes, with its machine. It stops that claim (suspendCarried) and waits while
+// it still runs there. This row and a new-tree start run on the issue's lifecycle lane, so the
+// claim cannot be re-pointed between the validator's read and the suspension. A stop this call
+// completes wakes the old tree's close rows; this row releases no tree resources itself.
+func (r *outbox) stopInLeftTree(ctx context.Context, payload record.SuperviseRequest, issue record.Issue, machine *supervise.Machine, held supervise.Claim) error {
+	still, err := r.suspendCarried(ctx, machine, issue, held)
 	if err != nil {
 		return err
 	}
