@@ -59,6 +59,12 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 // (compactBusy, compactDropped), or a check or compaction that failed - is handed to this service's
 // compaction queue rather than retried here: the queue retries it with backoff, and the pass goes
 // on to the next document. It ends at the document it is on once ctx ends.
+//
+// A pass that runs to its end logs, on a line of its own (logUnfoldable), the documents whose rows
+// it left as stored because they do not fold at their current fold point: those it found so
+// (compactUnfoldable) and those it skipped because the negative cache already holds that fold point
+// (knownUnfoldable), with their rows at or below it and those rows' bytes. Nothing else counts
+// them, and their rows stay in doc_updates whole.
 func (s *Service) compactionSweepPass(ctx context.Context) {
 	pool, err := s.store.Pool.Compaction()
 	if err != nil {
@@ -73,6 +79,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		return
 	}
 	compacted, deleted, left, forgotten := 0, 0, 0, 0
+	var unfoldable unfoldableDocuments
 	leave := func(room string) {
 		s.compactions.note(room)
 		left++
@@ -88,6 +95,8 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 			deleted += attempt.deleted
 		case tryLater:
 			leave(room)
+		case tryUnfoldable:
+			unfoldable.add(attempt)
 		case tryNotDue:
 			if attempt.check.later > 0 {
 				continue
@@ -106,6 +115,27 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 	s.log().Info("dispatch: document compaction sweep",
 		"candidates", len(rooms), "compacted", compacted, "rows_deleted", deleted, "left_to_queue", left,
 		"forgotten", forgotten)
+	unfoldable.log(s)
+}
+
+// logUnfoldable is the message of a sweep pass's line of the documents whose rows do not fold.
+const logUnfoldable = "dispatch: documents whose stored updates do not fold"
+
+// unfoldableDocuments is what one sweep pass found of the documents whose rows do not fold: how
+// many, and their rows at or below the fold point and those rows' bytes.
+type unfoldableDocuments struct {
+	documents, rows int
+	bytes           int64
+}
+
+func (u *unfoldableDocuments) add(attempt compactionAttempt) {
+	u.documents++
+	u.rows += attempt.unfoldableRows
+	u.bytes += attempt.unfoldableBytes
+}
+
+func (u unfoldableDocuments) log(s *Service) {
+	s.log().Info(logUnfoldable, "documents", u.documents, "rows", u.rows, "bytes", u.bytes)
 }
 
 // compactionCandidates lists every document doc_compaction_owed names: the documents an append

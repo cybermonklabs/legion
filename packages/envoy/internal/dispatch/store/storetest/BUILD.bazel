@@ -51,12 +51,14 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "restore.go",
         "rollback.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "table_items.go",
         "traced.go",
         "xidwindow.go",
         "xidwindow_gaps.go",
@@ -113,11 +115,13 @@ go_test(
         "jit_test.go",
         "past_end_test.go",
         "pool_hold_test.go",
+        "restore_test.go",
         "sent_test.go",
         "server_template_children_test.go",
         "server_template_rows_test.go",
         "server_template_test.go",
         "storetest_test.go",
+        "table_items_test.go",
         "teardown_bound_test.go",
         "teardown_end_test.go",
         "template_bound_test.go",
@@ -142,6 +146,10 @@ go_test(
     embed = [":storetest"],
     race = "on",  # keep
     services = ["postgres"],
+    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH:
+    # restore_test.go restores a dump (Restore), and the runner's own clients are older than the
+    # server.
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
@@ -215,6 +223,8 @@ go_test_part(
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = ["exclusive"],
+    # As storetest_test's: a part inherits no tool, and restore_test.go runs here too.
+    tools = ["postgresql"],
 )
 
 # A file the tests of another package read, named in the data of that test:

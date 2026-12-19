@@ -887,13 +887,14 @@ func keywordTableSizes(t *testing.T, database *store.Store) tableSizes {
 
 // TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes clones issuesTemplate, three issues'
 // events written and none filled, and has two leaves over the clone and one running fill, the
-// second run only where the first passed. The fill, and the live server_processes row with no
-// keyword registration that the first leaf writes (textversionstest.HoldSpecVectors), a process
-// of a build that reads a narrowed row's stored vector as its whole one, are the parent test's,
-// which stops the fill and deletes the row once it ends, so they last through the leaves. The
-// fill runs on a fake clock that stands still (Config.Clock), so a batch's rest takes no time and
-// no timer of the fill fires: after its first pass, it runs a pass when the test wakes it
-// (Fill.Wake), and its hold, renewed on no clock that moves, is planted to last a day.
+// second run only where the first passed. The fill, and the live server_processes row whose
+// keyword registration reads 0 that the first leaf writes (textversionstest.HoldSpecVectors
+// registers it at 0, and a row with no keyword registration reads 0 too), a process of a build
+// that reads a narrowed row's stored vector as its whole one, are the parent test's, which stops
+// the fill and deletes the row once it ends, so they last through the leaves. The fill runs on a
+// fake clock that stands still (Config.Clock), so a batch's rest takes no time and no timer of the
+// fill fires: after its first pass, it runs a pass when the test wakes it (Fill.Wake), and its
+// hold, renewed on no clock that moves, is planted to last a day.
 //
 // In the first the fill and its pass run under Run while that row stands, and fill the events with
 // every row whole: the pass says it writes nothing, and every issue row stays whole and unmarked,
@@ -965,9 +966,11 @@ func TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes(t *testing.T) {
 	})
 }
 
-// The spec-vector pass stays held by a process with no keyword registration on fresh and upgraded
-// schemas. Main's old keyword column at 1 does not release the pass; only removing its live
-// process lets the head process narrow and mark the versions that recompose from their specs.
+// The spec-vector pass stays held on fresh and upgraded schemas while a live process's keyword
+// registration reads 0: the fixture's (textversionstest.HoldSpecVectors), a row at 0, and on the
+// upgraded schema main's process as well, which has no registration row. Main's old keyword column
+// at 1 does not release the pass; only removing its live process lets the head process narrow and
+// mark the versions that recompose from their specs.
 func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas(t *testing.T) {
 	t.Parallel()
 	for _, sc := range []struct {
