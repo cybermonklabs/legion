@@ -135,17 +135,19 @@ func seedRankAcrossBoard(t *testing.T, ctx context.Context, database *store.Stor
 
 // awaitRankAcrossDocumentsIdle waits until each of the board's spec documents, specs, owes no
 // background work: no settlement, and a block index and windows that stand for its stored
-// version, as freeze_warm_test.go waits for a fixture's owners. Each create writes its issue's
-// spec, which this build settles a moment later, and then the block-index tick of either build
-// indexes and windows; each takes the issue's owner lock, the lock every writer of the issue's
-// documents takes. A row's schedule reads who holds the board's owner locks, so it starts only
-// once that work is done (INFRA-8196): otherwise the settlement of a waits behind the test's hold
-// of a's owner lock and takes it the moment the test lets it go, and the tick of the rank-first
-// release that starts mid-schedule windows the board's documents, each beside the moves the row
-// stages.
+// version, the document clauses of freeze_warm_test.go's wait for a fixture's owners. It waits
+// with Until, as that wait does: only the block index's tick writes a document's windows, every
+// docs.BlockIndexReconcileInterval (30 s), which can take longer than Eventually's minute. Each
+// create writes its issue's spec, which this build settles a moment later and the block-index
+// tick of either build windows; each takes the issue's owner lock, the lock every writer of the
+// issue's documents takes. A row's schedule reads who holds the board's owner locks, so it starts
+// only once that work is done (INFRA-8196): otherwise the settlement of a waits behind the test's
+// hold of a's owner lock and takes it the moment the test lets it go, and the tick of the
+// rank-first release that starts mid-schedule windows the board's documents, each beside the
+// moves the row stages.
 func awaitRankAcrossDocumentsIdle(t *testing.T, ctx context.Context, database *store.Store, specs []string) {
 	t.Helper()
-	testwait.Eventually(t, "the board's spec documents to be settled, indexed and windowed", func() bool {
+	testwait.Until(t, "the board's spec documents to be settled, indexed and windowed", func() (bool, bool) {
 		var idle bool
 		if err := database.Pool.QueryRow(ctx, `select not exists (select from doc_settlements_pending where artifact_id = any($1::uuid[]))
 			and (select count(*) from document_block_versions where artifact_id = any($1::uuid[])
@@ -153,7 +155,7 @@ func awaitRankAcrossDocumentsIdle(t *testing.T, ctx context.Context, database *s
 			specs).Scan(&idle); err != nil {
 			t.Fatalf("read whether the board's spec documents owe background work: %v", err)
 		}
-		return idle
+		return idle, idle
 	})
 }
 
@@ -370,17 +372,21 @@ func rankAcrossWaiter(t *testing.T, ctx context.Context, database *store.Store, 
 	})
 }
 
+// rankAcrossOwnerLockMatch is the pg_locks predicate, over the alias l, of an owner's lock in this
+// database: the two-key advisory lock store.LockOwners takes, OwnerLockNamespace ($1) and the
+// hashtext of the owner's lock key ($2).
+const rankAcrossOwnerLockMatch = `l.locktype = 'advisory' and l.objsubid = 2
+	and l.classid::bigint = $1 and l.objid = (hashtext($2)::bigint & 4294967295)::oid
+	and l.database = (select oid from pg_database where datname = current_database())`
+
 // rankAcrossHasOwner reports whether the backend pid holds (granted) or waits for (not granted)
-// owner's lock: the two-key advisory lock store.LockOwners takes, OwnerLockNamespace and the
-// hashtext of the owner's lock key.
+// owner's lock (rankAcrossOwnerLockMatch).
 func rankAcrossHasOwner(t *testing.T, ctx context.Context, database *store.Store, pid uint32, owner store.Owner, granted bool) bool {
 	t.Helper()
 	var exists bool
-	if err := database.Pool.QueryRow(ctx, `select exists (
-		select from pg_locks where pid = $1 and granted = $2
-		and locktype = 'advisory' and mode = 'ExclusiveLock' and objsubid = 2
-		and classid::bigint = $3 and objid = (hashtext($4)::bigint & 4294967295)::oid
-	)`, pid, granted, store.OwnerLockNamespace, owner.LockKey()).Scan(&exists); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks l where `+rankAcrossOwnerLockMatch+`
+		and l.pid = $3 and l.granted = $4 and l.mode = 'ExclusiveLock')`,
+		store.OwnerLockNamespace, owner.LockKey(), pid, granted).Scan(&exists); err != nil {
 		t.Fatal(err)
 	}
 	return exists
@@ -401,28 +407,27 @@ func rankAcrossHasRankKey(t *testing.T, ctx context.Context, database *store.Sto
 	return exists
 }
 
-// rankAcrossOwnerHolders names each backend that holds one of owners' locks as pg_locks and
-// pg_stat_activity read it: the owner, the backend's pid, application name, lock mode, state,
-// transaction start and query. A lock a try met but no backend holds at this read was released
-// between them.
-func rankAcrossOwnerHolders(t *testing.T, ctx context.Context, database *store.Store, owners ...store.Owner) string {
-	t.Helper()
+// rankAcrossOwnerHolders names each backend that holds one of owners' locks
+// (rankAcrossOwnerLockMatch) as pg_locks and pg_stat_activity read it: the owner, the backend's
+// pid, application name, lock mode, state, transaction start and query. A lock a try met but no
+// backend holds at this read was released between them. A read that fails is named in the answer
+// in place of that owner's holders, so the message it goes into stays the try's.
+func rankAcrossOwnerHolders(ctx context.Context, database *store.Store, owners ...store.Owner) string {
 	var held []string
 	for _, owner := range owners {
 		rows, err := database.Pool.Query(ctx, `select format('%s held by pid %s (%s, %s, %s, transaction since %s): %s', $3::text,
 				a.pid, a.application_name, l.mode, a.state, to_char(a.xact_start, 'HH24:MI:SS.MS'),
 				left(regexp_replace(a.query, '\s+', ' ', 'g'), 400))
 			from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where l.granted and l.locktype = 'advisory' and l.objsubid = 2
-				and l.classid::bigint = $1 and l.objid = (hashtext($2)::bigint & 4294967295)::oid
-				and l.database = (select oid from pg_database where datname = current_database())`,
+			where l.granted and `+rankAcrossOwnerLockMatch,
 			store.OwnerLockNamespace, owner.LockKey(), owner.Key)
-		if err != nil {
-			t.Fatalf("read the holders of %s's owner lock: %v", owner.Key, err)
+		var holders []string
+		if err == nil {
+			holders, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}
-		holders, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
-			t.Fatalf("read the holders of %s's owner lock: %v", owner.Key, err)
+			held = append(held, fmt.Sprintf("%s's holders unread: %v", owner.Key, err))
+			continue
 		}
 		held = append(held, holders...)
 	}
@@ -592,7 +597,7 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 	}
 	if taken, err := store.TryLockOwners(ctx, database.Pool, store.IssueOwner(b.a), store.IssueOwner(b.moved)); err != nil || len(taken) != 2 {
 		t.Fatalf("while this build's equal move waits for %s's rank key, a try of the owner locks of %s and %s took %v (%v); want both: the move gave them up. Holders read after the try: %s",
-			b.q, b.a, b.moved, taken, err, rankAcrossOwnerHolders(t, ctx, database, store.IssueOwner(b.a), store.IssueOwner(b.moved)))
+			b.q, b.a, b.moved, taken, err, rankAcrossOwnerHolders(ctx, database, store.IssueOwner(b.a), store.IssueOwner(b.moved)))
 	}
 	select {
 	case early := <-currentAnswered:
