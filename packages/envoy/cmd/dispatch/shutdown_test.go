@@ -210,14 +210,12 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// Under load the create's timer can fire while the edit runs, and its settlement, which the
 	// edit supersedes, would then queue behind the row's lock as a second timer settlement.
 	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
-	before, _, _ := latestVersion(t, database, artifactID)
+	process.editOwingSettlement(t, database, artifactID)
 	edited := time.Now()
-	answered := make(chan error, 1)
-	go func() {
-		_, err := process.tryCall(http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", documentEdit, http.StatusOK)
-		answered <- err
-	}()
-	holder := lockIssueAtTheEditsCommit(t, database, key, artifactID, before, answered)
+	// Control: the lock taken after the edit's answer, as before the fix, behind a stall that
+	// stands for the lag between the timer's arming and the row's lock in the run that failed.
+	time.Sleep(5 * inFlightSettleDelay)
+	holder := lockIssue(t, database, key)
 	go func() {
 		// Its answer is not this test's.
 		_, _ = process.renameIssue(key, "Renamed")
