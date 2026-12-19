@@ -51,7 +51,7 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if isLockNotAvailable(err) {
+			if IsLockNotAvailable(err) {
 				slog.Info("dispatch: meaning vector partition attach timed out", "project", p.key, "error", err)
 			} else {
 				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)

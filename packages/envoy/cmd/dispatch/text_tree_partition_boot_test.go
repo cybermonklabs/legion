@@ -1,0 +1,273 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// textTreePartitionOf reports whether text_trees has an attached partition named for version.
+func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
+	t.Helper()
+	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the partitions of text_trees: %v", err)
+	}
+	for _, p := range partitions {
+		if p.Name == fmt.Sprintf("text_trees_v%d", version) && !p.DetachPending {
+			return true
+		}
+	}
+	return false
+}
+
+// holdTextTreesParent holds SHARE UPDATE EXCLUSIVE on text_trees itself, not its partitions, as a
+// retention's detach or FINALIZE in another process does, until release is called or t ends. An
+// ensure's ATTACH waits for it. The caller calls release on the test goroutine, the only one that
+// uses the holder's connection.
+func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `lock table only public.text_trees in share update exclusive mode`); err != nil {
+		t.Fatalf("hold text_trees: %v", err)
+	}
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			_ = held.Rollback(context.Background())
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// The boot makes the partition of this build's display-tree version, trying again after a lock
+// timeout: a lock on text_trees that ends a second and a half into the boot's window holds it back
+// that long, and then it makes the partition. The boot's ensure runs on a goroutine of its own; the
+// lock's holder stays on the test goroutine, which releases it and then reads the ensure's result.
+func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	const held = 1500 * time.Millisecond
+	release := holdTextTreesParent(t, database)
+
+	type ensureResult struct {
+		err  error
+		took time.Duration
+	}
+	result := make(chan ensureResult, 1)
+	began := time.Now()
+	go func() {
+		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
+		result <- ensureResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	release()
+	ensured := <-result
+	if ensured.err != nil {
+		t.Fatalf("the boot's ensure under a lock released after %s answered %v, want it to make the partition", held, ensured.err)
+	}
+	if ensured.took < held {
+		t.Errorf("the boot's ensure returned after %s, before the lock on text_trees was released at %s", ensured.took, held)
+	}
+	if !textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has no partition of version %d after the boot's ensure", version)
+	}
+}
+
+// A lock on text_trees that outlasts the boot's window ends the ensure with the lock timeout, which
+// the boot logs before it serves; it makes no partition, and the store path makes it later.
+func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	holdTextTreesParent(t, database)
+	const window = 1500 * time.Millisecond
+
+	began := time.Now()
+	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
+	took := time.Since(began)
+	if !store.IsLockNotAvailable(err) {
+		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
+	}
+	if took < window || took > window+5*time.Second {
+		t.Errorf("the boot's ensure returned after %s, want about its window %s", took, window)
+	}
+	if textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has a partition of version %d although the lock outlasted the boot's window", version)
+	}
+}
+
+// A boot whose version only a detach-pending partition covers, while another process holds the
+// partition key for its own repair, does not give up: it tries again until the key is free - here a
+// second and a half into its window - and then repairs the partition itself. The boot's ensure runs
+// on a goroutine of its own; the key's holder stays on the test goroutine.
+func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+		t.Fatalf("make the partition of version %d: %v", version, err)
+	}
+	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, store.TextTreePartitionLockKey); err != nil {
+		t.Fatalf("hold the partition key: %v", err)
+	}
+	const held = 1500 * time.Millisecond
+
+	type ensureResult struct {
+		err  error
+		took time.Duration
+	}
+	result := make(chan ensureResult, 1)
+	began := time.Now()
+	go func() {
+		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
+		result <- ensureResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, store.TextTreePartitionLockKey); err != nil {
+		t.Errorf("let go of the partition key: %v", err)
+	}
+	ensured := <-result
+	if ensured.err != nil {
+		t.Fatalf("the boot's ensure beside a holder of the partition key answered %v, want it to repair the partition once the key is free", ensured.err)
+	}
+	if ensured.took < held {
+		t.Errorf("the boot's ensure returned after %s, before the key was free at %s", ensured.took, held)
+	}
+	if !textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has no attached partition of version %d after the boot's ensure", version)
+	}
+}
+
+// A boot whose version only a detach-pending partition covers, while a transaction older than the
+// repair's FINALIZE stays open for 20 s - past the FINALIZE's lock timeout and its statement
+// timeout - does not give up: the FINALIZE ends with its lock timeout (55P03), which the boot tries
+// again, and the boot repairs the partition once the old transaction ends, within its window. The
+// old transaction stays on the test goroutine; the boot's ensure runs on a goroutine of its own.
+func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+		t.Fatalf("make the partition of version %d: %v", version, err)
+	}
+	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))
+	old, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = old.Close(context.Background()) })
+	snapshot, err := old.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	// A transaction id committed after the snapshot, so the FINALIZE's own snapshot is newer.
+	if _, err := database.Pool.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		t.Fatal(err)
+	}
+	const held = 20 * time.Second
+
+	type ensureResult struct {
+		err  error
+		took time.Duration
+	}
+	result := make(chan ensureResult, 1)
+	began := time.Now()
+	go func() {
+		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
+		result <- ensureResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	if err := snapshot.Rollback(ctx); err != nil {
+		t.Errorf("end the old transaction: %v", err)
+	}
+	ensured := <-result
+	if ensured.err != nil {
+		t.Fatalf("the boot's ensure beside a %s old transaction answered %v after %s, want it to repair the partition once the transaction ends", held, ensured.err, ensured.took)
+	}
+	if ensured.took < held {
+		t.Errorf("the boot's ensure returned after %s, before the old transaction ended at %s", ensured.took, held)
+	}
+	if !textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has no attached partition of version %d after the boot's ensure", version)
+	}
+}
+
+// A process boots over a database whose text_trees holds no partition of its version and makes
+// it before it serves, with the display tree fill off, so nothing but the boot makes it.
+func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	if textTreePartitionOf(t, database, version) {
+		t.Fatalf("control: a fresh database already holds the partition of version %d", version)
+	}
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
+	process.waitHealthy(t)
+	if !textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has no partition of version %d once the process serves:\n%s", version, process.Output.String())
+	}
+}
+
+// A process of this build boots over the state a revert of INFRA-9244 leaves: text_trees a plain
+// table while schema_migrations records the three partitioning migrations, so its migrations run
+// nothing. It refuses to start, naming the state and the delete that lets a boot partition the table
+// again, and leaves the table as it is, rather than serve a table no partition ensure can attach to.
+func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop table public.text_trees`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
+		created_at timestamptz not null default now(), primary key (sum, mode, version))`); err != nil {
+		t.Fatal(err)
+	}
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
+	process.WaitExit(t, "booting over a text_trees a revert left plain")
+	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
+		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
+	}
+	if !process.logged(store.TextTreesRollbackVersionsDelete) {
+		t.Errorf("the process's output does not name %q:\n%s", store.TextTreesRollbackVersionsDelete, process.Output.String())
+	}
+	var kind string
+	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "r" {
+		t.Errorf("text_trees is of kind %q after the refused boot, want the plain table r", kind)
+	}
+}
