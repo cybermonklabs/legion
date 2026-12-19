@@ -14,11 +14,16 @@ import (
 // outside a step, and then counts nothing.
 type stepResultsReads map[string]*resultsReads
 
+// resultsReads is one repository's count: the reads of each issue, and of all of them the reads
+// that failed, the reads that selected heads of a check CI proves, whether or not they failed, and
+// those heads.
 type resultsReads struct {
 	failed, ciReads, ciHeads int
 	issues                   map[string]int
 }
 
+// add counts read, the results of issue read in repo, which err failed; a failed read's heads count
+// too, as IssueResults.CIHeads says.
 func (s stepResultsReads) add(repo, issue string, read IssueResults, err error) {
 	if s == nil {
 		return
