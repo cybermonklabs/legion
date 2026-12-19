@@ -1061,7 +1061,9 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 		sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
 	}
 	testwait.Eventually(t, "the shim of "+string(token)+" connected", func() bool {
-		return r.d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(r.d.claim(token), supervise.StateShimConnected, func() supervise.ClaimState {
+			return storedClaimState(t, r.st.Pool(), token)
+		})
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: handoffSessionFile(session),

@@ -104,11 +104,12 @@
 // from GitHub's events; the rows a person's move queues are read from the database's own record
 // of every outbox write (recordOutboxWrites), since the outbox deletes a row once it has run.
 //
-// The driver names no Go symbol the base commit lacks, so it builds over it: it reads the routes
-// as raw JSON, takes the look id from the task's text, and reads and writes each column the change
-// adds by SQL alone. Under PRODUCTION_CHECK_LOOK_ID_BASE=1 it sends no lookId, reads no look id,
-// reads and writes no column the change adds, and runs only the parts each check's negative control
-// names (lookIDLive.base).
+// The driver names no Go symbol the base commit lacks but claimHeldIn, which reads a claim's word
+// and turn from the operator's view (api.ClaimWordOf, api.InTurn), so it builds over a base that
+// serves the claim words: it reads the routes as raw JSON, takes the look id from the task's text,
+// and reads and writes each column the change adds by SQL alone. Under
+// PRODUCTION_CHECK_LOOK_ID_BASE=1 it sends no lookId, reads no look id, reads and writes no column
+// the change adds, and runs only the parts each check's negative control names (lookIDLive.base).
 package daemon
 
 import (
@@ -803,7 +804,8 @@ func (f *lookIDFixture) surfaces(moment string) {
 	}
 }
 
-// claimView is the operator's view of role's claim on the child.
+// claimView is the operator's view of role's claim on the child: its word and whether it is in a
+// turn, which claimHeldIn reads against a stored state.
 func (f *lookIDFixture) claimView(role claim.Role) api.OperatorClaim {
 	f.t.Helper()
 	return f.d.claim(f.token(role))
@@ -989,7 +991,7 @@ func (f *lookIDFixture) stopImplementer() {
 	}
 	token := f.token(claim.RoleImplementer)
 	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to end the implementer's session", func() bool {
-		return f.d.claim(token).State == string(supervise.StateQueued)
+		return claimHeldIn(f.d.claim(token), supervise.StateQueued, nil)
 	})
 	_ = f.implementer.sh.conn.Close()
 	f.implementer = nil
@@ -1210,7 +1212,8 @@ func (a *lookIDAgent) awaitIdle(what string) {
 	a.f.t.Helper()
 	testwait.WithinPolling(a.f.t, lookIDWait, 50*time.Millisecond, what, func() bool {
 		held := a.f.d.claim(a.token)
-		return held.State == string(supervise.StateIdle) && held.Pending == nil
+		return claimHeldIn(held, supervise.StateIdle, func() supervise.ClaimState { return storedClaimState(a.f.t, a.f.st.Pool(), a.token) }) &&
+			held.Pending == nil
 	})
 }
 
@@ -1424,8 +1427,9 @@ func (f *lookIDFixture) awaitSuspended(role claim.Role, what string) {
 	f.t.Helper()
 	token := f.token(role)
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
-		return f.d.claim(token).State == string(supervise.StateQueued) &&
-			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateQueued
+		return claimHeldIn(f.d.claim(token), supervise.StateQueued, func() supervise.ClaimState {
+			return storedClaimState(f.t, f.st.Pool(), token)
+		})
 	})
 }
 
@@ -1439,9 +1443,8 @@ func (f *lookIDFixture) awaitWaiting(role claim.Role, what string) {
 	}
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		held := f.claimView(role)
-		state := supervise.ClaimState(held.State)
-		return (state == supervise.StateIdle || state == supervise.StateReady) && held.Pending == nil &&
-			storedClaimState(f.t, f.st.Pool(), f.token(role)) == state
+		stored := func() supervise.ClaimState { return storedClaimState(f.t, f.st.Pool(), f.token(role)) }
+		return (claimHeldIn(held, supervise.StateIdle, stored) || claimHeldIn(held, supervise.StateReady, stored)) && held.Pending == nil
 	})
 }
 
@@ -2198,7 +2201,7 @@ func (r *lookIDLive) endsByFailedClaim() {
 	}
 	ended := time.Now()
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the last prompt retirement to fail the tester's claim", func() bool {
-		return f.claimView(claim.RoleTester).State == string(supervise.StateFailed)
+		return claimHeldIn(f.claimView(claim.RoleTester), supervise.StateFailed, nil)
 	})
 	f.awaitCheck("the failed claim to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
 	r.note("the agent refused each send of look 1's task: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
