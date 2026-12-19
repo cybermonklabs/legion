@@ -723,13 +723,15 @@ func TestEachWorkflowJobDeliveryLogsTheJobsIDAndStatus(t *testing.T) {
 	}
 }
 
-// A job that targets an environment is delivered queued twice, before and after its waiting
-// delivery, and the two bodies differ only in the deployment's updated_at
+// GitHub can deliver a job that targets an environment queued twice, before and after its waiting
+// delivery, with bodies that differ only in the deployment's updated_at
 // (https://github.com/CloudSnorkel/cdk-github-runners/issues/380#issuecomment-1618902850), so
 // the two log two change keys: a reader that pairs two Apps' copies of each delivery by these
-// fields can pair each queued delivery with its own copy. The deployment is GitHub's documented
-// queued example's, with its id, environment and times (octokit/webhooks'
-// payload-examples/api.github.com/workflow_job/queued.with-deployment.payload.json).
+// fields can pair each queued delivery with its own copy. The deployment, and the job's status
+// of waiting under the action queued, are GitHub's documented queued example's, with its id,
+// environment and times (octokit/webhooks'
+// payload-examples/api.github.com/workflow_job/queued.with-deployment.payload.json), so the key
+// is read from the job's status, not from the action.
 func TestTheTwoQueuedDeliveriesOfAJobWithADeploymentHaveTwoChangeKeys(t *testing.T) {
 	logged := captureLog(t)
 	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
@@ -739,6 +741,7 @@ func TestTheTwoQueuedDeliveriesOfAJobWithADeploymentHaveTwoChangeKeys(t *testing
 	} {
 		logged.Reset()
 		body := githubFixture(t, "recorded/workflow_job-queued")
+		setIdentityTestField(body, []string{"workflow_job", "status"}, "waiting")
 		body["deployment"] = map[string]any{"id": 875096709, "environment": "Test", "created_at": "2023-04-19T21:12:12Z", "updated_at": tc.updated}
 		raw, err := json.Marshal(body)
 		if err != nil {
@@ -746,7 +749,7 @@ func TestTheTwoQueuedDeliveriesOfAJobWithADeploymentHaveTwoChangeKeys(t *testing
 		}
 		postDelivery(t, handler, "workflow_job", tc.delivery, raw, appDelivery("101"))
 		want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
-			tc.delivery, "workflow_job", "queued", "scrubbed-login-2/Hello-World", "1000001", "queued::"+tc.updated, "101")
+			tc.delivery, "workflow_job", "queued", "scrubbed-login-2/Hello-World", "1000001", "waiting::"+tc.updated, "101")
 		lines := linesStarting(logged.String(), "github delivery identity ")
 		if len(lines) != 1 || !strings.HasPrefix(lines[0], want+" payload_digest=") {
 			t.Errorf("identity lines = %q; want exactly %q", lines, want)

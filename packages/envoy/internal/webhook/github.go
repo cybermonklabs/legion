@@ -434,8 +434,8 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 			change = status + ":" + get(event, "conclusion")
 		}
 	case "workflow_job":
-		// A job that targets an environment is delivered queued twice, before and after its
-		// waiting delivery, and the two bodies differ only in the deployment's updated_at.
+		// GitHub can deliver a job that targets an environment queued twice, before and after its
+		// waiting delivery, with bodies that differ only in the deployment's updated_at.
 		object = get("workflow_job", "id")
 		if status := get("workflow_job", "status"); status != "" {
 			change = status + ":" + get("workflow_job", "conclusion")
