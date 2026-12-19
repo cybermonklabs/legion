@@ -332,8 +332,13 @@ var callerValueChecks = []callerValueCheck{
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			actor, _, err := v.w.served.optionalActor(v.kind.present(t, v.w, built.send.rekeyed(), built.target))
-			if err != nil || actor.Credential == nil || len(actor.Credential.Projects) != 1 {
-				t.Fatalf("resolve the one project %s names: %v", v.kind.id, err)
+			switch {
+			case err != nil:
+				v.sent.unsent = fmt.Sprintf("its credential does not resolve: %v", err)
+				return callerReply{}
+			case actor.Credential == nil || len(actor.Credential.Projects) != 1:
+				v.sent.unsent = "its credential names no one project to move the create to"
+				return callerReply{}
 			}
 			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
 				body["project"], body["force"] = actor.Credential.Projects[0], true
@@ -508,10 +513,12 @@ type callerVary struct {
 	sent  *callerSent
 }
 
-// callerSent is the request a vary sent, without its credential.
+// callerSent is the request a vary sent, without its credential, or, where it sent none, unsent:
+// why the value could not be changed to one the check admits.
 type callerSent struct {
 	send   callerSend
 	target callerTarget
+	unsent string
 }
 
 // callerVaryBuilds is the valid request of every mount (callerRequests), which a vary builds again
@@ -722,6 +729,11 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 				}
 			}
 			moved := check.vary(t, vary)
+			if vary.sent.unsent != "" {
+				run.fail(passGate, "%s: the base answered %s, which %s gives for %s, and its value cannot be changed to one it admits: %s",
+					where, want, check.check, check.value, vary.sent.unsent)
+				return
+			}
 			answer, moves := vary.moved(t, check, credential, moved)
 			if !moves {
 				run.fail(passGate, "%s: the base answered %s, which %s gives for %s, and sent with that value changed to one it admits it is answered %s, want %s",
@@ -740,9 +752,13 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			run.count(passGate, "a decided check of the server's own state, answered a 2xx once that state admits the caller, "+check.check)
 			return
 		}
-		run.fail(passGate, "%s: the base answered %s to a caller whose credential resolves, which is neither a refusal of the router's "+
+		whose := "whose credential resolves"
+		if !credential.resolves {
+			whose = "whose credential does not resolve"
+		}
+		run.fail(passGate, "%s: the base answered %s to a caller %s, which is neither a refusal of the router's "+
 			"(the limited-token gate, the login and sign-in checks of a write, the route's caller rule %s, the project check, the sight gate), "+
-			"nor a check that callerValueChecks or callerHandlerChecks names, nor a decided difference", where, want, rule.Kind)
+			"nor a check that callerValueChecks or callerHandlerChecks names, nor a decided difference", where, want, whose, rule.Kind)
 		return
 	}
 	reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target))
