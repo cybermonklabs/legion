@@ -71,21 +71,18 @@ func (o *ciOpenMessages) released(seq uint64, handedBack bool) {
 	}
 }
 
-// snapshot copies the sequences in flight, and the handed-back and held ones with their publish times.
-func (o *ciOpenMessages) snapshot() (inFlight map[uint64]bool, waiting map[uint64]time.Time) {
+// snapshot copies the handed-back and held messages with their publish times.
+func (o *ciOpenMessages) snapshot() map[uint64]time.Time {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	inFlight, waiting = make(map[uint64]bool, len(o.inFlight)), make(map[uint64]time.Time, len(o.handedBack)+len(o.holding))
-	for seq := range o.inFlight {
-		inFlight[seq] = true
-	}
+	waiting := make(map[uint64]time.Time, len(o.handedBack)+len(o.holding))
 	for seq, at := range o.handedBack {
 		waiting[seq] = at
 	}
 	for seq, at := range o.holding {
 		waiting[seq] = at
 	}
-	return inFlight, waiting
+	return waiting
 }
 
 // forgetBelow drops every handed-back or held message below first, the stream's first sequence: the

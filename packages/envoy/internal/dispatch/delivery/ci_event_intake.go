@@ -27,8 +27,8 @@ import (
 // holding its hold (intakeHoldName), taken and renewed on the lease pool as the delivery intakes'
 // holds are (heldDurable), with no consumer lease, since this intake never creates, deletes or
 // changes its durable. The holder replays the parked messages of the kinds this build handles at
-// each bind and after each fetch that brought a message (cievents.Replayer), and watches the
-// stream for gaps every ciWatchEvery and at each bind.
+// each bind and after each fetch that brought a message (cievents.Replayer), and checks the stream
+// for gaps at each bind and after each fetch, one that brings no message too; no timer runs either.
 
 // ciIntakeConnectionName is the name of the CI intake's own NATS connection.
 const ciIntakeConnectionName = "dispatch-ci-intake"
@@ -238,13 +238,11 @@ func (c *CIIntake) releaseNow(hold *duty.Hold) {
 }
 
 // deliver fetches, applies and acknowledges batches, with one parked batch after each fetch while
-// parked rows remain, until ctx ends, the hold is lost, or a watch finds the durable gone. The gap
-// and lag watch runs beside it every watchEvery, so a batch that is slow to commit does not keep it
-// from running.
+// parked rows remain, until ctx ends, the hold is lost, or a watch finds the durable gone. Each
+// fetch, whether it brought a message or waited out fetchWait with none, is the event the gap and
+// lag watch and the parked rows' due check run on: no timer runs them, and an idle intake checks
+// once a fetch wait.
 func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
-	// The watcher's wait is deferred first, so it runs after stop has ended the watcher's context.
-	var watching sync.WaitGroup
-	defer watching.Wait()
 	delivering, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {
@@ -255,7 +253,6 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		case <-delivering.Done():
 		}
 	}()
-	watching.Go(func() { c.watchEvery(delivering) })
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCI(delivering, c.durable, ciFetchMax, c.tuning.fetchWait)
 		if err != nil && delivering.Err() == nil {
@@ -265,7 +262,12 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		}
 		if len(messages) > 0 {
 			c.handle(delivering, messages)
-			c.checkParked(delivering)
+		}
+		if delivering.Err() == nil {
+			if err := c.watch(delivering); err != nil && delivering.Err() == nil {
+				c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
+			}
+			c.checkParked(delivering, len(messages) > 0)
 		}
 		if c.replaying && delivering.Err() == nil {
 			c.replayBatch(delivering)
@@ -285,10 +287,11 @@ func (c *CIIntake) pause(ctx context.Context) {
 	}
 }
 
-// checkParked asks, after a fetch that brought a message, whether a parked row of a handled kind is
-// due (one exists query), which starts a replay that runs one batch after each fetch until none
-// remains.
-func (c *CIIntake) checkParked(ctx context.Context) {
+// checkParked asks whether a parked row of a handled kind is due (one index-only query), which sets
+// the retry gauge; where starts, as after a fetch that brought a message, a due row starts a replay
+// that runs one batch after each fetch until none remains. A fetch that brought none starts no
+// replay, so no idle fetch replays on a timer's beat.
+func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
 	due, err := c.replayer.Due(ctx, c.pool, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
@@ -296,7 +299,9 @@ func (c *CIIntake) checkParked(ctx context.Context) {
 		}
 		return
 	}
-	c.replaying = c.replaying || due
+	if starts {
+		c.replaying = c.replaying || due
+	}
 }
 
 // replayBatch replays one parked batch and keeps the replay going while rows remain due.
@@ -310,7 +315,7 @@ func (c *CIIntake) replayBatch(ctx context.Context) {
 	}
 	if outcome.Rows < cievents.ReplayBatchSize {
 		c.replaying = false
-		c.checkParked(ctx)
+		c.checkParked(ctx, true)
 	}
 }
 
@@ -476,12 +481,12 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 	}
 }
 
-// canHold is a live message's CanHold: fewer than maxHeld messages held, the holds of the batch in
-// flight counted.
+// canHold is a live message's CanHold: fewer than maxHeld messages held. MaxHeld counts held
+// messages only, never the batch in flight (D6).
 func (c *CIIntake) canHold() bool {
 	c.heldMu.Lock()
 	defer c.heldMu.Unlock()
-	return len(c.held)+len(c.pending) < c.tuning.maxHeld
+	return len(c.held) < c.tuning.maxHeld
 }
 
 // registerHold keeps work for the message at seq, to start once its batch commits.
@@ -580,22 +585,6 @@ func (c *CIIntake) consumerInfo(ctx context.Context) (bus.CIConsumerState, error
 	return c.nats.CIConsumerInfo(bounded, c.durable)
 }
 
-// watchEvery runs the gap and lag watch every watchEvery until ctx ends.
-func (c *CIIntake) watchEvery(ctx context.Context) {
-	ticks := time.NewTicker(c.tuning.watchEvery)
-	defer ticks.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticks.C:
-		}
-		if err := c.watch(ctx); err != nil && ctx.Err() == nil {
-			c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
-		}
-	}
-}
-
 // watch reads the stream and the durable with the stored position locked, then what the intake
 // holds open, records the gaps they show (findCIGaps), stores the epoch, and sets the lag and the
 // oldest pending age. A durable the hub no longer holds ends the delivery, and the next bind waits
@@ -627,10 +616,7 @@ func (c *CIIntake) watch(ctx context.Context) error {
 			epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq,
 		}, nil
 	}
-	open := func() ciOpenReading {
-		inFlight, waiting := c.open.snapshot()
-		return ciOpenReading{inFlight: inFlight, waiting: waiting}
-	}
+	open := func() ciOpenReading { return ciOpenReading{waiting: c.open.snapshot()} }
 	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, open, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The gap and lag watch (D6, "Gaps and lag" and "The stream's epoch"), at each bind and every
-// watchEvery while the intake runs, and the wait for a durable the hub does not hold yet.
+// The gap and lag watch (D6, "Gaps and lag" and "The stream's epoch"), at each bind and after each
+// fetch while the intake runs, and the wait for a durable the hub does not hold yet.
 
 // recordingRegistry is a registry whose one handler of ciTestKind records each message.
 func recordingRegistry(calls *recordingCI) *cievents.Registry {
@@ -47,6 +48,19 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 	return testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
 		gaps := r.gapRows()
 		return gaps, len(gaps) == n
+	})
+}
+
+// awaitStreamFirst waits until the stream's first sequence reaches first: every message below it
+// has left the stream (MaxAge or a purge).
+func (r *ciRig) awaitStreamFirst(first uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the stream's first sequence to reach %d", first), func() (uint64, bool) {
+		info, err := r.js.StreamInfo(topology.CIEventsStream)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return info.State.FirstSeq, info.State.FirstSeq >= first
 	})
 }
 
@@ -112,7 +126,6 @@ func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
 	for i := range 3 {
 		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
 	}
-	r.tuning.watchEvery = 100 * time.Millisecond
 	r.start()
 	r.awaitApplied(last)
 	watched := r.watches.Load()
@@ -187,19 +200,29 @@ func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
 	}
 }
 
-// A gap is recorded while the intake runs, within 30 s, and at a bind: (a) messages that expire from a
-// stream copy with MaxAge 1 s while the intake is blocked in a slow commit, (b) a purge by sequence
-// past messages not yet fetched, (c) the stream deleted and created again while Dispatch is stopped.
-// Each records one gap row starting at the fetched sequence + 1, one ERROR line, and counts the gap's
-// size (a re-creation counts 1, and resets the position to the new stream's last sequence). Mutants:
-// the watch at the bind alone (the running cases record nothing; fails); the acknowledgement floor
+// A gap is recorded while the intake runs, on the check after the next fetch, and at a bind (D6, no
+// timer): (a) messages that expire unfetched from a stream copy with MaxAge 1 s while the intake's
+// first batch is held back by a slow commit, then, after an applied message, more that expire while
+// it is stopped; (b) a purge by sequence past messages not yet fetched, once while it runs and once
+// while it is stopped; (c) the stream deleted and created again while Dispatch is stopped. Each loss
+// writes one gap row starting at the fetched sequence + 1, one ERROR line, and counts its size (a
+// re-creation counts 1, and resets the position to the new stream's last sequence). Mutants: the
+// check at the bind alone (the running cases record nothing; fails); the acknowledgement floor
 // compared alone (b and c record nothing; fails).
 func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 	t.Parallel()
+	// appliedThenStopped applies one more message, so the next loss is a run of its own, and stops
+	// the intake.
+	appliedThenStopped := func(t *testing.T, r *ciRig, stop func(), delivery string) uint64 {
+		t.Helper()
+		seq := r.publishDelivery(ciTestKind, delivery, `{}`)
+		r.awaitApplied(seq)
+		stop()
+		return seq
+	}
 	t.Run("messages expire", func(t *testing.T) {
 		t.Parallel()
 		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
-		r.tuning.watchEvery = 200 * time.Millisecond
 		_, stop := r.start()
 		r.awaitBound()
 		release, reached := r.blockCommits(nil)
@@ -208,35 +231,28 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		for i := range 20 {
 			r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-expiring-%d", i), `{}`)
 		}
-		began := time.Now()
+		r.awaitStreamFirst(22)
+		release()
 		gaps := r.awaitGaps(1)
-		if took := time.Since(began); took > 30*time.Second {
-			t.Errorf("the running watch took %s to record the gap, want within 30 s", took)
-		}
 		if gaps[0].firstSeq != 2 || gaps[0].lastSeq != 21 || r.gapCounter() != 20 || len(r.logged(ciGapsLost)) != 1 {
 			t.Errorf("the gap while running is %+v, counted %d, with %d ERROR lines; want sequences 2-21, 20, one line",
 				gaps[0], r.gapCounter(), len(r.logged(ciGapsLost)))
 		}
-		release()
-		stop()
+		applied := appliedThenStopped(t, r, stop, "delivery-between")
 		for i := range 5 {
 			r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-while-stopped-%d", i), `{}`)
 		}
-		testwait.Until(t, "the messages published while stopped to expire", func() (uint64, bool) {
-			info, err := r.js.StreamInfo(topology.CIEventsStream)
-			return info.State.Msgs, err == nil && info.State.Msgs == 0
-		})
+		r.awaitStreamFirst(applied + 6)
 		r.start()
 		gaps = r.awaitGaps(2)
-		if gaps[1].firstSeq != 22 || gaps[1].lastSeq != 26 || r.gapCounter() != 25 || len(r.logged(ciGapsLost)) != 2 {
-			t.Errorf("the gap at the bind is %+v, counted %d in all, with %d ERROR lines; want sequences 22-26, 25, two lines",
-				gaps[1], r.gapCounter(), len(r.logged(ciGapsLost)))
+		if gaps[1].firstSeq != applied+1 || gaps[1].lastSeq != applied+5 || r.gapCounter() != 25 || len(r.logged(ciGapsLost)) != 2 {
+			t.Errorf("the gap at the bind is %+v, counted %d in all, with %d ERROR lines; want sequences %d-%d, 25, two lines",
+				gaps[1], r.gapCounter(), len(r.logged(ciGapsLost)), applied+1, applied+5)
 		}
 	})
 	t.Run("a purge by sequence", func(t *testing.T) {
 		t.Parallel()
 		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
-		r.tuning.watchEvery = 200 * time.Millisecond
 		_, stop := r.start()
 		r.awaitBound()
 		release, reached := r.blockCommits(nil)
@@ -247,22 +263,22 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 			last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-purged-%d", i), `{}`)
 		}
 		r.purge(last + 1)
+		release()
 		gaps := r.awaitGaps(1)
 		if gaps[0].firstSeq != 2 || gaps[0].lastSeq != last || r.gapCounter() != 10 || len(r.logged(ciGapsLost)) != 1 {
 			t.Errorf("the purge while running gave %+v, counted %d, with %d ERROR lines; want sequences 2-%d, 10, one line",
 				gaps[0], r.gapCounter(), len(r.logged(ciGapsLost)), last)
 		}
-		release()
-		stop()
+		applied := appliedThenStopped(t, r, stop, "delivery-between")
 		for i := range 7 {
 			last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-purged-stopped-%d", i), `{}`)
 		}
 		r.purge(last + 1)
 		r.start()
 		gaps = r.awaitGaps(2)
-		if gaps[1].firstSeq != last-6 || gaps[1].lastSeq != last || r.gapCounter() != 17 || len(r.logged(ciGapsLost)) != 2 {
+		if gaps[1].firstSeq != applied+1 || gaps[1].lastSeq != last || r.gapCounter() != 17 || len(r.logged(ciGapsLost)) != 2 {
 			t.Errorf("the purge while stopped gave %+v, counted %d in all, with %d ERROR lines; want sequences %d-%d, 17, two lines",
-				gaps[1], r.gapCounter(), len(r.logged(ciGapsLost)), last-6, last)
+				gaps[1], r.gapCounter(), len(r.logged(ciGapsLost)), applied+1, last)
 		}
 	})
 	t.Run("the stream created again", func(t *testing.T) {
@@ -304,27 +320,48 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 }
 
 // The intake exports the durable's pending count as its lag and the age of the last applied
-// message's publish while messages are pending, and both fall to 0 once it has caught up. Mutants:
-// the lag gauge left unset; the oldest pending age left unset (either never reads its value; fails).
+// message's publish while messages are pending, set by the check after each fetch, and both fall to
+// 0 once it has caught up: a first batch held back 2 s while 50 messages wait, then the check after
+// it commits, while the next batch is held back, reads 50 pending and an age of 2 s or more.
+// Mutants: the lag gauge left unset; the oldest pending age left unset (either never reads its
+// value; fails).
 func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
-	r.tuning.watchEvery = 100 * time.Millisecond
+	gates := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	var commits atomic.Int64
+	held := func() error {
+		if n := commits.Add(1); n <= int64(len(gates)) {
+			<-gates[n-1]
+		}
+		return nil
+	}
+	r.tuning.beforeCommit.Store(&held)
 	r.start()
+	t.Cleanup(func() {
+		for _, gate := range gates {
+			select {
+			case <-gate:
+			default:
+				close(gate)
+			}
+		}
+	})
 	r.awaitBound()
-	release, reached := r.blockCommits(nil)
 	r.publishDelivery(ciTestKind, "delivery-blocked", `{}`)
-	testwait.Until(t, "the first batch to block in its commit", func() (int64, bool) { return reached(), reached() == 1 })
+	testwait.Until(t, "the first batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 1 })
 	var last uint64
 	for i := range 50 {
 		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-pending-%d", i), `{}`)
 	}
-	testwait.Until(t, "the lag to read 50 and the oldest pending age 2 s or more", func() (string, bool) {
-		lag, age := r.metricValue("envoy_dispatch_ci_intake_lag_messages"), r.metricValue("envoy_dispatch_ci_intake_oldest_pending_seconds")
-		seconds, _ := strconv.Atoi(age)
-		return lag + " " + age, lag == "50" && seconds >= 2
-	})
-	release()
+	testwait.Span(t, 2*time.Second, "the first message to grow 2 s old while the 50 wait")
+	close(gates[0])
+	testwait.Until(t, "the second batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 2 })
+	lag, age := r.metricValue("envoy_dispatch_ci_intake_lag_messages"), r.metricValue("envoy_dispatch_ci_intake_oldest_pending_seconds")
+	if seconds, _ := strconv.Atoi(age); lag != "50" || seconds < 2 {
+		t.Errorf("the check after the first batch set lag %q and oldest pending age %q, want 50 and 2 s or more", lag, age)
+	}
+	close(gates[1])
 	r.awaitApplied(last)
 	testwait.Until(t, "the lag and the oldest pending age to fall to 0", func() (string, bool) {
 		lag, age := r.metricValue("envoy_dispatch_ci_intake_lag_messages"), r.metricValue("envoy_dispatch_ci_intake_oldest_pending_seconds")

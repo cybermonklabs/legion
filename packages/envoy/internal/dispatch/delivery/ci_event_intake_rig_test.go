@@ -85,7 +85,7 @@ func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *
 		r.makeDurable()
 	}
 	r.tuning = newCIIntakeTuning()
-	r.tuning.fetchWait, r.tuning.bindEvery, r.tuning.watchEvery = 100*time.Millisecond, 50*time.Millisecond, time.Hour
+	r.tuning.fetchWait, r.tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
 	r.tuning.retryLaterDelay, r.tuning.failureBackoff, r.tuning.absentLogEvery = time.Second, 10*time.Millisecond, time.Minute
 	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
 	fetched := func(int) { r.fetches.Add(1) }

@@ -275,7 +275,7 @@ func TestAHeldMessageHandedBackIsWorkedAgain(t *testing.T) {
 			applies.Add(1)
 			msg.AfterCommit(func(h cievents.HeldMessage) {
 				if works.Add(1) == 1 {
-					if err := h.NakWithDelay(200 * time.Millisecond); err != nil {
+					if err := h.NakWithDelay(time.Second); err != nil {
 						t.Errorf("hand the held message back: %v", err)
 					}
 					return

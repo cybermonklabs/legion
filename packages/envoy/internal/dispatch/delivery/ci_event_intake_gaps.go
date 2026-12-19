@@ -56,11 +56,11 @@ type ciGapFinding struct {
 	gaps      []ciGap
 }
 
-// ciOpenReading is what the intake holds open at a watch (ciOpenMessages.snapshot): the sequences in
-// flight, and the handed-back and held ones with their publish times.
+// ciOpenReading is what the intake holds open at a check (ciOpenMessages.snapshot): the handed-back
+// and held messages with their publish times. The check runs between batches, in the loop that
+// applies them, so no batch is in flight while it runs.
 type ciOpenReading struct {
-	inFlight map[uint64]bool
-	waiting  map[uint64]time.Time
+	waiting map[uint64]time.Time
 }
 
 // findCIGaps compares reading and open with stored (D6, "Gaps and lag" and "The stream's epoch"):
@@ -111,14 +111,15 @@ type ciLost struct {
 	from        time.Time
 }
 
-// lostCIRanges are the runs of sequences below the stream's first (gone from it) that no batch
-// committed and no batch in flight holds, merged where they touch:
+// lostCIRanges are the runs of sequences below the stream's first (gone from it) that Dispatch
+// never committed whole, merged where they touch (D6: covered means applied, or parked with its
+// payload):
 //
 //   - above the newest applied: never committed, whether never fetched (sequences a purge or MaxAge
-//     took first) or fetched in a batch that kept failing until its messages expired (across a
-//     restart too), less those in a batch in flight, from the newest applied message's publish time;
-//   - at or below the newest applied: handed back (a RetryLater, a holder's NakWithDelay) or held
-//     when they left, each from its own publish time.
+//     took first) or fetched in a batch that kept failing until its messages left (across a restart
+//     too), from the newest applied message's publish time;
+//   - at or below the newest applied: handed back (a RetryLater, a holder's NakWithDelay) or held in
+//     memory when they left, each from its own publish time.
 //
 // The durable's acknowledgement floor is no part of it: the server moves the floor past a message
 // it removes, acknowledged or not (nats-server v2.15.4, consumer.go decStreamPending's processTerm),
@@ -130,23 +131,7 @@ func lostCIRanges(stored ciPosition, reading ciStreamReading, open ciOpenReading
 	gone := reading.firstSeq - 1
 	var lost []ciLost
 	if gone > stored.lastAppliedSeq {
-		var flying []uint64
-		for seq := range open.inFlight {
-			if seq > stored.lastAppliedSeq && seq <= gone {
-				flying = append(flying, seq)
-			}
-		}
-		slices.Sort(flying)
-		next := stored.lastAppliedSeq + 1
-		for _, seq := range flying {
-			if seq > next {
-				lost = append(lost, ciLost{first: next, last: seq - 1, from: stored.lastAppliedPublishedAt})
-			}
-			next = seq + 1
-		}
-		if next <= gone {
-			lost = append(lost, ciLost{first: next, last: gone, from: stored.lastAppliedPublishedAt})
-		}
+		lost = append(lost, ciLost{first: stored.lastAppliedSeq + 1, last: gone, from: stored.lastAppliedPublishedAt})
 	}
 	for seq, published := range open.waiting {
 		if seq <= gone && seq <= stored.lastAppliedSeq {
@@ -184,22 +169,22 @@ func compareUint(a, b uint64) int {
 	return 0
 }
 
-// cutRecordedCIGaps is gaps less the sequences already recorded (recorded, sorted first-last pairs of
-// the same epoch), so no sequence is counted twice whichever check found it first.
-func cutRecordedCIGaps(gaps []ciGap, recorded [][2]uint64) []ciGap {
+// cutRecordedCIGaps is gaps less the sequences already recorded (recorded, sorted rows of the same
+// epoch), so no sequence is counted twice whichever check found it first.
+func cutRecordedCIGaps(gaps, recorded []ciGap) []ciGap {
 	var cut []ciGap
 	for _, gap := range gaps {
 		next := gap.firstSeq
 		for _, r := range recorded {
-			if r[1] < next || r[0] > gap.lastSeq {
+			if r.lastSeq < next || r.firstSeq > gap.lastSeq {
 				continue
 			}
-			if r[0] > next {
+			if r.firstSeq > next {
 				piece := gap
-				piece.firstSeq, piece.lastSeq = next, r[0]-1
+				piece.firstSeq, piece.lastSeq = next, r.firstSeq-1
 				cut = append(cut, piece)
 			}
-			next = max(next, r[1]+1)
+			next = max(next, r.lastSeq+1)
 		}
 		if next <= gap.lastSeq {
 			piece := gap
@@ -213,13 +198,65 @@ func cutRecordedCIGaps(gaps []ciGap, recorded [][2]uint64) []ciGap {
 	return cut
 }
 
+// mergedCIGapRows are the rows that store fresh, uncovered runs no row records yet, merged with the
+// recorded rows they overlap or touch: one row per contiguous run of sequences (D6, term 2), from
+// its earliest gap_from to its latest gap_to; and the recorded rows those rows replace.
+func mergedCIGapRows(fresh, recorded []ciGap) (write, replace []ciGap) {
+	type entry struct {
+		gap   ciGap
+		fresh bool
+	}
+	entries := make([]entry, 0, len(fresh)+len(recorded))
+	for _, gap := range fresh {
+		entries = append(entries, entry{gap: gap, fresh: true})
+	}
+	for _, gap := range recorded {
+		entries = append(entries, entry{gap: gap})
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return compareUint(a.gap.firstSeq, b.gap.firstSeq) })
+	var run ciGap
+	var members []ciGap
+	hasFresh := false
+	closeRun := func() {
+		if hasFresh {
+			run.count = run.lastSeq - run.firstSeq + 1
+			write, replace = append(write, run), append(replace, members...)
+		}
+	}
+	for i, e := range entries {
+		if i > 0 && e.gap.firstSeq <= run.lastSeq+1 {
+			run.lastSeq = max(run.lastSeq, e.gap.lastSeq)
+			if e.gap.from.Before(run.from) {
+				run.from = e.gap.from
+			}
+			if e.gap.to.After(run.to) {
+				run.to = e.gap.to
+			}
+		} else {
+			if i > 0 {
+				closeRun()
+			}
+			run, members, hasFresh = e.gap, nil, false
+		}
+		if e.fresh {
+			hasFresh = true
+		} else {
+			members = append(members, e.gap)
+		}
+	}
+	if len(entries) > 0 {
+		closeRun()
+	}
+	return write, replace
+}
+
 // errCIDurableGone is a watch's reading of a durable the hub no longer holds.
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
 // watchCIPosition locks the stored position of durable, reads the stream and the durable (read)
 // and then what the intake holds open (open), makes findCIGaps's finding of them at now, and stores
-// the position with the gaps no row records yet, in one transaction. It answers the finding and
-// the gaps it recorded, which alone are counted and logged.
+// the position with the gaps no row records yet, each merged with the rows it touches, in one
+// transaction. It answers the finding and the fresh gaps, which alone are counted and logged.
 func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error),
 	open func() ciOpenReading, now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
@@ -241,25 +278,9 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	// What is open is read after the stream: a message fetched after the reading is above its first
 	// sequence, and one settled since is accounted for by the stored position or the open set.
 	finding := findCIGaps(stored, reading, open(), now)
-	gaps := finding.gaps
-	if !finding.recreated && len(gaps) > 0 {
-		recorded, err := recordedCIGaps(ctx, tx, reading.epoch, gaps[0].firstSeq, gaps[len(gaps)-1].lastSeq)
-		if err != nil {
-			return ciGapFinding{}, nil, err
-		}
-		gaps = cutRecordedCIGaps(gaps, recorded)
-	}
-	var inserted []ciGap
-	for _, gap := range gaps {
-		tag, err := tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-			values ($1, $2, $3, $4, $5) on conflict (stream_epoch, first_seq, last_seq) do nothing`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to)
-		if err != nil {
-			return ciGapFinding{}, nil, err
-		}
-		if tag.RowsAffected() == 1 {
-			inserted = append(inserted, gap)
-		}
+	fresh, err := storeCIGaps(ctx, tx, finding)
+	if err != nil {
+		return ciGapFinding{}, nil, err
 	}
 	if finding.first {
 		_, err = tx.Exec(ctx, `insert into ci_event_positions
@@ -274,25 +295,73 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	return finding, inserted, tx.Commit(ctx)
+	return finding, fresh, tx.Commit(ctx)
 }
 
-// recordedCIGaps reads the first-last pairs ci_event_gaps holds for epoch that reach into first to
-// last, in order.
-func recordedCIGaps(ctx context.Context, tx pgx.Tx, epoch int64, first, last uint64) ([][2]uint64, error) {
-	rows, err := tx.Query(ctx, `select first_seq, last_seq from ci_event_gaps
+// storeCIGaps stores finding's gaps in tx and answers the fresh ones: a re-created stream's marker
+// row where no row holds it; otherwise the runs no row records yet, each merged with the recorded
+// rows it overlaps or touches into one row per contiguous run.
+func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) ([]ciGap, error) {
+	gaps := finding.gaps
+	if len(gaps) == 0 {
+		return nil, nil
+	}
+	if finding.recreated {
+		var fresh []ciGap
+		for _, gap := range gaps {
+			tag, err := tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+				values ($1, $2, $3, $4, $5) on conflict (stream_epoch, first_seq, last_seq) do nothing`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to)
+			if err != nil {
+				return nil, err
+			}
+			if tag.RowsAffected() == 1 {
+				fresh = append(fresh, gap)
+			}
+		}
+		return fresh, nil
+	}
+	epoch := gaps[0].epoch
+	lo, hi := gaps[0].firstSeq, gaps[len(gaps)-1].lastSeq
+	recorded, err := recordedCIGaps(ctx, tx, epoch, max(lo, 1)-1, hi+1)
+	if err != nil {
+		return nil, err
+	}
+	fresh := cutRecordedCIGaps(gaps, recorded)
+	write, replace := mergedCIGapRows(fresh, recorded)
+	for _, row := range replace {
+		if _, err := tx.Exec(ctx, `delete from ci_event_gaps where stream_epoch = $1 and first_seq = $2 and last_seq = $3`,
+			row.epoch, int64(row.firstSeq), int64(row.lastSeq)); err != nil {
+			return nil, err
+		}
+	}
+	for _, row := range write {
+		if _, err := tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+			values ($1, $2, $3, $4, $5)`, row.epoch, int64(row.firstSeq), int64(row.lastSeq), row.from, row.to); err != nil {
+			return nil, err
+		}
+	}
+	return fresh, nil
+}
+
+// recordedCIGaps reads the rows ci_event_gaps holds for epoch that reach into first to last, in
+// order.
+func recordedCIGaps(ctx context.Context, tx pgx.Tx, epoch int64, first, last uint64) ([]ciGap, error) {
+	rows, err := tx.Query(ctx, `select first_seq, last_seq, gap_from, gap_to from ci_event_gaps
 		where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2 order by first_seq`, epoch, int64(first), int64(last))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var recorded [][2]uint64
+	var recorded []ciGap
 	for rows.Next() {
+		gap := ciGap{epoch: epoch}
 		var from, to int64
-		if err := rows.Scan(&from, &to); err != nil {
+		if err := rows.Scan(&from, &to, &gap.from, &gap.to); err != nil {
 			return nil, err
 		}
-		recorded = append(recorded, [2]uint64{uint64(from), uint64(to)})
+		gap.firstSeq, gap.lastSeq = uint64(from), uint64(to)
+		recorded = append(recorded, gap)
 	}
 	return recorded, rows.Err()
 }

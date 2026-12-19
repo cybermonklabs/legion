@@ -14,11 +14,9 @@ const (
 	// ciFetchMax is how many messages one fetch takes, a batch (D6).
 	ciFetchMax = 100
 	// ciFetchWait is how long one fetch waits for a message before it returns empty: the most the
-	// intake's own loop is away from its hold's loss and its stop.
+	// intake's own loop is away from its hold's loss and its stop, and the longest an idle intake
+	// goes between two gap checks, which run after each fetch (D6).
 	ciFetchWait = 5 * time.Second
-	// ciWatchEvery is how often the gap and lag watch runs while the intake holds its durable, beside
-	// its run at each bind (D6).
-	ciWatchEvery = 30 * time.Second
 	// ciAbsentLogEvery bounds the WARN of a durable that is not on the hub yet to one a minute (D6).
 	ciAbsentLogEvery = time.Minute
 	// ciRetryLaterDelay is the delay a message is handed back with when its handler answered
@@ -38,13 +36,13 @@ const (
 // production's. Its durations and maxHeld are read once the intake runs, so a test sets them before
 // it starts the intake; the hooks and the clock's offset are atomic.
 type ciIntakeTuning struct {
-	fetchWait, watchEvery, bindEvery, absentLogEvery time.Duration
-	retryLaterDelay, failureBackoff, stopBudget      time.Duration
-	maxHeld                                          int
-	log                                              *slog.Logger
+	fetchWait, bindEvery, absentLogEvery        time.Duration
+	retryLaterDelay, failureBackoff, stopBudget time.Duration
+	maxHeld                                     int
+	log                                         *slog.Logger
 	// offset is added to the wall clock where the intake reads now for the parked rows' due times
 	// (cievents.Replayer), in nanoseconds: a test moves it to pass a backoff without waiting, and so
-	// shows that no timer of the intake replays a row.
+	// shows that no timer of the intake replays a row or checks the stream.
 	offset atomic.Int64
 	// beforeCommit, when set, runs in each batch's transaction once every message applied and
 	// before the position's write and the commit; an error it answers fails the batch as a commit
@@ -63,7 +61,7 @@ type ciIntakeTuning struct {
 // newCIIntakeTuning is production's tuning, logging to the default logger as it is now.
 func newCIIntakeTuning() *ciIntakeTuning {
 	return &ciIntakeTuning{
-		fetchWait: ciFetchWait, watchEvery: ciWatchEvery, bindEvery: durableBindInterval, absentLogEvery: ciAbsentLogEvery,
+		fetchWait: ciFetchWait, bindEvery: durableBindInterval, absentLogEvery: ciAbsentLogEvery,
 		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, stopBudget: intakeStopBudget,
 		maxHeld: cievents.MaxHeld, log: slog.Default(),
 	}
