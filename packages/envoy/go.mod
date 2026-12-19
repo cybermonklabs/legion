@@ -7,6 +7,7 @@ require (
 	cloud.google.com/go/auth v0.24.4
 	cloud.google.com/go/auth/oauth2adapt v0.3.1
 	cloud.google.com/go/iam v1.15.1
+	cloud.google.com/go/kms v1.33.0
 	cloud.google.com/go/secretmanager v1.22.0
 	cloud.google.com/go/storage v1.71.0
 	github.com/1password/onepassword-sdk-go v0.4.1
@@ -45,7 +46,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/nats-io/jwt/v2 v2.9.1
 	github.com/nats-io/nats-server/v2 v2.15.4
-	github.com/nats-io/nats.go v1.55.0
+	github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
 	github.com/nats-io/nkeys v0.5.1
 	github.com/nats-io/nuid v1.0.1
 	github.com/openai/openai-go/v3 v3.96.0
@@ -82,6 +83,7 @@ require (
 	cel.dev/expr v0.25.3 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
+	cloud.google.com/go/longrunning v1.5.0 // indirect
 	cloud.google.com/go/monitoring v1.32.1 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
@@ -226,7 +228,7 @@ require (
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.18
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.20
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
