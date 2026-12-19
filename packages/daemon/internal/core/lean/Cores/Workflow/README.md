@@ -60,7 +60,7 @@ Every definition is structural, so `decide` evaluates a concrete step.
 - [SupersedingRules.lean](SupersedingRules.lean) and the lost-role fixes of LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3: a step whose role or model is gone fails to start, and the start the core owes stays with no run). Two fixes and one reading. (1) A task that leaves a place moots each start still owed to it there, `no_longer_wanted`, in the same step (`leftFrom` of Stepping.lean, called by `returnWork` and `returnInput`; `moveOn` moots unconditionally, since a move on always leaves). `Leaves` and `LeavesFor` (Proofs.lean) are the closed forms, which `MovesOnFrom`, `Returns`, `ReturnsFrom` and `InputReturn` all enter from; `Leaves_owed` says Owed then holds no start of the task at the place it left, and `moveOn_leaves_place`, `returnWork_leaves_place` and `returnInput_leaves_place` say it at each move site. (2) Rule 7a: a report read against a run whose entry is below a start owed at that task's place and role is refused `HANDOFF_RUN_SUPERSEDED`, its key unspent, as main, whose stop ends that run, never takes it (`report_superseded`, `clause4a` of R9; `supersedingEntry` of Stepping.lean, read by `supersedingEntry_eq_iff` and `supersedingEntry_gt_iff`). (3) `runsAt` counts only a task that runs its step (`runsStep`, `runsStep_iff`, `CaseRules.RunsItsStep`): not one waiting for its agent, and not one whose owed start there is above the run the record holds; `runsAt_before` keeps every answer a task that runs its step gave, and `current_needs_run` states the currency rule over it. C5's `StepMootOK` gains one cause, `LeaveCause`: a `no_longer_wanted` moot comes only where the event enters the owed task at another place. The planted faults are in [Faults/OweLeavesPlace.lean](Faults/OweLeavesPlace.lean): `refutes_a` (the copy as at #10082's 0d2156a2, which takes the stale report and leaves the owe behind, refuted by R9's rule 7a) and `refutes_b` (a `runsAt` that counts a refused start, refuted by R9's rule 10), with the controls `control_current_a`, `control_current_b` and `control_owe_stays`. The step-wide invariant `OwesAtStanding` (no open owe of a task at a place it does not stand at, after any step) is being proved stacked on this step; the section "No start stays owed at the place a move leaves" in Proofs.lean holds its statement, the functions it must cover and the walk it mirrors (`KeepsPast` of DoneKeptWalk.lean).
 - [RejoinRound.lean](RejoinRound.lean): LEGION's ruling of 2026-12-19 11:30:16Z (ClassifyJoinWait's cases (ii) and (iv) on #10082 6f689188) and its ruling (A) of 12:50:38Z. The settle's rejoin (`rejoinAttester`, now in Step.lean, since it calls into `review.go`) enters its task's first attesting step, so it clears that step's round as an entry does (`clearRejoinedRound` of Review.lean): each row of the step's role there becomes the `rejoinedRow`, which keeps of the report only `completed` and `verdict`, the trigger of the settle's rejoin of a waiting task ((2a)'s recovery), and no decision but a person's approval on a row that held only a kept completion (`unreported`); at a reviewer's step no linked pull request keeps a decision. Ruling (A) widens (2a)'s recovery: a task that implements nothing and waits for attestation on an `unreported` row is joined again, whatever a person decided (`settleAttestations`, `settleBody`, `RejoinsWaiting` and `MovesOn` restated with `WorkUnreported`), and the person's approval it held decides the round on the new join's report, at the head it approved alone (`pullRound` reads `approvalStands`; the settle's gate reads `decision.head == t.pullHead`). The settle moves a waiting task on at reviewing on a person's approval only where the row holds a report (`ReviewLets`, restated with that conjunct). `rejoin_clears : RejoinClears rejoinAttester` says the row holds no report after the rejoin, its completion's time and verdict kept, and no decision but the held approval (`heldDecision`); `unreported_rejoins : UnreportedRejoins settleAttestations` says the settle joins such a task again; `approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settleAttestations` says a person's approval on the row the rejoin left approves no round (`pullRound`), and any later settle of the task waiting there with no report since the rejoin and a person's decision joins it again rather than passing it. The planted faults are in [Faults/ApprovalAfterRejoin.lean](Faults/ApprovalAfterRejoin.lean): `refutes_ii` (the copy as at 6f689188, whose settle passes the rejoined task on the report from before the rejoin, refuted by `ApprovalAfterRejoin`; `fires_ii`, `fires_ii_round`), `refutes_iv` (its rejoin keeps the request for changes, which rejects the new join's report, refuted by `RejoinClears`; `fires_iv`) and `refutes_stall` (the copy without ruling (A), the Go at 621108f3, which leaves the task waiting for its attestation with nothing asked, as main does, refuted by `UnreportedRejoins`; `fires_stall`), with the controls `control_2a` ((2a)'s recovery joins the task again on the kept completion on all three settles) and `control_iv` (the reviewer's own approval and report pass it). `held_approval_decides`: after the rejoin, the reviewer's report on the new join and the held approval pass the task; its control `held_approval_moved_head`, the head check: where the join moved the task's head, the held approval of the old head decides nothing.
 - StartAgentMove.lean, StartAgentSettle.lean, StartAgentRelease.lean, StartAgentReport.lean: `AgentInv` through each event of the copy's `step` (`moveOn_keeps`, `settle_keeps`, `settleStart_keeps`, `agentAvailable_keeps`, `delivered_keeps`, `pullRequest_keeps`, `report_keeps`). [StartAgentWhole.lean](StartAgentWhole.lean) puts them together: `step_keeps_inv` and `step_keeps_one_live_start` say at most one live start per agent after every event, and `run_keeps_one_live_start` at every state a run reaches. The attestation wait withdraws the starts still owed at its task's place (LEGION, 2026-12-16 17:05Z); the copy before that decision is [Faults/AttestWaitKeepsOwed.lean](Faults/AttestWaitKeepsOwed.lean), refuted on the three runs that reached the wait with a start still owed.
-- [HeldRelease.lean](HeldRelease.lean): INFRA-6532's held release. The close of a fact runs the hand-on after every hand-off (`closeFact`: the `Settle`, the engine's writes, each start the settle handed given as `SettleStart` then `AwaitAgent`, then `AgentAvailable` at the issue's generation), as main's settle hands agents on after its starts. `agent_available_none_ready`: an agent-available fact of the state's generation, on an issue that does not linger and a state that keeps the loader's contracts (`LoadContract`: `OneHeldStartPerTask`, `WaitersRunNothing`), leaves no held start that may start (`StartReady`). So at a fact's close no held start waits for an agent that no running step holds (`close_releases_held`, `ReleasesHeld`), and the first held start that may start is started (`close_starts_earliest`). [Faults/HeldReleaseEarly.lean](Faults/HeldReleaseEarly.lean) plants #10082's order at 1b239bf6, the hand-on between the settle and the hand-offs (`corerun/workflowcore/events.go:74-77`, `workflow/run_end.go:187-194`), and refutes it on G1On10082's case: `a` held for `x`, `u` started by the settle and queued behind `a` by its hand-off, `x` free, nothing started. Its controls are the Go test's: `a`'s start work point still due starts `a`, and `u` waiting for its join leaves both orders one close that starts `a`.
+- [HeldRelease.lean](HeldRelease.lean): INFRA-6532's held release. The close of a fact runs the hand-on after every hand-off (`closeFact`: the `Settle`, the engine's writes, each start the settle handed given as `SettleStart` then `AwaitAgent`, then `AgentAvailable` at the issue's generation), as main's settle hands agents on after its starts. `agent_available_none_ready`: an agent-available fact of the state's generation, on an issue that does not linger and a state that keeps the loader's contracts (`LoadContract`: `WaitersRunNothing`, `HeldStartsOwned`, every held start the core's own; two held starts of one task record one agent, `waitAgentOf_twin`, so no contract says their tasks differ, Review10082Lean 2026-12-19), leaves no held start that may start (`StartReady`). So at a fact's close no held start waits for an agent that no running step holds (`close_releases_held`, `ReleasesHeld`), and the first held start that may start is started (`close_starts_earliest`). [Faults/HeldReleaseEarly.lean](Faults/HeldReleaseEarly.lean) plants #10082's order at 1b239bf6, the hand-on between the settle and the hand-offs (`corerun/workflowcore/events.go:74-77`, `workflow/run_end.go:187-194`), and refutes it on G1On10082's case: `a` held for `x`, `u` started by the settle and queued behind `a` by its hand-off, `x` free, nothing started. Its controls are the Go test's: `a`'s start work point still due starts `a`, and `u` waiting for its join leaves both orders one close that starts `a`.
 - [StartRunFrame.lean](StartRunFrame.lean): the core opens no run. The copy writes `OpenRuns` only in the run end, which drops the runs it finds over, so the open runs every event leaves are a sublist of the input's at the same generation (`step_runs_sublist`, walked with the frame `Rf` and its tactic `rf_step`, as `Al` walks the allocator). So at most one open run per task, place and role (`OpenRunsApart`: the loader's contract, the store's unique index `step_starts_open_run`) holds after every event (`step_keeps_open_runs_apart` for `StepKeepsOpenRunsApart`) and at every state a run reaches (`run_keeps_open_runs_apart`). [Faults/HandOffOpensRun.lean](Faults/HandOffOpensRun.lean) is a hand-off that writes the run of the start it owes into `OpenRuns` itself (the core as a second writer of runs, option (b) of the promotion's decision) and is refuted.
 - [StartRunOnce.lean](StartRunOnce.lean): a start handed to the core gets one run, opened by the core's entry (LEGION's option (a) for the promotion's start, INFRA-3570 S2). `owedRuns` and `withOwedRuns` are the runs a step's `owe_task`s open once carried (`enter` → `startStep`). Under the input contract `HandOffUnopened` (no run of the issue's generation open at the handed start's task and place: admission opens none for a start it hands the core), a hand-off opens at most one run, at the start's task, place and role, and keeps the runs apart (`handoff_opens_one_run`); in the Go's order (`giveStarts`: the settle of the place, the start, then the carrier's settle) the settle leaves no run at the place (`settle_start_clears`) and ends none of the generation there (`settle_start_ends_none`, `handoff_one_run`). `PromotionStart.starts_once` is the promotion's table case. `CallerRunFault` is today's engine, the caller's run open at the place: every hypothesis holds but the contract, the hand-off leaves two runs there, and in the Go's order the settle ends the caller's run stopped before the core owes its own start (`caller_run_breaks`); `handoff_needs_the_contract` refutes the statement without the contract, and `unopened_holds` and `unopened_by_theorem` are its control.
 - [SettleRerun.lean](SettleRerun.lean): a relaunch on another role profile keeps its owed start (the rule LEGION accepted at 2026-12-17T02:45Z, INFRA-3570 S2). The engine's `startAgainAt` settles the place before it starts the same run again under the same claim and entry, and before this rule the run end withdrew the task owed for that run, the start the new run carries. The `SettleStart`'s `StartPlace` now names the `entry` and `role` it runs again (codec fields after `task` and `place`). The run end keeps the owed task of the run of that task, place, role and entry, that entry not 0 (`restartsEntry`; `SettleRules.RestartsEntry` and `restartRun`), and ends it as before. `SettleStartLeavesNothingOwed` (C5) excepts exactly that run (`RerunAt`). `SettleStartKeepsRerunOwed` pins it: from every state of the input contract `C5Frames.RunEntryNamesRun`, the settle is today's settle (`plainStart`) of the state without the rerun's owed task (`withoutRerunOwed`), with that task kept in its place. The copy meets it (`settle_start_keeps_rerun_owed`). `settle_rerun_keeps_owe` says the settle withdraws no owed task of that entry at that task and role, and still ends every run that is over. `RelaunchSplit.keeps_the_owed_start` is the table case from the red test's state (`TestARelaunchOnAnotherProfileKeepsTheOwedStartOfTheRunItStartsAgain`). [Faults/RerunWithdrawsOwe.lean](Faults/RerunWithdrawsOwe.lean) plants today's settle and is refuted, with its control.
@@ -91,6 +91,105 @@ These rules were written and proved here before the Go, and the Go follows them.
 An entry whose agent is busy holds its start: `await_agent` keeps the start and opens a `start` obligation (`StartBound`), and the start ends `started` at the agent-available fact or the start's work point that finds the agent free, or is mooted by a withdrawal (a new entry of its task, or an agent-available fact that finds the wait stale). `start_point_refutes_old_work_point_contract` in C5 is the run that made "a work point changes nothing" false for held starts. The Go fixture is `internal/core/workflow/step_test.go`.
 
 The workflow core has no `Limits`: its step reads none, so no theorem takes one.
+
+### Progress: guarantee 1 and 8a on #10082's copy (INFRA-6532)
+
+Guarantee 1 (LEGION 2026-12-17 22:45Z, shape A): after every fact, every open task of an issue that wants agents has a
+next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form, 2026-12-18 23:17Z):
+[ProgressStated.lean](ProgressStated.lean)'s `FactKeepsProgress` and `RunKeepsProgress` (`InvL s → Kept s → FactActsL
+… → notices reach → InvL ∧ Kept ∧ Progressing`), and 8a whole, `PlanCarriedOut` (the kept-tasks half, `step_keeps_tasks` and
+`run_keeps_tasks` of [DoneKept.lean](DoneKept.lean), and guarantee 1). [ProgressFinal.lean](ProgressFinal.lean) proves
+`fact_keeps_progress_step`, `run_keeps_progress_step` and `plan_carried_out_step`. The proof is b66fed97's
+(`origin/infra-6532/progress`) ported onto #10082's core: [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
+event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable), the report and
+writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](ProgressPassHead.lean),
+[ProgressKept.lean](ProgressKept.lean)), the close (ProgressClose*, ProgressRelease*), and the controls
+([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
+Faults/Progress*, Witnesses/Reach*).
+
+A fact's close is Go's (`closeFact`, [Fact.lean](Fact.lean); Main's rulings of 2026-12-19), in the order of LEGION's
+fix of the held start (HeldReleaseFix on `infra-6532/g2-on-head`: the engine's `agent_available` after the fact's
+hand-offs, main's order; #10082's head 0d2156a2 gave them after it, the REGRESSION of
+`origin/infra-6532/held-release-test-10082` 31b64a10 against main's 29a37362): the core's `Settle`; the engine's acts at
+the end of its apply and every hand-off they queued (`mid`, each a `CloseAct`: the run ends and starts its effects
+queued, each start a `SettleStart` then the run's start; `startReady`'s start of each ready task; then each queued
+hand-off, a `SettleStart` then `AwaitAgent`, a free agent's start then a `SettleStart` and the run's start);
+`AgentAvailable` at the issue's generation, with no start owed (`CloseOK`: `ActsOK` over `mid`, and `mid` in Go's order,
+`HandOrder`: the engine's writes, then the hand-offs, none interleaved); then that apply's own end (`post`, each an
+`AvailAct`: the start of each held start it released, which Go writes in that apply, `carry.go:1051-1079, 341-372` at
+216cc20f). Up to `post` this is HeldReleaseFix's `HeldRelease.closeFact` with the same writes and hand-offs
+([ProgressHeldBridge.lean](ProgressHeldBridge.lean): `HeldBridge.close_eq_heldRelease`), and `Inv` gives its whole
+`LoadContract` (`loadContract_of_inv`: `WaitersRunNothing` and `HeldStartsOwned`), which asks nothing of two held
+starts of one task (`Twin.inv_two_held_starts`).
+Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
+writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame.
+Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
+until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
+`AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
+
+M2 (a task waiting for its agent on a held start) needs a blocker (`Blocked`: a running step, or an earlier held start,
+holds the agent; Main, 2026-12-19): a held start whose agent is free is no move. The close's `AgentAvailable` leaves
+every held start blocked (`agentAvailable_blocked`, [ProgressHeldBlocked.lean](ProgressHeldBlocked.lean)) and its own
+acts keep that (`Close.close_heldBlocked`). The blockers are well founded: an earlier held start stands at a lower
+index, and every chain ends in a running step ([ProgressHeldChain.lean](ProgressHeldChain.lean): `earlier_wf`,
+`no_self_block`, `chain_ends`). A form that needed a running step would be false in a state `Inv` admits (`EH.route`,
+`EH.t_moves_only_held`; `agentsMatch` is not transitive), and the blocker form gives every task there its move
+(`EH.blocker_moves`). `ProgressCloseActs.lean` is the control of the order and the plant of the order before the fix:
+with the fix the release starts the held start the ready task queued behind (`ActsControl.closeU_ok`, `between_acts`,
+`acts_hold`, `acts_release`, `acts_progress`); the close's contract refuses the order before the fix
+(`regression_refused`), under which nothing blocks the held start at the close's end and guarantee 1 is false
+(`regression_ok`, `regression_hold`, `preFix_refuted`). An agent held by children leaves its held start with no
+blocker, a hold `AtWrites NoHolds` takes (`Holds.agent_held_cx`).
+
+The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
+part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
+engine write the copy models and every write of the close keep (`write_noMergeWaits`,
+`Writes.closeAct_noMergeWaits`), and the loader reads from the core's own waits (`Progress.lean` cites the Go); without
+it a re-admission breaks the ledger outside PR-9's configuration (`Stalls.readmit_needs_noMergeWaits`);
+`Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
+acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
+admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
+controller told once, and counts as M1). Three configurations the Go
+reaches are excluded by no premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflowcore/line.go`),
+a carried running task idle at a step that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`, which ends every wait
+for an agent, `record/plan.go:1579-1583`), and an owe beside an open run of
+another place or generation (`OwesApart`). `fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`,
+[ProgressFact.lean](ProgressFact.lean)) where none stands (a hold and an old owe at the fact's first state or after one
+of its writes, `AtWrites`; the PR-9 state at its first state); its other three branches are the first three rows
+below. INFRA-6532's assumption ledger maps every other premise to the Go test that discharges it or names it a gap.
+
+Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes
+false is a `sorry` in a branch of a case split on exactly that configuration, commented with its row of
+`classification-2026-12-18-md`, its after-cutover pull request and the kernel-checked control that reaches it; each gap
+is a `sorry` naming what closes it. `#print axioms` shows `sorryAx` exactly for the theorems that rest on them, and the
+three guarantee theorems are not in the entry's registered theorems (the gate's required set). The sorries:
+
+| Where | Case split on | Row / after-cutover PR | Control |
+| --- | --- | --- | --- |
+| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a hold at the fact's first state or after one of its writes | p-core-holds (no obsolete hold, guarantee 5) / p-core-holds | `Holds.holds_stalls` (ProgressHolds) |
+| same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
+| same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
+| ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |
+| same | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | merger report with no pull request (ClassifyB) / merger report with no pull request refused | `Stalls.mergeAtClosedPull_stalls` |
+| same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |
+| same | `StaleOwnEvidence` | Stale-evidence rerun… / stale evidence | `Stalls.staleEvidence_stalls` |
+| same | `FinishedAttesterUncovered` | same row / stale evidence's done-attester rerun (reach-rules) | `Stalls.finishedAttester_stalls` |
+| same | `PullMovedAfterPass` | Pull request moved after the pass… / pull moved + approval re-entry | `Stalls.pullMoved_stalls` |
+| same | `ApprovalNotAtHead` | same | `Stalls.approvalNotAtHead_stalls` |
+| same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
+| same | `MergeMissingAttestationHead` | p-after-cutover's item (19:41Z) / merge task rejoins for an attestation head | `Stalls.mergeMissingHead_stalls` |
+| same | `WorkNotStanding` | Review handler… / the review handler as an engine write | `Stalls.workNotStanding_stalls` |
+| same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
+| same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
+| same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | — |
+| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
+| ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
+| same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | — |
+
+The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
+`treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082
+writes `completed := at`, so the row reads not completed and the run's report stays owed (M3); `report_releases` states
+`completed ≠ 0` only where `at ≠ 0` and takes no premise (production event times are positive).
 
 ## The input's contracts
 
@@ -145,12 +244,15 @@ per-agent statement `handoff_decides_one_live_start` holds over such states, and
 `SnapshotFault.snapshot_without_y_breaks` is the state it excludes: a snapshot that leaves an owed task out, on which
 the copy owes a second start of the same agent.
 
-The hand-on reads a loaded state (`LoadContract`, [HeldRelease.lean](HeldRelease.lean)). Of two held starts neither
-stale, the tasks differ (`OneHeldStartPerTask`): the loader reads one wait per task row, by the row's mark
-(`corerun/workflowcore/settle_inputs.go:105-148`), every other start obligation the table holds open is one the core
-opened for a step that no longer waits, which loads stale (`:149-160`), and the core withdraws a task's earlier waits
-before it holds a start (`waitAgent`'s `mootAgentTask`). No occupant is of a task whose step waits for its agent
-(`WaitersRunNothing`): the snapshot holds the running steps that wait for nothing (`pods/pods.go:377-390`).
+The hand-on reads a loaded state (`LoadContract`, [HeldRelease.lean](HeldRelease.lean)). No occupant is of a task whose
+step waits for its agent (`WaitersRunNothing`): the snapshot holds the running steps that wait for nothing
+(`pods/pods.go:377-390`). Every held start is the core's own (`HeldStartsOwned`, `episode ≠ 0`): the loader reads the
+core's own start obligations with the episode that opened each (`corerun/workflowcore/settle_inputs.go:105-160`). It
+asks nothing of two held starts of one task (Review10082Lean's ruling of 2026-12-19): the core's own start records the
+agents its step gives, so two of one task, neither stale, record one agent and the later never starts while the
+earlier stands (`waitAgentOf_twin`, `not_ready_of_twin`). Guarantee 1's invariant gives both contracts
+(`Progress.HeldBridge.loadContract_of_inv`) and admits two held starts of one task, where the close still releases
+every held start (`Twin.inv_two_held_starts`).
 
 A run whose start raised no entry has entry 0: a reviewer's step no start recorded (the migration
 `20261210084214_legacy_reviewer_runs`), the owner's acceptance, a retro after a close. R20 keeps each run's entry, so no
