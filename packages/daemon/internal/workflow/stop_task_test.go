@@ -362,7 +362,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			})
 
 		}
-		const doneText = "is done, so nothing of it is left to stop. This stop changed nothing."
+		const doneText = "is done now, so no step of it runs to stop. This stop changed nothing."
 		const leftText = "left the workflow with its issue before it was done, so nothing of it is left to stop. This stop changed nothing."
 		for _, tc := range []struct {
 			name, key, status string

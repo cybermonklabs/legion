@@ -470,7 +470,7 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 			state           record.TaskState
 			status, message string
 		}{
-			{record.TaskDone, "done", "task a of LEGION-208 is done, so nothing of it is left to change. This plan changed nothing."},
+			{record.TaskDone, "done", "task a of LEGION-208 is done now, and any rerun of it uses its recorded steps, so a plan cannot change them. This plan changed nothing."},
 			{record.TaskLeft, "backlog", "task a of LEGION-208 left the workflow with its issue before it was done, so nothing of it is left to change. This plan changed nothing."},
 		} {
 			t.Run(string(tc.state), func(t *testing.T) {
