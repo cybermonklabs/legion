@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// ciPurge records the potentially lost CI messages before the operator purges the shared stream.
+func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
+	flags := flag.NewFlagSet("ci-purge", flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-purge (--seq <n> | --all) --nats-creds <file>")
+		fmt.Fprintln(errOut, "Do not replace the stream or change dispatch-ci while this command runs: its checks and purge are not atomic.")
+		fmt.Fprintln(errOut, "Possible pending ranges can include messages acknowledged out of order.")
+		flags.PrintDefaults()
+	}
+	flags.SetOutput(errOut)
+	seq := flags.Uint64("seq", 0, "purge messages before this stream sequence")
+	all := flags.Bool("all", false, "purge messages present at inspection")
+	creds := flags.String("nats-creds", "", "operator NATS credentials file")
+	if err := flags.Parse(args); err != nil { return 2 }
+	if flags.NArg() != 0 || (*seq == 0) == !*all || strings.TrimSpace(*creds) == "" || *seq > math.MaxInt64 {
+		fmt.Fprintln(errOut, "ci-purge: provide --seq <positive sequence> or --all, and --nats-creds <file>")
+		return 2
+	}
+	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
+	if databaseURL == "" { fmt.Fprintln(errOut, "ci-purge: DATABASE_URL is required"); return 2 }
+	cfg, err := loadEnvoyConfig(env, config.LoadOptions{})
+	if err != nil { fmt.Fprintf(errOut, "ci-purge: load NATS configuration: %v\n", err); return 1 }
+	db, err := store.Open(ctx, databaseURL)
+	if err != nil { fmt.Fprintf(errOut, "ci-purge: open database: %v\n", err); return 1 }
+	defer db.Pool.Close()
+	operator, err := bus.ConnectCIPurgeOperator(cfg.Envoy.NatsURLs, *creds)
+	if err != nil { fmt.Fprintf(errOut, "ci-purge: %v\n", err); return 1 }
+	defer operator.Close()
+	plan, err := operator.InspectCIPurge(ctx, *seq)
+	if err != nil { fmt.Fprintf(errOut, "ci-purge: inspect: %v\n", err); return 1 }
+	if plan.Cutoff > math.MaxInt64 { fmt.Fprintln(errOut, "ci-purge: inspected sequence exceeds the database's range"); return 1 }
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil { fmt.Fprintf(errOut, "ci-purge: begin gap transaction: %v\n", err); return 1 }
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, gap := range plan.Ranges {
+		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+			values ($1, $2, $3, $4, $5) on conflict (stream_epoch, first_seq, last_seq)
+			do update set gap_from = least(ci_event_gaps.gap_from, excluded.gap_from), gap_to = greatest(ci_event_gaps.gap_to, excluded.gap_to)`,
+			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
+		if err != nil { fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err); return 1 }
+	}
+	if err = tx.Commit(ctx); err != nil { fmt.Fprintf(errOut, "ci-purge: commit gaps: %v\n", err); return 1 }
+	if len(plan.Ranges) == 0 {
+		fmt.Fprintln(out, "ci-purge: no pending CI messages found in the inspected range")
+	} else {
+		fmt.Fprintf(out, "ci-purge: committed %d possible pending ranges; some messages may already be acknowledged out of order\n", len(plan.Ranges))
+	}
+	if err = operator.CheckCIPurgePlan(ctx, plan); err != nil { fmt.Fprintf(errOut, "ci-purge: gap rows retained; %v\n", err); return 1 }
+	if err = operator.PurgeCIThrough(ctx, plan.Cutoff); err != nil { fmt.Fprintf(errOut, "ci-purge: gap rows retained; purge failed: %v\n", err); return 1 }
+	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
+	return 0
+}
