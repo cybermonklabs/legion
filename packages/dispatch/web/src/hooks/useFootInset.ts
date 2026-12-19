@@ -333,13 +333,17 @@ import { type RefObject, useLayoutEffect } from "react";
  *   scroll moves nothing, so a reader who reached a box's end before the box had room would stay
  *   where its last lines lie behind the float, until they scrolled the box again. So where a
  *   scroll asked for the pass or the update - once it settled, or for a box the last pass had not
- *   read - and it gives more room to a box that scrolled since the last pass and whose reader
- *   holds it at its end, off its start, it scrolls that box to its new end, as if the room had
- *   been there when the reader arrived. Room a float gives when it shows, with no scroll asking,
- *   moves no one: a float that shows after the reader reached the end - the chord indicator -
- *   adds room below them and moves no content. The document's scroller is left out: its room is
- *   padding the page can give way to (the issues table's box does), so a scroll of the document
- *   for it would move the page itself, not only the content at its end.
+ *   read - and it gives more room to a box whose own scroll is the latest that moved it since the
+ *   last pass, and whose reader holds it at its end, off its start, it scrolls that box to its new
+ *   end, as if the room had been there when the reader arrived. A scroll of the document, or of a
+ *   box that holds it, moves the box whole, and from then on the reader is wheeling the page, not
+ *   the box: room the box gains as the page carries it toward the foot moves nothing in it, and
+ *   goes again as the page carries it back, since the reader never stood in it. Room a
+ *   float gives when it shows, with no scroll asking, moves no one: a float that shows after the
+ *   reader reached the end - the chord indicator - adds room below them and moves no content. The
+ *   document's scroller is left out: its room is padding the page can give way to (the issues
+ *   table's box does), so a scroll of the document for it would move the page itself, not only
+ *   the content at its end.
  * - Why text that joins or leaves asks for no pass. Text added or removed adds and removes no
  *   element, and the lines it changes move what text changed in place would, which the observer
  *   never hears (`characterData`): the next pass - once a scroll settles, at a resize, a
@@ -671,8 +675,10 @@ let lastChecked: ReadonlySet<Element> = new Set();
 /** The boxes whose scroll asked for the next pass because the last pass had not read them. */
 const askedChecks = new Set<Element>();
 
-/** The boxes that scrolled since the last pass, of which a pass or update a scroll asked for
- *  keeps at its end a box the reader holds there (`giveRoom`). */
+/** The boxes whose own scroll is the latest scroll that moved them since the last pass: each box
+ *  that scrolled, until a scroll of the document or of a box that holds it moves it instead. A
+ *  pass or update a scroll asked for keeps at its end such a box the reader holds there
+ *  (`giveRoom`). */
 const scrolledBoxes = new Set<Element>();
 
 /** Whether a scroll asked for the pass at the next frame: once it settled, or for a box the last
@@ -1185,6 +1191,11 @@ function scrollMovesUnderAFloat(target: EventTarget | null): boolean {
  *  (`lastChecked`). */
 function followScrollEvent(event: Event): void {
   const { target } = event;
+  // A scroll of what holds a box moves the box, and is then the reader's latest move of it.
+  if (target instanceof Node) {
+    for (const box of scrolledBoxes)
+      if (box !== target && target.contains(box)) scrolledBoxes.delete(box);
+  }
   if (target instanceof Element) scrolledBoxes.add(target);
   followScrollNextFrame();
   if (!scrollMovesUnderAFloat(target)) return;

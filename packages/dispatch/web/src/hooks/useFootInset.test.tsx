@@ -732,6 +732,64 @@ test("a box that reaches a float but lies under none of its points asks for one 
   }
 });
 
+// The reader scrolls the box to its end and then, at once, wheels the page. From then on the page
+// carries the box, and room the box gains on the way moves nothing in it: only the box's own
+// scroll, while it is the latest that moved the box, keeps the reader at the box's new end.
+
+test("a scroll of the document after the reader scrolled a box to its end moves nothing in the box as the page carries it toward the foot", async () => {
+  boxes = { json: { bottom: window.innerHeight - 30, top: window.innerHeight - 286 } };
+  under = "json-line";
+  const view = render(<PageWithJson />);
+  const json = screen.getByTestId("json");
+  try {
+    await nextFrame();
+    // The float's band reaches 34px above the box's foot: 50px of room with the 1rem gap.
+    expect(json.getAttribute("style")).toContain("50px");
+    const end = json.scrollHeight - json.clientHeight;
+    json.scrollTop = end;
+    json.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(json.scrollTop).toBe(end);
+    // The document's scroll carries the box down to the foot of the screen: it needs 80px now.
+    boxes = { json: { bottom: window.innerHeight, top: window.innerHeight - 256 } };
+    document.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(json.getAttribute("style")).toContain("80px");
+    expect(json.scrollTop).toBe(end);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the pass once a scroll of the document settles gives a box the reader scrolled to its end before that its room, and leaves the box where the reader left it", async () => {
+  boxes = {
+    json: { bottom: 300, top: 44 },
+    line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
+  };
+  under = "line";
+  const view = render(<PageWithJson />);
+  const json = screen.getByTestId("json");
+  try {
+    await nextFrame();
+    // The reader scrolls the box, away from the float, to its end.
+    json.scrollTop = 64;
+    json.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    // Then the document's scroll carries the box under the float.
+    boxes = {
+      json: { bottom: window.innerHeight, top: window.innerHeight - 256 },
+      line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
+    };
+    under = "json-line";
+    document.dispatchEvent(new Event("scroll"));
+    await afterTheScrollSettles();
+    expect(json).toHaveAttribute(MARK_ATTRIBUTE);
+    expect(json.scrollTop).toBe(64);
+  } finally {
+    view.unmount();
+  }
+});
+
 /** A page element in the page's flow, not fixed, so a scroll of the document moves it, as one
  *  moves the Agents page's broadcast composer at the end of its list. */
 function FlowingPageElement() {
