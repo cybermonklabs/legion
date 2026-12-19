@@ -456,8 +456,8 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 }
 
 // judgeIssueClaim judges a step of PUT /api/v2/issues/{key}/claim as claimIssueAs answers it: its
-// writer, the person scope a forced claim needs (fieldScopeRefusal), then the taking rule on the
-// issue as it stands (judgeClaimTake).
+// writer, the person scope a forced claim needs (fieldScopeRefusal), then the closed-issue check
+// and the taking rule on the issue as it stands (claimTakeRefusal).
 func (s *server) judgeIssueClaim(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(claimIssueInput)
 	writer, err := issueWriterOf(caller, input.Actor)

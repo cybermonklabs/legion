@@ -257,6 +257,49 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "labels-past-the-cap",
 		targets: map[string]string{"issue": matrixIssue(matrixLabelCap)}, policy: map[string]any{"labels_add": []any{"matrix-label-past-the-cap"}},
 		want: matrixIssuesWant(wantDenied("LABELS_INPUT"), nil)},
+	{tool: "dispatch_issue_update", state: "blank-label",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"labels": []any{" "}},
+		want: matrixIssuesWant(wantDenied("LABELS_INPUT"), nil)},
+	{tool: "dispatch_issue_update", state: "blank-title",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"title": "   "},
+		want: matrixIssuesWant(wantDenied("INVALID_ISSUE"), nil)},
+	{tool: "dispatch_issue_update", state: "stale-sequence",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"title": "Renamed past a stale read", "expected_sequence": 0},
+		want: matrixIssuesWant(wantDenied("ISSUE_CHANGED"), nil)},
+	{tool: "dispatch_issue_update", state: "status-change-on-a-stale-sequence",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"status": "done", "include_children": true, "expected_sequence": 0},
+		want: matrixIssuesWant(wantDenied("ISSUE_CHANGED"), nil)},
+	{tool: "dispatch_issue_update", state: "unknown-component",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"components": map[string]any{"mode": "explicit", "ids": []any{"matrix-no-such-component"}}},
+		want: matrixIssuesWant(wantDenied("COMPONENTS_INPUT"), nil)},
+	{tool: "dispatch_issue_update", state: "under-a-missing-parent",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"parent": matrixIssue(999)},
+		want: matrixIssuesWant(wantDenied("PARENT_INPUT"), nil)},
+	{tool: "dispatch_issue_update", state: "past-the-depth-cap",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"parent": matrixIssue(matrixDeepBottom)},
+		want: matrixIssuesWant(wantDenied("PARENT_TOO_DEEP"), nil)},
+	{tool: "dispatch_issue_update", state: "external-links-as-strings",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"external_links": []any{"https://github.com/acme/matrix/issues/9"}},
+		want: matrixIssuesWant(matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "INVALID_JSON"}, nil)},
+	{tool: "dispatch_issue_update", state: "advances-two-without-a-revision",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"advances": []any{capabilityMissingID, capabilityPrivateComment}},
+		want: matrixIssuesWant(wantDenied("ADVANCES_REVISION"), nil)},
+	{tool: "dispatch_issue_update", state: "advances-a-missing-priority",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"advances": []any{capabilityMissingID}},
+		want: matrixIssuesWant(wantDenied("ADVANCES_INPUT"), nil)},
+	{tool: "dispatch_issue_update", state: "closed-issue-renamed",
+		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"title": "Renamed while closed"},
+		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
+	{tool: "dispatch_issue_update", state: "close-with-its-private-child",
+		targets: map[string]string{"issue": matrixIssue(matrixPrivateChildParent)}, policy: map[string]any{"status": "done", "include_children": true},
+		want: matrixIssuesWant(wantRuleAtCall("PARENT_STATUS_CONFLICT"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_STATUS_CONFLICT")})},
+	{tool: "dispatch_issue_update", state: "actor-of-another-session",
+		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"title": "Renamed naming another session", "actor": matrixOtherSession},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
+	{tool: "dispatch_issue_update", state: "parent-in-a-private-project",
+		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssuesPrivate + "-1"},
+		want: matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_INPUT")})},
 
 	{tool: "dispatch_issue", state: "near-copy",
 		policy: map[string]any{"project": matrixIssues, "title": "Rotate the signing keys of the matrix deployment each week"},
@@ -353,24 +396,25 @@ var matrixProvingSession = map[string]matrixWant{
 }
 
 var _ = capabilityMatrixStates{
-	"api.sessionActorOf": {cases: []string{"dispatch_issue/actor-of-another-session", "dispatch_claim/actor-of-another-session", "dispatch_claim/release-actor-of-another-session"}},
-	"api.allowedLogin":   {cases: []string{"dispatch_issue/assignee-not-allowed", "dispatch_issue_update/assignee-not-allowed"}},
+	"api.sessionActorOf": {cases: []string{"dispatch_issue/actor-of-another-session", "dispatch_issue_update/actor-of-another-session",
+		"dispatch_claim/actor-of-another-session", "dispatch_claim/release-actor-of-another-session"}},
+	"api.allowedLogin": {cases: []string{"dispatch_issue/assignee-not-allowed", "dispatch_issue_update/assignee-not-allowed"}},
 	"api.parseIssueAssignee": {noInput: "dispatch_issue and dispatch_issue_update declare assignee a string (checkGoingArguments), " +
 		"so no planned step sends the assignee of another JSON kind parseIssueAssignee refuses 400 INVALID_ISSUE"},
 	"api.boundedIssueKeys": {noInput: "dispatch_issue's blocked_by holds at most 20 keys by its schema (checkGoingArguments), " +
 		"contracts.MaxIssueBlockers, and dispatch_issue_update declares no blocked_by, needs or needs_add"},
-	"api.componentsInputRefusal": {cases: []string{"dispatch_issue/unknown-component"}},
-	"api.createParentConflict":   {cases: []string{"dispatch_issue/under-a-done-parent"}},
-	"api.foreignDependencyTargets": {noFixture: "on POST /api/v2/issues only a credential that names one project reaches it, and the matrix's one " +
-		"such class (project-scoped, liveNamedToken) holds neither person nor issue-create, which this family's servers " +
-		"(DISPATCH_ISSUE_CREATE_SCOPE on) refuse before it"},
-	"api.readCreateParent":              {cases: []string{"dispatch_issue/under-a-missing-parent"}},
-	"api.refuseBlockedByTargets":        {cases: []string{"dispatch_issue/blocked-by-a-missing-issue"}},
+	"api.componentsInputRefusal":   {cases: []string{"dispatch_issue/unknown-component", "dispatch_issue_update/unknown-component"}},
+	"api.createParentConflict":     {cases: []string{"dispatch_issue/under-a-done-parent"}},
+	"api.foreignDependencyTargets": {cases: []string{"dispatch_issue_update/parent-in-a-private-project"}},
+	"api.readCreateParent":         {cases: []string{"dispatch_issue/under-a-missing-parent"}},
+	"api.refuseBlockedByTargets":   {cases: []string{"dispatch_issue/blocked-by-a-missing-issue"}},
+	"PATCH /api/v2/issues/{key} api.refuseBlockedByTargets": {noInput: "dispatch_issue_update declares no blocked_by, needs, " +
+		"needs_add or needs_remove, so its binding of PATCH /api/v2/issues/{key} never names a target"},
 	"api.refuseIssueCreateWithoutScope": {cases: []string{"dispatch_issue/forced"}},
 	"api.refuseNewChildP0WithoutScope":  {cases: []string{"dispatch_issue/under-a-p0-parent"}},
 	"api.refuseP0WithoutScope":          {cases: []string{"dispatch_issue/priority-0"}},
-	"api.refuseParentTooDeep":           {cases: []string{"dispatch_issue/past-the-depth-cap"}},
-	"api.requireLivePriority":           {cases: []string{"dispatch_issue/advances-a-missing-priority"}},
+	"api.refuseParentTooDeep":           {cases: []string{"dispatch_issue/past-the-depth-cap", "dispatch_issue_update/past-the-depth-cap"}},
+	"api.requireLivePriority":           {cases: []string{"dispatch_issue/advances-a-missing-priority", "dispatch_issue_update/advances-a-missing-priority"}},
 	"api.resolveIssueRef":               {cases: []string{"dispatch_issue/external-linked-twice"}},
 	"api.server.readIssueCreate":        {cases: []string{"dispatch_issue/external-of-another-project"}},
 	"api.claimTakeRefusal":              {cases: []string{"dispatch_claim/closed"}},
@@ -381,5 +425,28 @@ var _ = capabilityMatrixStates{
 	"api.decidePatchP0":        {cases: []string{"dispatch_issue_update/priority-2-to-0"}},
 	"api.refuseOpenForeignChildren": {noInput: "dispatch_issue_update declares no refuse_open_foreign_children, so its binding of " +
 		"PATCH /api/v2/issues/{key} never sends the member that runs the rule"},
-	"api.parentStatusConflictOf": {cases: []string{"dispatch_issue_update/under-a-done-parent"}},
+	"api.parentStatusConflictOf":  {cases: []string{"dispatch_issue_update/under-a-done-parent"}},
+	"api.closedIssueWriteRefusal": {cases: []string{"dispatch_issue_update/closed-issue-renamed"}},
+	"api.issueSequenceRefusal":    {cases: []string{"dispatch_issue_update/stale-sequence"}},
+	"api.normalizeLabels":         {cases: []string{"dispatch_issue_update/blank-label"}},
+	"api.readIssueWrite":          {cases: []string{"dispatch_issue_update/blank-title"}},
+	"api.refuseAdvancesRevision":  {cases: []string{"dispatch_issue_update/advances-two-without-a-revision"}},
+	"api.refuseTakenExternalLinks": {noInput: "dispatch_issue_update's external_links reach PATCH /api/v2/issues/{key} as strings, which its " +
+		"decoder refuses (it takes link objects), so no planned step carries the links refuseTakenExternalLinks reads " +
+		"(dispatch_issue_update/external-links-as-strings)"},
+	"api.validateIssueParent":       {cases: []string{"dispatch_issue_update/under-a-missing-parent"}},
+	"api.server.planStatusChangeOn": {cases: []string{"dispatch_issue_update/status-change-on-a-stale-sequence"}},
+	"the function literal at internal/dispatch/api/status_change.go:555 in api.server.planStatusChangeOn": {
+		cases: []string{"dispatch_issue_update/close-with-its-private-child"}},
+	"api.mergeNeeds": {noInput: "dispatch_issue_update declares no needs_add or needs_remove, so its binding of " +
+		"PATCH /api/v2/issues/{key} never sends the change mergeNeeds refuses"},
+	"api.refuseBoardRank": {noInput: "dispatch_issue_update's before and after reach PATCH /api/v2/issues/{key} as members its " +
+		"decoder refuses (it takes rank), so no planned step carries the rank a neighbour of which refuseBoardRank judges"},
+	"api.issueWriteFence.refuseForeignEvents": {noFixture: "on one snapshot planStatusChangeOn has refused an expected_sequence that " +
+		"is not the issue's last event before the fence reads, so the fence finds no event after it: only another writer's event " +
+		"between the call's steps makes it refuse"},
+	"api.recheckPatchP0": {noFixture: "it repeats decidePatchP0's controller read under the write's lock, so on one snapshot it " +
+		"holds whatever decidePatchP0 decided: only a binding another writer changed between the two reads makes it refuse"},
+	"PATCH /api/v2/issues/{key} api.requireIssueForAdvances": {noFixture: "the path's issue is read before the handler runs it " +
+		"(requireIssueV2, readStepTargets), so the issue it reads always exists"},
 }
