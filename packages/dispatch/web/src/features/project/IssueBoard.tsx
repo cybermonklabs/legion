@@ -630,6 +630,10 @@ export function IssueBoard({
   /** How many of those reads are out. The end of the last one ends the claim of a move whose
    *  last read drew nothing new. */
   const readsOut = useIsFetching(projectReads);
+  /** The list the board drew last, as the hand-off read it at that draw. A list in the cache that
+   *  is not this one is a draw still to come: the app tells React of a cache write a task after
+   *  it (`oneTaskNotifications`), after the move's promise has settled. */
+  const drawnList = useRef<readonly IssueSummary[] | undefined>(undefined);
   /** The `data-board-column` selector for `status`, scoped to `laneId` (`null` outside a
    *  swimlane). */
   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
@@ -639,6 +643,7 @@ export function IssueBoard({
   /** Gives the claimed focus to where the claim's card stands at this draw, and ends the claim
    *  once its move and the read it ends with are over. */
   const handFocusToClaimedCard = useEffectEvent(() => {
+    drawnList.current = issues.data;
     const claim = moveFocus.current;
     if (claim === null) return;
     const stands =
@@ -821,13 +826,16 @@ export function IssueBoard({
         ? moveCardToLane(key, target.status, lane, target.insertionIndex, listener)
         : moveCard(key, target.status, target.insertionIndex, listener);
     // A claim that outlived its move would take the focus to this card at a draw of someone
-    // else's making. So the claim ends as the move does, whose draws are over by then, unless the
-    // read it ends with is still out: that read's draw, or its end where it draws nothing, is
-    // then the claim's last.
+    // else's making. So the claim ends as the move does, unless a draw of the move is still to
+    // come: the read it ends with is still out, or the cache holds a list the board has not drawn
+    // yet. That draw, or the read's end where it draws nothing, is then the claim's last.
     void moved.finally(() => {
       const own = claim();
       if (own === null) return;
-      if (queryClient.isFetching(projectReads) > 0) own.ended = true;
+      const drawOwed =
+        queryClient.isFetching(projectReads) > 0 ||
+        queryClient.getQueryData(queryKey) !== drawnList.current;
+      if (drawOwed) own.ended = true;
       else moveFocus.current = null;
     });
   };
