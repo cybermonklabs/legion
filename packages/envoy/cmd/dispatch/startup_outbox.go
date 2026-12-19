@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -49,7 +48,6 @@ func (startup *startupState) startOutbox() {
 		deps.Publisher = natsClient
 		deps.Broker = broker
 		deps.Listen = database.Pool.Listener
-		deps.ListenBackoff = pglisten.RedialAtOnceWhile(database.Pool.DatabaseHeld)
 		deps.KeptLanes = natsClient
 		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 			post := postSystemMessage.Load()

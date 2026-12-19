@@ -784,13 +784,10 @@ const seedCalls: FixtureRow["requests"] = [
   [300, "POST", "/api/v1/issues"],
   [400, "POST", "/api/v1/issues/{key}/comments"],
   [600, "POST", "/api/v1/artifacts/_test/quiesce"],
-  [700, "POST", "/api/v1/database/_test/hold"],
-  [800, "POST", "/api/v1/database/_test/release"],
 ];
 const restoreCalls: FixtureRow["requests"] = [
   [50, "POST", "/api/v1/artifacts/_test/quiesce"],
-  [100, "POST", "/api/v1/database/_test/hold"],
-  [250, "POST", "/api/v1/database/_test/release"],
+  [250, "POST", "/api/v1/database/_test/forget"],
 ];
 /** `calls`, moved to start `at` ms into the row. */
 const shifted = (calls: FixtureRow["requests"], at: number): FixtureRow["requests"] =>
@@ -1025,7 +1022,7 @@ test("a product write from a row's hook is still a seed call", () => {
             requests: [
               [20, "POST", "/api/v1/issues"],
               [40, "POST", "/api/v1/issues"],
-              [60, "POST", "/api/v1/database/_test/hold"],
+              [60, "POST", "/api/v1/database/_test/forget"],
               [80, "POST", "/api/v1/issues"],
               ...row.requests,
             ],

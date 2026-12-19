@@ -1,18 +1,17 @@
 package api
 
 import (
+	"net/http"
 	"testing"
 	"time"
 )
 
-// The browser harness puts an earlier copy of the database back under the server between rows
-// (e2e/reset.ts's blockStates), and the copy holds again the ids and counts a kept answer is found
-// by, for content the copy may not hold. So release forgets every such answer (forgetDatabaseReads):
-// a list read after it is made from the database, not written from bytes kept before the copy.
-// The reads before it are the control: an unchanged list's second read is written from what the
-// first kept (TestASecondReadOfEachListIsAnsweredFromTheKeptBytes), and the comment lists hold the
-// list each read built.
-func TestReleaseForgetsTheAnswersKeptFromTheDatabaseBefore(t *testing.T) {
+// The forget hook drops what the process kept from the database by its ids and counts: the list
+// answers (here an issue's comments and its activity feed) and the comment lists. The browser
+// harness restores a block's seeded rows in place, under the same ids and counts, so without it a
+// row would be served what the server kept for the row before. The control is the read before the
+// hook, which is answered from the kept bytes, so the check after it can fail.
+func TestForgetDropsTheAnswersKeptFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	_, comments, feed := listTargets(t, handler, "FORGT", 3)
@@ -32,21 +31,23 @@ func TestReleaseForgetsTheAnswersKeptFromTheDatabaseBefore(t *testing.T) {
 	}
 	for _, target := range targets {
 		if written := readAgain(target); written != 1 {
-			t.Fatalf("before the release, a second read of %s wrote %d kept answers, want 1", target, written)
+			t.Fatalf("before the hook, a second read of %s wrote %d kept answers, want 1", target, written)
 		}
 	}
 	if kept := keptLists(); kept == 0 {
-		t.Fatal("before the release, the comment lists kept no list, so their forgetting shows nothing")
+		t.Fatal("before the hook, the comment lists kept no list, so their forgetting shows nothing")
 	}
 
-	served.forgetDatabaseReads()
+	if answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/database/_test/forget", nil, "alice"); answer.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/database/_test/forget answered %d %s, want 200", answer.Code, answer.Body)
+	}
 
 	if kept := keptLists(); kept != 0 {
-		t.Errorf("after the release, the comment lists keep %d lists from the database before it", kept)
+		t.Errorf("after the hook, the comment lists keep %d lists from before it", kept)
 	}
 	for _, target := range targets {
 		if written := readAgain(target); written != 0 {
-			t.Errorf("after the release, a read of %s wrote %d answers kept from the database before it, want 0", target, written)
+			t.Errorf("after the hook, a read of %s wrote %d answers kept from before it, want 0", target, written)
 		}
 	}
 }

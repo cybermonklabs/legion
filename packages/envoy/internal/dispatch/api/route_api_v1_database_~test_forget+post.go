@@ -6,10 +6,10 @@ import (
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
-	Pattern:     "/api/v1/database/_test/hold",
+	Pattern:     "/api/v1/database/_test/forget",
 	Auth:        authAny,
-	Description: "Test hook: this process stops using its database until the release hook or 30 s: no connection dials, and every pool closes its connections.",
-	Handler:     (*server).holdDatabase,
+	Description: "Test hook: every process forgets the answers it kept from the database, keyed by its ids and counts, and keeps its pools.",
+	Handler:     (*server).forgetDatabase,
 	TestHook:    true,
 	WriteClass:  scopeDeployment,
 	Shape:       routeShape{Status: http.StatusOK, Response: testHookOK{}},

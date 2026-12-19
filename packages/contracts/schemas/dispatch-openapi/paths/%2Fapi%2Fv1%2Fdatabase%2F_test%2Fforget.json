@@ -1,7 +1,7 @@
 {
   "post": {
-    "description": "Test hook: this process stops using its database until the release hook or 30 s: no connection dials, and every pool closes its connections.",
-    "operationId": "postApiV1DatabaseTestHold",
+    "description": "Test hook: every process forgets the answers it kept from the database, keyed by its ids and counts, and keeps its pools.",
+    "operationId": "postApiV1DatabaseTestForget",
     "parameters": [
       {
         "name": "session",

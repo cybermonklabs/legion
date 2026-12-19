@@ -86,10 +86,6 @@ type Deps struct {
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
 	// store.Pool.Listener.
 	Listen func(ctx context.Context) (*pgx.Conn, error)
-	// ListenBackoff is that connection's redial wait (pglisten.Listener.Backoff); nil is
-	// pglisten.RedialBackoff. cmd/dispatch passes pglisten.RedialAtOnceWhile over
-	// store.Pool.DatabaseHeld, which waits nothing while a browser-test harness holds the database.
-	ListenBackoff func(attempt int) time.Duration
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
