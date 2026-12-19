@@ -24,10 +24,12 @@ import (
 // (spec v21's decision d2, access.OpenClause; TD10407f's F2). While no project is private, such a
 // target is named as main names it (R10407f's R5), also to a restricted member, whom their person
 // row (people.member_kind) makes restricted whether or not a project is private. INFRA-6168's
-// slice 3 closes both gaps (plan-md v197, slice 3, the payload pass in api/payload_names.go;
-// dispatch://INFRA-6168/artifact/plan-md); until slice 3, the event names such targets to a
-// restricted member (the PR's Known limits). A reader who reads more than the event names resolves
-// the rest through its own read, as every read of a count already holds the count to its reader.
+// payload pass (api/payload_names.go) closes these gaps kind by kind, as plan-md v197 has it
+// (dispatch://INFRA-6168/artifact/plan-md): slice 3 judges issue and project keys, references_changed
+// among them; slice 4 document ids and ref_keys; slice 6 block addresses. The plan names no slice
+// that judges an ask's id. Until a target's kind is judged, the event names it to a restricted
+// member (the PR's Known limits). A reader who reads more than the event names resolves the rest
+// through its own read, as every read of a count already holds the count to its reader.
 //
 // Each resolver of CountedChanges answers this test beside each row it reads (eventHides), in the
 // statement it already sends, so holding the targets to the event costs no statement of its own.
