@@ -508,7 +508,7 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // create finds the stream already there (bus.ErrBucketExists), the run reads the stream again,
 // until the member answering holds it (judgeMadeBucket).
 // A cluster's answer without did_create shows the stream was already there. Another client made
-// it unless this run lost an earlier create answer (bus.ErrStreamCreateSent). In that case, this
+// it unless an earlier create of this run may have landed (bus.ErrStreamCreateSent). In that case, this
 // run's own create may have made it. The run says the bucket is present when it matches, or stops
 // and names each difference. A clustered answer with did_create confirms this run made the
 // bucket. A standalone server answers equal creates alike, so the run qualifies the created line.
@@ -524,7 +524,7 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // at either answers bus.ErrNoServerVersion and the create sends no STREAM.CREATE there, where the
 // second read would have made a stream of discard old. A create that fails while the connection
 // reports no version is refused with the same line, which says the bucket is not created, or, when
-// a send of this create did go out and its answer was lost (bus.ErrStreamCreateSent), that the
+// a send of this create did go out and may have landed (bus.ErrStreamCreateSent), that the
 // bucket may be there.
 //
 // A read or a create the server refuses under the connection's grant is sent again until
@@ -595,7 +595,7 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		// is not created.
 		if errors.Is(err, bus.ErrNoServerVersion) {
 			if errors.Is(err, bus.ErrStreamCreateSent) {
-				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent and its answer was never read")
+				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent and may have landed with no answer of it read")
 			}
 			return noServerVersion(stderr, "KV_"+bucket+" is not created")
 		}

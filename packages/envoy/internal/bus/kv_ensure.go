@@ -245,19 +245,17 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		// (addBucketStream). A request of the step the server refuses under the connection's grant
 		// ends the step at that send instead (refusedBy): it would be refused again. No request of
 		// the step is sent once ctx has ended, though Bounded has stopped waiting for it.
-		// unread is whether a STREAM.CREATE of this call went out and may have landed with no answer
-		// of the create's own read: the send ended unanswered (unanswered: nats.ErrTimeout or a deadline) or on a connection
-		// that dropped under it, or a member answered that JetStream had no leader (noLeader),
-		// while a leader another member had just become may have applied it. Such a create may
-		// have landed. A send the server answered otherwise, with the stream or with a refusal (an
-		// account's stream limit, say), was read, and a refusal made no stream, so it marks
-		// nothing. The flag is atomic: a send Bounded stopped waiting for runs on, on its own
-		// goroutine, after this call has read it.
-		var unread atomic.Bool
+		// mayHaveLanded is whether a STREAM.CREATE of this call may be in the stream's log with no
+		// answer of it read here, which is what ErrStreamCreateSent marks. A send the server
+		// answered otherwise, with the stream or with a refusal (an account's stream limit, say),
+		// was read, and a refusal made no stream, so it marks nothing. The flag is atomic: a send
+		// Bounded stopped waiting for runs on, on its own goroutine, after this call has read
+		// it.
+		var mayHaveLanded atomic.Bool
 		note := func(sent bool, err error) {
 			if sent && (unanswered(err) || noLeader(err) || errors.Is(err, nats.ErrConnectionClosed) ||
 				errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrDisconnected)) {
-				unread.Store(true)
+				mayHaveLanded.Store(true)
 			}
 		}
 		send := func() (streamCreateOutcome, error) {
@@ -278,7 +276,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			// member out for it nor opens it.
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
 		case err == nil && outcome == streamAlreadyPresent:
-			if unread.Load() {
+			if mayHaveLanded.Load() {
 				err = namedRequest(create, fmt.Errorf("%w: the stream was already there when the create was sent again after an answer that was lost or said JetStream had no leader", ErrBucketExists))
 			} else {
 				err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup", ErrBucketExists))
@@ -314,7 +312,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		// can end before it sends anything (ErrNoServerVersion). So the failure says the stream
 		// may be there (ErrStreamCreateSent), rather than leave a caller to say nothing was
 		// created. A create the server refused is answered as it is, with no mark.
-		if err != nil && unread.Load() {
+		if err != nil && mayHaveLanded.Load() {
 			err = fmt.Errorf("%w: %w", err, ErrStreamCreateSent)
 		}
 		created = err == nil

@@ -189,9 +189,10 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 // chosen by the version (ServerVersion).
 var ErrNoServerVersion = errors.New("the connection reports no server version, as one that is not connected does")
 
-// ErrStreamCreateSent marks the error of a create that sent a STREAM.CREATE whose answer it never
-// read: the stream may be there. openKeyValue wraps a failed create with it when a send of that
-// call ended unanswered or on a connection that dropped under it, so a caller says what the hub
+// ErrStreamCreateSent marks the error of a create whose STREAM.CREATE may have landed, so the
+// stream may be there: the send ended unanswered, or on a connection that dropped under it, or a
+// member answered that JetStream had no leader (noLeader), which a leader another member had just
+// become may have applied all the same. openKeyValue wraps a failed create with it in each case, so a caller says what the hub
 // may hold rather than that nothing was created. A create the server answered, with a refusal
 // included, carries no mark: a refusal made no stream. A create the server left unanswered is sent
 // again (sentAgain), and the send after it can end before it sends anything, such as on a

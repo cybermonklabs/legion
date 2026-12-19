@@ -196,7 +196,7 @@ func consumerCreateSubject(serverVersion, stream string, cfg *nats.ConsumerConfi
 // errKeyValueServerTooOld for a server that reports a version before 2.6.2, so an operator tells no
 // version from an old server without reading the connection again. Each of those reads is before
 // every send of that call, so a call ending at one sent nothing; a create sent by an earlier call
-// of the same create, whose answer was lost, is marked instead (ErrStreamCreateSent).
+// of the same create, which may have landed, is marked instead (ErrStreamCreateSent).
 var natsVersionPattern = regexp.MustCompile(`\Av?([0-9]+)\.?([0-9]+)?\.?([0-9]+)?`)
 
 func natsVersionComponents(version string) (major, minor, patch int) {

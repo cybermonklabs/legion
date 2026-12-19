@@ -138,7 +138,8 @@ func waitClockOf(ctx context.Context) clock.Clock {
 // two reads of a raised stream's copies (awaitReplicasCurrent).
 const bucketAppliedInterval = 25 * time.Millisecond
 
-// noLeaderInterval is the pause before a start sends again a request, or reads again a stream,
+// noLeaderInterval is the pause before a start or a keeper pass sends again a request, or reads
+// again a stream,
 // that a member answered 10008: the cluster's metadata group has no leader (noLeader). A member
 // answers that at once, and the group elects a leader on raft's election timers, 4 s to 9 s
 // (minElectionTimeoutDefault and maxElectionTimeoutDefault in nats-server's server/raft.go), so a
@@ -214,7 +215,8 @@ func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStre
 	return awaitStream(ctx, logger, js, step, stream, "the stream had no leader that takes writes", "envoy nats stream has no leader yet, waiting", leaderNotServing)
 }
 
-// awaitStream reads stream every bucketAppliedInterval until short, given what a read answered,
+// awaitStream reads stream every bucketAppliedInterval, or every noLeaderInterval after an answer
+// that JetStream has no leader, until short, given what a read answered,
 // reports nothing short, or ctx ends: the wait after a raise (awaitReplicasCurrent) and after a
 // create or a read of a stream with no leader (awaitStreamLeader), step naming which. Its first
 // read that is short logs waiting to logger, the WARN that says a start waited and for which
@@ -352,9 +354,7 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // sentAgain is what send answers, sent again while the server leaves it unanswered (unanswered),
 // or answers that JetStream has no leader (noLeader, below), and ctx lasts, with request naming it
 // in the lines it logs to logger: one for each send after a send that drew no answer, and one for
-// the first answer that JetStream has no leader. Its callers are the stream read and the create of
-// ensureStreamWithConfig, the handle open EnsureKeyValue makes, and EnsureKeyValue's lookup of a KV
-// bucket and its create (kv_ensure.go). A wait that runs out is either a request the server will
+// the first answer that JetStream has no leader. readAgain's doc lists what sends through it. A wait that runs out is either a request the server will
 // never answer, on one of the paths listed below, or one it is still working on, and either is safe
 // to send again: a read changes nothing, and a second identical create is deduplicated and carries
 // the same id as the one that may have landed, so no second send can contradict the send before it
@@ -364,7 +364,7 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // count of sends, and no clock of its own, ends this wait. ctx does, which every caller bounds by
 // the start's hang guard (startHangGuard, unless
 // WithStartHangGuard set another), so a bus that is not serving JetStream at all ends the start at
-// that guard, with an error that says how many sends drew no answer (unansweredUntil). Each send
+// that guard, with an error that says how many sends drew no answer (sentAgainEnded). Each send
 // carries the wait of each request it makes, and a send in flight when ctx ends is abandoned and
 // its answer dropped (Bounded): a create that lands after that leaves a stream the next start
 // finds. Between two sends it pauses bucketAppliedInterval, so a request that a context of the
@@ -422,48 +422,54 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // those that drew no answer. The member answers so while the cluster's metadata group has no leader
 // (isLeaderless, above), which is a cluster between two leaders, not a refusal of the request: a
 // loaded machine whose members miss each other's heartbeats loses its metadata leader and elects
-// another within a few election timeouts, and a start that took the answer as final ended its
+// another within a few election timeouts, and a start that takes the answer as final ends its
 // program over that election (the bus rows of stream_replicas_test.go, under load). The request
 // itself is what waits for the new leader: the leader answers it, and a member answers 10008 again
 // until there is one. Every member hears a JetStream API request, so a leader another member just
 // became can apply a send whose 10008 came from a member that has not heard of it yet; the send
 // again is then a read, or a create that finds the same stream, as after a send that drew no
 // answer. A cluster that never elects one ends the wait at ctx, the start's hang guard, and the
-// error names that answer (unansweredUntil).
+// error names that answer (sentAgainEnded).
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
-	var lastErr, leaderless error
-	for sends := 1; ; sends++ {
+	var lastErr, noLeaderAnswer error
+	unansweredSends := 0
+	for {
 		// No connection is waited for (Bounded's nil conn): a send nats.go refuses while it
 		// reconnects fails at once as ErrReconnecting (namedRequests), and that is an answer.
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
-			return last, unansweredUntil(sends-1, lastErr, leaderless, context.Cause(ctx))
+			return last, sentAgainEnded(unansweredSends, lastErr, noLeaderAnswer, context.Cause(ctx))
 		}
-		if noLeader(err) {
-			if leaderless == nil {
-				logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
-					slog.String("request", request), slog.String("error", err.Error()),
-					slog.String("retry_in", noLeaderInterval.String()))
+		interval := bucketAppliedInterval
+		switch {
+		case noLeader(err):
+			if noLeaderAnswer == nil {
+				warnNoLeader(logger, request, err)
 			}
-			sends--
-			leaderless = err
-			if ended := pause(ctx, noLeaderInterval); ended != nil {
-				return last, unansweredUntil(sends, lastErr, leaderless, ended)
-			}
-			continue
-		}
-		if !unanswered(err) {
+			noLeaderAnswer = err
+			interval = noLeaderInterval
+		case unanswered(err):
+			unansweredSends++
+			last, lastErr = answer, err
+			logger.Warn("envoy nats stream request unanswered; sending it again",
+				slog.String("request", request), slog.Int("sent", unansweredSends), slog.String("error", err.Error()))
+			awaitReconnect(ctx, readLimitOf(ctx).clock, err)
+		default:
 			return answer, err
 		}
-		last, lastErr = answer, err
-		logger.Warn("envoy nats stream request unanswered; sending it again",
-			slog.String("request", request), slog.Int("sent", sends), slog.String("error", err.Error()))
-		awaitReconnect(ctx, readLimitOf(ctx).clock, err)
-		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
-			return last, unansweredUntil(sends, lastErr, leaderless, ended)
+		if ended := pause(ctx, interval); ended != nil {
+			return last, sentAgainEnded(unansweredSends, lastErr, noLeaderAnswer, ended)
 		}
 	}
+}
+
+// warnNoLeader writes the line a start logs the first time a request of it draws the answer that
+// the cluster's JetStream has no leader (noLeader), before it sends or reads that request again.
+func warnNoLeader(logger *slog.Logger, request string, err error) {
+	logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
+		slog.String("request", request), slog.String("error", err.Error()),
+		slog.String("retry_in", noLeaderInterval.String()))
 }
 
 // noLeader reports whether err is a member's answer that the cluster's JetStream has no leader:
@@ -492,19 +498,19 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 	Reconnected(waitCtx, err)
 }
 
-// unansweredUntil is sentAgain's error once ended, its context's cause, stopped it: the sends it
+// sentAgainEnded is sentAgain's error once ended, its context's cause, stopped it: the sends it
 // made with no answer and the last of those sends' errors, nats.ErrTimeout,
 // context.DeadlineExceeded or ErrRequestLostWithConnection, which unanswered() still reads through
-// it, and the last answer that JetStream had no leader (leaderless, noLeader), each when there was
-// one, beside ended. That answer may have come before later sends that drew no answer, so the error
-// says only that a send drew it. The caller names the request (namedRequest), as it names the
-// server's answers.
-func unansweredUntil(sends int, last, leaderless, ended error) error {
+// it, and the last answer that JetStream had no leader (noLeaderAnswer, noLeader), each when there
+// was one, beside ended. That answer may have come before later sends that drew no answer, so the
+// error says only that a send drew it. The caller names the request (namedRequest), as it names
+// the server's answers.
+func sentAgainEnded(sends int, last, noLeaderAnswer, ended error) error {
 	switch {
-	case leaderless != nil && last == nil:
-		return fmt.Errorf("a send drew the answer that JetStream had no leader, and the wait then ended: %w: %w", leaderless, ended)
-	case leaderless != nil:
-		return fmt.Errorf("%d sends drew no answer and a send drew the answer that JetStream had no leader before the wait ended: %w: %w: %w", sends, last, leaderless, ended)
+	case noLeaderAnswer != nil && last == nil:
+		return fmt.Errorf("a send drew the answer that JetStream had no leader, and the wait then ended: %w: %w", noLeaderAnswer, ended)
+	case noLeaderAnswer != nil:
+		return fmt.Errorf("%d sends drew no answer and a send drew the answer that JetStream had no leader before the wait ended: %w: %w: %w", sends, last, noLeaderAnswer, ended)
 	case last == nil:
 		return fmt.Errorf("no send answered when the wait ended: %w", ended)
 	}
@@ -625,7 +631,8 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 // first send is answered only at the stream's first leader election, seconds after it is sent.
 // Its callers are the reads a start makes: EnsureKeyValue's lookup, its read of a found bucket's
 // stream and its handle open (wrapKeyValue), the stream ensure's read (ensureStreamWithConfig),
-// SetKeyValueMaxAge's read and updateStream's read after an update that drew no answer; and the
+// SetKeyValueMaxAge's read and updateStream's read after an update that drew no answer or the
+// answer that JetStream has no leader; and the
 // keeper's first read of the stream (keepStream) and of each bucket it raises (readBucketStream).
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {

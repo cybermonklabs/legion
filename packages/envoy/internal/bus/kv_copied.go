@@ -53,8 +53,8 @@ func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 // replicas copies (CopiedBucketConfig). If the lookup or create answer finds the stream already
 // there, the call returns ErrBucketExists and does not open, raise or update the bucket. A
 // cluster's answer without did_create shows the stream was already there. Another client made it
-// unless the error carries ErrStreamCreateSent. In that case, this call may have made it before
-// losing an answer. On success, the handle reports whether the server confirms this client's
+// unless the error carries ErrStreamCreateSent. In that case, this call's own create may have
+// landed with no answer of it read. On success, the handle reports whether the server confirms this client's
 // creation (KeyValue.CreateConfirmedByServer). The call sends no STREAM.UPDATE on any server.
 // Like CreateCopiedBucket, it sends a lookup or create again when the server leaves it
 // unanswered, waits for the member to apply the create, and opens the handle it returns.

@@ -1688,7 +1688,7 @@ type streamUpdate struct {
 //     whose new leader answers the update, so it is sent again every noLeaderInterval for as long
 //     as ctx lasts. A leader another member just became can apply the send this member answered,
 //     so the read before each send again finds it if it landed. The first such answer logs the
-//     line sentAgain logs for it;
+//     line warnNoLeader writes;
 //   - a refusal of the update's subjects as overlapping an existing stream (overlapRefused), which
 //     every nats-server before v2.12.5 can give the later of two updates of one stream: the server
 //     reads the stream's assignment, releases its lock to check the new configuration, and then
@@ -1720,8 +1720,8 @@ type streamUpdate struct {
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
-	// leaderless is whether a send of this update drew 10008, which logs its line once.
-	leaderless := false
+	// noLeaderLogged is whether a send of this update drew 10008, whose line is logged once.
+	noLeaderLogged := false
 	for overlaps := 0; ; {
 		update, write := change(result.from)
 		if !write {
@@ -1737,12 +1737,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case overlapRefused(err):
 			overlaps++
 		case noLeader(err):
-			if !leaderless {
-				logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
-					slog.String("request", name+" STREAM.UPDATE"), slog.String("error", err.Error()),
-					slog.String("retry_in", noLeaderInterval.String()))
+			if !noLeaderLogged {
+				warnNoLeader(logger, name+" STREAM.UPDATE", err)
 			}
-			leaderless = true
+			noLeaderLogged = true
 			interval = noLeaderInterval
 		case !unanswered(err):
 			return result, err
