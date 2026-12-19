@@ -2,9 +2,12 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -111,5 +114,43 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 			t.Errorf("under %s the count reads document_blocks %.0f times for %d blocks; want once each:\n  %s",
 				mode, reads, probeIssueCiters, strings.Join(scans, "\n  "))
 		}
+	}
+}
+
+// The count is sent as pgx's cached statement and planned generically, so each connection plans it
+// once (ReferencedByCount): counted twice on one connection, its statement is a prepared statement
+// of that connection whose two executions both ran its generic plan and neither a custom one. Sent
+// unnamed with its values (pgx.QueryExecModeDescribeExec), it is no prepared statement of the
+// connection; sent cached under plan_cache_mode auto, Postgres plans its first executions with
+// their values.
+func TestTheCountIsACachedGenericPlan(t *testing.T) {
+	t.Parallel()
+	fixture := newReferencedByArmsFixture(t)
+	ctx := context.Background()
+	conn, err := fixture.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection: %v", err)
+	}
+	defer conn.Release()
+	query := referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob)
+	for range 2 {
+		if _, err := ReferencedByCount(ctx, conn, referencedByBob.who, query); err != nil {
+			t.Fatalf("count the list of %s: %v", fixture.issue, err)
+		}
+	}
+	statement, _, err := edgeRowsStatement(referencedByBob.who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer})
+	if err != nil {
+		t.Fatalf("write the count's statement: %v", err)
+	}
+	var generic, custom int64
+	err = conn.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, statement).Scan(&generic, &custom)
+	if errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("the count's statement is no prepared statement of the connection it ran on twice")
+	}
+	if err != nil {
+		t.Fatalf("read the connection's prepared statements: %v", err)
+	}
+	if generic != 2 || custom != 0 {
+		t.Errorf("the count's two executions ran %d generic plans and %d custom ones; want 2 and 0", generic, custom)
 	}
 }

@@ -211,12 +211,13 @@ var pageJITOff = jitOffRead{
 }
 
 // countJITOff is the count of an issue's Referenced by list (getReferenceRowCountV2): the whole
-// read's statement over graph_edges counting the rows.
+// read's statement over graph_edges counting the rows, in the transaction of its own pipeline
+// (refs.ReferencedByCount).
 var countJITOff = jitOffRead{
 	name:      "the count",
 	none:      "its statement over graph_edges",
 	jitOff:    "set local jit = off",
-	outside:   "the route counted the list outside getReferenceRowCountV2's transaction",
+	outside:   "the route counted the list outside the count's own transaction",
 	statement: func(sql string) bool { return strings.HasPrefix(sql, "select count(*) from (") },
 }
 
@@ -290,7 +291,8 @@ func shownSQL(sql string) string {
 }
 
 // jitStatements records each statement the connections of the pool it traces send, with the
-// backend each ran on, in the order they started (pgx.QueryTracer).
+// backend each ran on, in the order they started (pgx.QueryTracer), and each statement of a batch
+// as its answer is read, which is the order the batch sent them in (pgx.BatchTracer).
 type jitStatements struct {
 	mu   sync.Mutex
 	sent []jitStatement
@@ -304,6 +306,18 @@ func (b *jitStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 }
 
 func (b *jitStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b *jitStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (b *jitStatements) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sent = append(b.sent, jitStatement{backend: conn.PgConn().PID(), sql: data.SQL})
+}
+
+func (b *jitStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // all is every statement b has recorded, in the order they started.
 func (b *jitStatements) all() []jitStatement {

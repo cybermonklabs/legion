@@ -43,6 +43,18 @@ func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...an
 	return r.Queryer.QueryRow(ctx, sql, args...)
 }
 
+// SendBatch records each statement of batch that takes arguments, the reads a test judges, where a
+// batch's own transaction control and settings take none, and sends batch on the pool or the
+// connection the recorder wraps.
+func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		if len(queued.Arguments) > 0 {
+			r.statements = append(r.statements, recordedStatement{sql: queued.SQL, args: queued.Arguments})
+		}
+	}
+	return r.Queryer.(BatchSender).SendBatch(ctx, batch)
+}
+
 // copyText writes rows into columns of table in one COPY of the text format, on tx's connection,
 // and fails the test unless every row landed. The text format takes each value as its column's
 // type reads its text, so a uuid, a jsonb document, an array or a time is written the way SQL

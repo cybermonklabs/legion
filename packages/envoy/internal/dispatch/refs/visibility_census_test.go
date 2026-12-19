@@ -926,3 +926,13 @@ func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
 }
+
+// SendBatch records each statement of batch that takes arguments, as statementRecorder's does.
+func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		if len(queued.Arguments) > 0 {
+			r.statements = append(r.statements, queued.SQL)
+		}
+	}
+	return r.inner.(BatchSender).SendBatch(ctx, batch)
+}

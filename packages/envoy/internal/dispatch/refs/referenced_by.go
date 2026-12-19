@@ -153,7 +153,16 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 // of that statement is a candidate of the walk the pages take
 // (TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates), so the count reads no
 // candidates; TestReferencedByCountIsTheRowsItsPagesHold holds it to the pages joined.
-func ReferencedByCount(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (int, error) {
+//
+// q is a pool or one connection, never a transaction: the count reads in a read-only transaction
+// of its own, which opens, sets its plan, counts and rolls back in one pipeline (BatchSender), one
+// round trip on a connection that has the statement prepared and two on its first count, where
+// pgx prepares it. The statement is pgx's cached one, planned once for each connection under
+// force_generic_plan and read again under that plan until an analyze invalidates it. Planning it
+// with its values took 25 of the count's 133 ms on every request on a preview seeded to
+// production's links, for a plan no better: the issue's id is read behind `(select $1::text)` in
+// either plan, and the generic plan of this statement held after each of 8 analyzes there.
+func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, query ReferencedByQuery) (int, error) {
 	if err := query.valid(); err != nil {
 		return 0, err
 	}
@@ -161,14 +170,28 @@ func ReferencedByCount(ctx context.Context, q store.Queryer, who model.Actor, qu
 	if err != nil {
 		return 0, err
 	}
-	// Planned with its values (QueryExecModeDescribeExec), as the checks are: on a preview seeded
-	// to production's links, the generic plan a connection keeps went from about 150 ms to about
-	// 240 ms at p90 after one analyze of three, and the plan made with the issue's id held.
 	var count int
-	if err := q.QueryRow(ctx, statement, append([]any{pgx.QueryExecModeDescribeExec}, args...)...).Scan(&count); err != nil {
-		return 0, fmt.Errorf("count the referenced by rows of %s: %w", query.Issue, err)
+	batch := &pgx.Batch{}
+	store.QueueExec(batch, "begin the count's read", "begin transaction read only")
+	store.QueueExec(batch, "turn jit off for the count", "set local jit = off")
+	store.QueueExec(batch, "plan the count generically", "set local plan_cache_mode = force_generic_plan")
+	batch.Queue(statement, args...).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&count); err != nil {
+			return fmt.Errorf("count the referenced by rows of %s: %w", query.Issue, err)
+		}
+		return nil
+	})
+	store.QueueExec(batch, "end the count's read", "rollback")
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return 0, err
 	}
 	return count, nil
+}
+
+// BatchSender sends a batch of statements in one pipeline on one connection: a store.Pool, which
+// sends it on a pooled connection, or one connection of its own.
+type BatchSender interface {
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among

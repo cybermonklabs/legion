@@ -77,9 +77,9 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 // so that pg_stat_activity names the setting as the read's too, and "" for a read whose
 // statements carry none. It serves the reads whose statements cost more to compile than to run,
 // each of which says by how much: the issue references read (inClosureRead) and the references
-// list read (inReferencesListRead), and the Referenced by list's page and count
-// (listReferenceRowsV2, getReferenceRowCountV2), which run the list read's statement over
-// graph_edges. The setting is the transaction's alone (set local), so the
+// list read (inReferencesListRead), and the Referenced by list's page (listReferenceRowsV2), which
+// runs the list read's statement over graph_edges; the list's count sets jit off in its own
+// pipeline (refs.ReferencedByCount). The setting is the transaction's alone (set local), so the
 // session the pool hands back reads jit as it did before the read. The rollback runs on a context
 // of its own, as the near-copy gate's does, bounded by the same readRollbackBound: the read's
 // context can have expired exactly when the rollback matters, as inClosureRead's has at its bound,

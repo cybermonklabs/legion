@@ -165,8 +165,8 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 // getReferenceRowCountV2 answers GET /api/v2/reference-row-count (and its /api/v1 path): how many
 // rows the surface's list holds (refs.ReferencedByCount), in one statement that counts them from
 // each link's ids with every check the pages make, and reads no node of a row. The issue's node is
-// read first, on the pool, as the whole read reads it, and the count in a read transaction whose
-// first statement sets jit off (inJITOffRead), as the pages read theirs.
+// read first, on the pool, as the whole read reads it, and the count in a read of its own, one
+// pipeline that sets jit off as the pages' read does and plans the count generically.
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
 	listing, who, ok := s.referencedByListing(w, r, v2Query[referencedByCountV2Query](r).referencedByFilter)
 	if !ok {
@@ -182,12 +182,8 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
 		return
 	}
-	var count int
-	if err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
-		var err error
-		count, err = refs.ReferencedByCount(ctx, tx, who, listing)
-		return err
-	}); err != nil {
+	count, err := refs.ReferencedByCount(ctx, s.deps.Store.Pool, who, listing)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
