@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -397,11 +398,16 @@ func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
 // would otherwise answer first (publishConfirmed). An envelope at the limit in the live window is
 // forwarded and stored, so the read of the stream that finds no copy of a refused one is a read
 // that finds a copy where there is one. Under the spent window the read of the limit answers only
-// within readWithin's floor, which the row raises to 3 s (readFloor), so it reads the case it is
-// for and not the machine's speed.
+// within readWithin's floor, which the row raises to the shared give-up (readFloor), so however
+// slowly a loaded machine answers that read it is answered, and the row reads the case it is for
+// and not the machine's speed: a read that never answers ends at the give-up, refuses nothing, and
+// fails the row at its ErrTooLarge assertion.
 func TestAForwardPastThePhysicalLimitIsRefusedWhateverItsWindow(t *testing.T) {
 	// Not parallel: it changes readFloor, which every readWithin in the process reads.
-	const raisedFloor = 3 * time.Second
+	raisedFloor := time.Duration(math.MaxInt64)
+	if giveUp, bounded := testnats.Context(t).Deadline(); bounded {
+		raisedFloor = time.Until(giveUp)
+	}
 	floor := readFloor.Swap(int64(raisedFloor))
 	t.Cleanup(func() { readFloor.Store(floor) })
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
