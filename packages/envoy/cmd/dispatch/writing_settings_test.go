@@ -397,7 +397,7 @@ func TestTheBootRefusesTheAnswerersQuotaWhereThePacerRefusesTheCall(t *testing.T
 }
 
 // An answerer's call is charged its request's estimated tokens before it is sent and no reply bound,
-// and every call sends the rules' system message and the search tool (going.LeastCallRunes), so a
+// and every call sends the rules' system message and the search tool (going.LeastCallChars), so a
 // quota that paces the answerer and is not more than that charge could serve no call, and every
 // question would end on the pacer's refusal. The boot refuses it, naming the setting, its value and
 // that charge: the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the answerer's deployment, the
@@ -406,7 +406,7 @@ func TestTheBootRefusesTheAnswerersQuotaWhereThePacerRefusesTheCall(t *testing.T
 // paces the deployment. A quota one token more starts.
 func TestAQuotaNoAnswererCallFitsRefusesBoot(t *testing.T) {
 	const why = ": each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
-	least := modelpace.Charge(going.LeastCallRunes(), 0)
+	least := modelpace.Charge(going.LeastCallChars(), 0)
 	at, over := strconv.Itoa(least), strconv.Itoa(least+1)
 	charged := at + ", the least the answerer's calls are charged (its system prompt and its search tool, and no reply bound)"
 	for _, row := range []struct {

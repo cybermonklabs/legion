@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -319,7 +321,7 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 				t.Fatalf("#44's head row after the repair = %s, want %s", got.HeadSHA, row.head)
 			}
 			requireVerdicts(t, "after a repair "+row.name, windowVerdicts(t, ctx, r.pool),
-				map[string]string{row.head: "failure Not judged: the state of #44 at " + row.head[:7], "head-45": "failure Not judged: the state of #44"})
+				map[string]string{row.head: "failure Not judged: the state of #44 at " + row.head[:7], "head-45": "failure Not judged: the state of #44 at " + row.head[:7]})
 			if got := windowRESTReads(fake)["acme/widgets#44"]; got != 1 {
 				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
 			}
@@ -629,4 +631,105 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 			judge("after an event newer than the read that says #50 is open again", map[string]string{"head-51": windowFree(51)}, []int{50, 51})
 		})
 	}
+}
+
+// testWindowHeadRepairReasons is c-named-cause's rows of a repair of #44's head row that GitHub
+// refuses on every pass while the head row and the facts hold different heads. The state keeps
+// the refusal's reason in every version of the facts row a later pass commits, so a reader
+// between that pass's writes, the evaluator its writes wake, never sees the state without it. And
+// a pass that leaves the repair to the read an issue link owes the row, which GitHub refuses too,
+// keeps the reason the last repair gave.
+func testWindowHeadRepairReasons(t *testing.T) {
+	const refused = "the read of its head row failed: fetch acme/widgets PR #44: the GitHub App cannot read the repository: acme/widgets: status 403: {\"message\":\"Resource not accessible by integration\"}\n"
+	start := func(t *testing.T) *WindowReconcile {
+		t.Helper()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		seedRankedWindowPair(t, t.Context(), r.pool, 44, 45, "main")
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{windowTestPullAt(44, "main", "head-44b"), windowTestPull(45, "main")}
+		fake.restForbidden = true
+		fake.mu.Unlock()
+		return r
+	}
+	apart := func(t *testing.T, r *WindowReconcile, step string) {
+		t.Helper()
+		if pull := windowFactsOf(t, r, 44); pull.Head.HeadSHA != "head-44" || pull.Facts.HeadSHA != "head-44b" {
+			t.Fatalf("%s: head row %s, facts %s; want the refused repair to leave head-44 and head-44b apart", step, pull.Head.HeadSHA, pull.Facts.HeadSHA)
+		}
+	}
+	t.Run("a refused head repair's reason stands in each version of the facts a later pass commits", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		ctx := t.Context()
+		_ = r.Pass(ctx)
+		apart(t, r, "after the first pass")
+		if cause := storedUnreadCause(t, r, 44, mergewindow.UnreadState); cause == nil || *cause != refused {
+			t.Fatalf("#44's state reason after the first refused repair = %v, want %q", windowValue(cause), refused)
+		}
+		for _, statement := range []string{
+			`create table facts_versions (seq bigserial, xid bigint, unread text[], causes jsonb)`,
+			`create function facts_version() returns trigger language plpgsql as $$
+			begin
+				insert into facts_versions (xid, unread, causes) values (txid_current(), new.unread, new.unread_causes);
+				return null;
+			end $$`,
+			`create trigger facts_version after update on pull_request_window_facts
+				for each row when (new.number = 44) execute function facts_version()`,
+		} {
+			if _, err := r.pool.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = r.Pass(ctx)
+		apart(t, r, "after the second pass")
+		rows, err := r.pool.Query(ctx, `
+			select distinct on (xid) xid, unread, coalesce(causes->>'state', '') from facts_versions order by xid, seq desc`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var xid int64
+		var unread []string
+		var cause string
+		versions, err := pgx.ForEachRow(rows, []any{&xid, &unread, &cause}, func() error {
+			if !slices.Contains(unread, mergewindow.UnreadState) || cause != refused {
+				t.Errorf("transaction %d committed #44's facts with unread %v and state reason %q; want the state unread for %q", xid, unread, cause, refused)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch n := versions.RowsAffected(); {
+		case n == 0:
+			t.Fatal("the second pass committed no version of #44's facts, so the row saw none")
+		case n > 1:
+			// The pass's own write keeps the reason; the same refusal again writes nothing more.
+			t.Errorf("the second pass committed %d versions of #44's facts, want one: the same refusal wrote its mark again", n)
+		}
+	})
+	t.Run("a refused head repair's reason stands while an issue link owes the row a read", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		ctx := t.Context()
+		// A refused repair of a row with no issue owes the row the read of an issue link
+		// (stampRefusedWindowHead), which the next pass makes in place of the repair.
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads set issue_key = null where lower(repo) = 'acme/widgets' and number = 44`); err != nil {
+			t.Fatal(err)
+		}
+		for pass := 1; pass <= 2; pass++ {
+			step := fmt.Sprintf("after pass %d", pass)
+			_ = r.Pass(ctx)
+			apart(t, r, step)
+			var owed int
+			if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_link_reads where repo = 'acme/widgets' and number = 44`).Scan(&owed); err != nil {
+				t.Fatal(err)
+			}
+			if owed != 1 {
+				t.Fatalf("%s: #44 owes %d link reads, want the one its refused repair owes", step, owed)
+			}
+			if cause := storedUnreadCause(t, r, 44, mergewindow.UnreadState); cause == nil || *cause != refused {
+				t.Errorf("%s: #44's state reason = %v, want %q", step, windowValue(cause), refused)
+			}
+		}
+	})
 }

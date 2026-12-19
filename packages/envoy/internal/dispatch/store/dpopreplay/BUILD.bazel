@@ -19,7 +19,8 @@ go_test(
         "parallel_rule_test.go",
     ],
     embed = [":dpopreplay"],
-    # storetest.Open needs the Postgres it starts, and fails on GitHub Actions without one.
+    race = "on",  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

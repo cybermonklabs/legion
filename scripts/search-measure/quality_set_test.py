@@ -13,7 +13,7 @@ from unittest.mock import patch
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts
 from quality_score import boot_ci, weighted_kappa
-from quality_set import ClassRule, REFERENCE_SET_ISSUE, SetRefused, classify, item_key, read_set
+from quality_set import ClassRule, REFERENCE_SET_ISSUE, SetRefused, classify, item_key, read_set, select_half
 from score_set import main
 
 
@@ -218,6 +218,31 @@ class SetTest(unittest.TestCase):
         self.assertEqual(read_set(data(agent(unreadable=[project_doc])), ISSUE).queries[0].unreadable, [project_doc])
         with self.assertRaisesRegex(SetRefused, "A001.*pool item.*not an item key"):
             read_set(data(agent(pool={DOC_SLUG: 2})), ISSUE)
+
+    def test_half_selection_is_only_an_in_memory_view_of_validated_queries(self):
+        query_set = read_set(data(*(agent(f"A{n:03d}") for n in range(1, 20))), ISSUE)
+        selected = select_half(query_set, "tuning")
+        self.assertIs(selected.meta, query_set.meta)
+        self.assertEqual(selected.queries, [query for query in query_set.queries if not query.held_out])
+        self.assertTrue(selected.queries)
+        self.assertTrue(selected.excluded_query_ids)
+        self.assertEqual(selected.half, "tuning")
+        self.assertEqual(query_set.half, "all")
+        self.assertEqual(len(query_set.queries), 19)
+        for query in selected.queries:
+            self.assertIs(query, next(original for original in query_set.queries if original.id == query.id))
+            self.assertFalse(query.held_out)
+            self.assertTrue(selected.keeps_query(query.id))
+        for qid in selected.excluded_query_ids:
+            self.assertFalse(selected.keeps_query(qid))
+        # Unknown answers remain in a reader's input for exact-coverage validation to refuse.
+        self.assertTrue(selected.keeps_query("not-in-the-set"))
+        self.assertIs(select_half(query_set, "all"), query_set)
+        self.assertIs(select_half(selected, "tuning"), selected)
+        with self.assertRaisesRegex(SetRefused, "half"):
+            select_half(query_set, "held-out")
+        with self.assertRaisesRegex(SetRefused, "cannot restore"):
+            select_half(selected, "all")
 
 
 class AgreementTest(unittest.TestCase):

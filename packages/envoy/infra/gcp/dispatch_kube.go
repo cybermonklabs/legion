@@ -1026,9 +1026,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.oidcAudience != "" {
 		// Dispatch verifies a caller's projected ServiceAccount token itself, which is how the
 		// secrets broker's judge reads Dispatch. The issuer is this cluster's own unless
-		// oidcIssuer names another, so a token minted in this cluster needs the audience alone;
-		// it is an Output there, rendered once the cluster's project, location and name resolve.
-		// Dispatch refuses half the pair at boot (oidc.ConfigFromEnv), so both render together.
+		// oidcIssuer names another, or names each cluster Dispatch trusts, so a token minted in
+		// this cluster needs the audience alone; it is an Output there, rendered once the
+		// cluster's project, location and name resolve. Dispatch refuses half the pair at boot
+		// (oidc.PairFromEnv), so both render together.
 		issuer := cloud.issuer
 		if s.oidcIssuer != "" {
 			issuer = pulumi.String(s.oidcIssuer).ToStringOutput()

@@ -26,6 +26,10 @@ const MaxSummaryBytes = 60_000
 // maxTitleBytes bounds a check run's title, which GitHub shows on one line.
 const maxTitleBytes = 255
 
+// maxCauseRunes bounds the answer a line names for an unread fact (unreadText): the reconcile's
+// log line holds it whole.
+const maxCauseRunes = 200
+
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
 // else the first unread fact or give-way names its reason; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
@@ -265,6 +269,30 @@ func basisText(r Readiness) string {
 	return "not ready"
 }
 
+// unreadText is v's unread facts as its line names them, in order, each followed by the answer
+// of the read that left it unread where one is recorded (PullRequestVerdict.Causes), on one line
+// and cut at maxCauseRunes.
+func unreadText(v PullRequestVerdict) string {
+	named := make([]string, len(v.Unread))
+	for k, fact := range v.Unread {
+		named[k] = fact
+		cause := strings.Map(func(r rune) rune {
+			if r == '\n' || r == '\r' || r == '\t' {
+				return ' '
+			}
+			return r
+		}, v.Causes[fact])
+		if cause == "" {
+			continue
+		}
+		if head := text.HeadRunes(cause, maxCauseRunes); head != cause {
+			cause = head + "…"
+		}
+		named[k] += " (" + cause + ")"
+	}
+	return strings.Join(named, "; ")
+}
+
 // line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
 // the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
@@ -290,9 +318,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		}
 		return name + ": " + b.String() + shared
 	case NotJudged:
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
+		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), shared)
 	case GivesWay:
-		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
+		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), shared)
 	case WaitsForCap:
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), shared)
 	case WaitsForLayer:

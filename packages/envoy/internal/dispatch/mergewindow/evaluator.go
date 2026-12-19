@@ -85,7 +85,7 @@ const (
 	// the check run's copy. Raise it on any change to them. A stamped build is a new identity at
 	// each release on its own (Evaluator.Build); an unstamped one, a test's or a build from a
 	// changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 8
+	verdictRules = 9
 )
 
 // A settling read must start after the last moment a write is sent and GitHub's work on it ends,

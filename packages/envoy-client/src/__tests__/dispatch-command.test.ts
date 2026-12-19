@@ -20,6 +20,7 @@ import {
   parseCommand,
   toolForCommand,
 } from "../dispatch-command";
+import { hostlessTools } from "../dispatch-commands/table";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
 import {
@@ -362,7 +363,7 @@ describe("the dispatch command surface", () => {
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     // A name of more than one word is read whole: its words are one space apart, and the row's
     // two or more spaces end it.
-    const rows = commandsHelp()
+    const rows = commandsHelp(hostlessTools)
       .split("\n")
       .flatMap(
         (line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []
@@ -370,7 +371,7 @@ describe("the dispatch command surface", () => {
     expect(rows).toEqual(names);
     // Each row of a command outside the specs is the first sentence of its own help.
     for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS) {
-      expect(commandsHelp()).toContain(`  ${sentence}\n`);
+      expect(commandsHelp(hostlessTools)).toContain(`  ${sentence}\n`);
       expect(help().split("\n\n")[1], name).toStartWith(sentence);
     }
     const refused = parseCommand(["isue"], noFiles);
