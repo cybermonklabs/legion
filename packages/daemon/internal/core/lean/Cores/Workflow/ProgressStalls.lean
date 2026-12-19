@@ -406,32 +406,6 @@ def pullMoved : State :=
     attests := true, tasks := [movedTask], runs := [ran "a" Implementer "i" 1 1], runningAgentsKnown := true }
 
 
-/-! ## An approval behind the head (row: Pull request moved after the pass; review approved behind the head) -/
-
-/-- Task `d` implements and is done. -/
-def doneInput : Task :=
-  { (default : Task) with id := "d", line := [implStep], «at» := 1, state := TaskDone, passedHead := "hd", joinedHead := "hd" }
-
-/-- The merge task `m` needs `d`; it waits at its merge's gate at its review, place 1, joined at `h1` (its own head's
-read stands for `d` at `hd`); its own pull request has no recorded state and stands at `h2`. -/
-def approvedMerge : Task :=
-  { (default : Task) with
-    id := "m", line := [reviewPlain, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["d"], joinedHead := "h1", joinedInputs := [{ key := "d", head := "hd" }, { key := "head:m", head := "h1" }],
-    pullHead := "h2", readCompared := [{ key := "d", head := "hd" }], readComparedKnown := true }
-
-/-- `m`'s review row is completed and approved at `h1`; the run of its review stands. -/
-def approvalBehind : State :=
-  { (default : State) with
-    attests := true, tasks := [doneInput, approvedMerge], runs := [ran "m" Reviewer "r" 1 1], runningAgentsKnown := true,
-    rows := [{ (default : Row) with
-      task := "m", place := 1, role := Reviewer, completed := 5, commit := "h1",
-      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }] }
-
-/-- `m` needs `d`. -/
-def approvedRank (x : String) : Nat := if x = "m" then 1 else 0
-
-
 /-! ## The attestation-head fence of a tester (row: Attestation-head scope) and of the merge task -/
 
 /-- `w` implements and is done at `hw`. -/
