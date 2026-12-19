@@ -740,6 +740,12 @@ end $$;
 create function public.issue_backlink_mark_issues() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  -- c-page's tenth control, a scratch worktree of the head that never merges: 100 ms of extra
+  -- work on the function's first call on each connection only, kept by a session setting.
+  if coalesce(pg_catalog.current_setting('zz_ctl10.called', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.called', 'yes', false);
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
