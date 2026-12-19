@@ -956,3 +956,74 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		}
 	}
 }
+
+// A summary.json written before stats held a p95 has none, and a p95 it does not hold is not
+// measured: read through readStep, the hold check floors a judgment that would pass on it to
+// UNKNOWN, a judgment that fails on what was measured (the p99, the longest store wait) still reads
+// FAIL, and the Editors table shows the p95 as "-", never 0. Written again (the cgroup merge
+// rewrites summary.json's replay block, which holds a stat), such a stat still holds no p95, while a
+// stat that has one keeps it, a measured 0 too. Control: let stat take its p95 as plain JSON, as it
+// did, and old-pass reads PASS on both judgments with a p95 of 0.
+func TestAStatWithNoP95ReadsNotMeasured(t *testing.T) {
+	t.Parallel()
+	// The editors block of an older summary.json: its stats name no p95.
+	old := func(name string, overP99, relayP99, storeMax float64) stepData {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"config": {"step": %q}, "editors": {"target_per_s": 400, "sent_per_s": 398.5,
+			"relay_ms": {"n": 1000, "p50": 12, "p90": 30, "p99": %g, "max": 900},
+			"markers": 1403, "markers_found": 1403, "durable_ms": {"n": 1403, "p50": 40, "p90": 90, "p99": 150, "max": %g},
+			"paired_markers": 1403, "delivery_over_store_ms": {"n": 1403, "p50": 5, "p90": 20, "p99": %g, "max": 70}}}`,
+			name, relayP99, storeMax, overP99)
+		if err := os.WriteFile(filepath.Join(dir, "summary.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := readStep(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	steps := []stepData{old("old-pass", 61, 1241, 1430), old("old-fail", 240, 2500, 12048)}
+	var md markdown
+	holdCheckTable(&md, steps)
+	text := md.String()
+	two := "2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms"
+	three := "3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s"
+	for _, c := range []struct{ row, column, want string }{
+		{"old-pass", two, "UNKNOWN (p95 not recorded)"},
+		{"old-pass", three, "UNKNOWN (delivery p95 not recorded)"},
+		{"old-fail", two, "FAIL (- / 240 (1,403))"},
+		{"old-fail", three, "FAIL (- / 2,500, store max 12,048)"},
+	} {
+		if got := cellOf(t, text, c.row+" |", c.column); got != c.want {
+			t.Errorf("%s %q = %q, want %q", c.row, c.column, got, c.want)
+		}
+	}
+	var editors markdown
+	editorsTable(&editors, steps[:1])
+	if got := cellOf(t, editors.String(), "old-pass |", "relay ms p50 / p95 / p99"); got != "12 / - / 1,241" {
+		t.Errorf("the Editors table's relay cell = %q, want 12 / - / 1,241: its p95 not recorded", got)
+	}
+	again, err := json.Marshal(steps[0].sum.Editors.RelayMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(again), `"p95"`) {
+		t.Errorf("a stat read with no p95, written again, = %s: it gained a p95", again)
+	}
+	var back stat
+	if err := json.Unmarshal(again, &back); err != nil || back != steps[0].sum.Editors.RelayMs {
+		t.Errorf("a stat read with no p95 does not read back as itself: %+v, want %+v (%v)", back, steps[0].sum.Editors.RelayMs, err)
+	}
+	measured, err := json.Marshal(stat{N: 3, P50: 1, P90: 2, P95: 0, P99: 3, Max: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(measured), `"p95":0`) {
+		t.Errorf("a measured p95 of 0, written, = %s: it lost its p95", measured)
+	}
+}

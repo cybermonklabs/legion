@@ -158,7 +158,7 @@ func triplet(s stat, a, b, c func(stat) float64, d int) string {
 }
 
 func p50(s stat) float64  { return s.P50 }
-func p95(s stat) float64  { return s.P95 }
+func p95(s stat) float64  { return s.measuredP95() }
 func p99(s stat) float64  { return s.P99 }
 func smax(s stat) float64 { return s.Max }
 
@@ -1097,13 +1097,22 @@ func holdCheckTable(md *markdown, steps []stepData) {
 			if paired < holdMinPairedMarkers {
 				floors = append(floors, num(float64(paired), 0)+" paired markers")
 			}
-			relative = verdict(over.P95 <= 50 && over.P99 <= 200 && failed == "", num(over.P95, 0)+" / "+num(over.P99, 0)+" ("+num(float64(paired), 0)+")"+failed, floors...)
+			// A summary.json written before stats held a p95 has none for it: what was measured
+			// can still fail the judgment, but it cannot pass.
+			if over.noP95 {
+				floors = append(floors, "p95 not recorded")
+			}
+			relative = verdict((over.noP95 || over.P95 <= 50) && over.P99 <= 200 && failed == "", num(over.measuredP95(), 0)+" / "+num(over.P99, 0)+" ("+num(float64(paired), 0)+")"+failed, floors...)
 		} else if failed != "" {
 			relative = verdict(false, "no paired markers"+failed)
 		}
 		relative += neither
-		relayPass := e.RelayMs.P95 <= 500 && e.RelayMs.P99 <= 2000
-		relay := num(e.RelayMs.P95, 0) + " / " + num(e.RelayMs.P99, 0)
+		relayPass := (e.RelayMs.noP95 || e.RelayMs.P95 <= 500) && e.RelayMs.P99 <= 2000
+		relay := num(e.RelayMs.measuredP95(), 0) + " / " + num(e.RelayMs.P99, 0)
+		var relayFloor []string
+		if e.RelayMs.noP95 {
+			relayFloor = []string{"delivery p95 not recorded"}
+		}
 		var absolute string
 		switch {
 		case e.RelayMs.N == 0:
@@ -1114,9 +1123,9 @@ func holdCheckTable(md *markdown, steps []stepData) {
 				absolute = verdict(false, "no delivery measured, store max "+num(e.DurableMs.Max, 0))
 			}
 		case e.MarkersFound == 0:
-			absolute = verdict(relayPass && failed == "", relay+", store not measured"+failed, "no store wait measured")
+			absolute = verdict(relayPass && failed == "", relay+", store not measured"+failed, append([]string{"no store wait measured"}, relayFloor...)...)
 		default:
-			absolute = verdict(relayPass && e.DurableMs.Max < 10000 && failed == "", relay+", store max "+num(e.DurableMs.Max, 0)+failed, unfound...)
+			absolute = verdict(relayPass && e.DurableMs.Max < 10000 && failed == "", relay+", store max "+num(e.DurableMs.Max, 0)+failed, append(slices.Clone(unfound), relayFloor...)...)
 		}
 		absolute += neither
 		md.row(s.label(), sent, own, relative, absolute)
