@@ -42,6 +42,10 @@ type Harness struct {
 	// Threshold zero tests the production expression with the server's actual setting.
 	// A positive value is the absolute override used by small isolated Go fixtures.
 	Threshold int64
+	// CheckpointBeforePass runs a CHECKPOINT in case a after its tables are made and aged, just
+	// before its server starts: the window in which a timed or WAL-triggered checkpoint, or another
+	// session's CHECKPOINT on a shared server, can run. Only a test sets it.
+	CheckpointBeforePass bool
 }
 
 // Failure identifies the behavioral predicate, so a broken fixture cannot count as a successful
@@ -338,6 +342,11 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	if which == "a" {
 		plainBefore, err = h.xid(ctx, "freeze_proof.plain")
 		if err != nil {
+			return err
+		}
+	}
+	if which == "a" && h.CheckpointBeforePass {
+		if err = h.exec(ctx, `checkpoint`); err != nil {
 			return err
 		}
 	}
