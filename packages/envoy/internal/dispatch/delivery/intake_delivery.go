@@ -702,6 +702,9 @@ func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
 // the intake's key does not want is acknowledged; and any other message goes to its key's handler
 // (deliver).
 func (d *intakeDelivery) receive(msg *natsgo.Msg) {
+	if hook := d.tuning.received.Load(); hook != nil {
+		(*hook)(d.subject)
+	}
 	if d.stopping.Load() || !d.holdCovers() {
 		d.giveBack(msg)
 		return

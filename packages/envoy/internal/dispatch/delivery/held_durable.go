@@ -484,18 +484,20 @@ func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
 }
 
 // attempt tries to make this intake the one delivering from the durable: it takes the hold when
-// no other process holds it live, then takes the durable over under it (takeOver). A durable
-// bound to a subject no hold recorded is read first outside the consumer lease, so a holder that
-// waits for a process of the build before holds to let go takes no lease on every poll. It
-// answers what takeHold answers while this intake does not hold the hold, and zero once it does.
+// no other process holds it live, then takes the durable over under it (takeOver). A holder that
+// already held the hold reads the durable first, outside the consumer lease, so a holder that waits
+// for a process of the build before holds to let go takes no lease on every poll. The try that
+// takes the hold goes to the lease at once: it makes one take-over whatever that read would say,
+// and the take-over reads the durable again under the lease (takeOver, boundElsewhere), so the read
+// outside it would only add a JetStream request between the hold's lapse and the durable delivering
+// here (TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor). It answers what
+// takeHold answers while this intake does not hold the hold, and zero once it does.
 func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	if d.hold == nil {
 		if left = d.takeHold(ctx); d.hold == nil {
 			return left
 		}
-	}
-	info, err := d.lookupDurable(ctx)
-	if err == nil && d.boundElsewhere(info) {
+	} else if info, err := d.lookupDurable(ctx); err == nil && d.boundElsewhere(info) {
 		return 0
 	}
 	// The take-over asked for mutual exclusion and nothing else, and no tick is due (the zero time).

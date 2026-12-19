@@ -103,6 +103,11 @@ type intakeTuning struct {
 	// wait above zero: a try lost with its connection, which retryHeld tries again at once, reports
 	// nothing. Each call names the durable whose step waits, as attempted's does. Nil outside tests.
 	retrying atomic.Pointer[func(d *heldDurable, wait time.Duration)]
+	// received, when set, runs as each message reaches a delivery's subscription callback
+	// (intakeDelivery.receive), before the delivery decides anything about it, with the deliver
+	// subject it came on, so a test reads when a take-over first delivered to the new holder. Nil
+	// outside tests.
+	received atomic.Pointer[func(subject string)]
 	// checked, when set, runs after each of the intake's checks of its durable (heldDurable.run's
 	// check arm, heldDurable.check), once the check has ended and the run loop has armed its next
 	// check, so a test waits for the checks it asserts about rather than for a span of the clock, and

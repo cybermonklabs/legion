@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -68,13 +69,17 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 // the subject alone as the hold's token, still under the lease.
 //
 // Before it changes the durable -- before keepDurable's update, and before finishTakeOver -- it
-// runs beforeTakeOver (runBeforeTakeOver), and a failure ends the take-over with the durable as it
-// was, for the next attempt to take over again. The delivery intake marks there the check states
-// of every issue with an open head owed (markOpenHeadsOwed): this intake holds the durable's hold,
-// so the holder before it has stopped delivering, and a settlement of a pull request's checks that
-// holder acknowledged with no mark, as a build before the settlements' marks does, is read again by
-// the settle each mark starts. A mark the take-over could not write would leave such a settlement
-// unread, so the take-over waits for one rather than go on without it.
+// waits for beforeTakeOver (runBeforeTakeOver), and a failure ends the take-over with the durable as
+// it was, for the next attempt to take over again. The step starts as soon as the take-over has
+// read a durable it will take over, and runs beside the read of the stream's ends and the record of
+// the take-over's start (beginBeforeTakeOver): it reads neither, and each of them is a statement or
+// a request made one after another between the hold's lapse and the durable delivering here. The
+// delivery intake marks there the check states of every issue with an open head owed
+// (markOpenHeadsOwed): this intake holds the durable's hold, so the holder before it has stopped
+// delivering, and a settlement of a pull request's checks that holder acknowledged with no mark, as
+// a build before the settlements' marks does, is read again by the settle each mark starts. A mark
+// the take-over could not write would leave such a settlement unread, so the take-over waits for
+// one rather than go on without it.
 //
 // From the delete on -- or from the lookup, when it finds no durable -- the take-over runs to its
 // end inside this one lease (finishTakeOver, which says what a lease given up with the durable
@@ -85,9 +90,12 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	create := wanted
 	deleteFirst := false
 	var plan startPlan
+	before := func() bool { return true }
 	info, err := d.readDurable(ctx)
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
+		before = d.beginBeforeTakeOver(ctx)
+		defer before()
 		ends, read := d.readStreamEnds(ctx)
 		if !read {
 			return
@@ -100,6 +108,8 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	case d.boundElsewhere(info):
 		return
 	default:
+		before = d.beginBeforeTakeOver(ctx)
+		defer before()
 		ends, read := d.readStreamEnds(ctx)
 		if !read {
 			return
@@ -107,7 +117,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		plan = takeOverStart(info, ends)
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				if d.runBeforeTakeOver(ctx) {
+				if before() {
 					d.keepDurable(kept, info, plan.start)
 				}
 				return
@@ -125,7 +135,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		d.recorded = pending
 		deleteFirst = true
 	}
-	if !d.runBeforeTakeOver(ctx) {
+	if !before() {
 		return
 	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
@@ -146,6 +156,16 @@ func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
 		return false
 	}
 	return true
+}
+
+// beginBeforeTakeOver starts runBeforeTakeOver on a goroutine of its own and answers the wait for
+// its verdict, which takeOver calls before it changes the durable and, deferred, on every way out,
+// so the step ends inside the consumer lease whichever way the take-over ends. The wait may be
+// called more than once; each call answers the one verdict.
+func (d *heldDurable) beginBeforeTakeOver(ctx context.Context) (wait func() bool) {
+	verdict := make(chan bool, 1)
+	go func() { verdict <- d.runBeforeTakeOver(ctx) }()
+	return sync.OnceValue(func() bool { return <-verdict })
 }
 
 // The bounds on finishTakeOver and keepDurable, the steps of a take-over that make the durable
