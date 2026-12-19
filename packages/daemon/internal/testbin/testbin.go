@@ -1,10 +1,11 @@
-// Package testbin names the pinned binaries the real-binary tests run (OMP, Claude, UV). It
+// Package testbin names the pinned binaries the real-binary tests run (OMP, Claude, UV, GH). It
 // readies the fresh HOME a test runs Oh My Pi under (OMPHome) in a directory whose path Oh My Pi
 // can load from (OMPDir), with the profile and environment it runs with (WriteOMPProfile,
 // OMPEnviron). It reads back what that run said: the frame shape (OMPFrame), the model one answer
 // names (StateModel) and the session files it left (SessionFiles). It answers a test's own
 // provider as Anthropic does (AnthropicAnswer). It probes the pinned jj for the working-copy
-// filters provisioning is proven against (RequireJJFilters).
+// filters provisioning is proven against (RequireJJFilters). It names the real `dispatch`
+// command's bundle a test runs with Bun (DispatchJS).
 package testbin
 
 import (
