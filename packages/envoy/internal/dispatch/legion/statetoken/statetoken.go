@@ -19,9 +19,6 @@ import (
 // KEY=URL entries (Parse, Format).
 const URLsVariable = "DISPATCH_LEGION_STATE_TOKEN_URLS"
 
-// projectKey is a whole Dispatch project key (contracts.ProjectKeyPattern).
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
-
 // StateURL is raw as a Legion setting's state_url is stored, trimmed and its trailing slash
 // dropped, or, with "", why raw cannot be one: the daemon base URL every call Dispatch makes to a
 // daemon puts a fixed path after, so an absolute http(s) URL with a host and no path, carrying no
@@ -74,6 +71,7 @@ func Parse(value string) (map[string]string, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, nil
 	}
+	projectKey := regexp.MustCompile(contracts.ProjectKeyPattern)
 	entries := strings.Split(value, ",")
 	urls := make(map[string]string, len(entries))
 	for i, entry := range entries {

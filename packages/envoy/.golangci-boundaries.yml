@@ -95,6 +95,8 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/statetoken$ # shared kit of the module: Dispatch and the envoy-infra component read Legion's state-token bindings by its rules, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/githubrepo$ # shared kit of the module: Dispatch and the envoy-infra component read a repository by its grammar, and it holds none of Envoy's state or protocol
             # The test kits are allowed because Dispatch's test helper packages have non-_test.go
             # sources that import them. Examples are agentstream/agentstreamtest, benchtime,
             # docs/docstest, mergewindow/mergewindowtest, store/storetest and its lockstep
@@ -681,8 +683,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -966,8 +970,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -1276,8 +1282,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -1472,8 +1480,10 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -1650,8 +1660,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -1897,8 +1909,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -2089,8 +2103,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -2277,8 +2293,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/writers$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/projected$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
@@ -2869,6 +2887,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cputest$
             - pkg: github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest$
             - pkg: github.com/sjawhar/envoy/internal/explaintest$
+            - pkg: github.com/sjawhar/envoy/internal/githubrepo/githubrepotest$
             - pkg: github.com/sjawhar/envoy/internal/githubtest$
             - pkg: github.com/sjawhar/envoy/internal/goroutinetest$
             - pkg: github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest$

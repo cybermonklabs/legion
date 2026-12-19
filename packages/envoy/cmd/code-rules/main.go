@@ -38,10 +38,10 @@ func main() {
 		// The log prefix multichecker.Main sets, for an error unitchecker.Run logs.
 		log.SetFlags(0)
 		log.SetPrefix(filepath.Base(os.Args[0]) + ": ")
-		unitchecker.Run(os.Args[1], lint.FactAnalyzers)
+		unitchecker.Run(os.Args[1], lint.FactAnalyzers())
 		return
 	}
-	multichecker.Main(lint.Analyzers...)
+	multichecker.Main(lint.Analyzers()...)
 }
 
 // vetxOnly is whether the go vet config file at path asks for the package's facts alone. A file

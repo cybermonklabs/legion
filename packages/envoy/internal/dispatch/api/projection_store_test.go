@@ -36,7 +36,7 @@ import (
 // tuple store: each row of them names the node it is the projection of, and that node is
 // written by the same transaction, before the row. They are the tables
 // censustest.ProjectedColumns lists, in order, so a table added there is one this test holds.
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 
 // TestNoProjectionRowIsWrittenWithoutTheStore holds every writer of a projected table to the
 // one rule the projections rest on: a row of one of them is written only by a transaction that

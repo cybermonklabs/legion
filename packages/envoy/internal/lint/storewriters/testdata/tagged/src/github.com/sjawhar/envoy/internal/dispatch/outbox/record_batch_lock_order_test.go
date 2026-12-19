@@ -1,6 +1,6 @@
 //go:build basebuild
 
-package outbox // want `^storewriters: graphstoretest\.StoreWriteCallSites names outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder as the test that drives the lock steps of outbox/publisher\.go#recordBatch, and no _test\.go file of outbox that`
+package outbox // want `^storewriters: the register StoreWriteCallSites names outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder as the test that drives the lock steps of outbox/publisher\.go#recordBatch, and no _test\.go file of outbox that`
 
 import "testing"
 
