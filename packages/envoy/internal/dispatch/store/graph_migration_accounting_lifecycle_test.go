@@ -201,56 +201,101 @@ func accountingCheckFloors(ctx context.Context, conn *pgx.Conn, beforeT, beforeH
 
 func TestMigrationCarryOverDoesNotRefuse(t *testing.T) {
 	t.Parallel()
-	t.Run("after_commit_same_connection", func(t *testing.T) {
-		db := accountingStore(t)
-		accountingRequireFloors(t, db)
-		ctx := t.Context()
-		noCarry := errors.New("backend flushed the prior transaction before the runner sampled it")
-		var beforeT, beforeH int64
-		var backend uint32
-		db.beforeMigrationStatement = func(ctx context.Context, _ pgmigrate.Migration, conn *pgx.Conn) error {
-			if backend != conn.PgConn().PID() {
-				return fmt.Errorf("carry-over changed backend: prime=%d runner=%d", backend, conn.PgConn().PID())
-			}
-			if err := conn.QueryRow(ctx, "select "+accountingTupleCounter+", "+accountingHeadCounter).Scan(&beforeT, &beforeH); err != nil {
+	// PostgreSQL flushes a backend's pending counters, which are all the xact counters read, at
+	// the first idle point a second or more after its last flush (pgstat_report_stat,
+	// PGSTAT_MIN_INTERVAL). Each statement the runner sends outside a transaction is such an idle
+	// point. So the prime runs in beforeMigrationTransaction, once the runner holds the key and
+	// right before it begins the migration's transaction, after a forced flush: the prime's own end
+	// is then the one idle point between that flush and the pre-sample, and how long the runner
+	// took to get there does not decide whether the carry-over survives. A prime sent before
+	// MigrateSet lost it to the runner's own preparation wherever that took a second: CI run
+	// 50523431377 saw no carry-over in 26 minutes of attempts on arm64. The held-key row holds the
+	// runner's preparation past that second on purpose.
+	//
+	// A forced flush with nothing pending returns before it records its time, so the statement
+	// that forces it also scans graph_node_heads, which leaves that scan's count pending.
+	for _, row := range []struct {
+		name    string
+		heldKey bool
+	}{
+		{"after_commit_same_connection", false},
+		{"after_commit_same_connection_after_a_held_migration_key", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			db := accountingStore(t)
+			accountingRequireFloors(t, db)
+			ctx := t.Context()
+			noCarry := errors.New("backend flushed the prior transaction before the runner sampled it")
+			var beforeT, beforeH int64
+			var backend uint32
+			db.beforeMigrationTransaction = func(ctx context.Context, _ pgmigrate.Migration, conn *pgx.Conn) error {
+				backend = conn.PgConn().PID()
+				if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush(), count(*) from graph_node_heads`); err != nil {
+					return err
+				}
+				_, err := conn.Exec(ctx, `begin;
+					insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+					select 'person', 'carried', 'title', 'value', i::text, now(), '{}', 0 from generate_series(1,900) i;
+					insert into graph_node_heads (kind, id) select 'person', 'carried-' || i from generate_series(1,900) i on conflict do nothing;
+					update graph_node_heads set locked_xid = pg_current_xact_id() where kind = 'person' and id like 'carried-%';
+					commit;`)
 				return err
 			}
-			if beforeT < 900 || beforeH < 900 {
-				return noCarry
+			db.beforeMigrationStatement = func(ctx context.Context, _ pgmigrate.Migration, conn *pgx.Conn) error {
+				if backend != conn.PgConn().PID() {
+					return fmt.Errorf("carry-over changed backend: prime=%d runner=%d", backend, conn.PgConn().PID())
+				}
+				if err := conn.QueryRow(ctx, "select "+accountingTupleCounter+", "+accountingHeadCounter).Scan(&beforeT, &beforeH); err != nil {
+					return err
+				}
+				if beforeT < 900 || beforeH < 900 {
+					return noCarry
+				}
+				return accountingEvidence(t, ctx, conn, "observed committed carry-over")
 			}
-			return accountingEvidence(t, ctx, conn, "observed committed carry-over")
-		}
-		db.afterMigrationStatement = func(ctx context.Context, _ pgmigrate.Migration, conn *pgx.Conn) error {
-			if err := accountingCheckFloors(ctx, conn, beforeT, beforeH, 100, 100); err != nil {
-				return err
+			db.afterMigrationStatement = func(ctx context.Context, _ pgmigrate.Migration, conn *pgx.Conn) error {
+				if err := accountingCheckFloors(ctx, conn, beforeT, beforeH, 100, 100); err != nil {
+					return err
+				}
+				return accountingEvidence(t, ctx, conn, "100/100 migration after committed 900/900")
 			}
-			return accountingEvidence(t, ctx, conn, "100/100 migration after committed 900/900")
-		}
-		body := accountingOpenHeads(accountingKeys(0, 100)...) + accountingAppend("accounting#0000", 100) + accountingFinish
-		// No wall-clock assertion: if the backend flushes during scheduling, prime
-		// it again. Only an attempt whose pre-sample actually has carry-over counts.
-		testwait.Until(t, "committed 900/900 carry-over on the runner's one connection", func() (string, bool) {
-			if err := db.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Pool.Exec(ctx, `begin;
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				select 'person', 'carried', 'title', 'value', i::text, now(), '{}', 0 from generate_series(1,900) i;
-				insert into graph_node_heads (kind, id) select 'person', 'carried-' || i from generate_series(1,900) i on conflict do nothing;
-				update graph_node_heads set locked_xid = pg_current_xact_id() where kind = 'person' and id like 'carried-%';
-				commit;`); err != nil {
-				t.Fatal(err)
-			}
-			err := db.MigrateSet(ctx, accountingSet(t, body))
-			if errors.Is(err, noCarry) {
-				return fmt.Sprintf("pre-sample=(%d,%d)", beforeT, beforeH), false
-			}
-			if err != nil {
-				t.Fatalf("migration after observed carry-over: %v", err)
-			}
-			return fmt.Sprintf("pre-sample=(%d,%d)", beforeT, beforeH), true
+			body := accountingOpenHeads(accountingKeys(0, 100)...) + accountingAppend("accounting#0000", 100) + accountingFinish
+			set := accountingSet(t, body)
+			// No wall-clock assertion: a prime that itself spans the flush interval is primed
+			// again. Only an attempt whose pre-sample actually has carry-over counts.
+			testwait.Until(t, "committed 900/900 carry-over on the runner's one connection", func() (string, bool) {
+				released := make(chan error, 1)
+				if row.heldKey {
+					// Another session holds the migration key for two seconds, so the runner's
+					// preparation polls for it past PostgreSQL's one-second flush interval.
+					holder := connectForTest(t, ctx, db)
+					if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, migrationLockKey); err != nil {
+						t.Fatal(err)
+					}
+					go func() {
+						_, err := holder.Exec(ctx, `select pg_sleep(2)`)
+						if err == nil {
+							_, err = holder.Exec(ctx, `select pg_advisory_unlock($1)`, migrationLockKey)
+						}
+						released <- err
+					}()
+				} else {
+					released <- nil
+				}
+				err := db.MigrateSet(ctx, set)
+				if heldErr := testwait.Receive(t, "the other session's release of the migration key", released); heldErr != nil {
+					t.Fatalf("hold the migration key for two seconds: %v", heldErr)
+				}
+				if errors.Is(err, noCarry) {
+					return fmt.Sprintf("pre-sample=(%d,%d)", beforeT, beforeH), false
+				}
+				if err != nil {
+					t.Fatalf("migration after observed carry-over: %v", err)
+				}
+				return fmt.Sprintf("pre-sample=(%d,%d)", beforeT, beforeH), true
+			})
 		})
-	})
+	}
 	t.Run("runner_lock_timeout_retry_same_connection", func(t *testing.T) {
 		db := accountingStore(t)
 		accountingRequireFloors(t, db)
