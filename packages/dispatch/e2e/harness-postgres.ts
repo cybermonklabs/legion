@@ -800,10 +800,14 @@ function snapshotSchema(schema: string): string {
  *  to `search_coverage_counts` in one transaction (`embedqueue/counts.go`, lines 24 to 36). Its
  *  table `e2e_tables` lists each table of the set: its name, its copy where it holds rows, its
  *  stored columns (`pg_attribute` with `attnum > 0`, not `attisdropped`, and `attgenerated = ''`),
- *  whether it has an identity column (`attidentity` `a` or `d`), whether the reset locks it ROW
- *  EXCLUSIVE (`row_locked`), and how many rows it holds. Its table `e2e_sequences` holds the
- *  `last_value` and `is_called` of each sequence a table of the set owns, identity sequences
- *  included. It holds no mark of any table, since the restore writes every table of the set. */
+ *  the same columns as the restore compares them (`compare`: as they are, or as text where their
+ *  type, or an array's element type, has no default btree operator class, such as `json`, since
+ *  Postgres compares two whole-row values field by field with each field's btree order), whether
+ *  it has an identity column (`attidentity` `a` or `d`), whether the reset locks it ROW EXCLUSIVE
+ *  (`row_locked`), whether it is partitioned, which rows of it the snapshot holds (`scenario`),
+ *  and how many it holds. Its table `e2e_sequences` holds the `last_value` and `is_called` of
+ *  each sequence a table of the set owns, identity sequences included. It holds no mark of any
+ *  table, since the restore compares every table of the set with its copy. */
 export async function snapshotBlock(schema: string, setQuery: string): Promise<void> {
   const at = snapshotSchema(schema);
   await sql(
@@ -823,7 +827,8 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
         CREATE TABLE ${at}.e2e_tables (
           ord int PRIMARY KEY, rel text NOT NULL, name text NOT NULL UNIQUE, copy text,
           row_locked boolean NOT NULL, columns text NOT NULL, identity boolean NOT NULL,
-          rows bigint NOT NULL, scenario text NOT NULL);
+          rows bigint NOT NULL, scenario text NOT NULL, compare text NOT NULL,
+          partitioned boolean NOT NULL);
         CREATE TABLE ${at}.e2e_sequences (
           seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
         FOR snap IN
@@ -843,8 +848,24 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
                    CASE WHEN held > 0 THEN format('%I.%I', '${at}', snap.name) END,
                    snap.row_locked,
                    string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
-                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held, snap.scenario
+                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held, snap.scenario,
+                   string_agg(CASE WHEN ordered.opclass IS NULL THEN quote_ident(a.attname) || '::text'
+                                   ELSE quote_ident(a.attname) END, ', ' ORDER BY a.attnum),
+                   (SELECT c.relkind = 'p' FROM pg_class c WHERE c.oid = snap.rel)
               FROM pg_attribute a
+              JOIN pg_type t ON t.oid = a.atttypid
+              JOIN pg_type b ON b.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END
+              JOIN pg_type e ON e.oid = CASE WHEN b.typsubscript = 'array_subscript_handler'::regproc
+                                             THEN b.typelem ELSE b.oid END
+              LEFT JOIN LATERAL (
+                SELECT o.oid AS opclass FROM pg_opclass o
+                  WHERE o.opcmethod = (SELECT m.oid FROM pg_am m WHERE m.amname = 'btree')
+                    AND o.opcdefault
+                    AND o.opcintype IN (e.oid, CASE e.typtype
+                      WHEN 'e' THEN 'anyenum'::regtype::oid WHEN 'c' THEN 'record'::regtype::oid
+                      WHEN 'r' THEN 'anyrange'::regtype::oid
+                      WHEN 'm' THEN 'anymultirange'::regtype::oid END)
+                  LIMIT 1) ordered ON true
               WHERE a.attrelid = snap.rel AND a.attnum > 0 AND NOT a.attisdropped
                 AND a.attgenerated = '';
         END LOOP;
@@ -876,56 +897,78 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
  *  Step 1, the prelude: `session_replication_role = replica` for the transaction (the comment at
  *  the head of this part of the file), and the tables to lock: every table of the set but those
  *  the reset locks ROW EXCLUSIVE, which its start locks itself.
- *  Step 3: `DELETE` every row of every table of the set, whether or not a row changed it, because
- *  no cheap reading of a table tells whether it changed. A table's row count and the newest
- *  transaction that wrote one of its rows miss a write: a transaction takes its id when it first
- *  writes, not when it commits (https://www.postgresql.org/docs/18/transaction-id.html), so one
- *  that took its id before the last restore and then changes a row in place leaves both as they
- *  were. It is no `TRUNCATE`: a truncate gives the table a new file, which ends the cached plans
- *  of every server connection that reads the table.
- *  Step 4: insert each table's snapshot rows, naming only its stored columns, so a generated column
- *  such as `user_threads.unread` is computed again; a table with an identity column, such as
- *  `request_key_steps.id`, takes `OVERRIDING SYSTEM VALUE`. A table whose snapshot holds no row
- *  gets no insert.
+ *  Step 3: one statement deletes, from each table of the set, the rows its copy does not hold: for
+ *  a table whose snapshot holds rows, every copy of each whole-row value of
+ *  (live `EXCEPT ALL` snapshot), by `ctid`, comparing `compare`; for a table whose snapshot holds
+ *  none, its rows (`scenario`), where it may hold one: a table of `pg_relation_size` 0 has no row
+ *  version at all, and the lock taken above keeps it so, but for a partitioned table, whose size
+ *  is its partitions'. Step 4: one statement inserts, into each table whose snapshot holds rows,
+ *  the snapshot rows live does not hold, as many copies of each whole-row value as the snapshot
+ *  holds more than live, naming only its stored columns, so a generated column such as
+ *  `user_threads.unread` is computed again; a table with an identity column, such as
+ *  `request_key_steps.id`, takes `OVERRIDING SYSTEM VALUE`. Each table ends as its copy, row for
+ *  row, whatever wrote it and whenever, as the content of every row is compared: no cheap mark
+ *  tells whether a table changed. A table's row count and the newest transaction that wrote one
+ *  of its rows miss a write, since a transaction takes its id when it first writes, not when it
+ *  commits (https://www.postgresql.org/docs/18/transaction-id.html), so one that took its id
+ *  before the last restore and then changes a row in place leaves both as they were. Rewriting
+ *  every row instead took 61 to 70 ms of each restore, 36 ms of it on the 2,062 rows of
+ *  `graph_tuples` that no row changes (INFRA-8839 B0's runs bj-20261219t054...-89ca60ce, each
+ *  worker's `postgres.log`). Nothing is a `TRUNCATE`: a truncate gives the table a new file,
+ *  which ends the cached plans of every server connection that reads the table. Under the replica
+ *  role no foreign key is checked, so no order among the tables is needed, and each statement's
+ *  LOG line names the tables it wrote and how many rows.
  *  Step 5: `setval` each sequence back to its snapshot value and `is_called`. */
 export function restoreStatements(
   schema: string,
   elapsed: string
 ): { declare: string; prelude: string; body: string } {
   const at = snapshotSchema(schema);
+  // `SELECT <total>, <table>=<rows> ...` over the CTEs `<prefix><ord>`, one per row of the
+  // statement's tables: the main query of each statement, whose answer the LOG line reports.
+  const counted = (prefix: string): string => `
+          || ' SELECT ' || string_agg(format('(SELECT count(*) FROM ${prefix}%s)', ord), ' + ' ORDER BY ord)
+          || ', array_to_string(ARRAY[' || string_agg(format(
+               '(SELECT %L || count(*) FROM ${prefix}%s HAVING count(*) > 0)', name || '=', ord),
+               ', ' ORDER BY ord) || '], '' '')'`;
   return {
     body: `
-        -- One statement deletes from every table, as the reset's delete pass does: run one by one,
-        -- the 260 or so deletes took 20 to 34 ms of each restore, nearly all of it on empty tables
-        -- (INFRA-8839 B0's run bj-20261219t043854-6b48b18f-67d9). Under the replica role no
-        -- foreign key is checked, so no order among them is needed, and every CTE of a
-        -- data-modifying WITH runs whether the main query reads it or not.
-        SELECT 'WITH ' || string_agg(format('d%s AS (DELETE FROM %s WHERE %s)', ord, rel, scenario),
-                 ', ' ORDER BY ord) || ' SELECT 1', count(*)
-          INTO deletes, tables
-          FROM ${at}.e2e_tables;
-        EXECUTE deletes;
-        RAISE LOG 'restore: delete % ms, % tables', ${elapsed}, tables;
+        SELECT 'WITH ' || string_agg(CASE WHEN rows = 0
+                 THEN format('d%s AS (DELETE FROM %s WHERE %s RETURNING 1)', ord, rel, scenario)
+                 ELSE format('d%s AS (DELETE FROM %s WHERE ctid = ANY (ARRAY('
+                   'SELECT live.ctid FROM (SELECT ctid, row(%s) AS e2e_row FROM %s WHERE %s) live '
+                   'JOIN (SELECT row(%s) AS e2e_row FROM %s WHERE %s '
+                   'EXCEPT ALL SELECT row(%s) FROM %s) extra USING (e2e_row))) RETURNING 1)',
+                   ord, rel, compare, rel, scenario, compare, rel, scenario, compare, copy)
+                 END, ', ' ORDER BY ord) ${counted("d")}
+          INTO restore_sql
+          FROM ${at}.e2e_tables
+          WHERE rows > 0 OR partitioned OR pg_relation_size(rel::regclass) > 0;
+        IF restore_sql IS NOT NULL THEN
+          EXECUTE restore_sql INTO moved, changed;
+        END IF;
+        RAISE LOG 'restore: delete % ms, % rows: %', ${elapsed}, coalesce(moved, 0),
+          coalesce(nullif(changed, ''), 'none');
         phase_start := clock_timestamp();
-        tables := 0;
-        -- The reload's LOG line names the tables that took 2 ms or more of it, the record that says
-        -- which tables a block's restore pays for.
-        FOR snap IN
-          SELECT rel, copy, columns, identity, rows FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
-        LOOP
-          table_start := clock_timestamp();
-          EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', snap.rel, snap.columns,
-            CASE WHEN snap.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
-            snap.columns, snap.copy);
-          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
-          tables := tables + 1;
-          reloaded := reloaded + snap.rows;
-          IF table_ms >= 2 THEN
-            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, snap.rows);
-          END IF;
-        END LOOP;
-        RAISE LOG 'restore: reload % ms, % tables, % rows; slowest: %', ${elapsed}, tables,
-          reloaded, coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
+        restore_sql := NULL;
+        moved := NULL;
+        changed := NULL;
+        SELECT 'WITH ' || string_agg(format('i%s AS (INSERT INTO %s (%s) %s SELECT %s FROM ('
+                 'SELECT *, row_number() OVER (PARTITION BY e2e_row) AS e2e_nth '
+                 'FROM (SELECT *, row(%s) AS e2e_row FROM %s) wanted) want '
+                 'LEFT JOIN (SELECT row(%s) AS e2e_row, count(*) AS e2e_live FROM %s WHERE %s '
+                 'GROUP BY 1) live USING (e2e_row) '
+                 'WHERE want.e2e_nth > coalesce(live.e2e_live, 0) RETURNING 1)',
+                 ord, rel, columns, CASE WHEN identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
+                 columns, compare, copy, compare, rel, scenario), ', ' ORDER BY ord) ${counted("i")}
+          INTO restore_sql
+          FROM ${at}.e2e_tables
+          WHERE rows > 0;
+        IF restore_sql IS NOT NULL THEN
+          EXECUTE restore_sql INTO moved, changed;
+        END IF;
+        RAISE LOG 'restore: reload % ms, % rows: %', ${elapsed}, coalesce(moved, 0),
+          coalesce(nullif(changed, ''), 'none');
         phase_start := clock_timestamp();
         FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
           PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
@@ -936,14 +979,10 @@ export function restoreStatements(
     // Not `entry`: the reset's own SQL of its ROW EXCLUSIVE tables names a row source so
     // (`recordedMigrationRegclassSql`, e2e/migration-tables.ts), and a variable of that name would
     // take its place.
-    declare: `snap record;
-        snap_sequence record;
-        table_start timestamptz;
-        table_ms int;
-        deletes text;
-        tables int := 0;
-        reloaded bigint := 0;
-        slowest text[] := '{}';`,
+    declare: `snap_sequence record;
+        restore_sql text;
+        moved bigint;
+        changed text;`,
     prelude: `
         PERFORM set_config('session_replication_role', 'replica', true);
         SELECT array_agg(rel::regclass ORDER BY ord) INTO locked

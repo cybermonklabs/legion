@@ -242,9 +242,14 @@ test.skipIf(!live)(
     expect(await snapshotRowCount(schema, "nodes")).toBe(1);
     // A row's writes: new rows under each key, the seeded ones changed, a sequence moved on, and
     // the server's own table written.
+    // So the restore must reinsert both rows of the asks and comments cycle, a seeded identity row
+    // and a threads row whose generated column follows, and put back the counts' two equal rows.
     await sql(
       "insert into comments values (11, 1, 'row')",
+      "update comments set body = 'edited' where id = 10",
+      "update asks set reply_id = null where id = 1",
       "update threads set read = 1",
+      "delete from steps where note = 'seeded'",
       "insert into steps (note) values ('row')",
       "insert into events (note) values ('row')",
       "update kept_server set beat = 2",

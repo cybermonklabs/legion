@@ -210,6 +210,16 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
     { status: "backlog" },
     { idempotencyKey: "block-state-first-row" }
   );
+
+  // The seed's own step goes, as no product route removes one, so the next restore must insert
+  // the snapshot's row under its identity id: its repeat in the next row answers from that row.
+  expect(
+    await sql(
+      `WITH gone AS (DELETE FROM request_key_steps WHERE idempotency_key = '${STATUS_KEY}' RETURNING 1)
+       SELECT count(*) FROM gone`
+    ),
+    "the seed's keyed status change left no request_key_steps row to delete"
+  ).not.toBe("0");
 });
 
 test("the next row reads the seed as the snapshot holds it, with the server's kept answers forgotten", async ({
