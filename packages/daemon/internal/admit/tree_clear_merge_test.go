@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The tree of the tree-clear case: tcRoot runs with tcMember mid-merge. tcMember's own pull request
@@ -46,6 +47,16 @@ const (
 // at its merge with #42 gone and none of them stalls. Where the root waits in the line for a slot
 // another issue took at the park, the mark is the move, and the root's promotion must then start
 // the member's merger.
+//
+// The restart: the outbox runs that merger start (the claim resumes, its task given at the start's
+// entry), and the merger takes its turn. It finds #42 closed and tells the architect, which the
+// daemon does not hear; or it calls handoff_complete at #42's head before a merge GitHub then
+// refuses, since #42 is closed (step 2 of its role); or it reopens #42, calls handoff_complete, and
+// merges it. After that turn the member must not stand at its merge with #42 gone, its merger's row
+// completed, nothing queued and no turn owed (workflow.PhaseWorkerOwedTurn, the store's half of the
+// silence repair). Nothing clears the row's completion at the restart: the tree clear keeps it
+// (record's runStatements) and the start moves the row to its step as it stands (workflow's
+// stepRunRow).
 func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -54,10 +65,17 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 		// waits has tcWaiting take the cap's one slot at the park, so the re-admitted root waits
 		// in the line until tcWaiting is done.
 		waits bool
+		// restart delivers the merger start the re-admission queued and plays the merger's turn:
+		// "silent" reports nothing, "closed" reports at the closed #42, "merged" reopens #42,
+		// reports, and has GitHub merge it.
+		restart string
 	}{
 		{name: "control: the root is not reset"},
 		{name: "the root set back to todo inside its linger", reset: true},
 		{name: "the root set back to todo inside its linger waits for a slot", reset: true, waits: true},
+		{name: "the restarted merger finds #42 closed and reports nothing", reset: true, restart: "silent"},
+		{name: "the restarted merger reports at the closed #42", reset: true, restart: "closed"},
+		{name: "the restarted merger reopens #42, reports and merges it", reset: true, restart: "merged"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -72,7 +90,7 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 				told := treeClearNotices(t, pool, 0)
 				member := issue(t, pool, tcMember)
 				t.Logf("control: #%d held %t; member in %s; notices %v; merger row completed %t",
-					tcPull, held, member.Phase, told, treeClearMergerCompleted(t, pool))
+					tcPull, held, member.Phase, told, !treeClearMergerCompletedAt(t, pool).IsZero())
 				if !held || !treeClearTold(told, "pr-closed-unmerged") || member.Phase != phase.Merging {
 					t.Fatalf("control: #%d held %t, notices %v, member in %s; want the closed row held, the architect told and the member at its merge",
 						tcPull, held, told, member.Phase)
@@ -103,7 +121,7 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			member := issue(t, pool, tcMember)
 			starts := treeClearMergerStarts(t, pool, top)
 			told := treeClearNotices(t, pool, top)
-			completed := treeClearMergerCompleted(t, pool)
+			completed := !treeClearMergerCompletedAt(t, pool).IsZero()
 			t.Logf("after the reset: root generation %d in %s, slot %t, members owed %t; #%d held %t (%s); member %s in %s at generation %d, status %s; "+
 				"merger row completed %t; merger starts before the todo %d, queued by it %+v; notices queued by it %v",
 				root.Generation, root.Phase, holdsSlot(t, pool, tcRoot), root.MembersOwed, tcPull, held, state, member.Key, member.Phase,
@@ -111,6 +129,10 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			if member.Phase == phase.Merging && !held && len(starts) == 0 && len(told) == 0 && !root.MembersOwed {
 				t.Fatalf("%s stands at its merge with #%d gone, its merger's row completed %t and nothing owed: no merger start, no notice, no members' return",
 					tcMember, tcPull, completed)
+			}
+			if tc.restart != "" {
+				treeClearRestart(t, pool, admission, top, tc.restart)
+				return
 			}
 			if !tc.waits {
 				return
@@ -167,7 +189,7 @@ func treeClearMemberClosed(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 			t.Fatalf("seed the merger's handoff_complete of %s: %v", tcMember, err)
 		}
 	})
-	if !treeClearMergerCompleted(t, pool) {
+	if treeClearMergerCompletedAt(t, pool).IsZero() {
 		t.Fatalf("premise: the merger's row of %s is not completed", tcMember)
 	}
 	made := fixedNow.Add(-time.Hour)
@@ -210,15 +232,180 @@ func treeClearPullState(t *testing.T, pool *pgxpool.Pool) (string, bool) {
 	return state, true
 }
 
-// treeClearMergerCompleted says whether the merger's phases row of tcMember is completed.
-func treeClearMergerCompleted(t *testing.T, pool *pgxpool.Pool) bool {
+// treeClearMergerCompletedAt is the newest completion the merger's phases rows of tcMember hold,
+// the zero time for none. completed_at is never null: the column's default, Go's zero time, is a
+// row with no completion (migration 0026_phase_completed_at), so a test of `is not null` passes
+// every row.
+func treeClearMergerCompletedAt(t *testing.T, pool *pgxpool.Pool) time.Time {
 	t.Helper()
-	var completed bool
-	if err := pool.QueryRow(context.Background(), `select coalesce(bool_or(completed_at is not null), false) from phases
-		where issue = $1 and role = $2`, tcMember, string(claim.RoleMerger)).Scan(&completed); err != nil {
+	var at time.Time
+	if err := pool.QueryRow(context.Background(), `select coalesce(max(completed_at), '0001-01-01 00:00:00+00') from phases
+		where issue = $1 and role = $2`, tcMember, string(claim.RoleMerger)).Scan(&at); err != nil {
 		t.Fatalf("read the merger's row of %s: %v", tcMember, err)
 	}
-	return completed
+	if at.Year() <= 1 {
+		return time.Time{}
+	}
+	return at.UTC()
+}
+
+// treeClearRestart delivers the merger start the re-admission queued after the outbox row of id
+// since, as the outbox runs it: the row goes, and the merger's claim resumes at work, given the
+// start's entry. Then the merger's turn: it reports nothing the daemon hears ("silent": it finds
+// #42 closed and tells the architect, merger.md's "If none fits"), or it reports again through the
+// completion route (asTheDaemon) at the closed #42 ("closed"), or it reopens #42, reports, and
+// GitHub merges #42 ("merged"). It fails where the member is left at its merge with #42 gone, its
+// merger's row completed, nothing queued since the delivery and no turn owed. Its control clears
+// the completion of the merger's row, the write no line makes at the restart, and fails unless the
+// silence repair's store half then reads a turn owed, so a reading of no turn owed is the row's.
+func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, since int64, outcome string) {
+	t.Helper()
+	ctx := context.Background()
+	token := roleToken(t, tcMember, claim.RoleMerger)
+	var id int64
+	var payload []byte
+	if err := pool.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise' and id > $2
+		and payload->>'op' = 'start' and payload->>'role' = $3 and coalesce(payload->>'task', '') <> '' order by id`,
+		tcMember, since, string(claim.RoleMerger)).Scan(&id, &payload); err != nil {
+		t.Fatalf("premise: no merger start of %s to deliver: %v", tcMember, err)
+	}
+	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Issue: tcMember, Payload: payload})
+	if err != nil {
+		t.Fatalf("decode the merger start %d of %s: %v", id, tcMember, err)
+	}
+	start := decoded.(record.SuperviseRequest)
+	if _, err := pool.Exec(ctx, "delete from outbox where id = $1", id); err != nil {
+		t.Fatalf("run the merger start %d of %s: %v", id, tcMember, err)
+	}
+	if _, err := pool.Exec(ctx, `update claims set state = 'working', suspended_by = '', given_entry = $2, last_start_row = $3 where token = $1`,
+		string(token), start.Entry, id); err != nil {
+		t.Fatalf("resume the merger's claim of %s as the start does: %v", tcMember, err)
+	}
+	t.Logf("restart: delivered the merger start %d (entry %d, generation %d); merger row completed at %v; rows %s; runs %s; turn owed %t",
+		id, start.Entry, start.Generation, treeClearMergerCompletedAt(t, pool), treeClearMergerRows(t, pool), treeClearMergerRuns(t, pool),
+		treeClearOwedTurn(t, pool, admission))
+	if outcome == "merged" {
+		if _, err := applyRankedFact(t, ctx, pool, "github", "reopened-42", intake.PullRequestOpened{Repo: "acme/widgets", Number: tcPull,
+			Branch: "legion/" + tcMember, Base: "main", HeadSHA: tcHead, UpdatedAt: fixedNow.Add(time.Minute), Reopened: true},
+			admission.engine, admission); err != nil {
+			t.Fatalf("apply the reopen of #%d: %v", tcPull, err)
+		}
+		state, held := treeClearPullState(t, pool)
+		t.Logf("restart: after the merger's reopen #%d held %t (%s)", tcPull, held, state)
+	}
+	reported := treeClearOutboxTop(t, pool)
+	if outcome != "silent" {
+		result, err := applyRankedFact(t, ctx, pool, "api", "merger-again", intake.HandoffComplete{Issue: tcMember, Role: claim.RoleMerger,
+			Claim: token, Generation: 1, Entry: start.Entry, Commit: tcHead,
+			Summary: fmt.Sprintf("Merging acme/widgets#%d at %s.", tcPull, tcHead)}, admission.engine, admission)
+		if err != nil {
+			t.Fatalf("apply the merger's second handoff_complete: %v", err)
+		}
+		refusal := ""
+		if result.Refusal != nil {
+			refusal = fmt.Sprintf("%+v", *result.Refusal)
+		}
+		t.Logf("restart: the merger's second handoff_complete: refusal %q, duplicate %t; merger row completed at %v; rows %s",
+			refusal, result.Duplicate, treeClearMergerCompletedAt(t, pool), treeClearMergerRows(t, pool))
+	}
+	if outcome == "merged" {
+		if _, err := applyRankedFact(t, ctx, pool, "github", "merged-42", intake.PullRequestMerged{Repo: "acme/widgets", Number: tcPull,
+			MergeSHA: "merge-42", HeadSHA: tcHead, Base: "main", MergedAt: fixedNow.Add(2 * time.Minute)}, admission.engine, admission); err != nil {
+			t.Fatalf("apply the merge of #%d: %v", tcPull, err)
+		}
+	}
+	// The merger's turn ends.
+	if _, err := pool.Exec(ctx, `update claims set state = 'idle' where token = $1`, string(token)); err != nil {
+		t.Fatalf("end the merger's turn on %s: %v", tcMember, err)
+	}
+	member := issue(t, pool, tcMember)
+	state, held := treeClearPullState(t, pool)
+	completedAt := treeClearMergerCompletedAt(t, pool)
+	owed := treeClearOwedTurn(t, pool, admission)
+	starts := treeClearMergerStarts(t, pool, reported)
+	told := treeClearNotices(t, pool, reported)
+	t.Logf("restart (%s): member in %s, status %s; #%d held %t (%s); merger row completed at %v; turn owed %t; merger starts queued since the delivery %+v; notices %v; runs %s",
+		outcome, member.Phase, member.Status, tcPull, held, state, completedAt, owed, starts, told, treeClearMergerRuns(t, pool))
+	stalled := member.Phase == phase.Merging && !held && !completedAt.IsZero() && len(starts) == 0 && len(told) == 0 && !owed
+	if member.Phase == phase.Merging {
+		if _, err := pool.Exec(ctx, `update phases set completed_at = '0001-01-01 00:00:00+00' where issue = $1 and role = $2`,
+			tcMember, string(claim.RoleMerger)); err != nil {
+			t.Fatalf("control: clear the completion of the merger's row of %s: %v", tcMember, err)
+		}
+		if !treeClearOwedTurn(t, pool, admission) {
+			t.Fatalf("control: with the completion of its merger's row cleared %s's merger is still owed no turn; the check cannot read an owed turn", tcMember)
+		}
+		t.Logf("control: with the completion of the merger's row cleared, the merger is owed a turn")
+	}
+	if stalled {
+		t.Fatalf("after the restart (%s) %s stands at its merge with #%d gone, its merger's row completed at %v and nothing owed: no merger start, no notice, no turn",
+			outcome, tcMember, tcPull, completedAt)
+	}
+	if outcome == "merged" && member.Phase == phase.Merging {
+		t.Fatalf("after the merge of #%d %s still stands in merging, want it moved on by the merge", tcPull, tcMember)
+	}
+}
+
+// treeClearMergerRows is each phases row of tcMember's merger: its step, handoff commit and
+// completion.
+func treeClearMergerRows(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select format('[step %s/%s commit %L completed %s]', step_task, step_place, handoff_commit, completed_at)
+		from phases where issue = $1 and role = $2 order by step_task, step_place`, tcMember, string(claim.RoleMerger))
+	if err != nil {
+		t.Fatalf("read the merger rows of %s: %v", tcMember, err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the merger rows of %s: %v", tcMember, err)
+	}
+	return fmt.Sprint(read)
+}
+
+// treeClearMergerRuns is each run of tcMember's merger: its place, mark and entry.
+func treeClearMergerRuns(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	var out []string
+	inTx(t, pool, func(tx pgx.Tx) {
+		runs, err := record.NewStore().EntryRuns(context.Background(), tx, []string{tcMember})
+		if err != nil {
+			t.Fatalf("read the runs of %s: %v", tcMember, err)
+		}
+		for _, run := range runs {
+			if run.Role == claim.RoleMerger {
+				out = append(out, fmt.Sprintf("[%v mark %v entry %d]", run.Ref, run.Mark, run.Entry.Entry))
+			}
+		}
+	})
+	return fmt.Sprint(out)
+}
+
+// treeClearOwedTurn is whether tcMember's merger is still owed a turn by the silence repair's
+// store half (workflow.PhaseWorkerOwedTurn), on the merger's row with the newest completion.
+func treeClearOwedTurn(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
+	t.Helper()
+	var owed bool
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		member, err := records.Issue(ctx, tx, tcMember)
+		if err != nil || member == nil {
+			t.Fatalf("read %s: %v", tcMember, err)
+		}
+		rows, err := records.Phases(ctx, tx, tcMember)
+		if err != nil {
+			t.Fatalf("read the rows of %s: %v", tcMember, err)
+		}
+		var row record.PhaseRow
+		for _, r := range rows {
+			if r.Role == claim.RoleMerger && (row.Role == "" || r.CompletedAt.After(row.CompletedAt)) {
+				row = r
+			}
+		}
+		if owed, err = workflow.PhaseWorkerOwedTurn(ctx, records, admission.engine.RepositoryRenames(), tx, *member, phase.Merging, row); err != nil {
+			t.Fatalf("read whether the merger of %s is owed a turn: %v", tcMember, err)
+		}
+	})
+	return owed
 }
 
 // treeClearOutboxTop is the id of the outbox's newest row, 0 for none.
