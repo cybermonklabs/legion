@@ -237,7 +237,7 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 
 	// Built as cmd/listener builds it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE
 	// (oidc.NewLazyVerifier), with the discovery its background run makes done here first.
-	verifier := oidc.NewLazyVerifier(issuer, testMintAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
+	verifier := oidc.NewLazyVerifier(issuer, testMintAudience)
 	issuerRead(t, "the listener's verifier to discover the copy's issuer", func() error { return verifier.Discover(ctx) })
 	for _, subject := range []string{testDispatchSubject, testRunnerSubject} {
 		claims, err := issuerAnswered(t, "the copy's issuer to answer the verify of "+subject+"'s token", func() (oidc.Claims, error) {
@@ -257,7 +257,7 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	}); !errors.Is(err, oidc.ErrSignature) {
 		t.Errorf("a token of a key the issuer does not serve was answered %v, not a signature failure", err)
 	}
-	elsewhere := oidc.NewLazyVerifier(issuer, "another-audience", oidc.WithWaitArm(testwait.BoundArm(t)))
+	elsewhere := oidc.NewLazyVerifier(issuer, "another-audience")
 	issuerRead(t, "a verifier of another audience to discover the copy's issuer", func() error { return elsewhere.Discover(ctx) })
 	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify at a verifier of another audience", func() (oidc.Claims, error) {
 		return elsewhere.Verify(ctx, run.tokens[testDispatchSubject])
