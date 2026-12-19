@@ -127,7 +127,7 @@ func (e *w1CoreEvidence) snapshot(label string) map[claim.Token]api.OperatorClai
 	if err := json.Unmarshal([]byte(listing), &view); err != nil {
 		e.r.t.Fatalf("decode real claims CLI: %v", err)
 	}
-	status, state := e.r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, state := e.r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		e.r.t.Fatalf("read workflow state: %d %s", status, state)
 	}
