@@ -496,6 +496,23 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 	})
 
+	// The PATCH reads a board move's neighbours in rank, so before and after go there, as the
+	// /api/v2 row sends them.
+	t.Run("a board move is sent in rank", func(t *testing.T) {
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		if _, err := caller.Do(context.Background(), "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "before": "INFRA-7", "after": "INFRA-3"}); err != nil {
+			t.Fatalf("a board move: %v", err)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatalf("read the body of a board move: %v", err)
+		}
+		if want := map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}; !reflect.DeepEqual(body, want) {
+			t.Fatalf("a board move sent %v, want %v", body, want)
+		}
+	})
+
 	t.Run("a row addressing the calling session takes it from the caller", func(t *testing.T) {
 		doer := &countingDoer{}
 		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
@@ -740,8 +757,9 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
 // a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
 // row whose successor is its own /api/v2 mount;
-// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
-// fixing a body member the tool takes as an argument, fails the build.
+// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1,
+// fixing a body member the tool takes as an argument, or sending an argument as the one item of a
+// list at no member, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
 	// the package reads at Register.
@@ -816,6 +834,17 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		_, err := buildGoingCatalogue(routes, apiV2)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
+		}
+	})
+	t.Run("an argument sent as a list at no member fails the build", func(t *testing.T) {
+		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
+			Members: map[string]goingMember{"query": {List: true, Unsent: "the route takes no query"}},
+		}}
+		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
+		_, err := buildGoingCatalogue(routes, apiV2)
+		if err == nil || !strings.Contains(err.Error(), `dispatch_search: POST /api/v2/projects says of "query"`) {
+			t.Fatalf("the build answered %v, want the list sent at no member refused", err)
 		}
 	})
 }
@@ -1068,9 +1097,13 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 // TestAnArgumentACallSendsNowhereIsAnInputNoStepReads holds a capability check to R1 for each
 // argument of a /api/v2 call that the call's body leaves out: one its row sends nowhere
 // (goingMember.Unsent), and one that joins an object no other argument of the call started
-// (goingMember.Joins), as a comment's document does with no quote to anchor. GoingCaller.Do sends
-// the body without them, and the check plans the same body and answers each as an
-// INPUT_NOT_DECLARED gap. A quoted comment's document, which joins the anchor, is the control.
+// (goingMember.Joins), as a comment's document does with no quote to anchor and an issue ask's
+// document with no anchor. GoingCaller.Do sends the body without them, and the check plans the
+// same body and answers each as an INPUT_NOT_DECLARED gap. The controls are the arguments a row
+// sends under the shape its route reads them in, each an input the step reads: a quoted comment's
+// document, which joins the anchor; a board move's neighbours, in rank; a sync's one repository, as
+// the list repos; and an issue ask's document, which joins the anchor the call names. Neither the
+// call nor the check changes the arguments it was given.
 func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()
@@ -1078,39 +1111,79 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, held := catalogue.Lookup("dispatch_comment")
-	if !held {
-		t.Fatal("the /api/v2 catalogue holds no dispatch_comment")
-	}
 	for _, call := range []struct {
 		name      string
+		action    string
 		arguments map[string]any
 		sent      map[string]any
 		gaps      []string
 	}{
 		{
 			name:      "images and the issue's project",
+			action:    "dispatch_comment",
 			arguments: map[string]any{"issue": "DSP-1", "project": "DSP", "body": "A comment with a picture.", "images": []any{"shot.png"}},
 			sent:      map[string]any{"body": "A comment with a picture."},
 			gaps:      []string{"images", "project"},
 		},
 		{
 			name:      "a document with no quote",
+			action:    "dispatch_comment",
 			arguments: map[string]any{"issue": "DSP-1", "body": "A comment on a document.", "artifact": "plan"},
 			sent:      map[string]any{"body": "A comment on a document."},
 			gaps:      []string{"artifact"},
 		},
 		{
 			name:      "a document with its quote",
+			action:    "dispatch_comment",
 			arguments: map[string]any{"issue": "DSP-1", "body": "A comment on a quote.", "artifact": "plan", "quote": "A sentence."},
 			sent:      map[string]any{"body": "A comment on a quote.", "anchor": map[string]any{"artifact": "plan", "quote": "A sentence."}},
 		},
+		{
+			name:      "a board move between two issues",
+			action:    "dispatch_issue_update",
+			arguments: map[string]any{"issue": "DSP-1", "before": "DSP-3", "after": "DSP-2"},
+			sent:      map[string]any{"rank": map[string]any{"before": "DSP-3", "after": "DSP-2"}},
+		},
+		{
+			name:      "a board move above one issue",
+			action:    "dispatch_issue_update",
+			arguments: map[string]any{"issue": "DSP-1", "before": "DSP-3"},
+			sent:      map[string]any{"rank": map[string]any{"before": "DSP-3"}},
+		},
+		{
+			name:      "a sync of one source",
+			action:    "dispatch_architecture_sync",
+			arguments: map[string]any{"project": "CORE", "repo": "acme/infra"},
+			sent:      map[string]any{"repos": []any{"acme/infra"}},
+		},
+		{
+			name:      "an issue ask's document with no anchor",
+			action:    "dispatch_ask",
+			arguments: map[string]any{"issue": "DSP-1", "question": "Which way does it go?", "artifact": "plan"},
+			sent:      map[string]any{"question": "Which way does it go?"},
+			gaps:      []string{"artifact"},
+		},
+		{
+			name:   "an issue ask's document and its anchor",
+			action: "dispatch_ask",
+			arguments: map[string]any{"issue": "DSP-1", "question": "Does this passage hold?", "artifact": "plan",
+				"anchor": map[string]any{"artifact": "spec", "quote": "A sentence."}},
+			sent: map[string]any{"question": "Does this passage hold?", "anchor": map[string]any{"artifact": "plan", "quote": "A sentence."}},
+		},
 	} {
 		t.Run(call.name, func(t *testing.T) {
+			entry, held := catalogue.Lookup(call.action)
+			if !held {
+				t.Fatalf("the /api/v2 catalogue holds no %s", call.action)
+			}
+			given, err := json.Marshal(call.arguments)
+			if err != nil {
+				t.Fatal(err)
+			}
 			doer := &countingDoer{}
 			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-			if _, err := caller.Do(context.Background(), "dispatch_comment", call.arguments); err != nil {
-				t.Fatalf("perform dispatch_comment: %v", err)
+			if _, err := caller.Do(context.Background(), call.action, call.arguments); err != nil {
+				t.Fatalf("perform %s: %v", call.action, err)
 			}
 			if len(doer.requests) != 1 {
 				t.Fatalf("the caller sent %d requests, want one", len(doer.requests))
@@ -1142,6 +1215,9 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 			}
 			if !slices.Equal(inputs, call.gaps) {
 				t.Errorf("the check answered INPUT_NOT_DECLARED for %v, want %v", inputs, call.gaps)
+			}
+			if after, err := json.Marshal(call.arguments); err != nil || !bytes.Equal(after, given) {
+				t.Errorf("the arguments read %s after the call and the check (%v), want them as given, %s", after, err, given)
 			}
 		})
 	}

@@ -41,6 +41,7 @@ const (
 	matrixLinkedElsewhere
 	matrixActorClaim
 	matrixActorRelease
+	matrixMoved
 	// matrixDeepRoot is the root of a chain of parentDepthCap+1 issues, each the parent of the next,
 	// down to matrixDeepBottom, under which a new child would stand past the depth cap.
 	matrixDeepRoot
@@ -118,6 +119,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 		matrixLinkedElsewhere:    {"title": "An issue that links the GitHub issue another project imports"},
 		matrixActorClaim:         {"title": "An issue a claim naming another session asks about"},
 		matrixActorRelease:       {"title": "An issue a release naming another session asks about"},
+		matrixMoved:              {"title": "An issue the matrix moves on the board"},
 	} {
 		if number == 0 {
 			continue
@@ -300,6 +302,24 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "parent-in-a-private-project",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssuesPrivate + "-1"},
 		want: matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_INPUT")})},
+	{tool: "dispatch_issue_update", state: "moved-between-two-issues",
+		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
+		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_issue_update", state: "moved-next-to-itself",
+		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"before": matrixIssue(matrixMoved)},
+		want: matrixIssuesWant(wantDenied("RANK_INPUT"), nil)},
+	{tool: "dispatch_issue_update", state: "moved-between-unordered-neighbours",
+		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"after": matrixIssue(matrixPriorityTwo), "before": matrixIssue(matrixOwnP0)},
+		want: matrixIssuesWant(wantDenied("RANK_INPUT"), nil)},
+	{tool: "dispatch_issue_update", state: "moved-after-a-private-issue",
+		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"after": matrixIssuesPrivate + "-1", "before": matrixIssue(matrixOwnP0)},
+		want: matrixIssuesWant(wantDenied("RANK_INPUT"), map[string]matrixWant{"browser": wantAllowed()})},
+	{tool: "dispatch_issue_update", state: "closed-issue-moved",
+		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
+		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_issue_update", state: "status-change-with-a-move",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"status": "done", "include_children": true, "before": matrixIssue(matrixOwnP0)},
+		want: matrixIssuesWant(wantDenied("STATUS_CHANGE_INPUT"), nil)},
 
 	{tool: "dispatch_issue", state: "near-copy",
 		policy: map[string]any{"project": matrixIssues, "title": "Rotate the signing keys of the matrix deployment each week"},
@@ -440,8 +460,8 @@ var _ = capabilityMatrixStates{
 		cases: []string{"dispatch_issue_update/close-with-its-private-child"}},
 	"api.mergeNeeds": {noInput: "dispatch_issue_update declares no needs_add or needs_remove, so its binding of " +
 		"PATCH /api/v2/issues/{key} never sends the change mergeNeeds refuses"},
-	"api.refuseBoardRank": {noInput: "dispatch_issue_update's before and after reach PATCH /api/v2/issues/{key} as members its " +
-		"decoder refuses (it takes rank), so no planned step carries the rank a neighbour of which refuseBoardRank judges"},
+	"api.refuseBoardRank": {cases: []string{"dispatch_issue_update/moved-next-to-itself", "dispatch_issue_update/moved-between-unordered-neighbours",
+		"dispatch_issue_update/moved-after-a-private-issue"}},
 	"api.issueWriteFence.refuseForeignEvents": {noFixture: "on one snapshot planStatusChangeOn has refused an expected_sequence that " +
 		"is not the issue's last event before the fence reads, so the fence finds no event after it: only another writer's event " +
 		"between the call's steps makes it refuse"},

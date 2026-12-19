@@ -877,7 +877,7 @@ func TestAMappingTheStepsDecoderRefusesIsNeverAllowed(t *testing.T) {
 		policy        map[string]any
 		input         string
 	}{
-		{"an issue update with before", "dispatch_issue_update", map[string]string{"issue": capabilityTitled}, map[string]any{"before": capabilityOwnP0}, "before"},
+		{"an issue update with a reason", "dispatch_issue_update", map[string]string{"issue": capabilityTitled}, map[string]any{"title": "Renamed with a reason", "reason": "the old title was wrong"}, "reason"},
 		{"a comment with mention strings", "dispatch_comment", map[string]string{"issue": capabilityTitled}, map[string]any{"mentions": []any{brokerTestSession}}, "mentions"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

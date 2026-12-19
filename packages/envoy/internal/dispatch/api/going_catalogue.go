@@ -37,6 +37,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -99,14 +100,24 @@ type goingToolRoute struct {
 // the route's body it sends the argument as, dotted for a member of an object (anchor.quote), with
 // Joins where the argument fills only an object another argument of the call started, as a
 // quote's document joins the anchor the quote starts, so a call with no quote sends no anchor and
-// no document (a path argument mapped so is sent at To too); or Unsent, why the route takes no
-// member for it, so it is sent nowhere. A capability check answers each argument a call names and
-// its body leaves out, an Unsent one or a joining one that joined nothing, with an input no step
-// reads (INPUT_NOT_DECLARED, goingSteps), as it would a member the decoder ignores.
+// no document (a path argument mapped so is sent at To too), and with List where To is a list the
+// argument is the one item of, as a sync's one repository is its repos; or Unsent, why the route
+// takes no member for it, so it is sent nowhere. A capability check answers each argument a call
+// names and its body leaves out, an Unsent one or a joining one that joined nothing, with an input
+// no step reads (INPUT_NOT_DECLARED, goingSteps), as it would a member the decoder ignores.
 type goingMember struct {
 	To     string
 	Joins  bool
+	List   bool
 	Unsent string
+}
+
+// sent is value as the row sends it at To: the one item of a list where the member is a list.
+func (member goingMember) sent(value any) any {
+	if member.List {
+		return []any{value}
+	}
+	return value
 }
 
 // goingPathNamed is an argument whose object the row's path already names, such as the issue or
@@ -215,6 +226,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"child_of", "affects"},
+			Members:   map[string]goingMember{"before": {To: "rank.before"}, "after": {To: "rank.after"}},
 		},
 	},
 	"dispatch_claim": {
@@ -474,8 +486,8 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Path:      map[string]string{"key": "issue"},
 		Relations: []string{"child_of", "affects"},
 		Members: map[string]goingMember{
-			"before": {Unsent: "the route takes a board move inside rank (rank.before), which this row does not send"},
-			"after":  {Unsent: "the route takes a board move inside rank (rank.after), which this row does not send"},
+			"before": {To: "rank.before"},
+			"after":  {To: "rank.after"},
 			"reason": {Unsent: "the route's body declares no reason"},
 			"remove_external_link": {Unsent: "the command line keeps it: it reads, filters and fences the remaining links, " +
 				"and GoingCaller.Do refuses it 400 GOING_INPUT"},
@@ -497,7 +509,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
 			Members: map[string]goingMember{
-				"artifact": {Unsent: "an issue's ask names its document in its anchor, which this row does not build from the tool's artifact"},
+				"artifact": {To: "anchor.artifact", Joins: true},
 				"project":  goingPathNamed, "ref": goingPathNamed, "images": goingNoPictures,
 			},
 		},
@@ -669,7 +681,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_architecture_sync": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/architecture-syncs",
 		Path: map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
-		Members: map[string]goingMember{"repo": {Unsent: "the route takes repos, a list, which this row does not build from one repo"}},
+		Members: map[string]goingMember{"repo": {To: "repos", List: true}},
 	}},
 	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own
 	// phase argument is sent in the body with the handoff's text.
@@ -918,9 +930,9 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 				if !takes[argument] {
 					refusals = append(refusals, fmt.Sprintf("%s: %s maps %q to a body member, which is no argument of the tool", tool.Name, name, argument))
 				}
-				if (member.To == "") == (member.Unsent == "") || (member.Joins && !strings.Contains(member.To, ".")) {
+				if (member.To == "") == (member.Unsent == "") || (member.Joins && !strings.Contains(member.To, ".")) || (member.List && member.To == "") {
 					refusals = append(refusals, fmt.Sprintf("%s: %s says of %q neither or both of a member it is sent as and why it is unsent, "+
-						"or joins it to no object's member", tool.Name, name, argument))
+						"joins it to no object's member, or sends it as a list at no member", tool.Name, name, argument))
 				}
 			}
 			for member := range row.Body {
@@ -1156,15 +1168,25 @@ func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]
 		case mapped && member.Joins:
 			joining = append(joining, name)
 		case mapped && member.To != "":
-			setGoingMember(body, member.To, value)
+			setGoingMember(body, member.To, member.sent(value))
 		case !mapped && !unsent[name]:
 			body[name] = value
 		}
 	}
 	for _, name := range joining {
-		if to := route.members[name].To; goingJoinStarted(body, to) {
-			setGoingMember(body, to, arguments[name])
+		member := route.members[name]
+		if !goingJoinStarted(body, member.To) {
+			continue
 		}
+		parent, rest, _ := strings.Cut(member.To, ".")
+		object := body[parent].(map[string]any)
+		if _, given := arguments[parent]; given {
+			// The object is an argument's own value, as an issue ask's anchor is, which the caller
+			// still holds, so the join writes into a copy of it.
+			object = maps.Clone(object)
+			body[parent] = object
+		}
+		setGoingMember(object, rest, member.sent(arguments[name]))
 	}
 	for member, value := range route.body {
 		body[member] = value
