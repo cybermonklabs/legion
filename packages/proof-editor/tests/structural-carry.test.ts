@@ -777,20 +777,36 @@ function expectCleanApply(run: () => void): void {
 
 /**
  * Runs `run` with both alignments watched, and answers the lengths, the unit's and the target's,
- * each was called with: the whole table (`alignTokens`) and the band (`alignTokensBanded`).
+ * each was called with: the whole table (`alignTokens`) and the band (`alignTokensBanded`), in
+ * order. An element whose band's first width alone passes the bound (`fallsBackBySize`) counts as
+ * the band's: the planner then takes the fallback the band would answer, without running it.
  */
 function alignmentsOf(run: () => void): { band: number[][]; whole: number[][] } {
   const whole = spyOn(alignment, "alignTokens");
-  const band = spyOn(alignment, "alignTokensBanded");
+  const banded = alignment.alignTokensBanded;
+  const bySize = alignment.fallsBackBySize;
+  const band: number[][] = [];
+  const bandSpy = spyOn(alignment, "alignTokensBanded").mockImplementation(
+    (unit, target, ...rest) => {
+      band.push([unit.length, target.length]);
+      return banded(unit, target, ...rest);
+    }
+  );
+  const sizeSpy = spyOn(alignment, "fallsBackBySize").mockImplementation((m, n) => {
+    const fallsBack = bySize(m, n);
+    if (fallsBack) band.push([m, n]);
+    return fallsBack;
+  });
   try {
     run();
     return {
-      band: band.mock.calls.map(([unit, target]) => [unit.length, target.length]),
+      band,
       whole: whole.mock.calls.map(([unit, target]) => [unit.length, target.length]),
     };
   } finally {
     whole.mockRestore();
-    band.mockRestore();
+    bandSpy.mockRestore();
+    sizeSpy.mockRestore();
   }
 }
 
@@ -3620,6 +3636,7 @@ describe("the unlike pool", () => {
     deletes: [],
     element: undefined,
     fallback: undefined,
+    fallsBack: false,
     logged: [],
     matches: Int32Array.of(0),
     moves: [],
@@ -3628,6 +3645,7 @@ describe("the unlike pool", () => {
     replacer: ALICE,
     target: new Y.XmlElement("paragraph"),
     targetBlockId: "unit",
+    targetLength: 1,
     targetTokens: [
       {
         client: ALICE,

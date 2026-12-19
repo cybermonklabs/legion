@@ -8,7 +8,7 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import type { TargetToken } from "./structural-carry-alignment";
+import { fallsBackBySize, type TargetToken } from "./structural-carry-alignment";
 import {
   addedBy,
   blockIdBefore,
@@ -23,6 +23,7 @@ import {
   rootOf,
   scanNewStructs,
   shownBefore,
+  targetLength,
   targetTokens,
   typeBefore,
   type UnitCharacter,
@@ -52,6 +53,15 @@ export interface AlignmentInput {
   readonly target: Y.XmlElement;
   readonly replacer: number | undefined;
   readonly tokens: readonly UnitCharacter[];
+  /**
+   * Whether the unit takes the alignment's fallback by its sizes alone (`fallsBackBySize`): it
+   * holds no inline node of the page's, so the alignment reads all its tokens, and the band's
+   * first width already holds more cells than `ALIGNMENT_BOUND`. Then no target token is read.
+   */
+  readonly fallsBack: boolean;
+  /** How many tokens the target has (`targetLength`), built or not. */
+  readonly targetLength: number;
+  /** The target's tokens, or none where the unit `fallsBack`, whose alignment matches none. */
   readonly targetTokens: readonly TargetToken[];
   /** The page's logged deletes of characters in the unit. */
   readonly logged: readonly LoggedCharacter[];
@@ -335,7 +345,8 @@ export class ReplacedUnits {
 
   /**
    * An alignment's input: the unit's tokens, where its characters that were not visible before
-   * the transaction stood, and the target's tokens after the transaction.
+   * the transaction stood, and the target's tokens after the transaction, unless the unit takes
+   * the fallback by its sizes alone.
    */
   private input(
     element: Y.XmlElement | undefined,
@@ -347,15 +358,22 @@ export class ReplacedUnits {
     order: UnitOrder
   ): AlignmentInput {
     const replacer = this.replacer(target);
+    const length = targetLength(this.reading, target);
+    // A page's own inline node can leave the alignment (`absentNodes`), which changes its size.
+    const fallsBack =
+      !tokens.some(({ node, own }) => own && node.kind === "element") &&
+      fallsBackBySize(tokens.length, length);
     return {
       element,
+      fallsBack,
       logged,
       order,
       record,
       replacer,
       target,
       targetBlockId,
-      targetTokens: targetTokens(this.reading, target, replacer),
+      targetLength: length,
+      targetTokens: fallsBack ? [] : targetTokens(this.reading, target, replacer),
       tokens,
     };
   }

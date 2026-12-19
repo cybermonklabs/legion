@@ -253,14 +253,16 @@ class Carry {
    * replacer held it.
    */
   private align(input: AlignmentInput): MatchedUnit {
-    const { replacer, target, targetTokens, tokens } = input;
+    const { fallsBack, replacer, target, targetLength, targetTokens, tokens } = input;
     const absent = this.absentNodes(input);
     const aligned = absent.size === 0 ? tokens : tokens.filter((_, at) => !absent.has(at));
     let matches: Int32Array | undefined;
     try {
-      if (aligned.length === 0 || targetTokens.length === 0) {
+      if (fallsBack) {
+        matches = undefined;
+      } else if (aligned.length === 0 || targetLength === 0) {
         matches = new Int32Array(aligned.length).fill(-1);
-      } else if ((aligned.length + 1) * (targetTokens.length + 1) <= ALIGNMENT_BOUND) {
+      } else if ((aligned.length + 1) * (targetLength + 1) <= ALIGNMENT_BOUND) {
         matches = alignTokens(aligned, targetTokens, replacer);
       } else {
         matches = alignTokensBanded(aligned, targetTokens, replacer, ALIGNMENT_BOUND);
@@ -292,7 +294,7 @@ class Carry {
       ...input,
       absent,
       copyClock,
-      fallback: fallback ? [tokens.length, targetTokens.length] : undefined,
+      fallback: fallback ? [tokens.length, targetLength] : undefined,
       matches,
     };
   }
@@ -313,13 +315,16 @@ class Carry {
     if (replacer === undefined) return NONE_ABSENT;
     const asked: number[] = [];
     let copied: Set<string> | undefined;
-    tokens.forEach(({ key, node, own }, at) => {
-      if (!own || node.kind !== "element") return;
+    // By index, reading a token's content only for the page's own inline nodes: an element of a
+    // million letters has none, and a callback per token costs a call and a read of each.
+    for (let at = 0; at < tokens.length; at++) {
+      const { node, own } = tokens[at];
+      if (!own || node.kind !== "element") continue;
       copied ??= new Set(
         targetTokens.flatMap((token) => (inCopy(token, replacer) ? [token.key] : []))
       );
-      if (copied.has(key)) asked.push(at);
-    });
+      if (copied.has(tokens[at].key)) asked.push(at);
+    }
     const found =
       asked.length === 0
         ? undefined

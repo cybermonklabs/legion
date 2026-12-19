@@ -44,12 +44,6 @@ export function isCarryContainer(element: Y.XmlElement): boolean {
 }
 
 /**
- * What a token's literal spreads where it takes none of the fields a spread may add: one object
- * for every token, where a literal would make one for each.
- */
-const NO_FIELDS = {};
-
-/**
  * The character of `text` at UTF-16 index `at`, as `for…of` reads a string: a surrogate pair's
  * two code units, or one, without the object per character that the string's iterator makes.
  */
@@ -313,9 +307,11 @@ export function unitTokens(
       : (client: number, clock: number, length: number, item: Y.Item) => {
           order.hidden.push({ at: tokens.length, child: childOf(item), client, clock, length });
         };
-  // `textBefore` hands every character of a run the run's one marks object.
+  // `textBefore` hands every character of a run the run's one marks object. The run's text nodes,
+  // by character, are shared by its tokens of that character: nothing writes a node.
   let runMarks: Marks | undefined;
   let runKey = "";
+  let runNodes = new Map<string, CarriedNode>();
   let runWrote: Marks | undefined;
   let wroteKey = "";
   const read = contentBefore(
@@ -325,10 +321,17 @@ export function unitTokens(
       if (marks !== runMarks) {
         runMarks = marks;
         runKey = marksKey(marks);
+        runNodes = new Map();
       }
       if (wrote !== runWrote) {
         runWrote = wrote;
         wroteKey = wrote === marks ? runKey : marksKey(wrote);
+      }
+      const mine = own.has(client);
+      let node = runNodes.get(text);
+      if (node === undefined) {
+        node = { kind: "text", marks, text };
+        runNodes.set(text, node);
       }
       tokens.push({
         client,
@@ -336,9 +339,9 @@ export function unitTokens(
         key: text,
         length: text.length,
         marks: runKey,
-        node: { kind: "text", marks, text },
-        own: own.has(client),
-        ...(wroteKey === runKey || own.has(client) ? NO_FIELDS : { wroteMarks: wroteKey }),
+        node,
+        own: mine,
+        wroteMarks: wroteKey === runKey || mine ? undefined : wroteKey,
       });
       order?.origins.push({
         child: childOf(item),
@@ -519,7 +522,9 @@ function pastFormats(reading: Reading, id: Y.ID | null, step: -1 | 1): ItemId | 
  * `target`'s characters and inline nodes after the transaction: the live ones, and those this
  * transaction inserted and deleted, which its writer copied and then removed: with their content
  * where the frame kept it, and as wildcards where they arrived as a collected tombstone. A token
- * whose item `replacer` wrote in one copy run of `target` is `copyRun` (`copyRunProof`).
+ * whose item `replacer` wrote in one copy run of `target` is `copyRun` (`copyRunProof`). The
+ * target's children and items count as walked once, in `targetLength`, which the planner reads
+ * first; only the proof's own walk counts here.
  */
 export function targetTokens(
   reading: Reading,
@@ -531,7 +536,6 @@ export function targetTokens(
     replacer === undefined ? NOTHING_PROVEN : copyRunProof(reading.transaction, target, replacer);
   let offset = 0;
   for (let child = target._start; child !== null; child = child.right) {
-    carryWork.walked += 1;
     const fresh = addedBy(reading.transaction, child);
     if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
@@ -553,6 +557,109 @@ export function targetTokens(
     }
   }
   return tokens;
+}
+
+/**
+ * How many tokens `targetTokens` reads of `target`, counted without building them: the planner
+ * decides from this and the unit's tokens alone whether a unit takes the alignment's fallback
+ * (`AlignmentInput.fallsBack` in ./structural-carry-units.ts), and builds no tokens for one that
+ * does. Its walk of the target's children and items is the one `carryWork` counts for the target.
+ */
+export function targetLength(reading: Reading, target: Y.XmlElement): number {
+  const { transaction } = reading;
+  let length = 0;
+  for (let child = target._start; child !== null; child = child.right) {
+    carryWork.walked += 1;
+    const fresh = addedBy(transaction, child);
+    if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
+    const type = child.content.type;
+    if (type instanceof Y.XmlText) {
+      for (let item = type._start; item !== null; item = item.right) {
+        carryWork.walked += 1;
+        if (item.deleted && !addedBy(transaction, item)) continue;
+        const { content } = item;
+        if (content instanceof Y.ContentString) length += characterCount(content.str);
+        else if (content instanceof Y.ContentDeleted) length += content.len;
+      }
+    } else if (type instanceof Y.XmlElement) {
+      length += 1;
+    }
+  }
+  return length;
+}
+
+/** How many characters `characterAt` reads `text` as, a surrogate pair as one. */
+function characterCount(text: string): number {
+  let count = 0;
+  for (let at = 0; at < text.length; count++) {
+    at += (text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;
+  }
+  return count;
+}
+
+/**
+ * Hands `visit` the key and marks of each token `targetTokens` reads of `target` that is live
+ * and of `replacer`'s copy (`inCopy`), in the tokens' order, without building the tokens: the
+ * spare letters of a unit that took the fallback by its sizes alone (`sparePool`). Its marks are
+ * those `targetText` gives a letter: the live format items before it, read in the same way. It
+ * walks the items `targetLength` counted, so it counts none.
+ */
+export function forEachCopyToken(
+  reading: Reading,
+  target: Y.XmlElement,
+  replacer: number | undefined,
+  visit: (key: string, marks: string | undefined) => void
+): void {
+  if (replacer === undefined) return;
+  const { transaction } = reading;
+  for (let child = target._start; child !== null; child = child.right) {
+    const fresh = addedBy(transaction, child);
+    if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
+    const type = child.content.type;
+    if (type instanceof Y.XmlText) {
+      copyLetters(reading, type, replacer, visit);
+    } else if (type instanceof Y.XmlElement && !child.deleted && fresh) {
+      if (child.id.client === replacer)
+        visit(inlineKey(type.nodeName, entriesOf(type, true)), undefined);
+    }
+  }
+}
+
+/** `forEachCopyToken` on one text of the target, as `targetText` reads it. */
+function copyLetters(
+  reading: Reading,
+  text: Y.XmlText,
+  replacer: number,
+  visit: (key: string, marks: string | undefined) => void
+): void {
+  const { transaction } = reading;
+  const textItem = text._item;
+  const textLater =
+    textItem !== null && addedBy(transaction, textItem) && writtenLater(transaction, textItem);
+  const current = new Map<string, unknown>();
+  let marks = marksKey({});
+  for (let item = text._start; item !== null; item = item.right) {
+    const { content } = item;
+    const fresh = addedBy(transaction, item);
+    const live = !item.deleted;
+    if (!live) continue;
+    if (content instanceof Y.ContentFormat) {
+      const value: unknown = content.value;
+      if (value === null) current.delete(content.key);
+      else current.set(content.key, value);
+      marks = marksKey(Object.fromEntries(current));
+    } else if (content instanceof Y.ContentString) {
+      if (!fresh || item.id.client !== replacer || textLater || writtenLater(transaction, item)) {
+        continue;
+      }
+      const { str } = content;
+      for (let at = 0; at < str.length; ) {
+        const character = characterAt(str, at);
+        visit(character, marks);
+        at += character.length;
+      }
+    }
+  }
 }
 
 const NOTHING_PROVEN = (_item: Y.Item): boolean => false;
@@ -676,19 +783,6 @@ function copyRunProof(
 }
 
 /**
- * The flags a target token of a text takes, by `foreign` + 2 × `copyRun`, in the order its
- * literal spreads them: shared, so a text of a million letters makes no object per letter for
- * them, and spread once for both, since V8 gives every object a literal makes a field for each
- * of its spreads.
- */
-const TEXT_FLAGS: readonly Pick<TargetToken, "copyRun" | "foreign">[] = [
-  NO_FIELDS,
-  { foreign: true },
-  { copyRun: true },
-  { foreign: true, copyRun: true },
-];
-
-/**
  * Appends `text`'s characters to `tokens`, each with the marks the live format items before it
  * give it, read as `YText.toDelta` reads formatting, and its marks as the copy wrote them: from
  * the format items there before the transaction and the replacer's own that were not written
@@ -735,7 +829,6 @@ function targetText(
     return copyLook;
   };
   for (let item = text._start; item !== null; item = item.right) {
-    carryWork.walked += 1;
     const content = item.content;
     const fresh = addedBy(transaction, item);
     const live = !item.deleted;
@@ -757,8 +850,9 @@ function targetText(
       else foreign.delete(content.key);
       marks = marksKey(Object.fromEntries(current));
     } else if (content instanceof Y.ContentString) {
-      const look = copied ? lookOfCopy() : NO_FIELDS;
-      const flags = TEXT_FLAGS[(foreign.size > 0 ? 1 : 0) + (proven(item) ? 2 : 0)];
+      const look = copied ? lookOfCopy() : undefined;
+      const foreignLook = foreign.size > 0 ? true : undefined;
+      const copyRun = proven(item) ? true : undefined;
       const { str } = content;
       for (let at = 0; at < str.length; ) {
         const character = characterAt(str, at);
@@ -772,8 +866,10 @@ function targetText(
           live,
           marks,
           offset,
-          ...look,
-          ...flags,
+          copyMarks: look?.copyMarks,
+          known: look?.known,
+          foreign: foreignLook,
+          copyRun,
         });
         at += character.length;
         if (live) offset += character.length;

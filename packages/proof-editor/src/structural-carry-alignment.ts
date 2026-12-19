@@ -776,6 +776,20 @@ export function alignTokensBanded(
   }
 }
 
+/**
+ * Whether `m` unit tokens against `n` target tokens take the fallback before any token is read:
+ * the whole table is above `ALIGNMENT_BOUND`, and the band's first width (`alignTokensBanded`)
+ * already holds more cells than it, so `alignTokensBanded` answers undefined at once.
+ */
+export function fallsBackBySize(m: number, n: number): boolean {
+  if (m === 0 || n === 0 || (m + 1) * (n + 1) <= ALIGNMENT_BOUND) return false;
+  const skew = n - m;
+  const width = Math.max(FIRST_BAND, Math.abs(skew));
+  const low = Math.ceil((skew - width) / 2);
+  const high = Math.floor((skew + width) / 2);
+  return bandCells(m, n, low, high) > ALIGNMENT_BOUND;
+}
+
 /** The cells (i, j), 1 <= i <= m and 1 <= j <= n, on the diagonals j - i from `low` to `high`. */
 function bandCells(m: number, n: number, low: number, high: number): number {
   let cells = 0;

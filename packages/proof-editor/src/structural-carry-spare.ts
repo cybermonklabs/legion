@@ -8,7 +8,14 @@
 import * as Y from "yjs";
 import { itemKey } from "./item-ranges";
 import { inCopy } from "./structural-carry-alignment";
-import { addedBy, characterAt, marksKey, type Reading, shownBefore } from "./structural-carry-read";
+import {
+  addedBy,
+  characterAt,
+  forEachCopyToken,
+  marksKey,
+  type Reading,
+  shownBefore,
+} from "./structural-carry-read";
 import { carryWork, type DeletionLog, type RemovedFormat } from "./structural-carry-types";
 import type { AlignedUnit } from "./structural-carry-units";
 
@@ -37,6 +44,17 @@ export class LookCounts {
     this.total += 1;
   }
 
+  /** Puts `count` of `key` in `marks` in the pool at once, as `count` calls of `add` would. */
+  addMany(key: string, marks: string | undefined, count: number): void {
+    let keys = this.counts.get(marks);
+    if (keys === undefined) {
+      keys = new Map();
+      this.counts.set(marks, keys);
+    }
+    keys.set(key, (keys.get(key) ?? 0) + count);
+    this.total += count;
+  }
+
   /** Takes one of `key` in `marks` out of the pool, answering whether one was left. */
   take(key: string, marks: string | undefined): boolean {
     const keys = this.counts.get(marks);
@@ -62,9 +80,72 @@ export class LookCounts {
     }
   }
 
+  /**
+   * `count` calls of `takeInLookOrAny` at once: one of `key` takes only from a look that still
+   * has one, so its own look gives what it has left first, then each look in turn, in the order
+   * the pool first held them.
+   */
+  takeInLookOrAnyMany(key: string, marks: string | undefined, count: number): void {
+    let wanted = count;
+    const own = this.counts.get(marks);
+    const takeFrom = (keys: Map<string, number>) => {
+      const left = keys.get(key) ?? 0;
+      if (left <= this.everyLook) return;
+      const taken = Math.min(wanted, left - this.everyLook);
+      keys.set(key, left - taken);
+      this.total -= taken;
+      wanted -= taken;
+    };
+    if (own !== undefined) takeFrom(own);
+    for (const keys of this.counts.values()) {
+      if (wanted === 0) return;
+      takeFrom(keys);
+    }
+  }
+
   /** Takes `count` of every look out of the pool, where so many are left. */
   takeFromEvery(count: number): void {
     this.everyLook += count;
+  }
+}
+
+/** The per-letter counts a `RunTally` gathers, zero between runs: one array for every tally. */
+const TALLIED = new Int32Array(0x10000);
+
+/**
+ * A run of tokens of one look, counted by letter and handed on in one call per letter of the run
+ * when the run ends (`end`), or when a token of another look comes: a pool of a million letters
+ * then makes a few dozen updates of its maps, not a million. The counts of two letters never
+ * meet, and the calls for one letter in one look are alike, so batching them changes no count.
+ * A key of more than one code unit is not tallied: the caller hands it on itself.
+ */
+class RunTally {
+  private readonly codes: number[] = [];
+  private marks: string | undefined;
+
+  constructor(
+    private readonly handOn: (key: string, marks: string | undefined, count: number) => void
+  ) {}
+
+  /** Counts `key` in `marks`, answering false for a key it does not tally. */
+  add(key: string, marks: string | undefined): boolean {
+    if (marks !== this.marks) {
+      this.end();
+      this.marks = marks;
+    }
+    if (key.length !== 1) return false;
+    const code = key.charCodeAt(0);
+    if (TALLIED[code]++ === 0) this.codes.push(code);
+    return true;
+  }
+
+  /** Hands on the run's counts and clears them. */
+  end(): void {
+    for (const code of this.codes) {
+      this.handOn(String.fromCharCode(code), this.marks, TALLIED[code]);
+      TALLIED[code] = 0;
+    }
+    this.codes.length = 0;
   }
 }
 
@@ -73,7 +154,9 @@ export class LookCounts {
  * matched and no delete of the unit takes: a letter written after the copy is no copy, though
  * y-prosemirror's diff can give it the copied letter's look. In a unit that took the fallback,
  * only those beyond the letters the unit accounts for (`keepSurplus`), `boundary` answering, for a
- * client, the highest clock of it the replacer is shown to have held.
+ * client, the highest clock of it the replacer is shown to have held. A unit that falls back by its
+ * sizes alone has no target tokens, and matches and deletes none: its copy is read from the target
+ * itself (`forEachCopyToken`).
  */
 export function sparePool(
   reading: Reading,
@@ -89,11 +172,18 @@ export function sparePool(
   }
   const deleted = new Set(unit.deletes.map(({ id }) => itemKey(id)));
   const pool = new LookCounts();
+  const tally = new RunTally((key, marks, count) => pool.addMany(key, marks, count));
+  const put = (key: string, marks: string | undefined) => {
+    if (!tally.add(key, marks)) pool.add(key, marks);
+  };
+  if (unit.fallsBack) forEachCopyToken(reading, unit.target, replacer, put);
   for (let at = 0; at < targetTokens.length; at++) {
     const token = targetTokens[at];
     if (taken[at] === 1 || !token.live || !inCopy(token, replacer)) continue;
-    if (deleted.size === 0 || !deleted.has(itemKey(token))) pool.add(token.key, token.marks);
+    if (deleted.size !== 0 && deleted.has(itemKey(token))) continue;
+    put(token.key, token.marks);
   }
+  tally.end();
   if (unit.fallback !== undefined) keepSurplus(reading, log, unit, pool, boundary);
   return pool;
 }
@@ -113,9 +203,10 @@ export class UnlikePool {
   constructor(private readonly unit: AlignedUnit) {
     for (let place = 0; place < unit.matches.length; place++) {
       const index = unit.matches[place];
-      const matched = index < 0 ? undefined : unit.targetTokens[index];
+      if (index < 0) continue;
+      const matched = unit.targetTokens[index];
       const { marks, own } = unit.tokens[place];
-      if (matched === undefined || own || marks === matched.marks) continue;
+      if (own || marks === matched.marks) continue;
       if (!matched.live || !inCopy(matched, unit.replacer)) continue;
       this.byPlace.set(place, index);
       const looked = `${matched.marks}\u0000${matched.key}`;
@@ -183,10 +274,13 @@ function keepSurplus(
   if (spare.size === 0) return;
   // The count leans to carrying: a letter counted that she never held can make one of the
   // page's letters read twice, but one left out that she held would lose a typed letter.
+  const tally = new RunTally((key, marks, count) => spare.takeInLookOrAnyMany(key, marks, count));
   for (let at = 0; at < unit.tokens.length; at++) {
     const { client, clock, key, marks, own } = unit.tokens[at];
-    if (!own || clock <= boundary(client)) spare.takeInLookOrAny(key, marks);
+    if (own && clock > boundary(client)) continue;
+    if (!tally.add(key, marks)) spare.takeInLookOrAny(key, marks);
   }
+  tally.end();
   for (const { content, marks } of unit.logged) spare.takeInLookOrAny(content, marks);
   if (unit.element === undefined) return;
   const logged = new Set(unit.logged.map(({ id }) => itemKey(id)));
