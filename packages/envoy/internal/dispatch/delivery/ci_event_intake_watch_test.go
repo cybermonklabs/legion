@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,10 +49,17 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 	})
 }
 
-// gapCounter is envoy_dispatch_ci_intake_gap_messages_total, 0 where it has no sample.
+// gapCounter is envoy_dispatch_ci_intake_gap_messages_total summed over every intake the rig started
+// on its registry, each of which registers a counter of its own: 0 where none has a sample.
 func (r *ciRig) gapCounter() int {
-	value, _ := strconv.Atoi(r.metricValue("envoy_dispatch_ci_intake_gap_messages_total"))
-	return value
+	total := 0
+	for _, line := range strings.Split(r.metric("envoy_dispatch_ci_intake_gap_messages_total"), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "envoy_dispatch_ci_intake_gap_messages_total" {
+			value, _ := strconv.Atoi(fields[1])
+			total += value
+		}
+	}
+	return total
 }
 
 // The first bind, with no stored position and the stream's first sequence 1,000, records no gap and
