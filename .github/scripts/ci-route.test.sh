@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Holds .github/scripts/ci-route.sh and the job conditions of .github/workflows/ci.yaml to each
-# other. One case per route and per refusal, each an event fixture (event, ref, actor, inputs):
+# other. One case per route and per refusal, each an event fixture (event, ref, actors, inputs):
 # the case runs the real ci-route.sh, and evaluates every job's `if:` in the real ci.yaml over the
 # same fixture with the shared evaluator, .github/scripts/workflow_expressions.py, following each
 # job's needs (a job that needs `targets` starts only where `targets` succeeded, unless its `if:`
 # says otherwise). It asserts that the jobs the conditions
-# start are exactly the route's jobs, and that a refusal fails the script and starts no work job.
+# start are exactly the route's jobs, and that a refusal fails the script and starts no work job
+# and no daily report.
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
-# refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
+# refusals of a merge group's re-run attempt (the queue's or the merge bot's) and of a train's
+# attempt that an actor who does not drive the train started are evaluated over every case,
+# ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
 # failure and on no cancelled run, and every job of ci.yaml is in ci-ok's needs or exempt by name,
 # with why. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
@@ -77,8 +79,17 @@ STAGING_REF = f"{MERGE_BOT_PREFIX}0193b6c4-1111-7000-8000-000000000001/1"
 RUN_ID = "46000000001"
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
 # ALL's clause for the train, as each job of ci.yaml writes it, which the broken copies take out.
-TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
-                "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
+# ci-ok's train is the dispatch's actor's (github.actor, which a re-run keeps); a test job's needs
+# the attempt's own actor to drive the train too.
+TRAIN_ACTORS = ("sjawhar", "sjawhar-agent[bot]")
+TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' "
+                "&& (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]'))")
+TEST_TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' "
+                     "&& (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' "
+                     "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
+# The train as the attempt's actor's alone, which the broken copies put back.
+TRIGGERING_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
+                     "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
 # private-names' condition, which the broken copies narrow and widen.
 PRIVATE_NAMES_IF = ("    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && "
                     "github.run_attempt == '1') || github.event_name == 'schedule'")
@@ -122,9 +133,12 @@ HEAD_SHA = "d" * 40
 
 
 class Case:
-    def __init__(self, name, event, ref, *, actor="someone", inputs=None, draft=False, attempt="1",
+    def __init__(self, name, event, ref, *, actor="someone", triggering=None, inputs=None, draft=False, attempt="1",
                  route=None, job=None, refusal=None, action=None, label=None):
+        # actor started the run (github.actor, which a re-run keeps); triggering started this
+        # attempt (github.triggering_actor), the actor where a case names no other.
         self.name, self.event, self.ref, self.actor = name, event, ref, actor
+        self.triggering = triggering or actor
         self.inputs, self.draft, self.attempt = inputs or {}, draft, attempt
         self.route, self.job, self.refusal = route, job, refusal
         # A pull request's event action, synchronize where a case names none, and the label of a
@@ -145,7 +159,8 @@ class Case:
     def context(self, document):
         # The event fields alone: a job `if:` that reads any other context is unresolved.
         pull = self.event == "pull_request"
-        return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
+        return {"github": {"event_name": self.event, "ref": self.ref, "actor": self.actor,
+                           "triggering_actor": self.triggering,
                            "run_attempt": self.attempt, "run_id": RUN_ID, "sha": "c" * 40,
                            "event": {"action": self.action,
                                      "label": {"name": self.label},
@@ -156,7 +171,8 @@ class Case:
 
     def environment(self):
         return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
-                "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt}
+                "GITHUB_REF": self.ref, "GITHUB_ACTOR": self.actor, "GITHUB_TRIGGERING_ACTOR": self.triggering,
+                "GITHUB_RUN_ATTEMPT": self.attempt}
 
     def run_route(self, document):
         """The real ci-route.sh, with the env ci.yaml's route step gives it over this fixture, so a
@@ -247,6 +263,13 @@ CASES = [
     Case("train by sjawhar", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar", route="group"),
     Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="sjawhar-agent[bot]", attempt="2", route="group"),
+    # Either owner starts an attempt of the other's train; ci-route.sh refuses one that anyone else
+    # starts, and ci-ok refuses a re-run of failed jobs, which runs no targets (Verdict).
+    Case("train re-run by sjawhar", "workflow_dispatch", "refs/heads/force-march/train-1",
+         actor="sjawhar-agent[bot]", triggering="sjawhar", attempt="2", route="group"),
+    Case("train re-run by another actor", "workflow_dispatch", "refs/heads/force-march/train-1",
+         actor="sjawhar-agent[bot]", triggering="another-account", attempt="2",
+         refusal="was started by 'another-account', who does not drive the train"),
     Case("schedule", "schedule", "refs/heads/main", route="full"),
     Case("train with daily-comparison", "workflow_dispatch", "refs/heads/force-march/daily-1",
          actor="sjawhar-agent[bot]", inputs={"daily-comparison": True}, route="group"),
@@ -264,8 +287,21 @@ CASES = [
          route="named", job="test-browser"),
     Case("named job on a force-march ref by another actor", "workflow_dispatch", "refs/heads/force-march/x",
          actor="someone", inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    # An owner's re-run of it keeps its actor's route: one job, never the train.
+    Case("named job on a force-march ref by another actor, re-run by sjawhar", "workflow_dispatch",
+         "refs/heads/force-march/x", actor="someone", triggering="sjawhar", attempt="2",
+         inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    # GitHub's startsWith ignores case and ci-route.sh's prefix does not: the train names no job and
+    # no release, so an owner's named dispatch or release comparison of this ref still runs its own
+    # route's jobs.
+    Case("named job on the train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/x",
+         actor="sjawhar", inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    Case("release on the train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/x",
+         actor="sjawhar", inputs={"two-builds-previous": "legion-envoy-v1.2.2"}, route="release"),
     Case("dispatch off main naming nothing", "workflow_dispatch", "refs/heads/feature",
          refusal="must name a job (one of"),
+    Case("dispatch off main naming nothing but the daily comparison", "workflow_dispatch", "refs/heads/feature",
+         inputs={"daily-comparison": True}, refusal="must name a job (one of"),
     Case("unknown job off main", "workflow_dispatch", "refs/heads/feature", inputs={"job": "lint"},
          refusal="job 'lint' is no job a dispatch can name"),
     Case("unknown job on main", "workflow_dispatch", "refs/heads/main", inputs={"job": "ci-ok"},
@@ -314,8 +350,9 @@ def mismatches(document, case):
     results = started(document, case, refused)
     begun = {name for name, outcome in results.items() if outcome != "skipped"}
     if refused:
-        if begun & WORK_JOBS:
-            faults.append(f"a refused route starts work jobs {sorted(begun & WORK_JOBS)}")
+        stopped = begun & (WORK_JOBS | {"daily-report"})
+        if stopped:
+            faults.append(f"a refused route starts {sorted(stopped)}")
         return faults
     want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job}) - {"pr-title"}
     # The gate starts on every pull_request run, a draft's too, and on no other event.
@@ -558,6 +595,13 @@ class Routes(unittest.TestCase):
             ("a test job that reads a job's output",
              [("|| inputs.job == 'test-arm64') }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '') }}")],
              "pull request"),
+            ("test-arm64 trains on the attempt's actor alone",
+             [(f"{TEST_TRAIN_CLAUSE} || inputs.job == 'test-arm64') }}",
+               f"{TRIGGERING_CLAUSE} || inputs.job == 'test-arm64') }}")],
+             "named job on a force-march ref by another actor, re-run by sjawhar"),
+            ("daily-report after a targets that refused the run",
+             [(" && needs.targets.result == 'success' && (github.event_name == 'schedule'",
+               " && (github.event_name == 'schedule'")], "dispatch off main naming nothing but the daily comparison"),
         ):
             with self.subTest(label=label):
                 case = next(case for case in CASES if case.name == case_name)
@@ -1026,12 +1070,14 @@ class Shape(unittest.TestCase):
         f"pull request labeled {HELD}": 38, f"pull request unlabeled {HELD}": 38,
         "pull request labeled another label": 0, "pull request unlabeled another label": 0,
         "draft pull request labeled another label": 0,
-        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
+        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "train re-run by sjawhar": 36, "schedule": 39,
         "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
+        "named job on a force-march ref by another actor, re-run by sjawhar": 16,
+        "named job on the train prefix in another case": 16, "release on the train prefix in another case": 16,
         "merge bot staging push": 37, "merge bot staging push re-run": 36,
     }
 
@@ -1272,13 +1318,14 @@ class EmptyLegs(unittest.TestCase):
 
 
 class DailyPair(unittest.TestCase):
-    def spellings(self, document, case):
+    def spellings(self, document, case, targets="success"):
         evaluator = Evaluator(case.context(document))
         daily = next(step for step in document["jobs"]["test-arm64"]["steps"]
                      if "ci-leg.sh daily" in str(step.get("run", "")))
+        report = Evaluator({**case.context(document), "needs": {"targets": {"result": targets}}})
         return {"CI_DAILY_PAIR": evaluated_env(document, evaluator)["CI_DAILY_PAIR"] == "true",
                 "the daily step": runs(daily, evaluator, "the daily step"),
-                "daily-report": runs(document["jobs"]["daily-report"], evaluator, "daily-report")}
+                "daily-report": runs(document["jobs"]["daily-report"], report, "daily-report")}
 
     def test_the_three_agree_on_every_case(self):
         document = load(CI_TEXT)
@@ -1293,6 +1340,20 @@ class DailyPair(unittest.TestCase):
         case = next(case for case in CASES if case.name == "train with daily-comparison")
         self.assertEqual(self.spellings(broken, case),
                          {"CI_DAILY_PAIR": True, "the daily step": False, "daily-report": True})
+
+    def test_the_report_needs_a_targets_that_succeeded(self):
+        # A targets that failed or refused the run wrote no selection for the report to compare.
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.event != "schedule" and not case.inputs.get("daily-comparison"):
+                continue
+            for targets in ("failure", "cancelled", "skipped"):
+                with self.subTest(case=case.name, targets=targets):
+                    self.assertFalse(self.spellings(document, case, targets)["daily-report"])
+        broken = mutate((" && needs.targets.result == 'success' && (github.event_name == 'schedule'",
+                         " && (github.event_name == 'schedule'"))
+        case = next(case for case in CASES if case.name == "named test-arm64 with daily-comparison")
+        self.assertTrue(self.spellings(broken, case, "failure")["daily-report"])
 
 
 class MergeBotPush(unittest.TestCase):
@@ -1628,6 +1689,64 @@ class Verdict(unittest.TestCase):
         step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Refuse a re-run attempt of a merge-group run")
         self.assertFalse(runs(step, Evaluator(bot.context(broken)), bot.name))
+
+    TRAIN_REFUSAL = "Refuse an attempt of the train that another actor started"
+
+    def test_ci_ok_refuses_an_attempt_of_the_train_that_another_actor_started(self):
+        # A re-run of failed jobs runs no targets, whose first attempt's success stands, so ci-route.sh
+        # cannot refuse it: each test job's own if: skips it, and ci-ok, on the dispatch's actor's
+        # train, fails it, where its judge alone would pass those skips.
+        document = load(CI_TEXT)
+        steps = document["jobs"]["ci-ok"]["steps"]
+        step = next(step for step in steps if step.get("name") == self.TRAIN_REFUSAL)
+        self.assertEqual(steps.index(step), 1)
+        for case in CASES:
+            if started(document, case, False)["ci-ok"] == "skipped":
+                continue
+            with self.subTest(case=case.name):
+                want = case.ref.startswith("refs/heads/force-march/") and case.triggering not in TRAIN_ACTORS
+                self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), want)
+        rerun = next(case for case in CASES if case.name == "train re-run by another actor")
+        results = started(document, rerun, False)
+        self.assertEqual({job: results[job] for job in (*TEST_JOBS, "ci-ok")},
+                         {**dict.fromkeys(TEST_JOBS, "skipped"), "ci-ok": "success"})
+        needs = {name: result for name, result in results.items() if name != "ci-ok"}
+        self.assertEqual(self.verdict(needs, event="workflow_dispatch").returncode, 0)
+        ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={**os.environ, **rerun.environment()},
+                             capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("::error::", ran.stdout)
+        self.assertIn("another-account", ran.stdout)
+        # The controls: ci-ok's train as the attempt's actor's skips ci-ok on that attempt, and a
+        # test job's train as the dispatch's actor's alone starts that job on it.
+        broken = mutate((f"|| {TRAIN_CLAUSE}) }}", f"|| {TRIGGERING_CLAUSE}) }}"))
+        self.assertEqual(started(broken, rerun, False)["ci-ok"], "skipped")
+        broken = mutate((f"{TEST_TRAIN_CLAUSE} || inputs.job == 'test-browser') }}",
+                         f"{TRAIN_CLAUSE} || inputs.job == 'test-browser') }}"))
+        self.assertEqual(started(broken, rerun, False)["test-browser"], "success")
+
+    WITHHOLD = "Withhold the verdict of a group the queue no longer holds"
+
+    def withhold_runs(self, document, case, refusal, **status):
+        """Whether ci-ok's withhold step runs after the train refusal step ended `refusal`."""
+        step = next(step for step in document["jobs"]["ci-ok"]["steps"] if step.get("name") == self.WITHHOLD)
+        context = {**case.context(document), "steps": {"train-refused": {"outcome": refusal, "outputs": {}}}}
+        return runs(step, Evaluator(context, **status), f"ci-ok withhold {case.name}")
+
+    def test_a_refused_train_attempt_is_not_withheld(self):
+        # After the refusal fails, ci-ok has already failed and posts no pass, so the withhold step
+        # has nothing to withhold.
+        document = load(CI_TEXT)
+        rerun = next(case for case in CASES if case.name == "train re-run by another actor")
+        self.assertFalse(self.withhold_runs(document, rerun, "failure", failure=True))
+        # Every run the refusal skips is still withheld whatever its jobs did.
+        for case in (next(case for case in CASES if case.name == name) for name in ("train by sjawhar", "pull request")):
+            for status in ({}, {"failure": True}, {"cancelled": True}):
+                with self.subTest(case=case.name, status=status):
+                    self.assertTrue(self.withhold_runs(document, case, "skipped", **status))
+        # The control: the withhold under always() alone runs after the refusal.
+        broken = mutate(("if: always() && steps.train-refused.outcome != 'failure'\n", "if: always()\n"))
+        self.assertTrue(self.withhold_runs(broken, rerun, "failure", failure=True))
 
 
 def step_conditions(document, case, overrides=None):
