@@ -212,11 +212,23 @@ require (
 //   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
 //   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
 //   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
+// - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
+//   before the answer was decided is stored, numbered from the document's update log under its
+//   lock; a frame that only parks is answered as one that commits nothing. The update log also
+//   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
+//   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
+//   (internal/dispatch/docs/websocket.go, classifyDrained).
 //
+<<<<<<< 52ef0f634177273b067646ea78212df53d3dacef
 // packages/daemon/go.mod and tools/go.mod hold this replace for their builds with no workspace;
 // moving the fork's version changes all three lines: Go refuses a workspace whose modules disagree
 // on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.20
+=======
+// packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
+// fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+>>>>>>> 36d0a1ba4a7e74b10290dd836eec9b800c74f9a7
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
