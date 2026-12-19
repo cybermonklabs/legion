@@ -14,6 +14,10 @@ export interface RowDismiss {
    *  it. The row carries what the page drew in it, which the control reads off the row it is
    *  drawn on, so a press names what the reader was shown. */
   dismiss: (row: InboxDismissRow) => void;
+  /** The thread the reading column keeps after it left this view, for the reader's reply under
+   *  way in it (`paneRow` in `pane-selection.ts`), by its row id: it is out of the view already,
+   *  so its control draws nothing, and the page says it left (`Inbox`'s `notices`). */
+  left: string | undefined;
   /** The row ids whose own press is still out. */
   pending: ReadonlySet<string>;
   /** Which view the row is drawn in, which is what its control is called. */
@@ -68,6 +72,7 @@ export function DismissControl({
   const dismiss = useContext(RowDismissContext);
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
+  if (dismiss.left === named.id) return null;
   const restoring = dismiss.show === "done";
   const label = restoring ? "Move to Inbox" : "Dismiss";
   const live = dismiss.pending.has(named.id);

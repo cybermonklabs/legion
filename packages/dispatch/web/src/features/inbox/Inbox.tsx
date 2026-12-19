@@ -242,6 +242,7 @@ import {
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
 import { isSnoozed } from "./snooze";
+import { threadReplyWritten } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -2099,6 +2100,12 @@ function InboxBody({
     pane,
     presented,
     region: regionRef,
+    // The focus is read here, in the render of the commit that drops the row, while the column
+    // still holds it: that commit would take the column, and the focus with it (`paneRow`).
+    replyUnderWay: (row) =>
+      row.kind === "thread" &&
+      ((focusInPane() && document.activeElement !== null && takesText(document.activeElement)) ||
+        threadReplyWritten(queryClient, row.thread)),
     rowsReady: !threadRowsPending,
     snoozeRefused,
     snoozing,
@@ -4343,7 +4350,7 @@ function InboxBody({
   // reader is: a Dismiss pressed in the view's head is refused there. The selection bar stands
   // over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze from
   // the view as well.
-  const notices = (
+  const notices = (subjectLeft: boolean) => (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
@@ -4377,7 +4384,7 @@ function InboxBody({
         data-inbox-row-left=""
         role="status"
       >
-        {rowLeft ? "This item left your Inbox." : null}
+        {rowLeft || subjectLeft ? "This item left your Inbox." : null}
       </p>
     </>
   );
@@ -4401,6 +4408,11 @@ function InboxBody({
     credentialElementTiming?: string
   ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
+    // A thread the column or the reading view keeps for the reader's reply after it left their
+    // Inbox has nothing in it that says so - a kept question's card draws its closed state - so
+    // the page says it, and its Dismiss has nothing to take.
+    const subjectLeft =
+      subject?.kind === "thread" && paneSelection.keptForWriting() && !inInbox(rowId(subject));
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
@@ -4422,6 +4434,7 @@ function InboxBody({
       <RowDismissContext
         value={{
           dismiss: (named) => dismissRows([named]),
+          left: subjectLeft ? rowId(subject) : undefined,
           pending: dismissWrite.pending,
           show,
         }}
@@ -4448,7 +4461,7 @@ function InboxBody({
               <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
               {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
-              {notices}
+              {notices(subjectLeft)}
               {mode === "columns" ? (
                 // The two columns are a grid of two fractions, so the share the reader dragged the
                 // divider to is exactly the share the pane takes, at any width; the divider is the

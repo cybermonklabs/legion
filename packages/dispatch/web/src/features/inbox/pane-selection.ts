@@ -125,7 +125,7 @@ export interface PaneSelectionOptions {
    *  without the reader's own write, and the list is back at that place. */
   onOpenRowLeft: (id: string) => void;
   /** Whether the reader's own Send on the row with this id has landed: the column keeps its
-   *  departed question for no unsent answer any more, and the row leaves the selection. */
+   *  departed row for no unsent answer or reply any more, and the row leaves the selection. */
   ownSendLanded: (id: string) => boolean;
   /** Only the matching local send keeps a selected row through its early removal. */
   ownSendHeld: (row: InboxListRow) => boolean;
@@ -144,6 +144,10 @@ export interface PaneSelectionOptions {
    *  the column's width - where a hand-off's target is looked up, so the drawer's list never
    *  reaches into the page under it. */
   region: RefObject<HTMLElement | null>;
+  /** Whether the reader's reply is under way in the column on this thread row: its box holds
+   *  words they have not sent, or the focus is in a field of the column that takes text. Asked at
+   *  the commit that drops the row, as `answerDraft` is asked of a question (`paneRow`). */
+  replyUnderWay: (row: InboxListRow) => boolean;
   /** Whether the list holds every row it will draw from this read: the asks' read has landed, and
    *  either the list can hold no thread row at all (`canListThreadRows`) or the thread side is
    *  ready too (`useInboxThreadRows`'s `ready`: its read has settled and the pointer hold has
@@ -193,6 +197,10 @@ export interface PaneSelection {
    */
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   retained: () => InboxListRow | undefined;
+  /** Whether the column keeps the row it shows past the list for the reader's writing - their
+   *  unsent answer, or a reply under way in a thread's box (`paneRow`) - rather than for a send of
+   *  theirs still settling. */
+  keptForWriting: () => boolean;
   /** Where the selection goes when the row it is on leaves the bands: the row below where that
    *  one stood, else the row above it, read off the list as it stood while it still held it. */
   nextAfterSelected: () => string | undefined;
@@ -259,6 +267,7 @@ export function usePaneSelection({
   pane,
   presented,
   region,
+  replyUnderWay,
   rowsReady,
   snoozeRefused,
   snoozing,
@@ -277,9 +286,9 @@ export function usePaneSelection({
   /** Every row this list holds, a folded band's included: what `?item=` is answered against. */
   const listedRows = useRef<readonly PlacedRow[]>([]);
   /** The row the column is showing, as the Inbox last held it, and whether it is being kept
-   *  there past its row. */
+   *  there past its row, and for the reader's writing. */
   const paneSubject = useRef<
-    { row: InboxListRow; kept: boolean; keptForAnswer: boolean } | undefined
+    { row: InboxListRow; kept: boolean; keptForWriting: boolean } | undefined
   >(undefined);
   // The rows the selected one stood between when the list last held it, either of them
   // undefined where it stood at that end: where it stood, rather than the one row the
@@ -371,11 +380,11 @@ export function usePaneSelection({
       const next = visible[at + delta];
       return next === undefined ? undefined : rowId(next.row);
     }
-    // The column is holding a question past its row (their unsent answer), so there is no row to
-    // step from: the place that row held is read off the rows it stood between, and the step runs
-    // from there rather than from the top of the list. The row it stood above took its place;
-    // where it stood last there is no such row, and the row it stood below is the one before the
-    // place it held.
+    // The column is holding a row past the list (their unsent answer, or a reply under way), so
+    // there is no row to step from: the place that row held is read off the rows it stood between,
+    // and the step runs from there rather than from the top of the list. The row it stood above
+    // took its place; where it stood last there is no such row, and the row it stood below is the
+    // one before the place it held.
     const { above, below } = stoodBetween.current;
     const belowAt = visible.findIndex((placed) => rowId(placed.row) === below);
     const aboveAt = visible.findIndex((placed) => rowId(placed.row) === above);
@@ -623,22 +632,28 @@ export function usePaneSelection({
   /**
    * What the column shows this commit, given the selected row among the ones the list renders
    * (none, where it renders none at all). Normally that row, which leaves the column as it
-   * leaves the list. The reader's unsent answer to a question outlives its row: a question whose
-   * row the server dropped while they had typed one into its box stays in the column - the card
-   * draws its closed state, with that text under it - until they select another row, so an
-   * answer they are in the middle of writing is never taken off the screen under their hands.
+   * leaves the list. The reader's writing outlives its row. A question whose row the server
+   * dropped while they had typed an answer into its box stays in the column - the card draws its
+   * closed state, with that text under it. So does a thread whose row left while its reply was
+   * under way in the column (`replyUnderWay`): Dispatch takes a thread out of the Inbox when the
+   * reader dismisses it in another tab or answers or declines its ask there, and its box still
+   * takes the reply, so the box, its words and the focus in it stay, and the letters they type
+   * next land there rather than on the Inbox's single-key bindings. Either stays until they
+   * select another row, so an answer or a reply they are in the middle of writing is never taken
+   * off the screen under their hands. A thread their own write took out - their Dismiss, the
+   * bar's, their landed Send (`leftByReader`) - leaves as they asked.
    *
    * Their own send. An answer's row may leave before the write's response, since Dispatch takes
    * the ask and its thread out of the Inbox as it records the answer, and any row may leave by a
    * read another write brought; a reply keeps its row. Either way the pane stays until the reply
    * or answer and its read-back settle (`ownSendHeld`). Once an own send has landed
-   * (`ownSendLanded`), its unsent answer no longer keeps the question.
+   * (`ownSendLanded`), the reader's writing no longer keeps the row.
    *
    * A kept row is drawn as its row among `candidates` where it is one, else as last seen.
    *
-   * Any other row - an ask they have typed no answer into, and every thread row no send of
-   * theirs holds, which a dismiss takes out of the list under its own optimistic update - leaves
-   * the column as it leaves the list, the first row this list selected for them included.
+   * Any other row - an ask they have typed no answer into, and every thread row with no reply
+   * under way that no send of theirs holds - leaves the column as it leaves the list, the first
+   * row this list selected for them included.
    */
   const paneRow = (listed: InboxListRow | undefined): InboxListRow | undefined => {
     const subject = paneSubject.current;
@@ -647,19 +662,21 @@ export function usePaneSelection({
       return undefined;
     }
     if (listed !== undefined) {
-      paneSubject.current = { kept: false, keptForAnswer: false, row: listed };
+      paneSubject.current = { kept: false, keptForWriting: false, row: listed };
       return listed;
     }
     if (subject === undefined || rowId(subject.row) !== openId) {
       paneSubject.current = undefined;
       return undefined;
     }
-    const keptForAnswer =
+    const keptForWriting =
       !ownSendLanded(openId) &&
-      (subject.keptForAnswer || (subject.row.kind === "ask" && answerDraft(openId) !== ""));
-    const kept = ownSendHeld(subject.row) || keptForAnswer;
+      (subject.keptForWriting ||
+        (subject.row.kind === "ask" && answerDraft(openId) !== "") ||
+        (subject.row.kind === "thread" && !leftByReader(openId) && replyUnderWay(subject.row)));
+    const kept = ownSendHeld(subject.row) || keptForWriting;
     const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
-    paneSubject.current = kept ? { kept: true, keptForAnswer, row } : undefined;
+    paneSubject.current = kept ? { kept: true, keptForWriting, row } : undefined;
     return kept ? row : undefined;
   };
 
@@ -758,7 +775,7 @@ export function usePaneSelection({
       if (selectedId !== filter.item) select(selectedId);
       return;
     }
-    // A row kept for the reader's draft or send keeps its selection too.
+    // A row kept for the reader's writing or send keeps its selection too.
     if (paneSubject.current?.kept === true) return;
     // The row the selection was on has left the bands - the reader deferred it, a press of theirs
     // took it with others, the server took it away - so the selection goes where that row was
@@ -798,7 +815,7 @@ export function usePaneSelection({
     // Before the Inbox's read has landed there are no rows to read `?item=` against, so it is
     // left unread. Once the list has answered and holds nothing, the row the address names
     // cannot be shown: the view gives way to the list - saying so when the row left on its own -
-    // unless it is keeping a question for an unsent answer.
+    // unless it is keeping that row for the reader's writing or send.
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
         if (selectedId !== undefined && !leftByReader(selectedId)) {
@@ -942,6 +959,7 @@ export function usePaneSelection({
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     retained: () => paneSubject.current?.row,
+    keptForWriting: () => paneSubject.current?.keptForWriting === true,
     // Below the column's width, nothing selected is the way back to the list.
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),
     selectedNow,
