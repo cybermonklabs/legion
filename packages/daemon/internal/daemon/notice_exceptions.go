@@ -135,10 +135,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil {
 		return fmt.Errorf("%w: decode exception %s: %w", errNoticeException, envelope.EventID, err)
 	}
-	reported, ok, err := r.exceptionNotice(ctx, exception)
-	if err != nil {
-		return fmt.Errorf("read whether this daemon published the notice of exception %s: %w", envelope.EventID, err)
-	}
+	reported, ok := r.exceptionNotice(exception)
 	if !ok {
 		return nil
 	}
@@ -149,13 +146,32 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 		// the architect will not hold its role again, so a copy queued here would send the notice
 		// twice. These reasons are never a re-hold, and they are not malformed: a positive match on
 		// the shared list the listener and notify.Publish both read (roleholder), so the switch below
-		// still refuses every other reason. It logs at debug alone: at hundreds of unheld roles,
-		// anything louder is a line every few hundred milliseconds about a state the executor
-		// already handles.
+		// still refuses every other reason. It is answered before the store is read for its key,
+		// since it queues nothing whichever store published it, and it logs at debug alone: at
+		// hundreds of unheld roles, a read or a louder line is one every few hundred milliseconds
+		// about a state the executor already handles.
 		r.log.Debug("outbox notice not re-held: the listener refused its publish, and its row retries on its own",
 			"issue", reported.issue, "kind", reported.notice.Kind, "topic", exception.OriginalTopic,
 			"key", exception.DedupeKey, "reason", exception.Reason)
 		return nil
+	}
+	// A key that names its row's created_at is this store's where the store kept it as a key it
+	// published a notice under (store.KeepPublishedNoticeKey): the row is gone by the time a
+	// listener reports, and a store made afresh, restored or cloned counts its ids on from a number
+	// another store's daemon published under. A key of a release before names the id alone
+	// (record.ParseOutboxKey), and is this store's. A key not kept is another store's row, or came
+	// later than the retention, and queues nothing.
+	if !reported.createdAt.IsZero() {
+		kept, err := store.PublishedNoticeKeyKept(ctx, r.pool, exception.DedupeKey)
+		if err != nil {
+			return fmt.Errorf("read whether this daemon published the notice of exception %s: %w", envelope.EventID, err)
+		}
+		if !kept {
+			r.log.Debug("outbox notice not re-held: its key is not a key this store kept",
+				"issue", reported.issue, "kind", reported.notice.Kind, "topic", exception.OriginalTopic,
+				"key", exception.DedupeKey)
+			return nil
+		}
 	}
 	switch exception.Reason {
 	case "delivery_failed", "no_holder", "receipt_timeout":
@@ -712,52 +728,42 @@ type reportedNotice struct {
 	claims int64
 }
 
-// exceptionNotice reads the notice a report is about: a publish of this daemon's outbox to the
-// role topic of an architect of this project, in either form of
-// the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
-// summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. The lane's token is an architect's where the agent it ends in is the architect
-// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
-// and its token ends as an architect's does. The dedupe key names a row of this store where the
-// store kept it as a key it published a notice under (store.KeepPublishedNoticeKey), its row's id
-// and created_at: the row is gone by the time a listener reports, and a store made afresh,
-// restored or cloned counts its ids on from a number another store's daemon published under. A key
-// of a release before names the id alone (record.ParseOutboxKey), and is this store's. ok is false
-// for a report about anything else, a lane of another project and a key this store did not
-// publish among them.
-func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
+// exceptionNotice reads the notice a report is about: a publish of an outbox to the role topic of
+// an architect of this project, in either form of the lane's name (the role alone, or this
+// daemon's Dispatch project and then the role), whose summary is the executor's own
+// "<kind> on <issue>" for an issue of this project, whose payload is that notice, and whose dedupe
+// key names an outbox row (record.ParseOutboxKey). The lane's token is an architect's where the
+// agent it ends in is the architect (claim.Token.Cut), never by its last word: a role of an
+// owner's plan may be named `x-architect`, and its token ends as an architect's does. It reads
+// the report alone; whether this store published under the key is rehold's read. ok is false for
+// a report about anything else, a lane of another project among them.
+func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, createdAt, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
-		return reportedNotice{}, false, nil
+		return reportedNotice{}, false
 	}
 	lane, isRole := strings.CutPrefix(exception.OriginalTopic, notify.RoleTopicPrefix)
 	if !isRole {
-		return reportedNotice{}, false, nil
+		return reportedNotice{}, false
 	}
 	project, token, legacy := subjectforms.CanonicalRole(lane)
 	architect := claim.Token(token)
 	_, agent, _ := architect.Cut()
 	ours, _ := architect.Project()
 	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
-		return reportedNotice{}, false, nil
+		return reportedNotice{}, false
 	}
 	var notice record.Notice
 	decoder := json.NewDecoder(strings.NewReader(exception.Payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&notice); err != nil {
-		return reportedNotice{}, false, nil
+		return reportedNotice{}, false
 	}
 	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
 	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
-		return reportedNotice{}, false, nil
+		return reportedNotice{}, false
 	}
-	if !createdAt.IsZero() {
-		kept, err := store.PublishedNoticeKeyKept(ctx, r.pool, exception.DedupeKey)
-		if err != nil || !kept {
-			return reportedNotice{}, false, err
-		}
-	}
-	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect}, true, nil
+	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect}, true
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of

@@ -3097,7 +3097,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		told = r.supervisedClaim(architect).Claim
 	}
 	// The key is kept before the publish, so a listener's report of a forward of it, which can come
-	// after this daemon restarts, is read as this store's (exceptionNotice).
+	// after this daemon restarts, is read as this store's (rehold).
 	dedupeKey := payload.PublishKey(row)
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
