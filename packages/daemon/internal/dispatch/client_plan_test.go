@@ -176,13 +176,22 @@ func TestPlanDocumentAnswersAnOlderBuildsRefusal(t *testing.T) {
 // A plan is read at the version its owner gave: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true,
 // whose blocks are that version's own. Each block keeps its id, its type and its attributes by
 // name, and its text is the body its byte range holds in the markdown of the same answer, without
-// the block's opening line or its closing fence. A version Dispatch answers as a stored file, an
-// attachment, is ErrStoredFile whatever its bytes spell, never a plan with no blocks. The artifact
-// read is taken for the document's issue alone, so no approval it carries fails the plan read:
-// neither a plan review that carries version 2, nor a `carries_version` of "x", which the approval
-// read refuses (TestTheClientReadsKindAndCarriesVersionOfEachReview).
+// the block's opening line or its closing fence: a body that holds a nested list with a task item
+// is that list verbatim, every item at every depth in order. A version Dispatch answers as a stored
+// file, an attachment, is ErrStoredFile whatever its bytes spell, never a plan with no blocks. The
+// artifact read is taken for the document's issue alone, so no approval it carries fails the plan
+// read: neither a plan review that carries version 2, nor a `carries_version` of "x", which the
+// approval read refuses (TestTheClientReadsKindAndCarriesVersionOfEachReview).
 func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
-	const markdown = "Intro.\n\n:::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n\nThen check it.\n:::\n\n:::plan_task{#b}\nAnother task.\n:::\n"
+	// nestedList is task b's body in the shape of Dispatch's corpus of typed blocks that hold a
+	// list, written out because this module reads no file of Dispatch's.
+	const nestedList = "- The outer item states the task in words long enough that its first line fills a reader's row.\n" +
+		"  1. The first ordered step under it says which file the worker opens first and what it reads.\n" +
+		"  2. The second ordered step says which file the worker opens next and what it changes there.\n" +
+		"- [ ] The open task item states what is left to build, and the ordered steps under it say how.\n" +
+		"  1. The first ordered step under the task says which words a bounded reader may cut and where.\n" +
+		"  2. The last ordered step under the task holds the nested word: late-plan_task-3."
+	const markdown = "Intro.\n\n:::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n\nThen check it.\n:::\n\n:::plan_task{#b}\n" + nestedList + "\n:::\n"
 	first := strings.Index(markdown, ":::plan_task{#a")
 	firstEnd := strings.Index(markdown, ":::\n\n:::plan_task{#b") + len(":::")
 	second := strings.Index(markdown, ":::plan_task{#b")
@@ -246,8 +255,8 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if task.Text != "Do the change.\n\nThen check it." {
 		t.Fatalf("block 0's text = %q, want its body", task.Text)
 	}
-	if other := document.Blocks[1]; other.ID != "b" || other.Text != "Another task." || len(other.Attributes) != 0 {
-		t.Fatalf("block 1 = %+v, want plan_task b with no attributes and its body", other)
+	if other := document.Blocks[1]; other.ID != "b" || other.Text != nestedList || len(other.Attributes) != 0 {
+		t.Fatalf("block 1 = %+v, want plan_task b with no attributes and its list verbatim", other)
 	}
 
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 4); !errors.Is(err, ErrNoBlocks) {

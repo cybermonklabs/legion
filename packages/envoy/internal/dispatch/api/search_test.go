@@ -286,6 +286,35 @@ func TestSearchDocumentSnippetWindowsAroundADeepMatch(t *testing.T) {
 	}
 }
 
+// The search route finds a document by the word of the last item of a list nested in a
+// requirement, as it finds any word of a document, and marks it in the snippet; and a meaning hit
+// on the window that covers the requirement names the requirement, whose own text holds the word,
+// among the blocks that window covers.
+func TestSearchFindsALateWordOfANestedListInATypedBlock(t *testing.T) {
+	// Not parallel: createStaged's hook is process-wide.
+	const query = "late-requirement-3"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	markdown, _ := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
+	restore := createStaged(t)
+	issue := createInteractionIssue(t, handler, "SRCL", "A listed requirement",
+		"# Lists\n\nAn opening paragraph that names no item of the list.\n\n"+markdown)
+	restore()
+
+	keyword := searchHit(t, searchResponse(t, handler, "q="+query+"&kind=document&keywords_only=true"), "document", issue.PrimaryArtifactID)
+	if unmarked := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(keyword.Snippet); !strings.Contains(keyword.Snippet, "<mark>") || !strings.Contains(unmarked, query) {
+		t.Errorf("the keyword hit's snippet is %q, want %q in it, marked", keyword.Snippet, query)
+	}
+
+	windowOwedOwners(t, deps)
+	embedWindowsAs(t, database, embedder, "document_block", issue.PrimaryArtifactID, angledVector(0.9, 2))
+	processAllPending(t, database, embedder)
+	named := searchHit(t, searchResponse(t, handler, "q="+query+"&kind=document"), "document", issue.PrimaryArtifactID)
+	if named.BlockID == nil || *named.BlockID != "r-nested-list" {
+		t.Errorf("the meaning hit names the block %v, want r-nested-list, whose last nested item holds %q", deref(named.BlockID), query)
+	}
+}
+
 func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

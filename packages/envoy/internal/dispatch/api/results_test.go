@@ -213,6 +213,26 @@ func checkOf(t *testing.T, read issueResults, blockID string) displaymodel.Check
 	return displaymodel.CheckBlock{}
 }
 
+// A check whose claim is a paragraph then a list is read whole by the results read: its `text` is
+// the paragraph's words and then every item's, in order, the last item's word among them, and its
+// `text_tree` is the tree of the claim, its list kept.
+func TestResultsReadEveryWordOfAListInACheck(t *testing.T) {
+	// Not parallel: createStaged's hook is process-wide.
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RESLIST", "A listed check", "A spec\n")
+	markdown, body := contentVersionsShape(t, "content-versions-check-paragraph-then-list.md")
+	restore := createStaged(t)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", markdown)
+	restore()
+
+	read := decodeBody[issueResults](t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/results", true))
+	check := checkOf(t, read, "c-paragraph-then-list")
+	if want := listWords(body); check.Text != want || !strings.HasSuffix(check.Text, "late-check-1.") {
+		t.Errorf("c-paragraph-then-list's text = %q, want the paragraph's words and every item's in order, %q", check.Text, want)
+	}
+	requireListTree(t, "c-paragraph-then-list's text_tree", check.TextTree, body, "late-check-1")
+}
+
 // writeHead stores one pull request head row directly, as the intake's write of a
 // `pull_request` envelope would leave it, on the base branch `main` that a call site saying
 // nothing about a base branch means. An empty issueKey is a pull request the attribution

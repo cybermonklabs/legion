@@ -741,6 +741,68 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 	})
 }
 
+// listRequirement is a requirement of P's primary document whose body is a list alone, and
+// listCheck a check of R's Verification document, serving it, whose claim is a paragraph then a
+// list: each in the shape of Dispatch's corpus of typed blocks that hold a list, written out
+// because this module reads no file of Dispatch's.
+const (
+	listRequirement = ":::requirement{#r-list-only}\n" +
+		"- The first item opens the body, with no paragraph before it, and names what the requirement asks for.\n" +
+		"- The second item says that a reader draws this body as a list and puts no empty paragraph ahead of it.\n" +
+		"- The third item says that the renderer writes the list back as it read it, item for item and word for word.\n" +
+		"- The fourth item says that a bounded reader cuts the body where its rule cuts it and nowhere earlier.\n" +
+		"- The fifth item says that a full-text reader keeps every word that follows, in order, to the last item.\n" +
+		"- The last item holds the word that only a reader of the whole list finds: late-requirement-2.\n" +
+		":::\n\n"
+	listCheck = ":::check{#c-paragraph-then-list serves=\"dispatch://LEGION-150/spec#b-r-list-only\" surface=\"api\"}\n" +
+		"A reader of this check keeps every word of the claim's list below its opening paragraph, in the order the writer gave them.\n\n" +
+		"- The first item names the route that answers the check's results and says that it reads the whole claim.\n" +
+		"- The second item names the search that finds a word of any item and says that it names the block it found.\n" +
+		"- The third item names the excerpt that a mention shows and says that it keeps its bound of runes.\n" +
+		"- The fourth item names the result that a run records and says that it reads each item in order.\n" +
+		"- The last item holds the word that only a reader of the whole list finds: late-check-1.\n" +
+		":::\n\n"
+)
+
+// A requirement and a check whose bodies hold a list are typed blocks to the gate as any other
+// typed block is: where P's approved version 3 marks a requirement that is a list alone, and R's
+// one check, a paragraph then a list, serves it, a registration of the spec step on P's version
+// records that requirement's reference in its basis, and one with no basis records the view fact
+// naming P. Both read the two blocks through the read rule of the build's block schema, which
+// admits a list in either type only by its content_versions entry; a build whose schema does not
+// reads neither block, and refuses the first registration and records no view fact in the second.
+func TestTheGateBasisKeepsAListBearingRequirementAndCheck(t *testing.T) {
+	h, facts, statuses, architect := basisHarness(t, nil)
+	listWorld := func(seq int64) {
+		*statuses = basisWorld(seq)
+		statuses.withVersion(pSpec, 3, requirementBlocks("p1")+listRequirement)
+		statuses.withVersion(rVerification, 2, listCheck)
+	}
+
+	listWorld(700)
+	before := len(facts.recorded())
+	if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", basisBody(architect.grant(t)), nil); recorder.Code != http.StatusOK {
+		t.Fatalf("register on P's version holding the list-bearing requirement = %d: %s", recorder.Code, recorder.Body)
+	}
+	onBasis := basisFact(700, architect)
+	onBasis.Basis.Serves = []string{"dispatch://LEGION-150/spec#b-r-list-only@v3"}
+	if got := facts.recorded()[before:]; len(got) != 1 || !reflect.DeepEqual(got[0], onBasis) {
+		t.Fatalf("registration facts on the basis = %#v, want %#v", got, onBasis)
+	}
+
+	listWorld(701)
+	before = len(facts.recorded())
+	noBasis := map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
+	if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", noBasis, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("register with no basis = %d: %s", recorder.Code, recorder.Body)
+	}
+	view := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
+		Since: record.EventMark{Seq: 701}, ViewOf: basisP, By: architect.token, Generation: treeGeneration}
+	if got := facts.recorded()[before:]; len(got) != 1 || !reflect.DeepEqual(got[0], view) {
+		t.Fatalf("registration facts with no basis = %#v, want %#v", got, view)
+	}
+}
+
 // A registration on a basis and one with none, of one version at one sequence, are two facts: the
 // fact's id names the basis document, its version and whether it is pending, so the second is not
 // taken as a duplicate that answers 200 and changes nothing. A retry of the same basis stays one.

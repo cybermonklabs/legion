@@ -1,9 +1,15 @@
 package dispatchblocks
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
+
+// contentVersionsCorpus is pmdoc's corpus of the typed blocks whose children follow a wider rule
+// than the type's own, a list among them.
+const contentVersionsCorpus = "../internal/dispatch/pmdoc/testdata/content-versions"
 
 // aVersion is a document version as Dispatch stores one: requirement blocks, checks whose
 // `serves` names blocks of an issue's primary document, of another of its documents and of a
@@ -51,6 +57,18 @@ func TestReadAnswersTheTypedBlocksOfAVersionInDocumentOrder(t *testing.T) {
 	}
 	if got := Read(aVersion); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read =\n%#v\nwant\n%#v", got, want)
+	}
+	var lists string
+	for _, name := range []string{"content-versions-requirement-list-only.md", "content-versions-check-paragraph-then-list.md"} {
+		markdown, err := os.ReadFile(filepath.Join(contentVersionsCorpus, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lists += string(markdown) + "\n"
+	}
+	wantLists := []Block{{ID: "r-list-only", Type: "requirement"}, {ID: "c-paragraph-then-list", Type: "check"}}
+	if got := Read(lists); !reflect.DeepEqual(got, wantLists) {
+		t.Fatalf("Read of a list-only requirement and a check holding a list =\n%#v\nwant\n%#v", got, wantLists)
 	}
 }
 
