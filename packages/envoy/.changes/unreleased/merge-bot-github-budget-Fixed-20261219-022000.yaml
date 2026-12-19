@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The merge bot's own GitHub REST calls on an installation now stay within 750 in any sixty
+  minutes, 5% of an installation's 15,000 an hour, across every Dispatch process. Each call of the
+  `merge_bot` caller spends one call of a budget kept in the new table `github_caller_budgets`
+  before it is sent, and the GitHub client sends none once the budget is spent, or when it cannot
+  be read. A step whose results read the budget held records no group and keeps its judgement, and
+  logs `dispatch: merge bot: the bot's GitHub budget held a results read`. The budget holds no
+  other caller's call: agents' calls through the GitHub proxy, the routes and Dispatch's other
+  loops are never held by it. Before this, the bot spent 10,000 to 14,700 calls an hour on the
+  cybermonklabs installation in busy hours and exhausted its limit four hours running on 18 Dec.
+time: 2026-12-19T02:20:00Z
+custom:
+    Issue: INFRA-7964

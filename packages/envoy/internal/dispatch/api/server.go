@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -645,10 +646,13 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
-	// the App and each installation, not this process.
+	// the App and each installation, not this process. The merge bot's own calls also spend its
+	// budget on each installation, which every process shares (mergebot.GitHubCallsPerHour); no
+	// other caller's call has a budget.
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
 	if input.Store != nil {
-		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
+		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)),
+			githubapp.WithCallerBudget(mergebot.GitHubCaller, ratelimit.NewCallerBudget(input.Store.Pool, mergebot.GitHubCaller, mergebot.GitHubCallsPerHour)))
 	}
 	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
 	if err != nil {

@@ -118,6 +118,13 @@ const (
 // GitHubCaller attributes both outcome reads and issue-result reads to the bot.
 const GitHubCaller = "merge_bot"
 
+// GitHubCallsPerHour bounds the REST calls of GitHubCaller on each installation in any sixty
+// minutes, across every Dispatch process: 5% of the 15,000 an hour GitHub gives an installation
+// of an App on GitHub Enterprise Cloud. The GitHub client sends no bot call past it
+// (githubapp.WithCallerBudget), and a step whose reads met it records nothing. It bounds the
+// bot's own calls alone; no other caller has a budget.
+const GitHubCallsPerHour = 750
+
 // Bot is the merge bot. Each pass of the merge window that judges a repository hands it the
 // snapshot it judged and the evaluation it gave (OnEvaluation, the window's
 // mergewindow.Evaluator.OnEvaluation), which it only keeps; its own loop (Run, Step) then records
@@ -454,8 +461,17 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			return false
 		}
 	}
+	// A read the bot's GitHub budget held can still answer, as checks not passed, so the step
+	// asks the watch rather than the answers, and records no group built on such a read.
+	watched, budgetHeld := githubapp.WatchCallerBudget(ctx)
+	results := b.issueResults(watched, log, repo, seen)
+	if budgetHeld() {
+		log.Warn("dispatch: merge bot: the bot's GitHub budget held a results read; the step records no group and keeps the judgement",
+			"judgement", seen.evaluation.Judgement, "calls_per_hour", GitHubCallsPerHour)
+		return false
+	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded})
+		Evaluation: seen.evaluation, Results: results, Size: b.GroupSizes[repo], Excluded: excluded})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)

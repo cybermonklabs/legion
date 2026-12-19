@@ -117,6 +117,28 @@ Each step that read results for the window's judgements logs
 judgement, and not the read at a staging conclusion. `ci_heads` is the number of heads the counted
 reads selected for checks CI proves: a read that listed check runs listed each of them once.
 
+### The bot's budget of GitHub calls
+
+The bot's own GitHub REST calls on an installation stay within **750 in any sixty minutes**, 5% of
+the 15,000 an hour GitHub gives an installation, across every Dispatch process.
+Every call whose context carries the bot's caller kind, `merge_bot`, spends one call of that budget
+before it is sent, and the GitHub client sends none once the budget holds no call.
+The budget is a token bucket in `github_caller_budgets`, read and written on the database's clock:
+it holds at most 75 calls at once and refills at 675 an hour.
+A budget that cannot be read holds the call too.
+
+A step whose results read the budget held records no group and keeps its judgement for a later
+step, and logs
+`dispatch: merge bot: the bot's GitHub budget held a results read; the step records no group and keeps the judgement`.
+An outcome or staging read the budget holds fails as any failed GitHub read does, and the step
+that made it tries again at its next claim.
+
+The budget bounds the bot's calls alone.
+No other caller has one: an agent's call through the GitHub proxy, a route's call, and every other
+loop of Dispatch go to GitHub whatever the bot has spent, and so do the App's own calls and
+GraphQL queries, which GitHub charges apart from an installation's REST calls.
+`envoy_dispatch_github_requests_total{caller="merge_bot"}` counts the calls the bot sent.
+
 ## Mergeability freshness
 
 GitHub's `CONFLICTING` answer records the head and base branch and clears the affirmative answer.

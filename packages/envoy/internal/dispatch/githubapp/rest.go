@@ -96,9 +96,10 @@ func (c *Client) buildREST() error {
 	// From the network out: the request observer and the native receipts, which each record an
 	// answer when its headers arrive, before any body read; the limit classifier and the body
 	// bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
-	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
-	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
-	// observer, the receipts and the counter, and read their own answers.
+	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold, the caller's budget
+	// (WithCallerBudget) and the App's mark (githubrate.WithApp). Requests without a REST call
+	// (GraphQL and artifact storage) share the observer, the receipts and the counter, and read
+	// their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)
@@ -126,6 +127,12 @@ func (c *Client) buildREST() error {
 					}
 					return nil, held
 				}
+			}
+			if err := c.spendCallerBudget(call.caller, call.scope); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, err
 			}
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)

@@ -357,7 +357,9 @@ func AppIDScope(id int64) string { return "app:" + strconv.FormatInt(id, 10) }
 // budgets as that installation's. It is exported so a caller outside this package -- a poller
 // that budgets its own passes against an installation's limit -- can name the scope its
 // requests are counted under.
-func InstallationScope(id int64) string { return "installation:" + strconv.FormatInt(id, 10) }
+func InstallationScope(id int64) string { return installationScopePrefix + strconv.FormatInt(id, 10) }
+
+const installationScopePrefix = "installation:"
 
 // GraphQLScope is the App's GraphQL scope, which every query reads before it is sent. A query is
 // charged in points against a budget apart from the REST calls made with the same token, and
@@ -525,6 +527,9 @@ type Client struct {
 	rest      *github.Client
 	// limits is the shared rate-limit ledger; nil is no shared limit.
 	limits Limits
+	// budgets is each caller kind's budget of REST calls on an installation (WithCallerBudget);
+	// a caller it does not name has none.
+	budgets map[string]CallerBudget
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
