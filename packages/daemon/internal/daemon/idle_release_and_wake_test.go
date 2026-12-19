@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,8 +101,13 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// exits idleRigStopDelay later. The stuck pod's plan is left alone until its own subtest,
 	// which can set it then, since TakeTurn is read at each task (idleRigPlan): a session that
 	// acknowledges a task and takes no turn has a turn due, which is a pod the rule keeps.
+	//
+	// The rig's daemon ticks once a second (idleRigOptions.IdleTick): each idle pass decides every
+	// live pod of the rig's twenty-two, and at idleRigTick's four passes a second those decisions
+	// take a fifth of the test's CPU. Each wait below waits for one pass and none counts passes, and
+	// the held-stop subtest that sets the test's length waits on the intake's 30-second retries.
 	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{
+	rig := newIdleWakeRigWith(t, idleRigOptions{IdleTick: time.Second}, map[string]idleRigPlan{
 		idleRigSubscribed:         {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
 		idleRigStopped:            {TakeTurn: true, Topics: []string{idleRigStoppedTopic}},
 		idleRigJustReleasedAgent:  endsAsReleased,
@@ -1052,26 +1058,6 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 	})
 }
 
-// idleRigSettle runs check now and again for the whole of within, so a test that must see
-// nothing happen watches for it rather than reading once and moving on. Its span is the watch
-// itself, where every other wait of the row has no span of its own: it has one caller, the
-// backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
-// wake tick of the span reads that backstop due and passes over it, and a pass that wakes
-// nothing leaves nothing positive to wait for. Every other wait of the row is for something that
-// does happen, and gives up only at the test binary's deadline less testwait's margin
-// (idleRigWaiting).
-func idleRigSettle(t *testing.T, within time.Duration, check func()) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		check()
-		if t.Failed() || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(idleRigPoll)
-	}
-}
-
 // idleRigTexts is what a failure prints of the messages a role recorded.
 func idleRigTexts(messages []idleRigMessage) []string {
 	texts := make([]string, 0, len(messages))
@@ -1546,20 +1532,21 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	started := rig.pods.starts(issue.pod)
 	rig.dueBackstop(issue)
 
-	// Every wake tick of this span reads the row due and passes over it.
-	idleRigSettle(t, 12*idleRigTick, func() {
-		state := rig.api.claim(token)
-		if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
-			t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",
-				issue.key, state.State, state.SuspendedBy)
-		}
-		if _, fired, _ := rig.backstopOf(issue); fired {
-			t.Fatalf("the backstop of %s is fired, want it open: a fired row is never read again, and the pod would not come back after the day", issue.key)
-		}
-		if rig.kube.pod(issue.pod) {
-			t.Fatalf("a pod came back for %s while its issue waits and its backstop was armed under a day ago", issue.key)
-		}
-	})
+	// Twelve wake passes read the row due and pass over it.
+	rig.settle("twelve wake passes reading the due backstop of "+issue.key+" and passing over it", 12,
+		[]*atomic.Int64{&rig.passes.waitReads}, func() {
+			state := rig.api.claim(token)
+			if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
+				t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",
+					issue.key, state.State, state.SuspendedBy)
+			}
+			if _, fired, _ := rig.backstopOf(issue); fired {
+				t.Fatalf("the backstop of %s is fired, want it open: a fired row is never read again, and the pod would not come back after the day", issue.key)
+			}
+			if rig.kube.pod(issue.pod) {
+				t.Fatalf("a pod came back for %s while its issue waits and its backstop was armed under a day ago", issue.key)
+			}
+		})
 	if got := rig.pods.starts(issue.pod); got != started {
 		t.Fatalf("%s's pod was started %d times, want the %d it had: the backstop woke nothing", issue.key, got, started)
 	}
