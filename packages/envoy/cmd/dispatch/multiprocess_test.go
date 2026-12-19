@@ -3690,23 +3690,24 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 // after the link is restored is handled exactly once by the two processes' intakes. A second
 // bound subscriber is handed that same envelope and handles it again, which no bind line reports
 // and which ConsumerInfo.PushBound -- one bool for one subscriber and for two -- cannot say
-// either.
+// either. So the row reads the subscribers from the NATS server's own connection listing (/connz,
+// through readDurableBinding) once the durable has acknowledged the envelope: one client
+// connection subscribed to the deliver subject leaves no second one the envelope was handed to.
 //
 // The fake answers the pull request's fetch GitHub's 404, so each handling of the envelope logs
 // one WARN ("process event", naming the envelope's subject) and acknowledges the message
 // (delivery.Intake.deliver): the 404 is redelivered to nobody, neither process logs a delivery
 // error for the durable, which this row requires, as the one-binder row does, and the row counts
-// those WARN lines across the two processes (intakeHandlings).
+// those WARN lines in each process (intakeHandlings).
 //
 // It counts no GET of the fake. The delivery reconcile runs its pass as each process starts
 // (DISPATCH_TEST_RECONCILE_AT_START), long before this row's envelope is published. That pass
 // serves the period its start falls in, an epoch-aligned bucket of
 // duty.LeasePeriod(ReconcileInterval), four and a half minutes, so the next pass needs a tick due
 // past that bucket's end, and each process's first tick comes a uniform draw within
-// ReconcileInterval of its own start. Such a pass reads again the pull request whose head row the
-// intake has just written, and now and then it lands inside the second the handlings are counted
-// in (deliverySecondHandlingWindow): a fetch of the same pull request microseconds after the
-// intake's own, which is no handling of the envelope.
+// ReconcileInterval of its own start. Such a pass can read again the pull request whose head row
+// the intake has just written, microseconds after the intake's own fetch, and it logs no "process
+// event" line: it is no handling of the envelope.
 func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -3812,17 +3813,45 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before the envelope published on %s was handled", subject))
 		return readWith("no failed handling logged by either process's intake: either no process delivered it, or its handling no longer fails at the fake's 404",
-			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair, subject) > 0
+			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair.a, subject)+intakeHandlings(pair.b, subject) > 0
 	})
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
-	// The count is watched after it reaches one rather than read the moment it does: two bound
-	// subscribers are handed one envelope at the same moment, so the second handling is
-	// milliseconds behind the first and a read taken at once would miss what this row exists to
-	// catch.
-	time.Sleep(deliverySecondHandlingWindow)
-	if handlings := intakeHandlings(pair, subject); handlings != 1 {
-		t.Errorf("the one envelope published on %s after the restore was handled %d times by the two processes' intakes, and a process standing by for %s handles nothing:\n%s",
-			subject, handlings, durable, pair.buffers())
+	// A second bound subscriber is handed the envelope at the same moment as the first, so its
+	// handling can be milliseconds behind the one just counted, and a count read now could miss
+	// it. The servers say instead whether there was one: once the durable has acknowledged the
+	// envelope, the NATS server lists one connection subscribed to the deliver subject it delivered
+	// to before the publish, and the hold still names the same process.
+	testwait.Until(t, fmt.Sprintf("%s to acknowledge the envelope published on %s", durable, subject), func() (withOutput[string], bool) {
+		pair.requireNoneExited(t, fmt.Sprintf("before %s acknowledged the envelope published on %s", durable, subject))
+		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
+		if err != nil {
+			t.Fatalf("read %s: %v", durable, err)
+		}
+		drained := info.NumPending == 0 && info.NumAckPending == 0 &&
+			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
+		return readWith(fmt.Sprintf("%d pending and %d awaiting acknowledgement, the ack floor at consumer %d of stream %d against %d of %d delivered",
+			info.NumPending, info.NumAckPending, info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream),
+			outputs{{"A", pair.a}, {"B", pair.b}}), drained
+	})
+	after := readDurableBinding(t, reading, pair, js, durable)
+	if after.err != nil {
+		t.Fatal(after.err)
+	}
+	if !after.bound() || after.subject != binding.subject || after.hold.holder != binding.hold.holder {
+		t.Errorf("%s was %s before the envelope was published and is %s once it was acknowledged, want the same deliver subject, one subscriber on it and the same holder, which leave no second subscriber the envelope was handed to.\n%s",
+			durable, binding, after, pair.buffers())
+	}
+	// The count is exact because no redelivery reaches an intake before this read. A handling
+	// takes about 51 ms here (the envelope reaches the intake and its fetch is answered on
+	// loopback, as the proof runs of this row measured), and NATS hands an unacknowledged message
+	// out again only once the durable's ack wait has passed (delivery.intakeTuning.ackWait:
+	// intakeMaxAckPending x intakeMessageTimeout + intakeAckLanding, five minutes). The one faster
+	// path is an acknowledgement whose publish fails, which the intake hands back with a NAK that
+	// the server redelivers at once; that needs the holder's NATS connection to fail after the
+	// restore (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md).
+	if byHolder, byStandby := intakeHandlings(holder, subject), intakeHandlings(standby, subject); byHolder != 1 || byStandby != 0 {
+		t.Errorf("the one envelope published on %s after the restore was handled %d times by %s, which delivers from %s, and %d times by %s, which stands by for it, want once and none:\n%s",
+			subject, byHolder, pair.name(holder), durable, byStandby, pair.name(standby), pair.buffers())
 	}
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
@@ -3842,29 +3871,11 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 // gives a take-over to land in, read here as the window in which none may.
 const deliveryHoldSurvivesACutFor = 15*time.Second + 3*2*time.Second
 
-// deliverySecondHandlingWindow is how long the handling count is watched after it has reached
-// one. A second bound subscriber is handed the envelope at the same moment as the first, so its
-// handling is milliseconds behind; a second of stillness is the margin, not the expectation. No
-// redelivery lands in that second: a handling takes about 51 ms here (the envelope reaches the
-// intake and its fetch is answered on loopback, as the proof runs of this row measured), so it
-// acknowledges the message well inside the second, and a message left unacknowledged waits out the
-// durable's ack wait before NATS hands it out again (delivery.intakeTuning.ackWait:
-// intakeMaxAckPending x intakeMessageTimeout + intakeAckLanding, five minutes). The one faster
-// path is an acknowledgement whose publish fails, which the intake hands back with a NAK that the
-// server redelivers at once; that needs the process's NATS connection to fail inside this second,
-// and the row's cut is over by then. So the exact count over the second counts first handlings
-// alone (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md).
-const deliverySecondHandlingWindow = time.Second
-
-// intakeHandlings is how many times the two processes' intakes have handled an envelope on subject
-// whose handling failed: each such handling logs one WARN "dispatch delivery: process event"
-// naming the subject (delivery.Intake.deliver), and nothing else logs that line for it.
-func intakeHandlings(pair *dispatchPair, subject string) int {
-	handlings := 0
-	for _, process := range []*dispatchProcess{pair.a, pair.b} {
-		handlings += len(process.logLines(`msg="dispatch delivery: process event"`, "subject="+subject+" "))
-	}
-	return handlings
+// intakeHandlings is how many times process's intake has handled an envelope on subject whose
+// handling failed: each such handling logs one WARN "dispatch delivery: process event" naming the
+// subject (delivery.Intake.deliver), and nothing else logs that line for it.
+func intakeHandlings(process *dispatchProcess, subject string) int {
+	return len(process.logLines(`msg="dispatch delivery: process event"`, "subject="+subject+" "))
 }
 
 // addPopulationAuthor adds author to the delivery settings' population, leaving every other

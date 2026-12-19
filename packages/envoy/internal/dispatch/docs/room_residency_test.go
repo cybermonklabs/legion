@@ -208,10 +208,10 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		return fmt.Sprintf("%d rounds and %d writes", done, landed), done >= 200 && landed >= 50
 	})
 	haveEnough()
-	readers.Wait()
+	testwait.Returns(t, "the four readers to stop", readers.Wait)
 	stopPeerAndWriter()
-	peers.Wait()
-	result := <-written
+	testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
+	result := testwait.Receive(t, "the writer, whose write in flight has no bound of its own, to report", written)
 	if result.err != nil {
 		t.Fatal(result.err)
 	}

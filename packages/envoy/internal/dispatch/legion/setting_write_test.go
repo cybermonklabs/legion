@@ -489,10 +489,12 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 	// RequestTimeout does: each read of it that fails is due again at once. A minute on, the read
 	// is due, and several messages of the store the setting named before reach the project's
 	// runner while the first one waits on INFRA's cursor, which the test holds, so each of them is
-	// on the runner before the call the first one queues behind itself. They queue one read, not
-	// one each, which the daemon answers once all of them are finished. Each call is queued on
-	// INFRA's runner before its message is acknowledged, so once the read is recorded, a barrier on
-	// that runner makes the count of reads final.
+	// on the runner before the call the first one queues behind itself. The test lets the cursor go
+	// once the intake has dropped a message of a project with no Legion setting, published after
+	// them (keyedThrough): each of them is on INFRA's runner by then. They queue one read, not one
+	// each, which the daemon answers once all of them are finished. Each call is queued on INFRA's
+	// runner before its message is acknowledged, so once the read is recorded, a barrier on that
+	// runner makes the count of reads final.
 	t.Run("a burst queues one read", func(t *testing.T) {
 		t.Parallel()
 		const burst = 4
@@ -522,12 +524,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		for i := range burst {
 			rig.publish("INFRA", change(11+i, "INFRA-1", moved("phase", "merging")))
 		}
-		rig.waitFor(20*time.Second, func() bool {
-			info := rig.consumerInfo()
-			return info.NumPending == 0 && info.NumAckPending == burst
-		}, func() string {
-			return fmt.Sprintf("the burst did not reach the intake while INFRA's cursor was held: %+v", rig.consumerInfo())
-		})
 		keyedThrough(t, rig, "BURSTFENCE")
 		last := rig.lastStreamSeq()
 		if err := lock.Rollback(t.Context()); err != nil {

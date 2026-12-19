@@ -38,16 +38,17 @@ const blockIndexLeaseNamespace int32 = 0x4C4F4F50
 // call and gives it back (duty.FreeSessionLock, which destroys rather than returns a connection
 // whose unlock failed, since what such a session holds is unknown).
 //
-// name is what every failure is about. wait bounds the wait for the lease, a hang guard on a wait
+// name is what every failure is about. wait bounds taking the lease, a hang guard on a wait
 // nothing healthy reaches; past it the test fails with the server's output (output). It is
 // tryHoldBlockIndexLease for a caller on the test's goroutine, which ends the test on a failure.
 func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
 	t.Helper()
-	release, err := tryHoldBlockIndexLease(context.Background(), t.Name(), leases, wait, output)
-	var timeout *blockIndexLeaseTimeout
-	if errors.As(err, &timeout) {
-		t.Fatalf("the block-index pass held the %q lease for more than %s, so %s could not go on with the pass held off:\n%s",
-			docs.BlockIndexLease, wait, name, timeout.output)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	release, err := tryHoldBlockIndexLease(ctx, t.Name(), leases, output)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("the %q lease was not taken within %s, so %s could not go on with the pass held off: %v",
+			docs.BlockIndexLease, wait, name, err)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
@@ -62,17 +63,13 @@ func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait tim
 // tryHoldBlockIndexLease is holdBlockIndexLease for a caller that cannot end its test, such as a
 // memory window that holds the lease on a goroutine of its own (memoryServer.holdBlockIndexLease):
 // it answers an error in place of failing a test, and the call that gives the lease back answers
-// one too. ctx bounds the take of the connection and the wait; wait bounds the wait, past which it
-// answers a *blockIndexLeaseTimeout that holds what output answered then, and it answers any other
-// error it ends on as it is.
-func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Leases, wait time.Duration, output func() string) (func() error, error) {
+// one too. The wait for the lease has no bound of its own: ctx and the shared wait's give-up
+// (waitForMemory) end it, and an error of that wait holds what output answered then.
+func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Leases, output func() string) (func() error, error) {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("take a connection for the block-index lease: %w", err)
 	}
-	deadline := time.Now().Add(wait)
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
 	// pg_try_advisory_lock answers false rather than queueing behind the holder, so a pass
 	// running at this moment is waited out here: it gives the lease back when it ends.
 	err = waitForMemory(ctx, testName, "the block-index lease", func() (string, bool, error) {
@@ -85,10 +82,7 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 	})
 	if err != nil {
 		conn.Release()
-		if errors.Is(err, context.DeadlineExceeded) && time.Now().After(deadline) {
-			return nil, &blockIndexLeaseTimeout{output: output()}
-		}
-		return nil, err
+		return nil, fmt.Errorf("%w; the server's output ends:\n%s", err, output())
 	}
 	return func() error {
 		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
@@ -98,14 +92,6 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 		return nil
 	}, nil
 }
-
-// blockIndexLeaseTimeout is the error of a wait for the lease that reached its bound, with what
-// the server had written by then.
-type blockIndexLeaseTimeout struct {
-	output string
-}
-
-func (*blockIndexLeaseTimeout) Error() string { return "the block-index lease timed out" }
 
 // waitForMemory keeps the shared polling bound and returns the last reading or a terminal error
 // to a caller that cannot end the test. It is in this file, which every build of the package's

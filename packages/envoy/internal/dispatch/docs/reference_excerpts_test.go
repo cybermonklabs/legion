@@ -313,7 +313,7 @@ func newExcerptServiceOn(t *testing.T, database *store.Store, persistence Versio
 }
 
 // runExcerpts runs the reconciliation loop run until the test ends, and fails the test if it does
-// not return promptly once its context ends.
+// not return once its context ends.
 func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -324,11 +324,7 @@ func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("the reconciliation did not return within 10s of its context ending")
-		}
+		testwait.Receive(t, "the reconciliation to return once its context ended", done)
 	})
 }
 

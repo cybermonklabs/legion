@@ -851,11 +851,17 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (in
 	}
 	// The window opens once the lease is held, so no block-index pass runs from here to the end.
 	opened := time.Now()
+	// The window's output starts at the end of a collection's report, not at the output's length
+	// (noBlockIndexPass), and the collection gives the server's free heap back before the peak is
+	// reset, as awaitReady's did before it read the idle.
+	_, written, err := p.tryCollect()
+	if err != nil {
+		return 0, err
+	}
 	// Writing 5 to clear_refs resets the peak (VmHWM) to the memory resident now.
 	if err := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", p.pid), []byte("5"), 0); err != nil {
 		return 0, fmt.Errorf("reset the server's peak memory: %w", err)
 	}
-	written := p.output.Len()
 	operationErr := during()
 	peak, _, err := p.tryResident("VmHWM")
 	if err == nil && onClose != nil {
@@ -882,14 +888,15 @@ func (p *memoryServer) refuseWriter() error {
 // window measured that pass's memory rather than the request's. The lease holds every pass off for
 // the window's length, and this guard stays as the proof that it did.
 //
-// A line in window can still come from a pass that ran before the window opened. A pass logs a
-// line whenever what it did or what it leaves owed differs from the last line it logged, and the
-// first tick of a fresh server compares with nothing logged, so it logs one even with nothing to
-// do where another build serves (another_build=true, registerOtherBuild). That pass holds the
-// lease while it logs, so holdBlockIndexLease waits it out, but its line goes through the pipe
-// that cmdtest copies into the server's output and can land after the window read its start
-// offset. So the window's offset alone does not place a line in the window, and the guard reads
-// each line's own time instead (blockIndexPassIn).
+// A pass can run just before the window opens: a pass logs a line whenever what it did or what it
+// leaves owed differs from the last line it logged, and the first tick of a fresh server compares
+// with nothing logged, so it logs one even with nothing to do where another build serves
+// (another_build=true, registerOtherBuild). That pass holds the lease while it logs, so
+// holdBlockIndexLease waits it out, but its line goes through the pipe that cmdtest copies into
+// the server's output and can land after a read of the output's length. So each window starts at
+// the end of a collection's report asked for once the lease is held (tryCollect), which comes down
+// the same pipe after that line, and the guard also places each line by its own time
+// (blockIndexPassIn).
 //
 // The handler is the slog.NewTextHandler main installs with slog.SetDefault in
 // cmd/dispatch/startup_preflight.go, which writes the message mid-line as msg="dispatch: block index", so the
@@ -932,12 +939,6 @@ func logLineTime(line string) (time.Time, bool) {
 	return stamp, err == nil
 }
 
-// blockIndexLeaseWait bounds the wait for the lease. A pass reads one batch of each queue it
-// serves and gives the lease back, seconds at most, so this is a hang guard on a wait nothing
-// healthy reaches and not a time the wait is meant to spend: a wait that reaches it means the
-// pass never gave its lease back, and the window cannot be measured with the pass held off.
-const blockIndexLeaseWait = 2 * time.Minute
-
 // holdBlockIndexLease takes the block-index pass's own lease (docs.BlockIndexLease) over the
 // harness's pool, through the error-returning form of the helper of block_index_lease_test.go
 // (tryHoldBlockIndexLease), since a window takes it on a goroutine of its own and cannot end the
@@ -945,20 +946,15 @@ const blockIndexLeaseWait = 2 * time.Minute
 // holds it: a window that owes the index of what it just wrote leaves that work to a tick after
 // the lease is given back. It does not replace drainBeforeStart, which clears what was owed
 // before the server started, work the lease only postpones; the two together leave the window
-// clean. The test's wait bound (p.waitCtx) bounds the take, and blockIndexLeaseWait the wait.
+// clean. The wait for the lease has no bound of its own: the shared wait's give-up (p.waitCtx)
+// ends it.
 func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
-	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, blockIndexLeaseWait, p.outputTail)
+	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
 }
 
-// reportMemoryWindowError reports err under the window's name: every error joined in it, and,
-// for a lease that timed out, the lease's own failure with the server's output first.
+// reportMemoryWindowError reports err, with every error joined in it, under the window's name.
 func reportMemoryWindowError(t *testing.T, name string, err error) {
 	t.Helper()
-	var timeout *blockIndexLeaseTimeout
-	if errors.As(err, &timeout) {
-		t.Errorf("the block-index pass held the %q lease for more than %s, so this window could not be measured with the pass held off:\n%s",
-			docs.BlockIndexLease, blockIndexLeaseWait, timeout.output)
-	}
 	if name == "" {
 		t.Error(err)
 	} else {

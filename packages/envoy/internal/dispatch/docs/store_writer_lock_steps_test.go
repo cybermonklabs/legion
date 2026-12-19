@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const storeStepWait = 30 * time.Second
-
 // TestEveryDocsStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Three of them
@@ -304,11 +302,9 @@ func (r *docsWriterRig) tick() docsWriter {
 // transaction inserted and has not committed; the tuple append and the comments row are held at
 // their tables' writes (holdDocsTableWrites).
 func (r *docsWriterRig) tickEvents() docsWriter {
-	awaitHorizon := func(t *testing.T, ctx context.Context) {
+	awaitHorizon := func(t *testing.T) {
 		t.Helper()
-		awaited, cancel := context.WithTimeout(ctx, storeStepWait)
-		defer cancel()
-		if _, err := r.service.blockIndexHorizon().Await(awaited); err != nil {
+		if _, err := r.service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 			t.Fatalf("await the event log's safe horizon: %v", err)
 		}
 	}
@@ -351,7 +347,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
-			awaitHorizon(t, ctx)
+			awaitHorizon(t)
 			if _, _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
 				t.Fatalf("read the events before the run's: %v", err)
 			}
@@ -374,7 +370,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			}
 			r.recordEvent(t, ctx, "comment.created", map[string]any{"id": comment, "issue_key": "CORE-1", "author": author})
 			r.awaitDurable(t, document)
-			awaitHorizon(t, ctx)
+			awaitHorizon(t)
 			return docsRun{
 				document: document,
 				made: graphstore.Node{
@@ -1123,14 +1119,18 @@ func (r *docsWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, 
 // backend waiting on a lock holder's transaction owns, read through holder's own connection. The
 // rig's service runs nothing else while a step is held, so a second backend queued there is a
 // failure of the test's own reading, named with what each runs. A write that answers first never
-// waited at the step, and one that never queues is waiting somewhere the step is not.
+// waited at the step, and fails naming it; one that never queues is waiting somewhere the step is
+// not, and the wait for it reads that no backend waits on the holder.
 func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder pgx.Tx, done <-chan error, what string) uint32 {
 	t.Helper()
-	deadline := time.Now().Add(storeStepWait)
-	for {
+	var backend uint32
+	var answer error
+	answered := false
+	testwait.Until(t, what+" to queue behind the hold", func() (string, bool) {
 		select {
-		case err := <-done:
-			t.Fatalf("%s finished without waiting there: %v", what, err)
+		case answer = <-done:
+			answered = true
+			return "answered", true
 		default:
 		}
 		rows, err := holder.Query(ctx, `
@@ -1145,20 +1145,23 @@ func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder 
 		}
 		switch len(waiting) {
 		case 0:
+			return "no backend waits on the holder", false
 		case 1:
-			return waiting[0]
+			backend = waiting[0]
+			return "queued", true
 		default:
 			statements := make([]string, len(waiting))
 			for index, pid := range waiting {
 				statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
 			}
 			t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
+			return "", false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never queued there within %s", what, storeStepWait)
-		}
-		time.Sleep(2 * time.Millisecond)
+	})
+	if answered {
+		t.Fatalf("%s finished without waiting there: %v", what, answer)
 	}
+	return backend
 }
 
 // docsStatementSpace is a run of whitespace in a statement, which docsNormalizedStatement folds.

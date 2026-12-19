@@ -5966,7 +5966,12 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("the settlement shutdown cut short indexed %d asks", asks)
 	}
 
-	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond})
+	// The restarted server's drain at its shutdown ends at the test's give-up too, as
+	// newTestServiceOnTo's does: this row reads nothing of that drain's budget.
+	restarted := New(Deps{
+		Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+	})
 	testcleanup.Add(t, func() {
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)

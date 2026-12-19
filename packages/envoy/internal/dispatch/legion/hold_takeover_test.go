@@ -713,14 +713,13 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 // of the daemon a setting named before once it names another, and a failed starting read is one
 // "which no message holds". So, after a write that names another daemon, the old daemon's held
 // message is finished unapplied at its next redelivery, once the write's starting read of the new
-// daemon, which it waits behind on the project's runner, has ended: within one RequestTimeout and a
-// second of the write. It makes no read of its own or of the new daemon, and holds none. Once the
-// new daemon's failed starting read is due again, a later message of the old daemon's store is
-// acknowledged unapplied the same way, within finishedWithin of its publish: it waits on no read
-// and holds none. Until a read of the new URL has succeeded, Dispatch cannot know whether the URL
-// names another store or the same store behind a new URL, so that message calls for the owed
-// read, which the project's runner makes after the message is acknowledged, and it calls for no
-// more than that one read.
+// daemon, which it waits behind on the project's runner, has ended. It goes back to the stream no
+// more, makes no read of its own or of the new daemon, and holds none. Once the new daemon's
+// failed starting read is due again, a later message of the old daemon's store is acknowledged
+// unapplied the same way, at its first delivery: it waits on no read and holds none. Until a read
+// of the new URL has succeeded, Dispatch cannot know whether the URL names another store or the
+// same store behind a new URL, so that message calls for the owed read, which the project's runner
+// makes after the message is acknowledged, and it calls for no more than that one read.
 //
 // The rig's client window is readWindow (windowed), a guard for a read that must not hang. INFRA's
 // daemon stops answering after its good starting read: each read fails at its stall, moving the
@@ -731,12 +730,16 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 // message back from its last hand-back whatever its length, so the test checks the length that
 // hand-back's line names: holdAtLeast, as every hand-back after a stalled read. The old message's
 // delivery waits behind the write's starting read on the project's runner until the test lets
-// that read go, so it is finished within readWindow and a second of the write, and the new daemon
-// has served the write's own starting read alone by then. The later message is acknowledged while
-// the owed read it calls for is held at the new daemon's gate, and once the test lets that read go
-// and INFRA's runner has run what was queued behind it, the new daemon has served that one read
-// more, and the intake has deferred no call (Intake.startLater), whose read no barrier on the
-// runner waits for. Each read reaches its daemon once.
+// that read go. The test reads each fact from state, none off the wall clock, which a loaded runner
+// stretches: the message is held from its second hand-back at the write, so it went back to the
+// stream from no delivery after the write, and a product that hands it back once more fails; and
+// the new daemon had served the write's own starting read alone once it was finished. The later
+// message logged no hand-back, so it was acknowledged at its first delivery, while the owed read
+// it calls for was held at the new daemon's gate and no read of INFRA had been recorded since its
+// publish; once the test lets that read go and INFRA's runner has run what was queued behind it,
+// the new daemon has served that one read more, and the intake has deferred no call
+// (Intake.startLater), whose read no barrier on the runner waits for. Each read reaches its daemon
+// once.
 //
 // At 3e6a6784 the old message's redelivery waits on the project's runner behind the write's
 // starting read of the new daemon, then makes the new daemon's read owed for retry
@@ -746,7 +749,6 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *testing.T) {
 	t.Parallel()
 	const readWindow = 5 * time.Second
-	const finishedWithin = 3 * time.Second
 	rig := newIntakeRig(t)
 	rig.windowed(readWindow)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
@@ -778,7 +780,9 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	}
 	named.lagsNext(lag)
 	answer := named.holds(t)
-	wroteAt := time.Now()
+	// The message is held from its second hand-back, which the runUntil above stopped at, so no
+	// delivery of it is under way at the write: each hand-back after this one came after the write.
+	atWrite := rig.heldValues(holder, "delivery")
 	if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		t.Fatalf("point INFRA at another daemon: %v", err)
 	}
@@ -793,17 +797,17 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	rig.waitFor(time.Minute, rig.finishedThrough(holder), func() string {
 		return fmt.Sprintf("the old daemon's held message is not finished a minute after the write: %+v", rig.consumerInfo())
 	})
-	if took := time.Since(wroteAt); took >= readWindow+time.Second {
-		t.Errorf("the old daemon's held message was finished %s after the write naming another daemon, want less than %s, the write's starting read of %s and a second: it waited behind more than that read, or made one",
-			took.Round(time.Millisecond), readWindow+time.Second, readWindow)
+	if got := rig.heldValues(holder, "delivery"); !slices.Equal(got, atWrite) {
+		t.Errorf("the old daemon's held message went back to the stream from deliveries %v after the write naming another daemon, want none: R3 finishes it at its next redelivery",
+			got[len(atWrite):])
 	}
 	if served := named.served(); served != 1 {
 		t.Errorf("the daemon the setting names served %d reads by the time the old daemon's message was finished, want 1, the write's own starting read: the old daemon's message made a read", served)
 	}
 
 	// The new daemon's failed starting read is due again a minute on. A later message of the old
-	// daemon's store is acknowledged unapplied within finishedWithin of its publish, and the one
-	// owed read of the new daemon follows it while the new URL is unverified.
+	// daemon's store is acknowledged unapplied at its first delivery, and the one owed read of the
+	// new daemon follows it while the new URL is unverified.
 	rig.waitFor(time.Minute, func() bool { return cursorOf(t, rig.database, "INFRA").readOwed }, func() string {
 		return fmt.Sprintf("the new daemon's starting read has not failed a minute after the write: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
@@ -819,15 +823,13 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	// ended since its publish, and the read then reaches the gate. It waits for no read and makes
 	// none.
 	owed := named.holds(t)
-	published := time.Now()
 	rig.publish("INFRA", change(13, "INFRA-1", moved("phase", "testing")))
 	later := rig.lastStreamSeq()
 	rig.waitFor(time.Minute, rig.finishedThrough(later), func() string {
 		return fmt.Sprintf("the later message of the old daemon's store is not finished: %+v", rig.consumerInfo())
 	})
-	if took := time.Since(published); took >= finishedWithin {
-		t.Errorf("the later message of the old daemon's store was finished %s after its publish, want less than %s: it waited behind a read, or made one, of %s",
-			took.Round(time.Millisecond), finishedWithin, readWindow)
+	if slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) }) {
+		t.Errorf("the later message of the old daemon's store went back to the stream before it was finished, want it acknowledged at its first delivery: it waited on a read, or held one")
 	}
 	if recorded := wholeReadsOf(t, rig.database, "INFRA"); len(recorded) != reads {
 		t.Errorf("INFRA's whole reads once the later message of the old daemon's store was acknowledged are %v, %d of them since its publish, want none while the read it calls for is held at the new daemon's gate: it waited for that read, or made it",

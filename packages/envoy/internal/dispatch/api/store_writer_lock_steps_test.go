@@ -21,12 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
-// how long a write that was let go is given to commit. Both are far above what the work takes; a
-// run that passes either is the write waiting on something it should not, not a slow machine.
-const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
@@ -156,10 +152,12 @@ const (
 // statement's table locks when it parses it and keeps them to the end of the transaction. So a
 // write stopped at one step may already hold those two modes on the tables of its later statements
 // without having run them. No writer's lock conflicts with either mode - only a `lock table` or a
-// schema change does, and no hold takes one while the write runs: each gate's trigger is made and
-// committed before the run starts (holdTableWrites) - so neither can make a writer wait, and the
-// order that can is the rows' (rowsLocked). A stronger mode is taken only by a statement that asks
-// for it, and held before its step it still fails.
+// schema change does. Each gate's trigger is made and committed before the run starts
+// (holdTableWrites), and the one hold that locks a table holds the first step of its path
+// (goingFrameOfARunWithNoNode), whose write waits there at its first statement that locks a
+// table, with no step before it. So neither mode can make a writer wait past its first step, and
+// the order that can is the rows' (rowsLocked). A stronger mode is taken only by a statement that
+// asks for it, and held before its step it still fails.
 func parseTimeMode(mode string) bool {
 	return mode == rowShareMode || mode == rowExclusiveMode
 }
@@ -1673,13 +1671,8 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 			}
 		}
 		release()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
-			}
-		case <-time.After(storeStepWait):
-			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
+		if err := testwait.Receive(t, fmt.Sprintf("%s to commit once let go at %s", writer.name, step.name), done); err != nil {
+			t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}
@@ -1838,16 +1831,19 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 	return holder, release
 }
 
-// waitQueued waits for the write's backend to queue behind holder, polling through holder's own
+// waitQueued waits for the write's backend to queue behind holder, read through holder's own
 // connection (storetest.QueuedBehind). A write that answers first never waited at the step, and
-// one that never queues is waiting somewhere the step is not; each fails naming the step.
+// fails naming it; the wait for one that never queues reads the statement it runs, which is
+// somewhere the step is not.
 func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, what string) {
 	t.Helper()
-	deadline := time.Now().Add(storeStepWait)
-	for {
+	var answer error
+	answered := false
+	testwait.Until(t, what+" to queue behind the hold", func() (string, bool) {
 		select {
-		case err := <-done:
-			t.Fatalf("%s finished without waiting there: %v", what, err)
+		case answer = <-done:
+			answered = true
+			return "answered", true
 		default:
 		}
 		queued, err := storetest.QueuedBehind(ctx, holder, backend)
@@ -1855,12 +1851,12 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 			t.Fatalf("%s: %v", what, err)
 		}
 		if queued {
-			return
+			return "queued", true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never queued there within %s; it runs %q", what, storeStepWait, r.runningStatement(t, ctx, backend))
-		}
-		time.Sleep(2 * time.Millisecond)
+		return "it runs " + r.runningStatement(t, ctx, backend), false
+	})
+	if answered {
+		t.Fatalf("%s finished without waiting there: %v", what, answer)
 	}
 }
 

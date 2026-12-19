@@ -59,7 +59,8 @@ type intakeRig struct {
 	logs   *logtest.Buffer
 	logger *slog.Logger
 	// changes is the broadcast of each change of the rig's own state that its waits read
-	// (rigChanges): waitFor and runUntil ask again at each one rather than at their poll alone.
+	// (rigChanges): waitFor and runUntil ask again at each one rather than at their poll alone,
+	// and awaitLogRecords at each one alone.
 	changes *rigChanges
 	// stateOptions are the options each intake the rig starts calls its daemons with
 	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
@@ -596,11 +597,13 @@ func (r *intakeRig) runIntake(intake *Intake, client *bus.Client) {
 	r.t.Cleanup(stop)
 	previous := r.subject
 	var info *natsgo.ConsumerInfo
-	var err error
-	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
-		return err == nil && info.PushBound && info.Config.DeliverSubject != previous
-	}, func() string { return fmt.Sprintf("the intake never bound its durable: %+v, %v", info, err) })
+	testwait.Until(r.t, "the intake to bind its durable to a deliver subject of its own", func() (string, bool) {
+		var err error
+		if info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%+v", info), info.PushBound && info.Config.DeliverSubject != previous
+	})
 	r.intake, r.stop, r.subject, r.client, r.current = intake, stop, info.Config.DeliverSubject, client, run
 }
 
@@ -933,13 +936,13 @@ func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func
 // (intakeClock.AfterFunc), the hand-backs it parks, hands back, lets go or drops (park, handBack,
 // release, stopping), the wakes it sends and those handled (wakeUp, handledWake), and the stream
 // sequence it records for a publish (publishEnvelope). next answers the channel the next change
-// closes, and the shared wait takes it before each question (testwait.HoldsOnChange), so a change
-// that lands while a condition reads the rig, or after, wakes the wait at once rather than at its
-// pace. Each change is signalled once it is in place, after the rig's lock is let go where the
-// change takes it, so the question it wakes reads it; a signal that finds nothing changed costs
-// the wait one more question. What the rig does not own signals nothing here, the durable's counts
-// in NATS, the rows in Postgres, the intake's own state and the fake daemons' reads among them,
-// and a wait reads those at its pace.
+// closes, and the shared wait takes it before each question (testwait.HoldsOnChange,
+// testwait.UntilChanged), so a change that lands while a condition reads the rig, or after, wakes
+// the wait at once rather than at its pace. Each change is signalled once it is in place, after the
+// rig's lock is let go where the change takes it, so the question it wakes reads it; a signal that
+// finds nothing changed costs the wait one more question. What the rig does not own signals
+// nothing here, the durable's counts in NATS, the rows in Postgres, the intake's own state and the
+// fake daemons' reads among them, and a wait reads those at its pace.
 type rigChanges struct {
 	mu sync.Mutex
 	// changed is the channel the next change closes: nil until a wait asks for it (next), so a
@@ -984,17 +987,13 @@ func (l signalledLog) Write(p []byte) (int, error) {
 // acknowledges a message once its batch has committed, or once it was skipped or dropped.
 func (r *intakeRig) settled() {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		r.t.Fatalf("read the stream: %v", err)
-	}
-	last := stream.State.LastSeq
-	var info *natsgo.ConsumerInfo
-	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
-		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
-	}, func() string {
-		return fmt.Sprintf("the intake has not acknowledged through stream sequence %d: %+v, %v", last, info, err)
+	last := r.lastStreamSeq()
+	testwait.Until(r.t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d", last), func() (string, bool) {
+		info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
 	})
 }
 
@@ -1099,14 +1098,14 @@ func (r *intakeRig) awaitDeferredCalls(want int, why string) {
 // awaitWholeReads waits for want whole reads of any project to be recorded.
 func (r *intakeRig) awaitWholeReads(want int) {
 	r.t.Helper()
-	got := 0
-	r.waitFor(20*time.Second, func() bool {
+	testwait.Until(r.t, fmt.Sprintf("%d whole reads to be recorded (the count last read)", want), func() (int, bool) {
+		var got int
 		if err := r.database.Pool.QueryRow(context.Background(),
 			`select count(*) from legion_reads where kind = 'read'`).Scan(&got); err != nil {
 			r.t.Fatalf("count the whole reads: %v", err)
 		}
-		return got >= want
-	}, func() string { return fmt.Sprintf("%d whole reads recorded, want %d", got, want) })
+		return got, got >= want
+	})
 }
 
 // The store ids of the rig's messages and states (the state route's daemon.stateId, which every
@@ -1403,18 +1402,18 @@ func (r *intakeRig) logRecords(msg string) []map[string]any {
 }
 
 // awaitLogRecords waits for at least want records the rig's intakes logged with msg, and answers
-// every one logged by then. The intake logs a whole read after the read's transaction has
-// committed and its announcement has gone out (finishWhole), and a dropped message after its
-// acknowledgement (deliver): what a test waits on before it reads a log line - the read's
-// legion_reads row, the durable's ack floor - can be in place a moment before the line is.
+// every one logged by then, reading the log again at each change of the rig's (rigChanges), which
+// each line signals. The intake logs a whole read after the read's transaction has committed and
+// its announcement has gone out (finishWhole), and a dropped message after its acknowledgement
+// (deliver): what a test waits on before it reads a log line - the read's legion_reads row, the
+// durable's ack floor - can be in place a moment before the line is.
 func (r *intakeRig) awaitLogRecords(msg string, want int) []map[string]any {
 	r.t.Helper()
-	var records []map[string]any
-	r.waitFor(5*time.Second, func() bool {
-		records = r.logRecords(msg)
-		return len(records) >= want
-	}, func() string { return fmt.Sprintf("logged %d %q lines %v, want %d", len(records), msg, records, want) })
-	return records
+	return testwait.UntilChanged(r.t, fmt.Sprintf("the rig's intakes to log %d %q lines", want, msg), func() ([]map[string]any, bool, <-chan struct{}) {
+		changed := r.changes.next()
+		records := r.logRecords(msg)
+		return records, len(records) >= want, changed
+	})
 }
 
 // awaitStartingRead waits for the take-over's whole read of project's daemon, and fails unless it
