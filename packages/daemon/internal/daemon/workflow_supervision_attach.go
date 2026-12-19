@@ -148,6 +148,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.attachIdleRelease(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
+	if supervision.plan.outboxAttached != nil {
+		supervision.plan.outboxAttached(w.outbox)
+	}
 }
 
 // idleRelease is the deployment's idle release, and whether the deployment releases pods at all:

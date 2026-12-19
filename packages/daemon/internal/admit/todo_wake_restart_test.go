@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,10 +49,11 @@ func TestAnUnlabelledTodoWakeKeepsItsOriginalDueAcrossAStop(t *testing.T) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, at := range []time.Time{wantDue.Add(-time.Microsecond), wantDue} {
-			rows, err := record.NewStore().DueRows(context.Background(), tx, testProject, "", []record.OutboxKind{record.OutboxKindControllerNotice}, at)
+			rows, err := record.NewStore().DueRows(context.Background(), tx, testProject, "", record.LaneBoard, nil, at)
 			if err != nil {
 				t.Fatal(err)
 			}
+			rows = slices.DeleteFunc(rows, func(row record.OutboxRow) bool { return row.Kind != record.OutboxKindControllerNotice })
 			want := 0
 			if at.Equal(wantDue) {
 				want = 1

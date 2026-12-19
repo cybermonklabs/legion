@@ -57,7 +57,7 @@ func keptDue(t *testing.T, pool *pgxpool.Pool, key string, id int64) bool {
 	t.Helper()
 	due := false
 	if err := store.TransactWith(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := record.NewStore().DueRows(ctx, tx, testProject, key, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
+		rows, err := record.NewStore().DueRows(ctx, tx, testProject, key, record.LaneLifecycle, nil, fixedNow)
 		if err != nil {
 			return err
 		}

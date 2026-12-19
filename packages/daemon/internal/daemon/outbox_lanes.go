@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
@@ -217,7 +216,9 @@ func (r *outbox) sweep(ctx context.Context) {
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
 // backing off or held. A lane that has nothing to run goes back to waiting, so it costs an idle
 // lane one list; a lane whose rows a lapsed lease held back is the one it is for, and so is every
-// lane a resume lets its held rows out on (decision 22).
+// lane a resume lets its held rows out on (decision 22), and every lane a row this build cannot
+// read holds, which arms no timer of its own (runGranted). The lanes it does not find leave the
+// memory of the rows this build cannot read (unreadableRows.forget).
 func (r *outbox) wakeUnfinished(ctx context.Context) {
 	var lanes []record.LaneKey
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -230,6 +231,7 @@ func (r *outbox) wakeUnfinished(ctx context.Context) {
 		}
 		return
 	}
+	r.unread.forget(lanes)
 	for _, key := range lanes {
 		r.wakeLane(key)
 	}
@@ -287,7 +289,8 @@ func (r *outbox) wakeLaneTimer(lane *outboxLane) {
 // runLane is one lane's life: drain the rows due now, arm one timer for the row due next, and
 // wait for a wake. It exits once nothing is due, nothing is due later and no wake is pending — a
 // lane whose only rows another runner holds exits too, and the sweep starts it again once that
-// lease lapses. A lane whose list failed, or that left a due row behind on a failed claim, does not
+// lease lapses — and once its list stops at a row this build cannot read, which the sweep looks at
+// again. A lane whose list failed, or that left a due row behind on a failed claim, does not
 // exit: it waits for a wake or the sweep, which comes within sweepInterval.
 func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	defer r.wg.Done()
@@ -297,14 +300,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	// every other lane its first connection, while on a mark apiece a lane is refused only the
 	// second connection it asks for while holding one (poolguard.ErrNestedAcquire).
 	ctx = pg.Worker(ctx, pg.ClassOutbox)
-	kinds := record.LaneKinds(lane.key.Lane)
-	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
-		// A pending publication may survive a return to dispatch_token_file. Keep it queued
-		// for a broker-enabled boot without letting it keep this board lane awake.
-		kinds = slices.DeleteFunc(kinds, func(kind record.OutboxKind) bool {
-			return kind == record.OutboxKindProjectControllerPublish
-		})
-	}
+	except := r.excepted()
 	clock := r.timers()
 	var next supervise.Cancel
 	defer func() {
@@ -319,7 +315,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 			return
 		case <-lane.permit:
 		}
-		drained, later, stop := r.runGranted(ctx, lane, kinds, clock, &next)
+		drained, later, stop := r.runGranted(ctx, lane, except, clock, &next)
 		if stop {
 			return
 		}
@@ -355,8 +351,10 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 // deferred release that fires on every return, so no path through this body — an added error
 // return included — can leak it (TestRunGrantedReleasesItsPermitOnEveryExit). It reports whether
 // the drain finished and whether a later row is now armed, and whether the lane goroutine must
-// stop because ctx ended; next holds the armed timer across the loop's iterations.
-func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []record.OutboxKind, clock supervise.Clock, next *supervise.Cancel) (drained, later, stop bool) {
+// stop because ctx ended; next holds the armed timer across the loop's iterations. A drain held by
+// a row this build cannot read is finished and arms nothing: no timer can make that row readable,
+// and the sweep lists it again once a sweepInterval.
+func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, except []record.OutboxKind, clock supervise.Clock, next *supervise.Cancel) (drained, later, stop bool) {
 	defer r.permits.release()
 	if ctx.Err() != nil {
 		return false, false, true
@@ -368,7 +366,7 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 	case <-lane.wake:
 	default:
 	}
-	drained, now := r.drain(ctx, lane.key.Issue, kinds)
+	drain, now := r.drain(ctx, lane.key, except)
 	if ctx.Err() != nil {
 		return false, false, true
 	}
@@ -376,59 +374,80 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 		(*next).Stop()
 		*next = nil
 	}
-	if drained {
-		at, ok, err := r.nextDue(ctx, lane.key.Issue, kinds, now)
-		switch {
-		case err != nil:
-			r.log.Error("outbox lane could not read when its issue is next due; it waits for a wake or the sweep",
-				"issue", lane.key.Issue, "lane", lane.key.Lane, "error", err)
-			drained = false
-		case ok:
-			later = true
-			*next = clock.AfterFunc(at.Sub(now), func() { r.wakeLaneTimer(lane) })
-		}
+	switch drain {
+	case drainHeld:
+		return true, false, false
+	case drainFailed:
+		return false, false, false
 	}
-	return drained, later, false
+	at, ok, err := r.nextDue(ctx, lane.key.Issue, lane.key.Lane, except, now)
+	switch {
+	case err != nil:
+		r.log.Error("outbox lane could not read when its issue is next due; it waits for a wake or the sweep",
+			"issue", lane.key.Issue, "lane", lane.key.Lane, "error", err)
+		return false, false, false
+	case ok:
+		*next = clock.AfterFunc(at.Sub(now), func() { r.wakeLaneTimer(lane) })
+		return true, true, false
+	}
+	return true, false, false
 }
+
+// drainOutcome is how a lane's drain ended.
+type drainOutcome int
+
+const (
+	// drainFailed is a list or a claim that failed: the lane waits for a wake or the sweep.
+	drainFailed drainOutcome = iota
+	// drainEmpty is a last list that found nothing due.
+	drainEmpty
+	// drainHeld is a list whose first row this build cannot read (readableHead).
+	drainHeld
+)
 
 // drain runs the lane's due rows until a list finds none: a row that ran may have made the next one
 // claimable (an issue's second status write, once its first finished), so the list is repeated. It
-// reports whether it got that far — every list and claim went through and the last list was empty
-// — and the moment of the last list, which the lane's read of its next due row shares so no row
+// reads every listed row before it claims any, and runs only the rows before the first it cannot
+// read (readableHead); a list that starts with such a row ends the drain held. It reports how it
+// ended and the moment of the last list, which the lane's read of its next due row shares so no row
 // that comes due between the two is missed by both. A list that fails is logged, and the lane
 // waits for a wake or the sweep rather than exiting; so does a lane one of whose claims failed,
 // since the row it left is due.
-func (r *outbox) drain(ctx context.Context, issue string, kinds []record.OutboxKind) (drained bool, now time.Time) {
+func (r *outbox) drain(ctx context.Context, key record.LaneKey, except []record.OutboxKind) (drainOutcome, time.Time) {
 	for {
-		now = r.now().UTC()
-		rows, err := r.listDue(ctx, issue, kinds, now)
+		now := r.now().UTC()
+		rows, err := r.listDue(ctx, key.Issue, key.Lane, except, now)
 		if err != nil {
 			if ctx.Err() == nil {
-				r.log.Error("outbox lane could not list its due rows; it waits for a wake or the sweep", "issue", issue, "kinds", kinds, "error", err)
+				r.log.Error("outbox lane could not list its due rows; it waits for a wake or the sweep", "issue", key.Issue, "lane", key.Lane, "error", err)
 			}
-			return false, now
+			return drainFailed, now
 		}
+		runs := r.readableHead(key, rows)
 		if len(rows) == 0 {
-			return true, now
+			return drainEmpty, now
 		}
-		for _, row := range rows {
+		if len(runs) == 0 {
+			return drainHeld, now
+		}
+		for _, row := range runs {
 			if ctx.Err() != nil {
-				return false, now
+				return drainFailed, now
 			}
 			if err := r.runRow(ctx, row); err != nil {
-				return false, now
+				return drainFailed, now
 			}
 		}
 	}
 }
 
-// listDue is the rows a lane may run at now, in their order, leasing none (record.Store.DueRows);
-// issue "" is every issue of the project, kinds nil every kind.
-func (r *outbox) listDue(ctx context.Context, issue string, kinds []record.OutboxKind, now time.Time) ([]record.OutboxRow, error) {
+// listDue is the rows of lane a lane may run at now, in their order, less the kinds of except,
+// leasing none (record.Store.DueRows); issue "" is every issue of the project, lane "" every lane.
+func (r *outbox) listDue(ctx context.Context, issue string, lane record.OutboxLane, except []record.OutboxKind, now time.Time) ([]record.OutboxRow, error) {
 	var rows []record.OutboxRow
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		rows, err = r.records.DueRows(ctx, tx, r.dispatchProject, issue, kinds, now)
+		rows, err = r.records.DueRows(ctx, tx, r.dispatchProject, issue, lane, except, now)
 		return err
 	}); err != nil {
 		return nil, err
@@ -437,12 +456,12 @@ func (r *outbox) listDue(ctx context.Context, issue string, kinds []record.Outbo
 }
 
 // nextDue is when the lane's next row comes due after now, if one does (record.Store.NextDue).
-func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.OutboxKind, now time.Time) (time.Time, bool, error) {
+func (r *outbox) nextDue(ctx context.Context, issue string, lane record.OutboxLane, except []record.OutboxKind, now time.Time) (time.Time, bool, error) {
 	var at time.Time
 	var ok bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		at, ok, err = r.records.NextDue(ctx, tx, issue, kinds, now)
+		at, ok, err = r.records.NextDue(ctx, tx, issue, lane, except, now)
 		return err
 	}); err != nil {
 		return time.Time{}, false, err

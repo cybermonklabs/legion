@@ -390,6 +390,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		"daemon/outbox.go:run":                                   "never",
 		"daemon/outbox.go:stateEvents":                           "end-batch",
 		"daemon/outbox_lanes.go:finishesItsOwnRow":               "never",
+		"daemon/outbox_unreadable.go:unreadableListed":           "hold",
 		"daemon/owner_step_notice.go:ownerStepOfRow":             "never",
 		"record/intake_failures.go:countIntakeGiveUp":            "skip",
 		"record/outbox.go:decodeOutboxJSON":                      "decoder",

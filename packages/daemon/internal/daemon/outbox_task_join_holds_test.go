@@ -111,7 +111,7 @@ func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 	var due []record.OutboxRow
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		due, err = rig.records.DueRows(ctx, tx, "LEGION", issue.Key, nil, time.Now().UTC())
+		due, err = rig.records.DueRows(ctx, tx, "LEGION", issue.Key, "", nil, time.Now().UTC())
 		return err
 	}); err != nil {
 		t.Fatalf("read the due rows of %s: %v", issue.Key, err)
