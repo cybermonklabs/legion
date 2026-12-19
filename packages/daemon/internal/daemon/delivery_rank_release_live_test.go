@@ -71,11 +71,28 @@ func (r *rankProject) legionSetting(base string) {
 // stateOnlyOnce attributes later changes to state messages: after the whole read establishes
 // the state cursor, the proxy refuses any more whole reads, but leaves the daemon's API alone.
 func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
+	blocked, reads := &atomic.Bool{}, &atomic.Int64{}
+	r.legionSetting(r.stateProxy(blocked, reads))
+	return blocked, reads
+}
+
+// stateProxy starts a proxy of r's daemon for Dispatch's whole reads, and answers its URL, which
+// r's Legion setting names in place of the daemon's own. It refuses each state read while blocked
+// holds, counts each it forwards in reads, and lays on each the daemon's operator bearer: a daemon
+// serves its state only to a credential of its own (contract entry 20261130025255), and Dispatch
+// presents one only from DISPATCH_LEGION_STATE_TOKEN_DIR and DISPATCH_LEGION_STATE_TOKEN_URLS,
+// which bind a project's key to its daemon's URL when Dispatch starts, before a step has made
+// either. A base daemon, from before that entry, serves its state to any caller.
+func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) string {
 	endpoint, err := url.Parse(r.d.base)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	blocked, reads := &atomic.Bool{}, &atomic.Int64{}
+	bearer, err := os.ReadFile(r.d.cfg.OperatorTokenFile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	authorization := "Bearer " + strings.TrimSpace(string(bearer))
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/legion/v1/state" {
@@ -84,12 +101,12 @@ func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
 				return
 			}
 			reads.Add(1)
+			req.Header.Set("Authorization", authorization)
 		}
 		proxy.ServeHTTP(w, req)
 	}))
 	r.t.Cleanup(server.Close)
-	r.legionSetting(server.URL)
-	return blocked, reads
+	return server.URL
 }
 
 func (r *rankProject) projectEvent(setting string) {
@@ -236,7 +253,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 		b := board.project(project, rankPriority, 1)
 		b.boot()
 		b.line(rankPriority)
-		b.legionSetting(b.d.base)
+		b.legionSetting(b.stateProxy(&atomic.Bool{}, &atomic.Int64{}))
 		b.stored("current reader block", func(block rankStoredBlock) bool {
 			return block.ObservedAt != nil && block.Admission != nil && rankDecode(p, block.Admission.Rank).ReadAt != nil
 		})

@@ -17,7 +17,7 @@ import (
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
 //     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
 //   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route
-//     publishes each workflow_job delivery there, and the CI events stream
+//     publishes each workflow_job and workflow_run delivery there, and the CI events stream
 //     (topology.CIEventsStream) stores it.
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes
@@ -54,9 +54,9 @@ const (
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
 // names github), as machine machineID: Listener as webhookListener changes it for the stores
 // topology declares. That listener's webhook route and CI summary loop publish every GitHub event,
-// and its webhook route each workflow_job delivery on the CI lane; no other listener may. The set
-// still denies Dispatch's lane. The auth service answers a service of the kind webhook-listener
-// with it (internal/cipher/natscallout).
+// and its webhook route each workflow_job and workflow_run delivery on the CI lane; no other
+// listener may. The set still denies Dispatch's lane. The auth service answers a service of the
+// kind webhook-listener with it (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
 	return webhookListener(Listener(machineID), topology.Declared())
 }
@@ -74,14 +74,17 @@ func WebhookListenerHost(machineID string) Permissions {
 // for the stores of table: GitHub's lane and the CI lane (githubLane, ciLane) taken off its
 // publish deny, then, last in its publish, the CI events stream's info and create
 // ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS, $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS) and the calls of
-// each durable table's row of that stream declares (declaredConsumerCalls). The listener's start
-// reads the stream's info and creates the stream when it is absent, and reads and creates each
-// declared durable, so the CI lane has a stream before the provisioning Job applies the table. It
-// holds no update of the stream, so it changes nothing of a stream the provisioning Job made, and
-// no stored-message get. A create carries a configuration of the caller's choosing, so these
-// calls reach what Topology's comment, "What its names do not hold back", says the same calls
-// reach. A CI publish that draws "no responders" reads ENVOY_CI_EVENTS's info, which this grant
-// adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
+// each durable table's row of that stream declares (declaredConsumerCalls): for the table
+// topology.Declared() gives, ClickHouse's durable topology.ClickHouseCIDurable's info, its create
+// and its create with a filter subject. The listener's start reads the stream's info and creates
+// the stream when it is absent, and reads and creates each declared durable, so the CI lane has a
+// stream before the provisioning Job applies the table. It holds no update of the stream, so it
+// changes nothing of a stream the provisioning Job made, and no stored-message get. A durable's
+// update goes on its create subject, so the grant cannot refuse it; the listener sends none
+// (internal/topology.CreateOnly). A create carries a configuration of the caller's choosing, so
+// these calls reach what Topology's comment, "What its names do not hold back", says the same
+// calls reach. A CI publish that draws "no responders" reads ENVOY_CI_EVENTS's info, which this
+// grant adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
