@@ -46,8 +46,11 @@ create() {
 }
 
 # follow <job> <marker>: the Job's pod log, followed on the worker that runs its copy, to the first
-# line that starts with <marker>, which it prints last; it fails when the log ends without one.
+# line that starts with <marker>, which it prints last; it fails when the pod ends without one.
 # The Job waits on the manager until a worker admits it, so the worker and the pod are polled.
+# `kubectl logs -f` ends at once while the container has not started, and again when it ends, so
+# it is started again until the marker is read or the pod has ended; each start reads the log from
+# its beginning.
 follow() {
   local job=$1 marker=$2 ctx='' pod='' log
   log=$(mktemp)
@@ -64,14 +67,25 @@ follow() {
     [ -n "$pod" ] || sleep 5
   done
   echo "PREVIEW-POD job=$job pod=$pod context=$ctx" >&2
-  kubectl --context "$ctx" -n builds logs -f "pod/$pod" --pod-running-timeout=30m | tee "$log" >&2 &
-  local follower=$!
+  local follower='' phase
   until grep -q "^$marker" "$log"; do
-    kill -0 "$follower" 2> /dev/null || { grep -q "^$marker" "$log" && break; die "$job's log ended with no $marker line"; }
+    if [ -z "$follower" ] || ! kill -0 "$follower" 2> /dev/null; then
+      grep -q "^$marker" "$log" && break
+      phase=$(kubectl --context "$ctx" -n builds get pod "$pod" -o jsonpath='{.status.phase}' 2> /dev/null || echo Gone)
+      case $phase in
+        Succeeded | Failed | Gone)
+          cat "$log" >&2
+          die "$job's pod ended ($phase) with no $marker line"
+          ;;
+      esac
+      kubectl --context "$ctx" -n builds logs -f "pod/$pod" > "$log" 2>&1 &
+      follower=$!
+    fi
     sleep 2
   done
+  [ -z "$follower" ] || kill "$follower" 2> /dev/null || true
+  cat "$log" >&2
   grep -m1 "^$marker" "$log"
-  kill "$follower" 2> /dev/null || true
   rm -f "$log"
 }
 
