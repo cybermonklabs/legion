@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -100,25 +101,26 @@ func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
 }
 
 // requireSecondReadWithinTheBound fails t unless search, between its two bm25 reads, set the
-// statement timeout once, below bound: to what the first read, which takes some milliseconds, left
-// of the search's one bound, so the second read takes no bound of its own. The recorder traces the
-// whole pool, so the server's background work can run a statement between the two as well; only
-// the settings are read.
+// statement timeout once, to at most half of bound: half of what the first read, which takes some
+// milliseconds, left of the search's one bound, so the second read takes no bound of its own and the
+// statements after it keep the other half. The recorder traces the whole pool, so the server's
+// background work can run a statement between the two as well; only the settings are read.
 func requireSecondReadWithinTheBound(t *testing.T, search fallbackSearch, bound time.Duration) {
 	t.Helper()
+	const setting = "set local statement_timeout = "
 	var settings []int64
 	for _, statement := range search.between {
-		if value, set := strings.CutPrefix(statement, "set local statement_timeout = "); set {
-			milliseconds, err := strconv.ParseInt(value, 10, 64)
+		if at := strings.Index(statement, setting); at >= 0 {
+			milliseconds, err := strconv.ParseInt(strings.TrimSpace(statement[at+len(setting):]), 10, 64)
 			if err != nil {
 				t.Fatalf("the search ran %q between its two reads, which sets no number of milliseconds", statement)
 			}
 			settings = append(settings, milliseconds)
 		}
 	}
-	if len(settings) != 1 || settings[0] < 1 || settings[0] >= bound.Milliseconds() {
-		t.Fatalf("the search set the statement timeout to %v ms between its two reads (of %q), want once, below the bound, %d ms",
-			settings, search.between, bound.Milliseconds())
+	if len(settings) != 1 || settings[0] < 1 || settings[0] > bound.Milliseconds()/2 {
+		t.Fatalf("the search set the statement timeout to %v ms between its two reads (of %q), want once, to at most half the bound, %d ms",
+			settings, search.between, bound.Milliseconds()/2)
 	}
 }
 
@@ -238,6 +240,99 @@ func TestSearchAnswersAnExclusionNoItemMeetsByItsOtherWordsBroadened(t *testing.
 		t.Fatalf("the search made %d bm25 reads, want 2", search.reads)
 	}
 	requireSecondReadWithinTheBound(t, search, w.served.statementBound())
+	// The snippets are cut by the words the answer was read by, any of them: tide is excluded and
+	// no word the answer ranks by, so no snippet marks it as a match.
+	for _, result := range search.answer.Results {
+		snippet := strings.ToLower(result.Snippet)
+		if strings.Contains(snippet, "<mark>tide</mark>") || !strings.Contains(snippet, "<mark>") {
+			t.Fatalf("the snippet of the %s %s is %q, want slipway or keeper marked and tide not", result.Kind, result.ID, result.Snippet)
+		}
+	}
+}
+
+// An operator query whose words no item holds is answered with nothing, not broadened: its second
+// read, over its words alone, finds nothing either, so the answer is the condition's, total 0.
+func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadened(t *testing.T) {
+	t.Parallel()
+	w := newFallbackWorld(t, testServerOptions{})
+	search := w.search(t, keywords("quillfeather OR sideways"))
+	if len(search.answer.Results) != 0 || search.answer.Total != 0 {
+		t.Fatalf("results = %v (total %d), want none", searchRowsOf(search.answer), search.answer.Total)
+	}
+	if search.answer.Query.Broadened || search.record.Broadened ||
+		!slices.Equal(search.answer.Query.Operators, []string{contracts.SearchOperatorOr}) {
+		t.Fatalf("query = %+v, record broadened %t, want the OR named and broadened false in both", search.answer.Query, search.record.Broadened)
+	}
+	requireRecordedAsAnswered(t, "the OR of words no item holds", search)
+	if search.reads != 2 {
+		t.Fatalf("the search made %d bm25 reads, want 2: the condition's, and the words' that found nothing", search.reads)
+	}
+}
+
+// A second read that runs past the bound it is given leaves the search the first read's answer: the
+// read rolls back to the savepoint it opened before the second read and releases it, and answers
+// the first read's empty candidates, not broadened, with no error, so the search answers what it
+// would have answered with no second read rather than 503 SEARCH_TIMEOUT. A tiny bound leaves the
+// second read 1 ms, which it cannot finish in: an issue's long spec holds the paragraph's words, and
+// the second read scores each candidate's whole text. With a bound it can finish in, it answers the
+// items that hold the words, broadened. On both paths the transaction holds no open subtransaction
+// afterwards (Postgres refuses pg_export_snapshot in one), and the count and the page statement run
+// on in it.
+func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
+	t.Parallel()
+	w := newFallbackWorld(t, testServerOptions{})
+	ctx := t.Context()
+	createSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
+	drainSearchItems(t, ctx, w.database)
+	parameters := searchParameters{text: fallbackParagraph(fallbackAbsentPhrase), limit: searchDefaultLimit, viewer: everyProjectViewer}
+	for _, row := range []struct {
+		name      string
+		bound     time.Duration
+		broadened bool
+	}{
+		{"within its bound", time.Minute, true},
+		{"past its bound", time.Millisecond, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx, err := w.served.beginKeywordRead(ctx, parameters, time.Minute)
+			if err != nil {
+				t.Fatalf("begin the search's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			read, err := readBM25(ctx, tx, parameters, row.bound)
+			if err != nil {
+				t.Fatalf("the read failed: %v; want the first read's answer, or the second's", err)
+			}
+			if read.broadened != row.broadened || (len(read.ids) > 0) != row.broadened {
+				t.Fatalf("the read answered %v, broadened %t; want broadened %t, with candidates only where broadened", read.ids, read.broadened, row.broadened)
+			}
+			// The statements after the read run under a bound of their own here: the tiny bound
+			// left them none.
+			if _, err := tx.Exec(ctx, "set local statement_timeout = 0"); err != nil {
+				t.Fatalf("lift the statement timeout: %v", err)
+			}
+			var snapshot string
+			if err := tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot); err != nil {
+				t.Fatalf("export the transaction's snapshot after the read: %v; want it exported, as in a transaction with no subtransaction open", err)
+			}
+			read.deadline = time.Now().Add(time.Minute)
+			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+				t.Fatalf("run the capped count after the read: %v", err)
+			}
+			rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+			if err != nil {
+				t.Fatalf("run the page statement after the read: %v", err)
+			}
+			defer rows.Close()
+			body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
+			if err != nil {
+				t.Fatalf("read the page: %v", err)
+			}
+			if (len(body.Results) > 0) != row.broadened || (body.Total > 0) != row.broadened {
+				t.Fatalf("the page is %v, total %d; want hits only where the read broadened", searchRowsOf(body), body.Total)
+			}
+		})
+	}
 }
 
 // The same paragraph quoting the phrase an item holds is answered by its condition, as before: the

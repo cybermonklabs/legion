@@ -712,6 +712,14 @@ export const SEARCH_OPERATORS = [
   SEARCH_OPERATOR_EXCLUDE,
 ] as const;
 
+/** The line a client shows beside the hits of an answer `GET /api/v1/search` broadened
+ *  (`query.broadened`): no item met the phrase, the `-word` or the `OR` the query writes, so the
+ *  search answered the items that hold any of its words, and an item that holds the phrase's words
+ *  apart, or the excluded word, can be among them. The dashboard, the `dispatch search` command
+ *  and the `dispatch_search` tool's description word it once, here. */
+export const SEARCH_BROADENED_NOTICE =
+  "No item met the phrase, -word or OR as written, so these are the items that hold any of the words.";
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because `openapi.go` declares it on every operation of every build
  *  and `actingPerson` reads it on every route, so a request carrying it is one an older build

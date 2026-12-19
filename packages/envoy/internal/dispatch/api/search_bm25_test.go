@@ -759,9 +759,9 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 			if searchResultOf(body, "issue", issue.Key) != nil {
 				t.Errorf("q=%s keywords_only=%s answered %+v; want nothing of the issue %s, which fails the query's condition", q, mode, body.Results, issue.Key)
 			}
-			if searchResultOf(body, "issue", meets[q]) == nil || body.Query.Broadened {
-				t.Errorf("q=%s keywords_only=%s answered %+v, query %+v; want the issue %s, which meets the condition, and not broadened",
-					q, mode, body.Results, body.Query, meets[q])
+			if searchResultOf(body, "issue", meets[q]) == nil || body.Total != 1 || body.Query.Broadened {
+				t.Errorf("q=%s keywords_only=%s answered %+v, total %d, query %+v; want the issue %s, which meets the condition, alone, total 1, not broadened",
+					q, mode, body.Results, body.Total, body.Query, meets[q])
 			}
 		}
 	}

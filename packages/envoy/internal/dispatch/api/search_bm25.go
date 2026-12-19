@@ -1211,18 +1211,17 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 // searchAnswer or runSearch before opening this transaction.
 //
 // A read of a query that writes conditions (a phrase, an OR, an exclusion) that answers no
-// candidate of any kind is run once more, as the query's words read alone (searchEngine.broadened),
-// and its answer says so (searchBM25Read.broadened): websearch_to_tsquery requires every word
-// written beside an operator, so a paragraph that quotes a phrase no item holds, or that holds one
-// word no item holds beside a dash's exclusion, otherwise answers nothing at all. It runs in the
-// same transaction, with the same filters and visibility, on the path searchBM25PathFor chooses for
-// the broadened reading, which writes no condition and so may read wide, and it shares the one
-// bound: the statement timeout is set to what the first read left of it before the second read
-// chooses its path. Its answer names the second read's path. It drops the exclusions too, since
-// pasted text writes dashes that are no exclusion (a list's bullets, a command's flags), and an
-// excluded word is no word it ranks by. A query that writes no condition, and one whose conditions
-// any candidate meets, runs the one read; a query that ranks by no word (`the -ferry`) is not run
-// again, since its words would read nothing, and neither is a read that ran no statement.
+// candidate of any kind is run once more, as the query's words read alone (searchEngine.broadened,
+// readBM25Broadened), and where that second read finds candidates its answer says so
+// (searchBM25Read.broadened): websearch_to_tsquery requires every word written beside an operator,
+// so a paragraph that quotes a phrase no item holds, or that holds one word no item holds beside a
+// dash's exclusion, otherwise answers nothing at all. It drops the exclusions too, since pasted
+// text writes dashes that are no exclusion (a list's bullets, a command's flags), and an excluded
+// word is no word it ranks by. A query that writes no condition, and one whose conditions any
+// candidate meets, runs the one read; a query that ranks by no word (`the -ferry`) is not run
+// again, since its words would read nothing, and neither is a read that ran no statement. The
+// second read takes half of what the first left of the bound, so the statements after it keep the
+// other half however it ends.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
 	var engine searchEngine
@@ -1240,18 +1239,54 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
-			return searchBM25Read{path: read.path}, err
-		}
-		if read, _, err = readBM25As(ctx, tx, parameters, broadened); err != nil {
+		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, (bound-time.Since(started))/2); err != nil {
 			return read, err
 		}
-		read.broadened = true
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = started.Add(bound)
+	return read, nil
+}
+
+// searchBM25BroadenedSavepoint is the savepoint readBM25Broadened opens around the second read and
+// releases on both paths it answers by, so the search's transaction holds no subtransaction then.
+const searchBM25BroadenedSavepoint = "search_broadened_read"
+
+// readBM25Broadened runs the second read of readBM25: the read of parameters in tx with the query
+// read as broadened reads it, on the path searchBM25PathFor chooses for that reading (it writes no
+// condition, so it may read wide), under bound, inside a savepoint. It answers the second read's
+// candidates, broadened and naming its path, where it found any, and first, the first read's empty
+// answer, where it found none, so an operator query whose words no item holds answers as it did
+// with no second read. A second read that Postgres ends at bound, while the search's own context
+// still runs, would abort the transaction and with it the answer the first read gave: the read rolls
+// back to the savepoint instead and answers first, so the search answers what it would have with no
+// second read rather than 503 SEARCH_TIMEOUT. The savepoint is released on both paths; any other
+// failure is the search's, whose transaction its caller rolls back. The statement timeout set
+// inside the savepoint goes with it on the rollback, and readBM25 sets the timeout after the read in
+// either case.
+func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
+	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
+		return searchBM25Read{path: first.path}, err
+	}
+	read, _, err := readBM25As(ctx, tx, parameters, broadened)
+	if err != nil {
+		if !searchStatementEnded(err) || ctx.Err() != nil {
+			return read, err
+		}
+		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+			return searchBM25Read{path: first.path}, err
+		}
+		return first, nil
+	}
+	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+		return searchBM25Read{path: read.path}, err
+	}
+	if len(read.ids) == 0 {
+		return first, nil
+	}
+	read.broadened = true
 	return read, nil
 }
 
@@ -1410,17 +1445,35 @@ var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string
 // arguments, then the ranked words and the conditions its totals read (the read's searchEngine),
 // then the bm25 read's answer as four arrays, and then the capped count's answer where a count
 // statement gave one (countBM25; searchBM25ParamsFor). A read that found nothing binds four empty
-// arrays.
+// arrays. A broadened read's statement binds its own reading of the words in place of the query
+// ($1, searchBroadenedSnippetQuery).
 func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 	lists, kinds, ids, written := read.lists, read.kinds, read.ids, read.written
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
+	}
+	if read.broadened {
+		arguments[0] = searchBroadenedSnippetQuery(read.engine.ranked)
 	}
 	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
 	if read.matched != nil {
 		arguments = append(arguments, *read.matched)
 	}
 	return arguments
+}
+
+// searchBroadenedSnippetQuery is the query ($1) the statement of a broadened answer binds in place
+// of the person's: each word the answer ranks by (searchEngine.ranked, tokens split at white space),
+// quoted, joined by OR, which websearch_to_tsquery reads as any of them. $1 is the query a hit's
+// snippet is cut by and its block chosen by (q.tsq), and read as written it would mark an excluded
+// word as a match and the words of a phrase no item holds only where they stand as the phrase does.
+// No statement of the present reads $1 for anything else: its matches come from the bm25 read.
+func searchBroadenedSnippetQuery(ranked string) string {
+	words := strings.Fields(ranked)
+	for index, word := range words {
+		words[index] = `"` + word + `"`
+	}
+	return strings.Join(words, " OR ")
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of
