@@ -302,7 +302,7 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 	if err != nil {
 		t.Fatalf("open the last-seen bucket under box-b's grant: %v", err)
 	}
-	seen := bus.LastSeenPrefix + dedupe.SessionToken("ses_on_box_b")
+	seen := bus.LastSeenKey("ses_on_box_b")
 	const seenValue = `{"at":1763500000000}`
 	if _, err := lastSeenB.Put(seen, []byte(seenValue)); err != nil {
 		t.Fatalf("box-b records %s: %v", seen, err)
@@ -516,7 +516,7 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if err := sessions.Put(sessionID, session.SessionEntry{Port: 4242, MachineID: leaseTestMachine}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	recorded, err := seenKV.Get(bus.LastSeenPrefix + dedupe.SessionToken(sessionID))
+	recorded, err := seenKV.Get(bus.LastSeenKey(sessionID))
 	if err != nil {
 		t.Fatalf("read %s's last-seen record: %v", sessionID, err)
 	}

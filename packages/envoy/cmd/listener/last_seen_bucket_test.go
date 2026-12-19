@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -348,7 +347,7 @@ func (r lastSeenRow) awaitOpened(t *testing.T, sessionID, while string) {
 	if err != nil {
 		t.Fatalf("open the last-seen bucket: %v", err)
 	}
-	key := bus.LastSeenPrefix + dedupe.SessionToken(sessionID)
+	key := bus.LastSeenKey(sessionID)
 	testwait.WithinPolling(t, 10*time.Second, 100*time.Millisecond, "the registration of "+sessionID+" to write its record in "+bus.LastSeenBucket, func() bool {
 		_, err := seen.Get(key)
 		return err == nil
@@ -608,7 +607,7 @@ func TestTheLastSeenBucketsOpenWaitsOutTheClustersStateAndOpensOnceItTakesTheBuc
 	if err != nil {
 		t.Fatalf("open the last-seen bucket: %v", err)
 	}
-	if _, err := seen.Get(bus.LastSeenPrefix + dedupe.SessionToken(after)); err != nil {
+	if _, err := seen.Get(bus.LastSeenKey(after)); err != nil {
 		t.Fatalf("read %s's last-seen record once the bucket opened: %v\n%s", after, err, logs.String())
 	}
 }
@@ -663,7 +662,7 @@ func TestTheLastSeenBucketFollowsAConnectionTheBusClientReplaced(t *testing.T) {
 		if err := sessions.Put(sessionID, session.SessionEntry{Port: 4242, MachineID: machineID}); err != nil {
 			return 0, false
 		}
-		entry, err := seen.Get(bus.LastSeenPrefix + dedupe.SessionToken(sessionID))
+		entry, err := seen.Get(bus.LastSeenKey(sessionID))
 		if err != nil {
 			return 0, false
 		}

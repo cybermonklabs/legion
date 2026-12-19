@@ -28,7 +28,6 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
-        "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/metrics",

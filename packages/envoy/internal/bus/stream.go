@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,6 +176,12 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 // through. A key scoped to the writing machine would leave every such read with no record to find.
 const LastSeenPrefix = "seen."
 
+// LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
+// session's token (SessionKeyToken).
+func LastSeenKey(sessionID string) string {
+	return LastSeenPrefix + SessionKeyToken(sessionID)
+}
+
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
 // other machine's lease key. The machine's token in it is its durable's name in the bucket's
@@ -253,6 +260,25 @@ func listenerStateToken(durable string) string {
 		}
 	}
 	return b.String()
+}
+
+// plainSessionID is a session id that is a KV key token as it stands, short enough to keep every
+// key that ends in one, a ledger key of ListenerStateBucket or a key of LastSeenBucket, well inside
+// the bound KeyValue holds a key to.
+var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
+// (ListenerLedgerPrefix, internal/dedupe) and in its last-seen key of LastSeenBucket (LastSeenKey,
+// internal/session): the id itself when plainSessionID holds, so an operator reading the bucket
+// sees whose record it is, else "=" and the first 32 hex of the id's sha256, since an id can hold a
+// character a KV key refuses (a dot splits a token, `:` leaves nats.go's key alphabet) or run past
+// the key bound. A plain id holds no "=", so the two forms never meet.
+func SessionKeyToken(sessionID string) string {
+	if plainSessionID.MatchString(sessionID) {
+		return sessionID
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return "=" + hex.EncodeToString(sum[:16])
 }
 
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the

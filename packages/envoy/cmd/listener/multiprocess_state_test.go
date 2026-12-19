@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -88,7 +87,7 @@ type mpRoleSet struct {
 func roleSetKeys(sessionID, role string) []string {
 	return []string{
 		"$KV." + bus.SessionBucket + "." + sessionID,
-		"$KV." + bus.LastSeenBucket + "." + bus.LastSeenPrefix + dedupe.SessionToken(sessionID),
+		"$KV." + bus.LastSeenBucket + "." + bus.LastSeenKey(sessionID),
 		"$KV." + bus.RoleClaimBucket + "." + role,
 		"$KV." + bus.InterestBucket + "." + sessionID,
 	}

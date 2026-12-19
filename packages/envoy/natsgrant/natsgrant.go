@@ -660,7 +660,7 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 //   - $JS.API.STREAM.UPDATE.KV_envoy_last_seen: the copy raise, the age raise, the keeper's raise
 //     and nats.go's update of a bucket another pod created first.
 //   - $JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.* (bus.LastSeenPrefix), one
-//     token after the prefix, the session token (internal/session/lastseen.go, lastSeenKey): read
+//     token after the prefix, the session token (bus.LastSeenKey, bus.SessionKeyToken): read
 //     by Get in internal/session/lastseen.go's readSeen, for every session whichever machine
 //     registered it.
 //   - $KV.envoy_last_seen.seen.*: written by Put in session.SessionRegistry.recordSeen, for every

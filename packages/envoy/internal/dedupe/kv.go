@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 	"time"
 
@@ -75,7 +74,7 @@ type KVConfig struct {
 // KV is the delivery ledger every pod of one machine shares, the `delivery.` keys of the listener
 // state bucket: one record per (dedupe key, session) pair, under
 // `delivery.<durable>.<first 32 hex of sha256(dedupe key)>.<session token>` (bus.ListenerLedgerPrefix,
-// SessionToken).
+// bus.SessionKeyToken).
 type KV struct {
 	// bucket answers the bucket's handle each call goes through now (NewKV).
 	bucket func() bus.KeyValue
@@ -126,24 +125,6 @@ func NewKV(bucket func() bus.KeyValue, cfg KVConfig) *KV {
 	}
 }
 
-// plainSessionID is a session id that is a KV key token as it stands, short enough to keep every
-// key that ends in one, a ledger key of the listener state bucket or a `seen.` key of the
-// last-seen bucket, well inside the bound bus.KeyValue holds a key to.
-var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
-// SessionToken is the session's token in a ledger key of the listener state bucket here and in
-// its last-seen key of the last-seen bucket (bus.LastSeenBucket, internal/session): the id itself
-// when plainSessionID holds, so an operator reading the bucket sees whose record it is, else "="
-// and the first 32 hex of the id's sha256, since an id can hold a character a KV key refuses (a
-// dot splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id
-// holds no "=", so the two forms never meet.
-func SessionToken(sessionID string) string {
-	if plainSessionID.MatchString(sessionID) {
-		return sessionID
-	}
-	return "=" + digest(sessionID)
-}
-
 func digest(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:16])
@@ -151,7 +132,7 @@ func digest(text string) string {
 
 // Key returns the ledger key of (dedupeKey, sessionID).
 func (l *KV) Key(dedupeKey, sessionID string) string {
-	return l.prefix + digest(dedupeKey) + "." + SessionToken(sessionID)
+	return l.prefix + digest(dedupeKey) + "." + bus.SessionKeyToken(sessionID)
 }
 
 func (l *KV) value(state string) []byte {

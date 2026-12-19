@@ -14,17 +14,16 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dedupe"
 )
 
 // SetLastSeenBucket gives the registry the last-seen bucket (bus.LastSeenBucket) from here on,
 // where every registration write also records the session's last-seen time under
-// `seen.<session token>` (lastSeenKey), the one record every listener pod answers LastSeen for a
-// lapsed session from, a pod that started after the session lapsed included. A registry is opened
-// without it and keeps last-seen times in process until then (SessionRegistry.seenLocal), which a
-// restart forgets: the listener opens the bucket on its own, after the registry, and calls this
-// once an open succeeds, at its start or at a later try for a pod whose grant, cluster or account
-// refused the bucket at first (cmd/listener's startLastSeenBucket). From then on every
+// `seen.<session token>` (bus.LastSeenKey), the one record every listener pod answers LastSeen
+// for a lapsed session from, a pod that started after the session lapsed included. A registry is
+// opened without it and keeps last-seen times in process until then (SessionRegistry.seenLocal),
+// which a restart forgets: the listener opens the bucket on its own, after the registry, and calls
+// this once an open succeeds, at its start or at a later try for a pod whose grant, cluster or
+// account refused the bucket at first (cmd/listener's startLastSeenBucket). From then on every
 // registration write records the session's last-seen time in the bucket, and LastSeen answers a
 // lapsed session from the bucket's record alone, as every other pod of the fleet does: the times
 // this process kept before (seenLocal), those its watcher delivered before the call included,
@@ -85,7 +84,7 @@ func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 
 		stored, err := readSeen(ctx, seen, sessionID)
 		if err != nil {
 			r.logger().Warn("session last-seen unavailable: its record in the last-seen bucket could not be read",
-				slog.String("session_id", sessionID), slog.String("key", lastSeenKey(sessionID)), slog.String("error", err.Error()))
+				slog.String("session_id", sessionID), slog.String("key", bus.LastSeenKey(sessionID)), slog.String("error", err.Error()))
 		}
 		at = stored
 	}
@@ -121,17 +120,10 @@ type seenRecord struct {
 	At int64 `json:"at"`
 }
 
-// lastSeenKey is sessionID's last-seen key in the last-seen bucket, `seen.<session token>`
-// (bus.LastSeenPrefix), with the session token the delivery ledger's keys name a session by too
-// (dedupe.SessionToken).
-func lastSeenKey(sessionID string) string {
-	return bus.LastSeenPrefix + dedupe.SessionToken(sessionID)
-}
-
 // recordSeen records the registration write at revision written as sessionID's last-seen time in
 // the last-seen bucket, when the registry has it: it reads the write back from the session
 // bucket for the server's timestamp, the clock the registration's expiry runs on, and puts it under
-// lastSeenKey, each bucket call waiting no longer than ctx (bus.BoundedOn). A failure of either
+// bus.LastSeenKey, each bucket call waiting no longer than ctx (bus.BoundedOn). A failure of either
 // logs a WARN and leaves the registration, which is written, as it is: the record keeps the
 // previous write's time, except after a put that ctx's end or the loss of its connection
 // abandoned, which may still land and record this write's time. The read is by key, a direct get
@@ -172,11 +164,11 @@ func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessi
 	}
 	value, err := json.Marshal(seenRecord{At: stored.Created().UnixMilli()})
 	if err == nil {
-		_, _, err = bus.BoundedOn(ctx, seen, func() (uint64, error) { return seen.PutWithin(ctx, lastSeenKey(sessionID), value) })
+		_, _, err = bus.BoundedOn(ctx, seen, func() (uint64, error) { return seen.PutWithin(ctx, bus.LastSeenKey(sessionID), value) })
 	}
 	if err != nil {
 		r.logger().Warn("session last-seen not recorded in the last-seen bucket",
-			slog.String("session_id", sessionID), slog.String("key", lastSeenKey(sessionID)), slog.String("error", err.Error()))
+			slog.String("session_id", sessionID), slog.String("key", bus.LastSeenKey(sessionID)), slog.String("error", err.Error()))
 	}
 }
 
@@ -185,7 +177,7 @@ func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessi
 // so a route that answers a caller is held no longer than its own budget by a bucket that does not
 // answer; a read ctx ended is an error naming the key, which the caller reports as no time.
 func readSeen(ctx context.Context, seen bus.KeyValue, sessionID string) (int64, error) {
-	key := lastSeenKey(sessionID)
+	key := bus.LastSeenKey(sessionID)
 	entry, answered, err := bus.BoundedOn(ctx, seen, func() (nats.KeyValueEntry, error) { return seen.Get(key) })
 	if !answered {
 		return 0, fmt.Errorf("read %s from the last-seen bucket: %w", key, err)
